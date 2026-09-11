@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+.vs/
+artifacts/
+.tools/
+*.user
+*.binlog
+**/__pycache__/
+# 已移除测试项目的本地残留，不纳入源码仓库。
+/tests/
+/tools/Vela.Client.Diagnostics/
+/prototypes/Vela.WinUIProbe/

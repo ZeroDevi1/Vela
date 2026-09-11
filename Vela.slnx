@@ -1,0 +1,27 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/prototypes/">
+    <Project Path="prototypes/Vela.CastProbe/Vela.CastProbe.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="prototypes/Vela.DiscordProbe.Core/Vela.DiscordProbe.Core.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="prototypes/Vela.ContentProbe.Core/Vela.ContentProbe.Core.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+  <Folder Name="/src/">
+    <Project Path="src/Vela.App/Vela.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.Domain/Vela.Domain.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.Infrastructure/Vela.Infrastructure.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+</Solution>

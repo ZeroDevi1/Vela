@@ -1,0 +1,236 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Vela.Domain;
+
+namespace Vela.App;
+
+public sealed partial class MainWindow
+{
+    /// <summary>页面查询类型；首页和接下来由专用服务器端点提供。</summary>
+    private enum BrowsePage
+    {
+        /// <summary>当前账号首页。</summary>
+        Home,
+        /// <summary>当前账号媒体分页。</summary>
+        Items,
+        /// <summary>非私密账号聚合查询。</summary>
+        Aggregate,
+        /// <summary>服务器计算的接下来观看。</summary>
+        NextUp
+    }
+
+    /// <summary>一次完整的可恢复分页位置；排序、搜索、筛选和源选择不拆成额外可变状态。</summary>
+    /// <param name="Title">页面显示标题。</param>
+    /// <param name="Query">不可变服务器查询。</param>
+    /// <param name="Page">页面类型。</param>
+    /// <param name="Sources">聚合源 ID；null 为所有非私密源，空集合为无选择。</param>
+    private sealed record BrowseLocation(string Title, MediaQuery Query, BrowsePage Page = BrowsePage.Items, IReadOnlySet<Guid>? Sources = null);
+
+    /// <summary>跨详情、人物页和聚合结果的返回位置。</summary>
+    /// <param name="Account">原页面固定账号；聚合页可为空。</param>
+    /// <param name="Location">原列表全部查询条件。</param>
+    /// <param name="Detail">原详情条目，列表页为 null。</param>
+    private sealed record NavigationEntry(ServerAccount? Account, BrowseLocation Location, MediaItem? Detail);
+
+    /// <summary>当前列表条件，详情页保留其原始入口。</summary>
+    private BrowseLocation _location = new("首页", new(), BrowsePage.Home);
+    /// <summary>完整返回栈，允许人物、相关作品和季集详情多层导航。</summary>
+    private readonly Stack<NavigationEntry> _history = new();
+    /// <summary>打开设置之前的页面；设置不覆盖媒体返回栈。</summary>
+    private NavigationEntry? _settingsReturn;
+
+    /// <summary>捕获当前身份和页面，只保存不可变对象，不包含网络客户端或凭据。</summary>
+    /// <returns>可用于成功导航后的返回栈。</returns>
+    private NavigationEntry CaptureNavigation() => new(_account, _location, _showingDetail ? _detailItem : null);
+
+    /// <summary>从常驻侧栏切换首页、收藏、聚合或账号，成功后清理该根入口的历史。</summary>
+    /// <param name="sender">原生侧栏。</param>
+    /// <param name="args">当前明确选择的入口。</param>
+    private async void LibraryInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        if (args.IsSettingsInvoked) { ShowSettings(); return; }
+        if (args.InvokedItemContainer?.Tag is ServerAccount account)
+        {
+            await RunAsync(async token => await EnterAccountAsync(account, await RequireStore().ReadTokenAsync(account.Id), token));
+            if (!_closed) SelectCurrentAccount();
+            return;
+        }
+        if (args.InvokedItemContainer?.Tag is not string tag) return;
+        if (_account is null && tag != "aggregate") { ShowLanding(); return; }
+        await RunAsync(async token =>
+        {
+            var location = tag switch
+            {
+                "aggregate" => new BrowseLocation("聚合搜索", new() { Recursive = true, Types = ["Movie", "Series", "Episode"] }, BrowsePage.Aggregate),
+                "favorites" => new BrowseLocation("收藏", new() { Favorites = true, Recursive = true }),
+                _ => new BrowseLocation("首页", new(), BrowsePage.Home)
+            };
+            await BrowseAsync(location, token);
+            _history.Clear();
+            LibraryView.IsBackEnabled = false;
+        });
+    }
+
+    /// <summary>打开所选卡片自己的账号和条目；聚合结果不能借用当前账号的同名 ID。</summary>
+    /// <param name="sender">卡片列表。</param>
+    /// <param name="e">所选卡片。</param>
+    private async void MediaClicked(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not MediaCard card) return;
+        await RunAsync(token => OpenMediaAsync(card.Item, token, card.Account));
+    }
+
+    /// <summary>统一打开媒体；普通文件夹进入列表，系列、季、人物、专辑保留完整详情。</summary>
+    /// <param name="item">明确所选媒体。</param>
+    /// <param name="token">本次请求取消信号。</param>
+    /// <param name="source">聚合来源账号，null 表示当前账号。</param>
+    /// <param name="pushHistory">新导航保存返回位置，恢复历史时为 false。</param>
+    /// <returns>新页提交后完成；失败保持返回栈不变。</returns>
+    private async Task OpenMediaAsync(MediaItem item, CancellationToken token, ServerAccount? source = null, bool pushHistory = true)
+    {
+        var previous = CaptureNavigation();
+        if (item.Type is "CollectionFolder" or "Folder" or "BoxSet")
+        {
+            if (source is not null && source.Id != _account?.Id)
+                await EnterAccountAsync(source, await RequireStore().ReadTokenAsync(source.Id), token, clearHistory: false);
+            await BrowseAsync(new(item.Name, new() { ParentId = item.Id }), token);
+        }
+        else await OpenDetailAsync(item.Id, source ?? _account ?? throw new InvalidOperationException("未选择来源账号。"), token);
+        if (pushHistory) _history.Push(previous);
+        LibraryView.IsBackEnabled = _history.Count > 0;
+    }
+
+    /// <summary>在当前列表或系列内搜索，保存完整返回位置；查询不修改全局账号。</summary>
+    /// <param name="sender">标题栏搜索框。</param>
+    /// <param name="args">用户提交的搜索词。</param>
+    private async void SearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        await RunAsync(async token =>
+        {
+            var previous = CaptureNavigation();
+            var location = _location with { Page = _location.Page == BrowsePage.Aggregate ? BrowsePage.Aggregate : BrowsePage.Items,
+                Query = _location.Query with { Search = args.QueryText, Start = 0 } };
+            if (_showingDetail && _detailItem is { Type: "Series" or "Season" } series)
+                location = new($"{series.Name} · 单集搜索", new() { ParentId = series.Id, Types = ["Episode"], Recursive = true, Search = args.QueryText });
+            await BrowseAsync(location, token);
+            _history.Push(previous);
+            LibraryView.IsBackEnabled = true;
+        });
+    }
+
+    /// <summary>读取完整分页条件，成功后一次替换页面；聚合失败保留来源级状态。</summary>
+    /// <param name="location">待进入的完整位置。</param>
+    /// <param name="token">离页或取消信号。</param>
+    /// <returns>页面提交后完成；全局请求失败不推进偏移。</returns>
+    private async Task BrowseAsync(BrowseLocation location, CancellationToken token)
+    {
+        if (location.Page == BrowsePage.Home)
+        {
+            var libraries = await _client!.GetLibrariesAsync(_account!.UserId, token);
+            var shelves = await ReadHomeAsync(_client, _account.UserId, token);
+            token.ThrowIfCancellationRequested();
+            ShowHome(libraries.Items, shelves);
+            return;
+        }
+        if (location.Page == BrowsePage.Aggregate)
+        {
+            await BrowseAggregateAsync(location, token);
+            return;
+        }
+        var page = location.Page == BrowsePage.NextUp
+            ? await _client!.GetNextUpAsync(_account!.UserId, token, start: location.Query.Start)
+            : await _client!.GetItemsAsync(_account!.UserId, location.Query, token);
+        token.ThrowIfCancellationRequested();
+        PrepareListPage(location);
+        SourceContext.Text = $"{_account!.Kind} / {_account.DisplayName}";
+        ShowMediaCards(page.Items);
+        AggregateStatus.Visibility = Visibility.Collapsed;
+        SetPagination(page, location.Query);
+    }
+
+    /// <summary>同步已成功读取的列表骨架，查询控件在专用同步锁下更新。</summary>
+    /// <param name="location">实际展示的查询位置。</param>
+    private void PrepareListPage(BrowseLocation location)
+    {
+        _location = location;
+        _detailItem = null;
+        _showingDetail = false;
+        ShowMediaPage();
+        PageHeading.Visibility = Pagination.Visibility = ItemsList.Visibility = Visibility.Visible;
+        HomeView.Visibility = DetailView.Visibility = Visibility.Collapsed;
+        PageTitle.Text = string.IsNullOrWhiteSpace(location.Query.Search) ? location.Title : $"{location.Title} · {location.Query.Search}";
+        SearchBox.Text = location.Query.Search ?? "";
+        SearchBox.PlaceholderText = location.Page == BrowsePage.Aggregate ? "搜索所选非私密服务器" : location.Query.Favorites
+            ? "搜索当前账号收藏" : location.Query.ParentId is null ? "搜索当前服务器" : $"搜索：{location.Title}";
+        QueryToolbar.Visibility = location.Page == BrowsePage.NextUp ? Visibility.Collapsed : Visibility.Visible;
+        SyncQueryControls();
+        LibraryView.SelectedItem = location.Page == BrowsePage.Aggregate ? AggregateNav : location.Query.Favorites ? FavoritesNav : HomeNav;
+        LibraryView.IsBackEnabled = _history.Count > 0;
+    }
+
+    /// <summary>按实际页长和总数启用分页；未知总数不假定数据已结束。</summary>
+    /// <param name="page">服务端已成功返回的页。</param>
+    /// <param name="query">请求的偏移和页长。</param>
+    private void SetPagination(MediaPage page, MediaQuery query)
+    {
+        PreviousPage.IsEnabled = query.Start > 0;
+        NextPage.IsEnabled = page.TotalCount is { } total ? query.Start + page.Items.Count < total : page.Items.Count == query.Limit;
+        PageCount.Text = page.Items.Count == 0 ? "没有匹配的媒体" : $"第 {query.Start + 1}–{query.Start + page.Items.Count} 项"
+            + (page.TotalCount is { } count ? $" / 共 {count} 项" : "");
+    }
+
+    /// <summary>恢复设置入口或完整媒体历史，读回成功才弹栈。</summary>
+    /// <param name="sender">侧栏。</param>
+    /// <param name="args">返回事件。</param>
+    private async void BackRequested(NavigationView sender, NavigationViewBackRequestedEventArgs args)
+    {
+        await RunAsync(async token =>
+        {
+            if (_showingSettings)
+            {
+                if (_settingsReturn is { } settings) await RestoreNavigationAsync(settings, token);
+                else ShowLanding();
+                _settingsReturn = null;
+            }
+            else if (_history.TryPeek(out var previous))
+            {
+                await RestoreNavigationAsync(previous, token);
+                _history.Pop();
+            }
+            LibraryView.IsBackEnabled = _history.Count > 0;
+        });
+    }
+
+    /// <summary>按历史来源恢复详情或列表，绝不把跨服条目 ID 交给当前错服客户端。</summary>
+    /// <param name="entry">已记录的完整身份和页面。</param>
+    /// <param name="token">恢复取消信号。</param>
+    /// <returns>恢复成功后完成；失败不修改返回栈。</returns>
+    private async Task RestoreNavigationAsync(NavigationEntry entry, CancellationToken token)
+    {
+        if (entry.Detail is { } detail)
+        {
+            await OpenDetailAsync(detail.Id, entry.Account ?? throw new InvalidOperationException("历史详情缺少账号。"), token);
+            _location = entry.Location;
+        }
+        else if (entry.Location.Page == BrowsePage.Aggregate) await BrowseAsync(entry.Location, token);
+        else if (entry.Account is { } account)
+        {
+            if (account.Id != _account?.Id)
+                await EnterAccountAsync(account, await RequireStore().ReadTokenAsync(account.Id), token, clearHistory: false);
+            await BrowseAsync(entry.Location, token);
+        }
+        else ShowLanding();
+    }
+
+    /// <summary>读取前一页，保留所有排序和筛选条件。</summary>
+    /// <param name="sender">上一页按钮。</param>
+    /// <param name="e">点击事件。</param>
+    private async void PreviousPageClicked(object sender, RoutedEventArgs e) => await RunAsync(token =>
+        BrowseAsync(_location with { Query = _location.Query with { Start = Math.Max(0, _location.Query.Start - _location.Query.Limit) } }, token));
+
+    /// <summary>读取后一页，成功后才推进偏移。</summary>
+    /// <param name="sender">下一页按钮。</param>
+    /// <param name="e">点击事件。</param>
+    private async void NextPageClicked(object sender, RoutedEventArgs e) => await RunAsync(token =>
+        BrowseAsync(_location with { Query = _location.Query with { Start = _location.Query.Start + _location.Query.Limit } }, token));
+}

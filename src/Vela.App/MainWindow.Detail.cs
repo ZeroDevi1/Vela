@@ -1,0 +1,284 @@
+using System.Globalization;
+using System.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Vela.Domain;
+using Vela.Infrastructure;
+
+namespace Vela.App;
+
+public sealed partial class MainWindow
+{
+    /// <summary>详情子区域结果，成功空页与失败分别展示。</summary>
+    /// <param name="Page">成功页面，失败为 null。</param>
+    /// <param name="Error">脱敏失败原因，成功为 null。</param>
+    private sealed record DetailSection(MediaPage? Page, string? Error);
+    /// <summary>详情页当前季的单集分页偏移，切换条目归零。</summary>
+    private int _detailChildrenStart;
+    /// <summary>详情页主体图片与人员卡片，翻页时与新子项一起保留图片加载。</summary>
+    private MediaCard[] _detailFixedCards = [];
+    /// <summary>按服务端标签构造的详情筛选入口。</summary>
+    /// <param name="Value">实际标签或流派文本。</param>
+    /// <param name="IsGenre">true 为流派，false 为标签。</param>
+    private sealed record DetailFilter(string Value, bool IsGenre);
+
+    /// <summary>读取完整详情及关联区域，跨账号候选数据准备好后才切换当前身份。</summary>
+    /// <param name="itemId">所属账号的条目 ID。</param>
+    /// <param name="account">固定来源账号。</param>
+    /// <param name="token">离页或取消请求的信号。</param>
+    /// <returns>详情原子提交后完成；主体失败保留原页，关联区域独立显示失败。</returns>
+    private async Task OpenDetailAsync(string itemId, ServerAccount account, CancellationToken token)
+    {
+        MediaServerClient? candidate = null;
+        try
+        {
+            var client = _client;
+            if (_account?.Id != account.Id || client is null)
+            {
+                candidate = new(account.BaseUri.AbsoluteUri, account.Kind, account.DeviceId, await RequireStore().ReadTokenAsync(account.Id));
+                await candidate.ValidateSessionAsync(account, token);
+                client = candidate;
+            }
+            var detail = await client.GetItemAsync(account.UserId, itemId, token);
+            if (detail.Id != itemId) throw new InvalidDataException("详情身份不一致。");
+            // 主体身份固定后才读子项；推荐失败不能抹掉已经可用的简介和版本信息。
+            var childrenTask = ReadDetailSectionAsync(() => ReadDetailChildrenAsync(client, account.UserId, detail, 0, token));
+            var relatedTask = ReadDetailSectionAsync(() => detail.Type == "Person"
+                ? client.GetItemsAsync(account.UserId, new MediaQuery { PersonId = detail.Id, Recursive = true, Types = ["Movie", "Series"], Limit = 60 }, token)
+                : detail.Type is "Movie" or "Series" ? client.GetSimilarAsync(account.UserId, detail.Id, token) : Task.FromResult(new MediaPage([], 0)));
+            await Task.WhenAll(childrenTask, relatedTask);
+            token.ThrowIfCancellationRequested();
+            if (candidate is not null)
+            {
+                CancelPosters();
+                _client?.Dispose();
+                _client = candidate;
+                _account = account;
+                candidate = null;
+            }
+            RenderDetail(detail, childrenTask.Result, relatedTask.Result);
+        }
+        finally { candidate?.Dispose(); }
+    }
+
+    /// <summary>读取季、单集、专辑、歌手曲目或歌单；歌单保持服务端编排顺序，没有子列表的类型返回明确空页。</summary>
+    /// <param name="client">固定详情客户端。</param>
+    /// <param name="userId">与客户端匹配的用户。</param>
+    /// <param name="detail">当前已确认身份的详情。</param>
+    /// <param name="start">子项分页偏移，非负。</param>
+    /// <param name="token">详情取消信号。</param>
+    /// <returns>真实子项页，网络及格式错误向调用方传播。</returns>
+    private static Task<MediaPage> ReadDetailChildrenAsync(MediaServerClient client, string userId, MediaItem detail, int start, CancellationToken token) => detail.Type switch
+    {
+        "Series" => client.GetSeasonsAsync(userId, detail.Id, token),
+        "Season" when detail.Metadata.SeriesId is { } seriesId => client.GetEpisodesAsync(userId, seriesId, detail.Id, start, token),
+        "Season" => client.GetItemsAsync(userId, new MediaQuery { ParentId = detail.Id, Start = start, Limit = 100, Sort = MediaSort.IndexNumber, Types = ["Episode"] }, token),
+        "MusicAlbum" => client.GetItemsAsync(userId, new MediaQuery { ParentId = detail.Id, Start = start, Limit = 100, Sort = MediaSort.IndexNumber, Types = ["Audio"] }, token),
+        "Playlist" => client.GetPlaylistItemsAsync(userId, detail.Id, start, token),
+        "MusicArtist" => client.GetItemsAsync(userId, new MediaQuery { PersonId = detail.Id, Recursive = true, Start = start, Limit = 100, Types = ["Audio"] }, token),
+        _ => Task.FromResult(new MediaPage([], 0))
+    };
+
+    /// <summary>隔离关联区域的读取错误；用户取消仍使整次页面切换失败。</summary>
+    /// <param name="read">只读服务端查询。</param>
+    /// <returns>成功页或明确错误文本；主动取消和程序错误继续传播。</returns>
+    private static async Task<DetailSection> ReadDetailSectionAsync(Func<Task<MediaPage>> read)
+    {
+        try { return new(await read(), null); }
+        catch (HttpRequestException error) { return new(null, error.StatusCode is { } code ? $"读取失败（HTTP {(int)code}），请刷新重试。" : "连接失败，请刷新重试。"); }
+    }
+
+    /// <summary>用真实详情替换页面，所有图片共用一个取消批次。</summary>
+    /// <param name="detail">已读取的媒体详情。</param>
+    /// <param name="children">季/单集/曲目区域结果。</param>
+    /// <param name="related">类似作品或人物作品结果。</param>
+    private void RenderDetail(MediaItem detail, DetailSection children, DetailSection related)
+    {
+        _detailItem = detail;
+        _showingDetail = true;
+        _detailChildrenStart = 0;
+        ShowMediaPage();
+        PageHeading.Visibility = DetailView.Visibility = Visibility.Visible;
+        QueryToolbar.Visibility = HomeView.Visibility = ItemsList.Visibility = EmptyLibrary.Visibility = Pagination.Visibility = AggregateStatus.Visibility = Visibility.Collapsed;
+        PageTitle.Text = MediaCard.TypeLabel(detail.Type) + "详情";
+        SourceContext.Text = DetailSource.Text = $"{_account!.Kind} / {_account.DisplayName}";
+        DetailName.Text = detail.Name;
+        DetailOriginalTitle.Text = detail.Metadata.OriginalTitle;
+        DetailOriginalTitle.Visibility = detail.Metadata.OriginalTitle.Length > 0 && detail.Metadata.OriginalTitle != detail.Name ? Visibility.Visible : Visibility.Collapsed;
+        DetailMeta.Text = FormatDetailMeta(detail);
+        DetailTagline.Text = string.Join("\n", detail.Metadata.Taglines);
+        DetailTagline.Visibility = detail.Metadata.Taglines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DetailProgress.Text = detail.PositionTicks > 0 ? $"上次观看到 {TimeSpan.FromTicks(detail.PositionTicks):h\\:mm\\:ss}" : "尚无续播记录";
+        PlayButton.Visibility = detail.Type is "Movie" or "Episode" or "Video" or "Audio" or "AudioBook" or "MusicAlbum" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
+        PlayButton.Content = detail.Type is "MusicAlbum" or "Playlist" ? "播放全部" : detail.PositionTicks > 0 ? "继续播放" : "播放";
+        ReadButton.Visibility = detail.Type == "Book" ? Visibility.Visible : Visibility.Collapsed;
+        VideoOutputOptions.Visibility = detail.Type is "Movie" or "Episode" or "Video" ? Visibility.Visible : Visibility.Collapsed;
+        CompatibleAudioChoice.Visibility = detail.Type is "Audio" or "AudioBook" or "MusicAlbum" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
+        CompatibleAudioChoice.IsChecked = false;
+        DetailOverview.Text = string.IsNullOrWhiteSpace(detail.Overview) ? "暂无简介" : detail.Overview;
+        DetailState.Text = $"收藏：{StateText(detail.IsFavorite)}    已看：{StateText(detail.Played)}";
+        DetailMetadataText.Text = FormatCatalogMetadata(detail);
+        DetailMediaInfo.Text = FormatMediaInformation(detail.Metadata);
+        DetailMediaInfoSection.Visibility = detail.Metadata.Versions.Count > 0 || detail.Metadata.Streams.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DetailChaptersText.Text = string.Join("\n", detail.Metadata.Chapters.Select(chapter => $"{TimeSpan.FromTicks(chapter.StartTicks):h\\:mm\\:ss}  {chapter.Name}"));
+        DetailChaptersSection.Visibility = detail.Metadata.Chapters.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DetailEpisodeSearch.Visibility = detail.Type is "Series" or "Season" ? Visibility.Visible : Visibility.Collapsed;
+        DetailEpisodeSearch.Text = "";
+        SearchBox.PlaceholderText = detail.Type is "Series" or "Season" ? "搜索此剧集中的单集" : "搜索当前服务器";
+        SearchBox.Text = "";
+        DetailFilters.Children.Clear();
+        foreach (var genre in detail.Metadata.Genres) AddDetailFilter(genre, true);
+        foreach (var tag in detail.Metadata.Tags) AddDetailFilter(tag, false);
+        var poster = new MediaCard(detail, _account.DisplayName);
+        DetailPosterPanel.DataContext = poster;
+        var artwork = new MediaCard(detail, _account.DisplayName, preferBackdrop: true, featured: true);
+        DetailBackdropPanel.DataContext = artwork;
+        DetailBackdropPanel.Visibility = artwork.UsesBackdrop ? Visibility.Visible : Visibility.Collapsed;
+        // 人员身份来自 People，角色作为副标题；缺少人员 ID 时显示文本而不伪造链接。
+        var people = detail.Metadata.People.Where(person => person.Id is not null).Select(person => new MediaCard(
+            new MediaItem(person.Id!, person.Name, "Person", false, "", null, null, 0, null, null, person.PrimaryImageTag), _account.DisplayName)
+            { Subtitle = person.Role.Length > 0 ? person.Role : person.Type }).ToArray();
+        DetailPeople.ItemsSource = people;
+        DetailPeopleSection.Visibility = people.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        DetailRelatedTitle.Text = detail.Type == "Person" ? "参演与制作作品" : "类似作品";
+        var relatedCards = (related.Page?.Items ?? []).Select(item => new MediaCard(item, _account.DisplayName)).ToArray();
+        DetailRelated.ItemsSource = relatedCards;
+        DetailRelatedStatus.Text = related.Error ?? (relatedCards.Length == 0 ? "暂无相关作品。" : "");
+        DetailRelatedSection.Visibility = detail.Type is "Movie" or "Series" or "Person" ? Visibility.Visible : Visibility.Collapsed;
+        DetailChildrenTitle.Text = detail.Type switch { "Series" => "季", "MusicAlbum" or "MusicArtist" => "曲目", "Playlist" => "歌单内容", _ => "剧集" };
+        DetailChildrenSection.Visibility = detail.Type is "Series" or "Season" or "MusicAlbum" or "MusicArtist" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
+        _detailFixedCards = (artwork.UsesBackdrop ? new[] { poster, artwork } : [poster]).Concat(people).Concat(relatedCards).ToArray();
+        RenderDetailChildren(children, 0);
+        DetailView.ChangeView(null, 0, null, disableAnimation: true);
+    }
+
+    /// <summary>追加真实流派/标签入口，点击后进入同账号递归筛选。</summary>
+    /// <param name="value">服务端分类文本。</param>
+    /// <param name="genre">是否为流派。</param>
+    private void AddDetailFilter(string value, bool genre)
+    {
+        var button = new Button { Content = genre ? value : $"# {value}", Tag = new DetailFilter(value, genre), Margin = new Thickness(0, 0, 8, 0) };
+        button.Click += DetailFilterClicked;
+        DetailFilters.Children.Add(button);
+    }
+
+    /// <summary>从详情标签打开对应全服结果，保留详情返回位置。</summary>
+    /// <param name="sender">携带真实标签的按钮。</param>
+    /// <param name="e">点击事件。</param>
+    private async void DetailFilterClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: DetailFilter filter }) return;
+        await RunAsync(async token =>
+        {
+            var previous = CaptureNavigation();
+            await BrowseAsync(new(filter.Value, new() { Recursive = true, Genre = filter.IsGenre ? filter.Value : null, Tag = filter.IsGenre ? null : filter.Value }), token);
+            _history.Push(previous);
+            LibraryView.IsBackEnabled = true;
+        });
+    }
+
+    /// <summary>详情中的剧集搜索复用全局搜索流程，保留系列或季范围。</summary>
+    /// <param name="sender">详情单集搜索框。</param>
+    /// <param name="args">用户提交的关键词。</param>
+    private void DetailEpisodeSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) => SearchSubmitted(sender, args);
+
+    /// <summary>展示新单集页并重新建立图片批次，其他详情图片保持在同一批次中。</summary>
+    /// <param name="section">成功页或明确错误。</param>
+    /// <param name="start">实际页面偏移。</param>
+    private void RenderDetailChildren(DetailSection section, int start)
+    {
+        var cards = (section.Page?.Items ?? []).Select(item => new MediaCard(item, _account!.DisplayName,
+            landscape: item.Type == "Episode", preferBackdrop: item.Type == "Episode")).ToArray();
+        DetailChildren.ItemsSource = cards;
+        DetailChildrenStatus.Text = section.Error ?? (cards.Length == 0 ? "暂无内容。" : "");
+        _detailChildrenStart = start;
+        DetailPreviousChildren.IsEnabled = start > 0;
+        DetailNextChildren.IsEnabled = _detailItem?.Type != "Series" && section.Page is { } page && (page.TotalCount is { } total ? start + page.Items.Count < total : page.Items.Count == 100);
+        DetailChildrenPage.Text = section.Page?.TotalCount is { } count ? $"共 {count} 项" : "";
+        StartPosters(_detailFixedCards.Concat(cards).ToArray());
+    }
+
+    /// <summary>翻页读取单集、专辑或歌单；请求失败不推进当前偏移。</summary>
+    /// <param name="sender">Tag 为 -1 或 1 的子项分页按钮。</param>
+    /// <param name="e">点击事件。</param>
+    private async void DetailChildrenPageClicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string direction } || _detailItem is not { } detail) return;
+        await RunAsync(async token =>
+        {
+            var start = Math.Max(0, _detailChildrenStart + int.Parse(direction, CultureInfo.InvariantCulture) * 100);
+            var page = await ReadDetailChildrenAsync(_client!, _account!.UserId, detail, start, token);
+            token.ThrowIfCancellationRequested();
+            RenderDetailChildren(new(page, null), start);
+        });
+    }
+
+    /// <summary>组合真实年份、时长、评分及分级，未知字段直接省略。</summary>
+    /// <param name="item">已读取详情。</param>
+    /// <returns>不含虚构评分的展示文本。</returns>
+    private static string FormatDetailMeta(MediaItem item)
+    {
+        var values = new List<string> { MediaCard.TypeLabel(item.Type) };
+        if (item.Year is { } year) values.Add(year.ToString(CultureInfo.InvariantCulture));
+        if (item.RunTimeTicks is > 0) values.Add($"{TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalMinutes:0} 分钟");
+        if (item.Metadata.CommunityRating is { } rating) values.Add($"评分 {rating:0.0}");
+        if (item.Metadata.OfficialRating.Length > 0) values.Add(item.Metadata.OfficialRating);
+        return string.Join(" · ", values);
+    }
+
+    /// <summary>组合服务端目录与人员元数据，缺失值不显示空标签。</summary>
+    /// <param name="item">已读取的详情。</param>
+    /// <returns>可选择复制的多行元数据，不含路径或凭据。</returns>
+    private static string FormatCatalogMetadata(MediaItem item)
+    {
+        var lines = new List<string>();
+        if (item.Metadata.PremiereDate is { } date) lines.Add($"发行 / 首播：{date:yyyy-MM-dd}");
+        if (item.Metadata.Studios.Count > 0) lines.Add($"制作：{string.Join("、", item.Metadata.Studios)}");
+        var crew = item.Metadata.People.Where(person => person.Type is "Director" or "Writer").Select(person => $"{person.Name}（{(person.Type == "Director" ? "导演" : "编剧")}）");
+        lines.AddRange(crew);
+        if (item.Metadata.Artists.Count > 0) lines.Add($"艺术家：{string.Join("、", item.Metadata.Artists)}");
+        if (item.Metadata.Album.Length > 0) lines.Add($"专辑：{item.Metadata.Album}");
+        if (item.Metadata.SeriesName.Length > 0) lines.Add($"系列：{item.Metadata.SeriesName}");
+        if (item.Metadata.Status.Length > 0) lines.Add($"状态：{item.Metadata.Status}");
+        lines.AddRange(item.Metadata.ProviderIds.Select(pair => $"{pair.Key}：{pair.Value}"));
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>格式化每个版本及其真实视频、音频、字幕技术信息。</summary>
+    /// <param name="metadata">服务端返回的版本与轨道。</param>
+    /// <returns>只读多行信息；源 HDR/DV 标签明确不代表输出状态。</returns>
+    private static string FormatMediaInformation(MediaMetadata metadata)
+    {
+        var text = new StringBuilder();
+        foreach (var version in metadata.Versions)
+        {
+            text.AppendLine($"{version.Name} · {version.Container}");
+            if (version.Size is { } bytes) text.AppendLine($"大小：{bytes / 1073741824d:0.00} GiB");
+            if (version.BitRate is { } bitrate) text.AppendLine($"总码率：{bitrate / 1000000d:0.00} Mb/s");
+            foreach (var stream in version.Streams) text.AppendLine(FormatStream(stream));
+            text.AppendLine();
+        }
+        if (metadata.Versions.Count == 0)
+            foreach (var stream in metadata.Streams) text.AppendLine(FormatStream(stream));
+        return text.ToString().TrimEnd();
+    }
+
+    /// <summary>显示单个轨道的可用字段，所有单位明确。</summary>
+    /// <param name="stream">真实轨道信息。</param>
+    /// <returns>供媒体信息区域使用的单行文本。</returns>
+    private static string FormatStream(MediaStream stream)
+    {
+        var parts = new List<string> { stream.Type, stream.DisplayTitle.Length > 0 ? stream.DisplayTitle : stream.Codec };
+        if (stream.Language.Length > 0) parts.Add(stream.Language);
+        if (stream.Width is { } width && stream.Height is { } height) parts.Add($"{width}×{height}");
+        if (stream.FrameRate is { } fps) parts.Add($"{fps:0.###} fps");
+        if (stream.Channels is { } channels) parts.Add($"{channels} 声道");
+        if (stream.SampleRate is { } hz) parts.Add($"{hz} Hz");
+        if (stream.BitDepth is { } depth) parts.Add($"{depth} bit");
+        if (stream.BitRate is { } bitrate) parts.Add($"{bitrate / 1000d:0} kb/s");
+        if (stream.VideoRange.Length > 0) parts.Add($"源格式 {stream.VideoRange}");
+        if (stream.DolbyVisionProfile is { } profile) parts.Add($"Dolby Vision profile {profile}");
+        if (stream.IsExternal == true) parts.Add("外部轨道");
+        return string.Join(" · ", parts.Where(part => part.Length > 0));
+    }
+}
