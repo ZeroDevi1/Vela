@@ -13,19 +13,12 @@
                     <SolidColorBrush x:Key="AppSurfaceBrush" Color="{StaticResource AppSurfaceColor}" />
                     <SolidColorBrush x:Key="AppPaneBrush" Color="#202020" />
                     <SolidColorBrush x:Key="AppCardBrush" Color="#303030" />
-                    <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="#202020" />
-                    <SolidColorBrush x:Key="NavigationViewContentBackground" Color="#262626" />
-                    <SolidColorBrush x:Key="NavigationViewSelectionIndicatorForeground" Color="#B49BD8" />
-                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#B49BD8" />
-                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#A98BCD" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <Color x:Key="AppSurfaceColor">#F5F5F5</Color>
                     <SolidColorBrush x:Key="AppSurfaceBrush" Color="{StaticResource AppSurfaceColor}" />
                     <SolidColorBrush x:Key="AppPaneBrush" Color="#EBEBEF" />
                     <SolidColorBrush x:Key="AppCardBrush" Color="#FFFFFF" />
-                    <SolidColorBrush x:Key="NavigationViewDefaultPaneBackground" Color="#EBEBEF" />
-                    <SolidColorBrush x:Key="NavigationViewContentBackground" Color="#F5F5F5" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <Color x:Key="AppSurfaceColor">#000000</Color>

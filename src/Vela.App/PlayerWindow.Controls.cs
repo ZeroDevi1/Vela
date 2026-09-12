@@ -200,6 +200,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">点击事件。</param>
     private void ChaptersClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (_player is null || !_loaded) return;
         try
         {
@@ -215,7 +216,7 @@ public sealed partial class PlayerWindow
                 flyout.Items.Add(choice);
             }
             if (count == 0) flyout.Items.Add(new MenuFlyoutItem { Text = "此媒体没有容器章节", IsEnabled = false });
-            flyout.ShowAt((FrameworkElement)sender);
+            flyout.ShowAt(MoreOptionsButton);
         }
         catch (Exception error) { ShowFailure(error); }
     }
@@ -238,6 +239,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">点击事件。</param>
     private async void SubtitleAdjustClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (_player is null || !_loaded) return;
         try
         {

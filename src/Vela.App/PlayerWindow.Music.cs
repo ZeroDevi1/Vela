@@ -11,6 +11,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">点击事件。</param>
     private async void CompatibleAudioClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (_closed || _switchingEpisode || _item.Type is not ("Audio" or "AudioBook")) return;
         _transitionTask = AdvanceEpisodeAsync(retryCompatibleAudio: true);
         await _transitionTask;
@@ -69,6 +70,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">点击事件。</param>
     private async void AudioQueueClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (_closed || !_loaded || _switchingEpisode || _audioQueue is null) return;
         _transitionTask = ChooseAudioQueueAsync();
         await _transitionTask;

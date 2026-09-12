@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
 
@@ -30,7 +30,10 @@ public sealed partial class MainWindow
     /// <param name="Account">原页面固定账号；聚合页可为空。</param>
     /// <param name="Location">原列表全部查询条件。</param>
     /// <param name="Detail">原详情条目，列表页为 null。</param>
-    private sealed record NavigationEntry(ServerAccount? Account, BrowseLocation Location, MediaItem? Detail);
+    /// <param name="ChildrenStart">详情子项的服务器分页偏移。</param>
+    /// <param name="DetailOffset">详情滚动位置，单位 DIP。</param>
+    /// <param name="EpisodeId">季列表的选中单集，恢复时优先加载其缩略图。</param>
+    private sealed record NavigationEntry(ServerAccount? Account, BrowseLocation Location, MediaItem? Detail, int ChildrenStart = 0, double DetailOffset = 0, string? EpisodeId = null);
 
     /// <summary>当前列表条件，详情页保留其原始入口。</summary>
     private BrowseLocation _location = new("首页", new(), BrowsePage.Home);
@@ -41,7 +44,8 @@ public sealed partial class MainWindow
 
     /// <summary>捕获当前身份和页面，只保存不可变对象，不包含网络客户端或凭据。</summary>
     /// <returns>可用于成功导航后的返回栈。</returns>
-    private NavigationEntry CaptureNavigation() => new(_account, _location, _showingDetail ? _detailItem : null);
+    private NavigationEntry CaptureNavigation() => new(_account, _location, _showingDetail ? _detailItem : null, _detailChildrenStart, DetailView.VerticalOffset,
+        _detailItem?.Type == "Season" ? (DetailEpisodes.SelectedItem as MediaCard)?.Item.Id : null);
 
     /// <summary>从常驻侧栏切换首页、收藏、聚合或账号，成功后清理该根入口的历史。</summary>
     /// <param name="sender">原生侧栏。</param>
@@ -49,6 +53,17 @@ public sealed partial class MainWindow
     private async void LibraryInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
         if (args.IsSettingsInvoked) { ShowSettings(); return; }
+        if (args.InvokedItemContainer?.Tag is MediaItem library)
+        {
+            await RunAsync(async token =>
+            {
+                await OpenMediaAsync(library, token, pushHistory: false);
+                _history.Clear();
+                LibraryView.IsBackEnabled = false;
+            });
+            if (!_closed) SelectCurrentAccount();
+            return;
+        }
         if (args.InvokedItemContainer?.Tag is ServerAccount account)
         {
             await RunAsync(async token => await EnterAccountAsync(account, await RequireStore().ReadTokenAsync(account.Id), token));
@@ -93,7 +108,10 @@ public sealed partial class MainWindow
         {
             if (source is not null && source.Id != _account?.Id)
                 await EnterAccountAsync(source, await RequireStore().ReadTokenAsync(source.Id), token, clearHistory: false);
-            await BrowseAsync(new(item.Name, new() { ParentId = item.Id }), token);
+            var query = item.Metadata.CollectionType == "music"
+                ? new MediaQuery { ParentId = item.Id, Recursive = true, Types = ["MusicAlbum"] }
+                : new MediaQuery { ParentId = item.Id };
+            await BrowseAsync(new(item.Name, query), token);
         }
         else await OpenDetailAsync(item.Id, source ?? _account ?? throw new InvalidOperationException("未选择来源账号。"), token);
         if (pushHistory) _history.Push(previous);
@@ -127,7 +145,7 @@ public sealed partial class MainWindow
         if (location.Page == BrowsePage.Home)
         {
             var libraries = await _client!.GetLibrariesAsync(_account!.UserId, token);
-            var shelves = await ReadHomeAsync(_client, _account.UserId, token);
+            var shelves = await ReadHomeAsync(_client, _account.UserId, libraries.Items, token);
             token.ThrowIfCancellationRequested();
             ShowHome(libraries.Items, shelves);
             return;
@@ -146,6 +164,7 @@ public sealed partial class MainWindow
         ShowMediaCards(page.Items);
         AggregateStatus.Visibility = Visibility.Collapsed;
         SetPagination(page, location.Query);
+        SelectCurrentAccount();
     }
 
     /// <summary>同步已成功读取的列表骨架，查询控件在专用同步锁下更新。</summary>
@@ -209,7 +228,10 @@ public sealed partial class MainWindow
     {
         if (entry.Detail is { } detail)
         {
-            await OpenDetailAsync(detail.Id, entry.Account ?? throw new InvalidOperationException("历史详情缺少账号。"), token);
+            await OpenDetailAsync(detail.Id, entry.Account ?? throw new InvalidOperationException("历史详情缺少账号。"), token, entry.ChildrenStart);
+            if (entry.EpisodeId is { } episodeId) FocusEpisode(episodeId);
+            DetailView.UpdateLayout();
+            DetailView.ChangeView(null, entry.DetailOffset, null, disableAnimation: true);
             _location = entry.Location;
         }
         else if (entry.Location.Page == BrowsePage.Aggregate) await BrowseAsync(entry.Location, token);

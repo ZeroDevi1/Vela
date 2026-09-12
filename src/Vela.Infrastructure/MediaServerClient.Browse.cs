@@ -95,6 +95,39 @@ public sealed partial class MediaServerClient
         return ReadPage(json.RootElement);
     }
 
+    /// <summary>按季内真实集号查找服务器列表位置；只读取轻量索引，不假设集号连续或从 1 开始。</summary>
+    /// <param name="userId">固定用户身份。</param>
+    /// <param name="seriesId">所属系列 ID。</param>
+    /// <param name="seasonId">固定季 ID，避免跨季重号。</param>
+    /// <param name="number">非负集号。</param>
+    /// <param name="cancellationToken">取消信号。</param>
+    /// <returns>零起点列表位置及真实条目 ID；不存在为 null，重号或重复分页显式失败。</returns>
+    public async Task<(int Offset, string ItemId)?> FindEpisodePositionAsync(string userId, string seriesId, string seasonId, int number, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(number);
+        (int Offset, string ItemId)? result = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var start = 0;
+        while (true)
+        {
+            var query = new Dictionary<string, string> { ["UserId"] = userId, ["SeasonId"] = seasonId,
+                ["StartIndex"] = start.ToString(CultureInfo.InvariantCulture), ["Limit"] = "500",
+                ["EnableImages"] = "false", ["EnableUserData"] = "false", ["Fields"] = "IndexNumber" };
+            using var json = await SendAsync(HttpMethod.Get, $"Shows/{Segment(seriesId)}/Episodes?{Query(query)}", null, cancellationToken);
+            var page = ReadPage(json.RootElement);
+            for (var index = 0; index < page.Items.Count; index++)
+            {
+                var item = page.Items[index];
+                if (!seen.Add(item.Id)) throw new InvalidDataException("剧集索引发生重复，请刷新后重试。");
+                if (item.Metadata.IndexNumber != number) continue;
+                if (result is not null) throw new InvalidDataException("本季存在相同集号，请使用标题搜索区分。");
+                result = (checked(start + index), item.Id);
+            }
+            start = checked(start + page.Items.Count);
+            if (page.Items.Count == 0 || (page.TotalCount is { } total ? start >= total : page.Items.Count < 500)) return result;
+        }
+    }
+
     /// <summary>读取当前账号可访问的类似作品；不包含当前条目。</summary>
     /// <param name="userId">固定用户 ID。</param>
     /// <param name="itemId">当前作品 ID。</param>

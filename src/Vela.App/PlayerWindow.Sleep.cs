@@ -18,6 +18,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">用户点击事件。</param>
     private void SleepClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (_closed) return;
         var menu = new MenuFlyout();
         foreach (var minutes in new[] { 15, 30, 60 })
@@ -29,7 +30,7 @@ public sealed partial class PlayerWindow
         var cancel = new MenuFlyoutItem { Text = "取消定时", IsEnabled = _sleep.Deadline is not null };
         cancel.Click += (_, _) => SetSleepTimer(null);
         menu.Items.Add(cancel);
-        menu.ShowAt((FrameworkElement)sender);
+        menu.ShowAt(MoreOptionsButton);
     }
 
     /// <summary>替换或取消倒计时；不会自动恢复已经暂停的播放，也不修改当前队列。</summary>
@@ -57,7 +58,7 @@ public sealed partial class PlayerWindow
                 // 先记录暂停意图，异步切歌即使尚无引擎也不能在到期后重新起播。
                 _player?.Command("set", "pause", "yes");
                 _paused = true;
-                PauseButton.Content = "继续";
+                UpdatePauseAppearance(false, true);
                 _reportState.RequestProgress();
                 UpdateSystemMedia();
                 ShowQueueStatus("睡眠定时已到，播放已暂停。", InfoBarSeverity.Informational);

@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
 using Vela.Infrastructure;
@@ -29,6 +29,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitializeShelves();
         ToneMappingChoice.ItemsSource = VideoOutputSettings.ToneMappings;
         ToneMappingChoice.SelectedIndex = 0;
         // 原生窗口图标与 EXE 使用同一资源，路径按程序目录解析，避免依赖启动工作目录。
@@ -79,7 +80,7 @@ public sealed partial class MainWindow : Window
         {
             await candidate.ValidateSessionAsync(account, token);
             var libraries = await candidate.GetLibrariesAsync(account.UserId, token);
-            var shelves = await ReadHomeAsync(candidate, account.UserId, token);
+            var shelves = await ReadHomeAsync(candidate, account.UserId, libraries.Items, token);
             token.ThrowIfCancellationRequested();
             _client?.Dispose();
             _client = candidate;

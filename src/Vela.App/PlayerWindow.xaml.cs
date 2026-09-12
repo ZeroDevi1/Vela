@@ -75,9 +75,10 @@ public sealed partial class PlayerWindow : Window
         _audioQueue = audioQueue;
         if (audioQueue is not null && audioQueue.Items[audioQueue.Index].Id != item.Id) throw new ArgumentException("音频队列位置与当前条目不一致。", nameof(audioQueue));
         InitializeComponent();
+        InitializePlayerChrome();
         // 播放器是独立窗口，显式沿用主程序图标用于任务栏和窗口切换。
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "vela-app.ico"));
-        MediaTitle.Text = item.Name;
+        UpdateMediaTitle();
         LyricsButton.Visibility = item.Type is "Audio" or "AudioBook" ? Visibility.Visible : Visibility.Collapsed;
         SleepButton.Visibility = LyricsButton.Visibility;
         CompatibleAudioButton.Visibility = LyricsButton.Visibility;
@@ -168,7 +169,7 @@ public sealed partial class PlayerWindow : Window
                 SeekAvailability.Text = seekState.FullSeek ? "" : _canSeek ? "可在已缓存区间内跳转" : "正在等待可定位数据";
                 RewindButton.IsEnabled = ForwardButton.IsEnabled = _canSeek && !_switchingEpisode;
                 _paused = _player.GetText("pause") == "yes";
-                PauseButton.Content = _player.GetText("eof-reached") == "yes" ? "重新播放" : _paused ? "继续" : "暂停";
+                UpdatePauseAppearance(_player.GetText("eof-reached") == "yes", _paused);
                 _positionTicks = checked((long)(Math.Max(0, seconds) * 10_000_000));
                 var duration = _player.GetText("duration");
                 if (double.TryParse(duration, CultureInfo.InvariantCulture, out var total) && total > 0)
@@ -183,7 +184,8 @@ public sealed partial class PlayerWindow : Window
                     finally { _syncingPosition = false; }
                 }
                 else Position.IsEnabled = false;
-                PositionText.Text = TimeSpan.FromSeconds(Math.Max(0, seconds)).ToString(@"hh\:mm\:ss");
+                PositionText.Text = FormatPlaybackTime(seconds);
+                DurationText.Text = double.IsFinite(total) && total > 0 ? FormatPlaybackTime(total) : "–:––";
                 if (LyricsPanel.Visibility == Visibility.Visible && _lyrics is not null) CurrentLyric.Text = _lyrics.At(_positionTicks);
                 UpdateSkipSegment(double.IsFinite(total) && total > 0 ? checked((long)(total * 10_000_000)) : null);
                 // 上一次上报完成后才能排入下一次；只使用实际媒体时钟，不把点击播放当作已播放。
@@ -328,6 +330,7 @@ public sealed partial class PlayerWindow : Window
         e.Cancel = true;
         if (_closed) return;
         _closed = true;
+        _chromeTimer.Stop();
         StopSleepTimer();
         ReleaseSystemMedia();
         _lifetime.Cancel();

@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
@@ -33,10 +33,10 @@ public sealed partial class MainWindow
         foreach (var account in accounts)
         {
             // 显示字段与固定账号对象分开，自动化名称不调用包含内部身份的 record.ToString。
-            var labels = new StackPanel { Spacing = 3, Width = 136 };
+            var labels = new StackPanel { Spacing = 2, Margin = new Thickness(0, 5, 8, 5) };
             labels.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(account.Note) ? account.ServerName : account.Note,
                 TextTrimming = TextTrimming.CharacterEllipsis });
-            labels.Children.Add(new TextBlock { Text = $"{account.Kind} · {account.UserName}{(account.IsPrivate ? " · 私密" : "")}", FontSize = 11,
+            labels.Children.Add(new TextBlock { Text = $"{account.UserName}{(account.IsPrivate ? " · 私密" : "")}", FontSize = 12,
                 Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
             var menu = new MenuFlyout();
             var edit = new MenuFlyoutItem { Text = "编辑显示信息", Tag = account, Icon = new SymbolIcon(Symbol.Edit) };
@@ -45,13 +45,14 @@ public sealed partial class MainWindow
             remove.Click += RemoveAccountClicked;
             menu.Items.Add(edit);
             menu.Items.Add(remove);
-            var more = new Button { Content = new SymbolIcon(Symbol.More), Flyout = menu, Padding = new Thickness(5), VerticalAlignment = VerticalAlignment.Center };
-            AutomationProperties.SetName(more, $"{account.DisplayName} 的账号菜单");
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-            row.Children.Add(labels);
-            row.Children.Add(more);
-            var node = new NavigationViewItem { Content = row, Tag = account, Icon = new SymbolIcon(Symbol.Contact) };
-            AutomationProperties.SetName(node, $"{account.DisplayName}，{account.Kind}");
+            var node = new NavigationViewItem
+            {
+                Content = labels, Tag = account,
+                Icon = new FontIcon { Glyph = "\uE968", FontSize = 20 },
+                ContextFlyout = menu, HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            ToolTipService.SetToolTip(node, $"{account.ServerName} · {account.Kind}\n{account.UserName} · 右键管理账号");
+            AutomationProperties.SetName(node, $"{account.DisplayName}，{account.Kind}，{account.UserName}");
             LibraryView.MenuItems.Add(node);
             _accountNodes.Add(node);
         }
@@ -61,9 +62,23 @@ public sealed partial class MainWindow
         SelectCurrentAccount();
     }
 
-    /// <summary>让侧栏选择反映实际已验证身份，候选连接失败不假装切换成功。</summary>
-    private void SelectCurrentAccount() => LibraryView.SelectedItem =
-        _accountNodes.FirstOrDefault(node => node.Tag is ServerAccount account && account.Id == _account?.Id) ?? HomeNav;
+    /// <summary>侧栏选中实际页面，账号身份由服务器节点与页面来源显示。</summary>
+    private void SelectCurrentAccount() => LibraryView.SelectedItem = _location.Page switch
+    {
+        BrowsePage.Home => HomeNav,
+        BrowsePage.Aggregate => AggregateNav,
+        _ when _location.Query.Favorites => FavoritesNav,
+        _ => MediaLibrariesNav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(node =>
+            node.Tag is MediaItem library && library.Id == _location.Query.ParentId)
+    };
+
+    private void UpdateLibraryNavigation(IReadOnlyList<MediaItem> libraries)
+    {
+        MediaLibrariesNav.MenuItems.Clear();
+        foreach (var library in libraries)
+            MediaLibrariesNav.MenuItems.Add(new NavigationViewItem { Content = library.Name, Tag = library });
+        MediaLibrariesNav.Visibility = libraries.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     /// <summary>显示连接空态；保留侧栏账号，调用方负责释放旧会话。</summary>
     private void ShowLanding()
@@ -220,9 +235,11 @@ public sealed partial class MainWindow
                 _featuredCards = [];
                 _detailFixedCards = [];
                 FeaturedPanel.DataContext = DetailPosterPanel.DataContext = null;
-                ItemsList.ItemsSource = HomeLibraries.ItemsSource = HomeResume.ItemsSource = HomeLatest.ItemsSource = null;
-                HomeNextUp.ItemsSource = HomeRecommended.ItemsSource = null;
-                DetailPeople.ItemsSource = DetailRelated.ItemsSource = DetailChildren.ItemsSource = null;
+                ItemsList.ItemsSource = HomeLibraries.ItemsSource = HomeResume.ItemsSource = null;
+                HomeNextUp.ItemsSource = null;
+                ClearLibraryShelves();
+                UpdateLibraryNavigation([]);
+                DetailPeople.ItemsSource = DetailRelated.ItemsSource = DetailChildren.ItemsSource = DetailEpisodes.ItemsSource = null;
                 SearchBox.Text = "";
                 ShowLanding();
             }

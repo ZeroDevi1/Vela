@@ -20,13 +20,9 @@ public sealed partial class MainWindow
     {
         if (DetailInformation is null || FeaturedPanel is null) return;
         SearchBox.Width = Math.Clamp(e.NewSize.Width - 500, 120, 420);
-        FeaturedPanel.Height = e.NewSize.Width < 1008 ? 400 : 440;
+        FeaturedPanel.Height = e.NewSize.Width < 1008 ? 260 : 280;
         FeaturedText.MaxWidth = Math.Max(240, Math.Min(680, e.NewSize.Width - (e.NewSize.Width >= 1008 ? 360 : 120)));
-        var narrowDetail = e.NewSize.Width < 1100;
-        DetailColumns.ColumnDefinitions[0].Width = narrowDetail ? new GridLength(1, GridUnitType.Star) : new GridLength(240);
-        DetailColumns.ColumnDefinitions[1].Width = narrowDetail ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        Grid.SetColumn(DetailInformation, narrowDetail ? 0 : 1);
-        Grid.SetRow(DetailInformation, narrowDetail ? 1 : 0);
+        UpdateDetailLayout();
     }
 
     /// <summary>替换页面海报集合与空态，并异步加载图片；分页文本由调用方设置。</summary>

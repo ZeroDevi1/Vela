@@ -29,6 +29,7 @@ public sealed partial class MediaServerClient
         CommunityRating = Decimal(item, "CommunityRating"), CriticRating = Decimal(item, "CriticRating"),
         OfficialRating = Text(item, "OfficialRating"), IndexNumber = Integer(item, "IndexNumber"),
         ParentIndexNumber = Integer(item, "ParentIndexNumber"), SeriesId = OptionalText(item, "SeriesId"),
+        SeriesPrimaryImageTag = OptionalText(item, "SeriesPrimaryImageTag"),
         SeriesName = Text(item, "SeriesName"), SeasonId = OptionalText(item, "SeasonId"), SeasonName = Text(item, "SeasonName"),
         CollectionType = Text(item, "CollectionType"), ChildCount = Integer(item, "ChildCount"), Status = Text(item, "Status"),
         Album = Text(item, "Album"), AlbumId = OptionalText(item, "AlbumId"), Artists = Strings(item, "Artists"),

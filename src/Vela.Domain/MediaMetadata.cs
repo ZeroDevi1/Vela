@@ -116,6 +116,8 @@ public sealed record MediaMetadata
     public int? ParentIndexNumber { get; init; }
     /// <summary>所属系列 ID，缺失为 null。</summary>
     public string? SeriesId { get; init; }
+    /// <summary>所属系列主海报的版本标签；与 SeriesId 配对，缺失时不构造图片请求。</summary>
+    public string? SeriesPrimaryImageTag { get; init; }
     /// <summary>所属系列显示名，缺失为空。</summary>
     public string SeriesName { get; init; } = "";
     /// <summary>所属季 ID，缺失为 null。</summary>

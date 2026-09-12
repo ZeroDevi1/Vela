@@ -15,6 +15,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">用户点击事件。</param>
     private async void LyricsClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (_closed || _switchingEpisode || _item.Type is not ("Audio" or "AudioBook")) return;
         if (LyricsPanel.Visibility == Visibility.Visible)
         {

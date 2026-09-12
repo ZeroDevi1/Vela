@@ -26,6 +26,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">用户点击事件。</param>
     private async void VrClicked(object sender, RoutedEventArgs e)
     {
+        PlaybackOptionsFlyout.Hide();
         if (!_vrTask.IsCompleted) return;
         _vrTask = ConfigureVrAsync();
         await _vrTask;

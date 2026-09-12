@@ -2,13 +2,18 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Vela · 播放">
     <Grid x:Name="Root" Background="Black" RequestedTheme="Dark" Loaded="PlayerLoaded">
-        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-        <StackPanel Margin="16,12" Spacing="8">
-            <TextBlock x:Name="MediaTitle" FontSize="20" TextTrimming="CharacterEllipsis" />
-            <InfoBar x:Name="PlaybackStatus" IsOpen="True" IsClosable="False" Message="正在准备播放…" />
-        </StackPanel>
-        <SwapChainPanel x:Name="VideoPanel" Grid.Row="1" SizeChanged="VideoSizeChanged" />
-        <Grid x:Name="MusicPanel" Grid.Row="1" Background="#15151B" Padding="20" ColumnSpacing="24" Visibility="Collapsed">
+        <Grid.Resources>
+            <Style x:Key="PlayerIconButton" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="Width" Value="40" /><Setter Property="Height" Value="40" />
+                <Setter Property="Padding" Value="8" /><Setter Property="CornerRadius" Value="20" />
+            </Style>
+            <Style x:Key="PlayerMenuButton" TargetType="Button" BasedOn="{StaticResource SubtleButtonStyle}">
+                <Setter Property="HorizontalAlignment" Value="Stretch" /><Setter Property="HorizontalContentAlignment" Value="Left" />
+            </Style>
+        </Grid.Resources>
+        <SwapChainPanel x:Name="VideoPanel" SizeChanged="VideoSizeChanged" />
+        <UserControl x:Name="VideoInteraction" IsTabStop="True" Tapped="VideoTapped" DoubleTapped="VideoDoubleTapped" AutomationProperties.Name="视频画面"><Grid Background="Transparent" /></UserControl>
+        <Grid x:Name="MusicPanel" Margin="24,72,24,170"  Background="#15151B" Padding="20" ColumnSpacing="24" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition Width="180" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
             <Grid><Image x:Name="MusicCover" Stretch="Uniform" /><TextBlock x:Name="MusicCoverStatus" TextWrapping="Wrap" HorizontalAlignment="Center" VerticalAlignment="Center" /></Grid>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="12">
@@ -18,49 +23,77 @@
                 <TextBlock x:Name="MusicAlbum" Foreground="#AAAAB8" TextWrapping="Wrap" MaxLines="2" />
             </StackPanel>
         </Grid>
-        <Border x:Name="SeekPreview" Grid.Row="1" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="16" Padding="8" Background="#E0202020" CornerRadius="6" Visibility="Collapsed" IsHitTestVisible="False">
+        <Border x:Name="SeekPreview"  HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="24,0,24,170" Padding="8" Background="#E0202020" CornerRadius="6" Visibility="Collapsed" IsHitTestVisible="False">
             <StackPanel Spacing="6"><Image x:Name="SeekPreviewImage" Width="192" Height="108" Stretch="Uniform" /><TextBlock x:Name="SeekPreviewText" TextWrapping="Wrap" MaxWidth="220" /></StackPanel>
         </Border>
-        <Grid x:Name="LyricsPanel" Grid.Row="1" Background="Black" Padding="32" Visibility="Collapsed" RowSpacing="20">
+        <Grid x:Name="LyricsPanel" Margin="24,72,24,170"  Background="Black" Padding="32" Visibility="Collapsed" RowSpacing="20">
             <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
             <TextBlock x:Name="CurrentLyric" FontSize="28" TextWrapping="Wrap" HorizontalAlignment="Center" />
-            <ScrollViewer Grid.Row="1"><TextBlock x:Name="LyricsText" FontSize="20" TextWrapping="Wrap" IsTextSelectionEnabled="True" HorizontalAlignment="Center" /></ScrollViewer>
+            <ScrollViewer ><TextBlock x:Name="LyricsText" FontSize="20" TextWrapping="Wrap" IsTextSelectionEnabled="True" HorizontalAlignment="Center" /></ScrollViewer>
         </Grid>
-        <StackPanel Grid.Row="2" Margin="16" Spacing="12">
-            <Slider x:Name="Position" Minimum="0" Maximum="1" IsEnabled="False" StepFrequency="1" ValueChanged="PositionChanged" PointerMoved="PreviewPointerMoved" PointerExited="PreviewPointerExited" AutomationProperties.Name="播放进度" />
-            <TextBlock x:Name="SeekAvailability" FontSize="12" Foreground="#AAAAB8" />
-            <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <Button x:Name="PauseButton" Content="暂停" Click="PauseClicked" IsEnabled="False" />
-                <Button x:Name="RewindButton" Content="后退 10 秒" Click="RewindClicked" IsEnabled="False" />
-                <Button x:Name="ForwardButton" Content="前进 10 秒" Click="ForwardClicked" IsEnabled="False" />
-                <Button x:Name="LyricsButton" Content="歌词" Click="LyricsClicked" Visibility="Collapsed" />
-                <Button x:Name="SleepButton" Content="睡眠定时" Click="SleepClicked" Visibility="Collapsed" />
-                <TextBlock x:Name="PositionText" VerticalAlignment="Center" />
+        <Border x:Name="PlayerHeading" VerticalAlignment="Top" Padding="24,18" IsHitTestVisible="False">
+            <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#B3000000" Offset="0" /><GradientStop Color="#00000000" Offset="1" /></LinearGradientBrush></Border.Background>
+            <TextBlock x:Name="MediaTitle" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+        </Border>
+        <InfoBar x:Name="PlaybackStatus" Margin="24,64,24,0" VerticalAlignment="Top" IsOpen="True" IsClosable="False" Message="正在准备播放…" />
+        <Button x:Name="SkipSegmentButton" Content="跳过片段" Click="SkipSegmentClicked" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="24,0,32,170" />
+        <Border x:Name="TransportPanel" VerticalAlignment="Bottom" MaxWidth="1000" Margin="24,0,24,24" Padding="20,10,20,12" CornerRadius="12" Background="#E61C1C1C" BorderBrush="#26FFFFFF" BorderThickness="1">
+            <StackPanel Spacing="2">
+                <Slider x:Name="Position" Minimum="0" Maximum="1" IsEnabled="False" StepFrequency="1" ValueChanged="PositionChanged" PointerMoved="PreviewPointerMoved" PointerExited="PreviewPointerExited" AutomationProperties.Name="播放进度" />
+                <Grid Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="PositionText" Text="0:00" FontSize="12" Foreground="#CCFFFFFF" />
+                    <TextBlock x:Name="SeekAvailability" Grid.Column="1" FontSize="12" HorizontalAlignment="Center" Foreground="#CCFFFFFF" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="DurationText" Grid.Column="2" Text="–:––" FontSize="12" Foreground="#CCFFFFFF" />
+                </Grid>
+                <Grid x:Name="TransportActions">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                    <StackPanel x:Name="LeftPlaybackTools" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                        <Button x:Name="TracksButton" Click="TracksClicked" IsEnabled="False" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="音轨与字幕" AutomationProperties.Name="音轨与字幕"><FontIcon Glyph="&#xE8F2;" FontSize="18" /></Button>
+                        <Button Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="音量" AutomationProperties.Name="音量">
+                            <FontIcon Glyph="&#xE767;" FontSize="18" />
+                            <Button.Flyout><Flyout><Slider x:Name="Volume" Width="180" Minimum="0" Maximum="100" Value="100" Header="音量" ValueChanged="VolumeChanged" /></Flyout></Button.Flyout>
+                        </Button>
+                    </StackPanel>
+                    <StackPanel x:Name="PrimaryPlaybackTools" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Button x:Name="PreviousTrackButton" Click="PreviousTrackClicked" Visibility="Collapsed" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="上一首" AutomationProperties.Name="上一首"><FontIcon Glyph="&#xE892;" FontSize="18" /></Button>
+                        <Button x:Name="RewindButton" Click="RewindClicked" IsEnabled="False" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="后退 10 秒（←）" AutomationProperties.Name="后退 10 秒"><FontIcon Glyph="&#xE7A7;" FontSize="18" /></Button>
+                        <Button x:Name="PauseButton" Click="PauseClicked" IsEnabled="False" Width="48" Height="48" CornerRadius="24" Padding="12" Background="#FFFFFFFF" Foreground="Black" ToolTipService.ToolTip="暂停（空格）" AutomationProperties.Name="暂停"><FontIcon x:Name="PauseGlyph" Glyph="&#xE769;" FontSize="20" /></Button>
+                        <Button x:Name="ForwardButton" Click="ForwardClicked" IsEnabled="False" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="前进 10 秒（→）" AutomationProperties.Name="前进 10 秒"><FontIcon Glyph="&#xE7A6;" FontSize="18" /></Button>
+                        <Button x:Name="NextEpisodeButton" Click="NextEpisodeClicked" Visibility="Collapsed" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="下一集" AutomationProperties.Name="下一集"><FontIcon Glyph="&#xE893;" FontSize="18" /></Button>
+                    </StackPanel>
+                    <StackPanel x:Name="RightPlaybackTools" Grid.Column="2" Orientation="Horizontal" Spacing="4" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Button x:Name="MoreOptionsButton" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="播放设置" AutomationProperties.Name="播放设置">
+                            <FontIcon Glyph="&#xE713;" FontSize="18" />
+                            <Button.Flyout>
+                                <Flyout x:Name="PlaybackOptionsFlyout">
+                                    <ScrollViewer MaxHeight="440" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel Width="240" Spacing="8">
+                                            <TextBlock Text="播放设置" FontWeight="SemiBold" Margin="12,0,0,4" />
+                                            <ComboBox x:Name="SpeedChoice" Header="播放速度" SelectedIndex="3" SelectionChanged="SpeedChanged" HorizontalAlignment="Stretch">
+                                                <x:String>0.25</x:String><x:String>0.5</x:String><x:String>0.75</x:String><x:String>1</x:String><x:String>1.25</x:String><x:String>1.5</x:String><x:String>2</x:String><x:String>3</x:String><x:String>4</x:String>
+                                            </ComboBox>
+                                            <Button x:Name="ChaptersButton" Content="章节" Click="ChaptersClicked" IsEnabled="False" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="AdjustButton" Content="字幕调整" Click="SubtitleAdjustClicked" IsEnabled="False" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="VrButton" Content="全景视频" Click="VrClicked" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="OutputButton" Content="播放信息" Click="OutputInformationClicked" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="LyricsButton" Content="歌词" Click="LyricsClicked" Visibility="Collapsed" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="SleepButton" Content="睡眠定时" Click="SleepClicked" Visibility="Collapsed" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="CompatibleAudioButton" Content="使用兼容音频重新播放" Click="CompatibleAudioClicked" Visibility="Collapsed" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="QueueButton" Content="播放队列" Click="AudioQueueClicked" Visibility="Collapsed" Style="{StaticResource PlayerMenuButton}" />
+                                            <Button x:Name="RepeatQueue" Content="循环：关闭" Click="RepeatQueueChanged" Visibility="Collapsed" Style="{StaticResource PlayerMenuButton}" />
+                                            <CheckBox x:Name="ShuffleQueue" Content="随机播放" Checked="ShuffleQueueChanged" Unchecked="ShuffleQueueChanged" Visibility="Collapsed" />
+                                            <CheckBox x:Name="AutoNext" Content="自动下一集" IsChecked="True" Visibility="Collapsed" />
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="FullscreenButton" Click="FullscreenClicked" Style="{StaticResource PlayerIconButton}" ToolTipService.ToolTip="全屏（F）" AutomationProperties.Name="全屏"><FontIcon x:Name="FullscreenGlyph" Glyph="&#xE740;" FontSize="18" /></Button>
+                    </StackPanel>
+                </Grid>
             </StackPanel>
-            </ScrollViewer>
-            <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-            <StackPanel Orientation="Horizontal" Spacing="12">
-                <Button x:Name="FullscreenButton" Content="全屏" Click="FullscreenClicked" />
-                <Button x:Name="TracksButton" Content="音轨与字幕" Click="TracksClicked" IsEnabled="False" />
-                <Button x:Name="AdjustButton" Content="字幕调整" Click="SubtitleAdjustClicked" IsEnabled="False" />
-                <Button x:Name="ChaptersButton" Content="章节" Click="ChaptersClicked" IsEnabled="False" />
-                <Button x:Name="VrButton" Content="VRTo2D" Click="VrClicked" />
-                <Button x:Name="OutputButton" Content="输出信息" Click="OutputInformationClicked" />
-                <Button x:Name="CompatibleAudioButton" Content="使用兼容音频重新播放" Click="CompatibleAudioClicked" Visibility="Collapsed" />
-                <Button x:Name="SkipSegmentButton" Content="跳过片段" Click="SkipSegmentClicked" Visibility="Collapsed" />
-                <Button x:Name="NextEpisodeButton" Content="下一集" Click="NextEpisodeClicked" Visibility="Collapsed" />
-                <Button x:Name="PreviousTrackButton" Content="上一首" Click="PreviousTrackClicked" Visibility="Collapsed" />
-                <Button x:Name="QueueButton" Content="播放队列" Click="AudioQueueClicked" Visibility="Collapsed" />
-                <Button x:Name="RepeatQueue" Content="循环：关闭" Click="RepeatQueueChanged" Visibility="Collapsed" />
-                <CheckBox x:Name="ShuffleQueue" Content="随机播放" Checked="ShuffleQueueChanged" Unchecked="ShuffleQueueChanged" Visibility="Collapsed" />
-                <CheckBox x:Name="AutoNext" Content="自动下一集" IsChecked="True" Visibility="Collapsed" />
-                <ComboBox x:Name="SpeedChoice" Header="倍速" SelectedIndex="3" SelectionChanged="SpeedChanged" Width="90">
-                    <x:String>0.25</x:String><x:String>0.5</x:String><x:String>0.75</x:String><x:String>1</x:String><x:String>1.25</x:String><x:String>1.5</x:String><x:String>2</x:String><x:String>3</x:String><x:String>4</x:String>
-                </ComboBox>
-                <Slider x:Name="Volume" Width="100" Minimum="0" Maximum="100" Value="100" Header="音量" ValueChanged="VolumeChanged" />
-            </StackPanel>
-            </ScrollViewer>
-        </StackPanel>
+        </Border>
     </Grid>
 </Window>

@@ -23,7 +23,9 @@ public sealed partial class PlayerWindow
     {
         var available = _audioQueue is not null || _item.Type == "Episode" && !string.IsNullOrWhiteSpace(_item.Metadata.SeriesId);
         NextEpisodeButton.Visibility = AutoNext.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-        NextEpisodeButton.Content = _audioQueue is null ? "下一集" : "下一首";
+        var nextLabel = _audioQueue is null ? "下一集" : "下一首";
+        ToolTipService.SetToolTip(NextEpisodeButton, nextLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(NextEpisodeButton, nextLabel);
         NextEpisodeButton.IsEnabled = available && _loaded && !_switchingEpisode && (_audioQueue is null ? !_lastEpisode : _audioQueue.Adjacent(1) is not null);
         PreviousTrackButton.Visibility = QueueButton.Visibility = RepeatQueue.Visibility = ShuffleQueue.Visibility = _audioQueue is null ? Visibility.Collapsed : Visibility.Visible;
         PreviousTrackButton.IsEnabled = QueueButton.IsEnabled = _audioQueue is not null && _loaded && !_switchingEpisode;
@@ -132,7 +134,7 @@ public sealed partial class PlayerWindow
             LyricsPanel.Visibility = Visibility.Collapsed;
             LyricsText.Text = CurrentLyric.Text = "";
             _positionTicks = next.PositionTicks;
-            MediaTitle.Text = next.Name;
+            UpdateMediaTitle();
             _musicArtworkTask = UpdateMusicPresentationAsync();
             PauseButton.IsEnabled = Position.IsEnabled = TracksButton.IsEnabled = AdjustButton.IsEnabled = ChaptersButton.IsEnabled = false;
             SkipSegmentButton.Visibility = Visibility.Collapsed;

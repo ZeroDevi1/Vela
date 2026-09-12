@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
 using Vela.Infrastructure;
@@ -12,45 +12,16 @@ public sealed partial class MainWindow
     /// <summary>当前精选的零起点索引，集合为空时固定为零。</summary>
     private int _featuredIndex;
 
-    /// <summary>首页读取类型，每种类型对应明确服务端语义。</summary>
-    private enum HomeSection
-    {
-        /// <summary>继续观看。</summary>
-        Resume,
-        /// <summary>最近添加。</summary>
-        Recent,
-        /// <summary>接下来观看。</summary>
-        NextUp,
-        /// <summary>服务器推荐。</summary>
-        Recommended
-    }
-
-    /// <summary>单个首页分区的读取结果；错误与成功空结果明确区分。</summary>
-    /// <param name="Items">成功取得的条目，失败时为空。</param>
-    /// <param name="Error">可读脱敏失败信息，成功时为 null。</param>
+    /// <summary>单个首页分区的数据与可重试错误；失败不能伪装为空库。</summary>
     private sealed record ShelfResult(IReadOnlyList<MediaItem> Items, string? Error);
+    private sealed record LibraryShelf(MediaItem Library, ShelfResult Result);
+    private sealed record HomeResult(ShelfResult Resume, ShelfResult NextUp, LibraryShelf[] Latest);
 
-    /// <summary>读取一个视频分区；允许其他分区成功，取消必须向调用方传播。</summary>
-    /// <param name="client">固定账号客户端，不能在任务中重新读取当前全局账号。</param>
-    /// <param name="userId">与客户端匹配的服务端用户。</param>
-    /// <param name="section">明确选择的首页服务端分区。</param>
-    /// <param name="token">页面操作取消信号。</param>
-    /// <returns>内容或明确错误；取消及非网络异常继续抛出。</returns>
-    private static async Task<ShelfResult> ReadShelfAsync(MediaServerClient client, string userId, HomeSection section, CancellationToken token)
+    private static async Task<ShelfResult> ReadShelfAsync(Func<Task<MediaPage>> read, CancellationToken token)
     {
-        try
-        {
-            var page = section switch
-            {
-                HomeSection.NextUp => await client.GetNextUpAsync(userId, token),
-                HomeSection.Recommended => await client.GetRecommendationsAsync(userId, token),
-                _ => await client.GetHomeShelfAsync(userId, section == HomeSection.Resume, token)
-            };
-            return new(page.Items, null);
-        }
+        try { return new((await read()).Items, null); }
         catch (HttpRequestException error)
         {
-            // 服务端可能只拒绝单一分区，保留其余内容并给出可重试状态，不伪装空库。
             return new([], error.StatusCode is { } code ? $"加载失败（HTTP {(int)code}），请点击刷新重试。" : "网络连接失败，请点击刷新重试。");
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
@@ -59,43 +30,45 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>并行读取固定身份的四个首页分区；任一取消使整次页面提交取消。</summary>
-    /// <param name="client">候选或当前账号客户端。</param>
-    /// <param name="userId">固定用户 ID。</param>
-    /// <param name="token">页面请求取消信号。</param>
-    /// <returns>按继续观看、最近添加、接下来、推荐顺序排列的四个结果。</returns>
-    private static Task<ShelfResult[]> ReadHomeAsync(MediaServerClient client, string userId, CancellationToken token) =>
-        Task.WhenAll(ReadShelfAsync(client, userId, HomeSection.Resume, token), ReadShelfAsync(client, userId, HomeSection.Recent, token),
-            ReadShelfAsync(client, userId, HomeSection.NextUp, token), ReadShelfAsync(client, userId, HomeSection.Recommended, token));
-
-    /// <summary>一次性展示已完成的首页数据；只允许在候选账号提交成功后调用。</summary>
-    /// <param name="libraries">当前服务器可见媒体库。</param>
-    /// <param name="shelves">继续观看、最近添加、接下来与推荐的有序结果，必须正好四项。</param>
-    private void ShowHome(IReadOnlyList<MediaItem> libraries, ShelfResult[] shelves)
+    /// <summary>用固定账号读取首页；各库保留服务端 Latest 分组，最多同时读取四个库。</summary>
+    private static async Task<HomeResult> ReadHomeAsync(MediaServerClient client, string userId, IReadOnlyList<MediaItem> libraries, CancellationToken token)
     {
-        // 每行保持固定尺寸；首页所有图片共用一个取消批次，避免后一个分区取消前一个。
-        var libraryCards = libraries.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true)).ToArray();
-        var resumeCards = shelves[0].Items.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true)).ToArray();
-        var latestCards = shelves[1].Items.Select(item => new MediaCard(item, _account!.DisplayName)).ToArray();
-        var nextUpCards = shelves[2].Items.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true)).ToArray();
-        var recommendedCards = shelves[3].Items.Select(item => new MediaCard(item, _account!.DisplayName)).ToArray();
-        HomeNextUp.ItemsSource = nextUpCards;
-        HomeRecommended.ItemsSource = recommendedCards;
-        SetShelfState(HomeNextUp, HomeNextUpStatus, nextUpCards.Length, shelves[2].Error, "暂无接下来观看的剧集。");
-        SetShelfState(HomeRecommended, HomeRecommendedStatus, recommendedCards.Length, shelves[3].Error, "服务器暂无推荐。");
+        using var slots = new SemaphoreSlim(4);
+        var resume = ReadShelfAsync(() => client.GetHomeShelfAsync(userId, true, token), token);
+        var nextUp = ReadShelfAsync(() => client.GetNextUpAsync(userId, token), token);
+        var latest = libraries.Select(async library =>
+        {
+            await slots.WaitAsync(token);
+            try { return new LibraryShelf(library, await ReadShelfAsync(() => client.GetLatestItemsAsync(userId, library.Id, token), token)); }
+            finally { slots.Release(); }
+        }).ToArray();
+        await Task.WhenAll(latest.Cast<Task>().Append(resume).Append(nextUp));
+        return new(await resume, await nextUp, latest.Select(task => task.Result).ToArray());
+    }
+
+    /// <summary>候选账号成功提交后一次更新所有分区；图片共享一个取消批次。</summary>
+    private void ShowHome(IReadOnlyList<MediaItem> libraries, HomeResult shelves)
+    {
+        UpdateLibraryNavigation(libraries);
+        var libraryCards = libraries.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true)
+            { CardWidth = 136, PosterHeight = 76.5 }).ToArray();
+        var resumeCards = shelves.Resume.Items.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true)).ToArray();
+        var nextUpCards = shelves.NextUp.Items.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true)).ToArray();
         HomeLibraries.ItemsSource = libraryCards;
         HomeResume.ItemsSource = resumeCards;
-        HomeLatest.ItemsSource = latestCards;
+        HomeNextUp.ItemsSource = nextUpCards;
         SetShelfState(HomeLibraries, HomeLibrariesStatus, libraries.Count, null, "当前账号没有可见媒体库。");
-        SetShelfState(HomeResume, HomeResumeStatus, resumeCards.Length, shelves[0].Error, "暂无未看完的视频。");
-        SetShelfState(HomeLatest, HomeLatestStatus, latestCards.Length, shelves[1].Error, "暂无最近添加的视频。");
-        _featuredCards = shelves[1].Items.Concat(shelves[0].Items)
+        SetShelfState(HomeResume, HomeResumeStatus, resumeCards.Length, shelves.Resume.Error, "暂无未看完的视频。");
+        SetShelfState(HomeNextUp, HomeNextUpStatus, nextUpCards.Length, shelves.NextUp.Error, "暂无接下来观看的剧集。");
+        ClearLibraryShelves();
+        var latestCards = shelves.Latest.SelectMany(AddLibraryShelf).ToArray();
+        _featuredCards = shelves.Latest.SelectMany(shelf => shelf.Result.Items).Concat(shelves.Resume.Items)
             .Where(item => item.BackdropImageTag is not null && item.BackdropItemId is not null)
             .DistinctBy(item => item.Id).Take(5)
             .Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true, featured: true)).ToArray();
         _featuredIndex = 0;
         ShowFeatured();
-        StartPosters(libraryCards.Concat(resumeCards).Concat(latestCards).Concat(nextUpCards).Concat(recommendedCards).Concat(_featuredCards).ToArray());
+        StartPosters(libraryCards.Concat(resumeCards).Concat(latestCards).Concat(nextUpCards).Concat(_featuredCards).ToArray());
         ShowMediaPage();
         PageHeading.Visibility = Visibility.Collapsed;
         HomeSource.Text = $"{_account!.Kind} / {_account.DisplayName}";
@@ -109,6 +82,7 @@ public sealed partial class MainWindow
         ItemsList.Visibility = DetailView.Visibility = EmptyLibrary.Visibility = Pagination.Visibility = Visibility.Collapsed;
         HomeView.Visibility = Visibility.Visible;
         LibraryView.IsBackEnabled = _history.Count > 0;
+        SelectCurrentAccount();
     }
 
     /// <summary>控制首页分区空态与错误，不为空分区保留整排空白卡片。</summary>
@@ -181,5 +155,5 @@ public sealed partial class MainWindow
     /// <param name="sender">刷新按钮。</param>
     /// <param name="e">点击事件。</param>
     private async void RefreshPageClicked(object sender, RoutedEventArgs e) =>
-        await RunAsync(token => _showingDetail && _detailItem is { } detail ? OpenDetailAsync(detail.Id, _account!, token) : BrowseAsync(_location, token));
+        await RunAsync(token => _showingDetail && _detailItem is { } detail ? OpenDetailAsync(detail.Id, _account!, token, _detailChildrenStart) : BrowseAsync(_location, token));
 }
