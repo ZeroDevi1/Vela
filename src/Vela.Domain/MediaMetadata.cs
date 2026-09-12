@@ -112,6 +112,8 @@ public sealed record MediaMetadata
     public string OfficialRating { get; init; } = "";
     /// <summary>集、季或曲目编号；特别篇允许 0，未知为 null。</summary>
     public int? IndexNumber { get; init; }
+    /// <summary>多集文件覆盖的末集编号；缺失表示单集，异常范围由消费方明确处理。</summary>
+    public int? IndexNumberEnd { get; init; }
     /// <summary>父季或唱片编号，未知为 null。</summary>
     public int? ParentIndexNumber { get; init; }
     /// <summary>所属系列 ID，缺失为 null。</summary>

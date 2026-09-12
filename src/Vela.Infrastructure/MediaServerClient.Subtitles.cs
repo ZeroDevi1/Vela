@@ -27,10 +27,14 @@ public sealed partial class MediaServerClient
             throw new InvalidDataException("字幕交付地址无效。");
         // 外部交付源只能使用它自身的 URL 凭据，不转发媒体服务器令牌或固定认证头。
         if (uri.Scheme != BaseUri.Scheme || uri.Authority != BaseUri.Authority) return uri;
+        uri = ResolveServerDeliveryUri(path);
         var token = _token ?? throw new InvalidOperationException("字幕请求需要认证。");
         var builder = new UriBuilder(uri);
         var query = System.Web.HttpUtility.ParseQueryString(builder.Query);
-        query["api_key"] = token;
+        // 清掉交付地址中的另一种协议参数，避免旧凭据与当前身份并存。
+        query.Remove("api_key");
+        query.Remove("ApiKey");
+        query[TokenQueryParameter] = token;
         builder.Query = query.ToString();
         return builder.Uri;
     }

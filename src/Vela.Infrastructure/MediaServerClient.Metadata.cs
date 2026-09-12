@@ -28,6 +28,7 @@ public sealed partial class MediaServerClient
         ProviderIds = ReadProviderIds(item), PremiereDate = Date(item, "PremiereDate"), DateCreated = Date(item, "DateCreated"),
         CommunityRating = Decimal(item, "CommunityRating"), CriticRating = Decimal(item, "CriticRating"),
         OfficialRating = Text(item, "OfficialRating"), IndexNumber = Integer(item, "IndexNumber"),
+        IndexNumberEnd = Integer(item, "IndexNumberEnd"),
         ParentIndexNumber = Integer(item, "ParentIndexNumber"), SeriesId = OptionalText(item, "SeriesId"),
         SeriesPrimaryImageTag = OptionalText(item, "SeriesPrimaryImageTag"),
         SeriesName = Text(item, "SeriesName"), SeasonId = OptionalText(item, "SeasonId"), SeasonName = Text(item, "SeasonName"),

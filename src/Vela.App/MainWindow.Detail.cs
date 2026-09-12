@@ -27,21 +27,28 @@ public sealed partial class MainWindow
     /// <param name="account">固定来源账号。</param>
     /// <param name="token">离页或取消请求的信号。</param>
     /// <param name="childrenStart">子项页的零起点偏移；恢复历史或定位时保留，默认从首批开始。</param>
+    /// <param name="replacement">自动重选已验证的候选客户端；读取成功后提交，失败释放。</param>
+    /// <param name="expectedCatalog">从目录打开时重新校验的作品身份；不匹配时保持原页面。</param>
     /// <returns>详情原子提交后完成；主体失败保留原页，关联区域独立显示失败。</returns>
-    private async Task OpenDetailAsync(string itemId, ServerAccount account, CancellationToken token, int childrenStart = 0)
+    private async Task OpenDetailAsync(string itemId, ServerAccount account, CancellationToken token, int childrenStart = 0,
+        MediaServerClient? replacement = null, CatalogIdentity? expectedCatalog = null)
     {
-        MediaServerClient? candidate = null;
+        MediaServerClient? candidate = replacement;
         try
         {
-            var client = _client;
-            if (_account?.Id != account.Id || client is null)
+            var client = replacement ?? _client;
+            if (replacement is null && (_account?.Id != account.Id || client is null))
             {
-                candidate = new(account.BaseUri.AbsoluteUri, account.Kind, account.DeviceId, await RequireStore().ReadTokenAsync(account.Id));
-                await candidate.ValidateSessionAsync(account, token);
+                var connected = await new AccountRouteService(RequireStore()).ConnectAsync(account.Id, await RequireStore().ReadTokenAsync(account.Id), token);
+                account = connected.Account;
+                candidate = connected.Client;
                 client = candidate;
             }
+            else if (replacement is null) account = _account!;
+            if (client is null) throw new InvalidOperationException("详情客户端尚未建立。");
             var detail = await client.GetItemAsync(account.UserId, itemId, token);
             if (detail.Id != itemId) throw new InvalidDataException("详情身份不一致。");
+            if (expectedCatalog is not null && !expectedCatalog.Matches(detail)) throw new InvalidDataException("资源已不再匹配目录作品，请重新查找。");
             // 季/单集借用所属系列海报，但播放和导航身份仍是原条目；图片补充失败不阻断详情。
             MediaItem? seriesArtwork = null;
             if (detail.Type is "Season" or "Episode" && detail.Metadata.SeriesId is { } parentSeries)
@@ -55,23 +62,22 @@ public sealed partial class MainWindow
             }
             // 主体身份固定后才读子项；推荐失败不能抹掉已经可用的简介和版本信息。
             var childrenTask = ReadDetailSectionAsync(() => ReadDetailChildrenAsync(client, account.UserId, detail, childrenStart, token));
+            var partsTask = ReadPartsSectionAsync(client, account.UserId, detail, token);
             var relatedTask = ReadDetailSectionAsync(() => detail.Type == "Person"
                 ? client.GetItemsAsync(account.UserId, new MediaQuery { PersonId = detail.Id, Recursive = true, Types = ["Movie", "Series"], Limit = 60 }, token)
                 : detail.Type is "Movie" or "Series" ? client.GetSimilarAsync(account.UserId, detail.Id, token) : Task.FromResult(new MediaPage([], 0)));
-            await Task.WhenAll(childrenTask, relatedTask);
+            await Task.WhenAll(childrenTask, relatedTask, partsTask);
             token.ThrowIfCancellationRequested();
             if (candidate is not null)
             {
-                CancelPosters();
-                _client?.Dispose();
-                _client = candidate;
-                _account = account;
+                CommitBrowsingRoute(account, candidate);
                 // 聚合结果可直接切换详情身份，旧服务器的快捷库不能带入新会话。
                 UpdateLibraryNavigation([]);
                 ClearLibraryShelves();
                 candidate = null;
             }
             RenderDetail(detail, childrenTask.Result, relatedTask.Result, seriesArtwork, childrenStart);
+            RenderPartsSection(detail, account, partsTask.Result);
         }
         finally { candidate?.Dispose(); }
     }
@@ -112,6 +118,14 @@ public sealed partial class MainWindow
     private void RenderDetail(MediaItem detail, DetailSection children, DetailSection related, MediaItem? seriesArtwork = null, int childrenStart = 0)
     {
         _detailItem = detail;
+        DetailActionStatus.Text = "";
+        DetailPlaylistButton.IsEnabled = DetailCollectionButton.IsEnabled = true;
+        DetailContainerActions.Visibility = detail.Type == "Person" ? Visibility.Collapsed : Visibility.Visible;
+        DetailFavoriteButton.Content = detail.IsFavorite == true ? "取消收藏" : "收藏";
+        DetailFavoriteButton.IsEnabled = detail.IsFavorite.HasValue;
+        DetailPlayedButton.Content = detail.Played == true ? "标记未看" : "标记已看";
+        DetailPlayedButton.IsEnabled = detail.Played.HasValue;
+        DetailPlayedButton.Visibility = detail.Type is "Movie" or "Series" or "Season" or "Episode" or "Video" or "Audio" or "AudioBook" ? Visibility.Visible : Visibility.Collapsed;
         _showingDetail = true;
         _detailChildrenStart = 0;
         ShowMediaPage();

@@ -8,11 +8,13 @@ using Vela.Playback;
 
 namespace Vela.App;
 
-/// <summary>固定账号的连续播放窗口；每次明确选源后独立建立 MPV 会话，主界面切服不改变播放身份。</summary>
+/// <summary>固定账号的连续播放窗口；同账号视频线路变化可重建会话，不能更换用户或媒体版本。</summary>
 public sealed partial class PlayerWindow : Window
 {
     /// <summary>本窗口独占客户端，关闭时释放。</summary>
-    private readonly MediaServerClient _client;
+    private MediaServerClient _client;
+    private readonly Guid _accountId;
+    private readonly AccountStore _accountStore;
     /// <summary>已明确选择的条目，包含初始续播位置。</summary>
     private MediaItem _item;
     /// <summary>启动前已完成的服务端协商。</summary>
@@ -21,6 +23,7 @@ public sealed partial class PlayerWindow : Window
     private PlaybackSource _source;
     /// <summary>本窗口固定的用户 ID，连续切集不读取主窗口的当前账号。</summary>
     private readonly string _userId;
+    private readonly TrackPreferencesStore _trackPreferences;
     /// <summary>本窗口固定的色彩输出配置，切换曲目或单集时沿用。</summary>
     private readonly VideoOutputSettings _videoOutput;
     /// <summary>原生会话，初始化前和关闭后为 null；仅由 UI 线程串行操作。</summary>
@@ -58,19 +61,25 @@ public sealed partial class PlayerWindow : Window
     /// <param name="client">已认证且仅供此窗口使用的客户端，禁止与浏览页共用生命周期。</param>
     /// <param name="item">电影、单集或音频；续播 ticks 必须来自本账号。</param>
     /// <param name="offer">该条目的播放协商结果。</param>
-    /// <param name="source">用户从 offer 中明确选择的可直播放版本。</param>
+    /// <param name="source">用户从 offer 中明确选择的允许直放或转换的版本。</param>
     /// <param name="userId">与独占客户端匹配的固定用户身份。</param>
+    /// <param name="accountId">本地账号 ID，用于隔离轨道偏好和核对线路切换，不能使用用户名替代。</param>
+    /// <param name="accountStore">账号及线路事实源，用于视频加载失败后的有界恢复。</param>
     /// <param name="audioQueue">可选专辑或歌单完整队列；索引必须对应当前 item。</param>
     /// <param name="videoOutput">播放前选择的目标输出配置，null 使用自动模式。</param>
-    public PlayerWindow(MediaServerClient client, MediaItem item, PlaybackOffer offer, PlaybackSource source, string userId, AudioQueue? audioQueue = null, VideoOutputSettings? videoOutput = null)
+    public PlayerWindow(MediaServerClient client, MediaItem item, PlaybackOffer offer, PlaybackSource source, string userId, Guid accountId, AccountStore accountStore,
+        AudioQueue? audioQueue = null, VideoOutputSettings? videoOutput = null)
     {
         _client = client;
+        _accountId = accountId;
+        _accountStore = accountStore;
         // 源音乐服务每次打开普通歌曲从零开始；有声书和视频保留本账号续播位置。
         _item = item.Type == "Audio" ? item with { PositionTicks = 0 } : item;
         _offer = offer;
         if (offer.CompatibleAudio && item.Type is not ("Audio" or "AudioBook")) throw new ArgumentException("兼容音频仅支持音频条目。", nameof(offer));
         _source = source;
         _userId = userId;
+        _trackPreferences = new TrackPreferencesStore(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "client", "track-preferences"), accountId);
         _videoOutput = videoOutput ?? new();
         _audioQueue = audioQueue;
         if (audioQueue is not null && audioQueue.Items[audioQueue.Index].Id != item.Id) throw new ArgumentException("音频队列位置与当前条目不一致。", nameof(audioQueue));
@@ -100,6 +109,7 @@ public sealed partial class PlayerWindow : Window
     private async void PlayerLoaded(object sender, RoutedEventArgs e)
     {
         Root.Loaded -= PlayerLoaded;
+        _playbackStarted = true;
         InitializeSystemMedia();
         _musicArtworkTask = UpdateMusicPresentationAsync();
         _initializationTask = InitializePlaybackAsync();
@@ -108,21 +118,23 @@ public sealed partial class PlayerWindow : Window
 
     /// <summary>解析媒体地址并建立共享 MPV 会话；关闭中途完成时主动释放，所有失败显示在窗口。</summary>
     /// <returns>起播命令已提交或失败已显示后完成；关闭流程可安全等待。</returns>
-    private async Task InitializePlaybackAsync()
+    private async Task InitializePlaybackAsync(bool restoreTracks = true)
     {
         try
         {
-            var uri = _offer.CompatibleAudio ? _client.GetCompatibleAudioStreamUri(_offer, _source)
-                : await _client.ResolveDirectStreamAsync(_offer, _source, _item.Type is "Audio" or "AudioBook", _lifetime.Token);
+            if (restoreTracks) (_offer, _source) = await RestoreRememberedTracksAsync(_item, _offer, _source);
+            var uri = await _client.ResolvePlaybackStreamAsync(_offer, _source, _item.Type is "Audio" or "AudioBook", _lifetime.Token);
+            _playbackUri = uri;
             if (_closed) return;
             var player = await Task.Run(() => new MpvSession(_videoOutput.CreateOptions()));
             if (_closed) { await Task.Run(player.Dispose); return; }
             _player = player;
             // 睡眠计时可能在异步创建引擎期间到期；加载前设置 pause，避免新曲目短暂出声。
-            if (_sleepPauseRequested) player.Command("set", "pause", "yes");
+            _paused = _sleepPauseRequested || _resumePaused;
+            if (_paused) player.Command("set", "pause", "yes");
             ResizeVideo();
             // URL 只交给库函数，不经过命令行、shell 或日志；MPV 不加载用户脚本。
-            if (_offer.CompatibleAudio) _activeEncoding = _offer;
+            if (_client.GetPlaybackMethod(_offer, _source) != PlaybackMethod.DirectPlay) _activeEncoding = (_offer, _source);
             player.Command("loadfile", uri.AbsoluteUri);
             _startedAt = DateTimeOffset.UtcNow;
             _timer.Start();
@@ -152,6 +164,7 @@ public sealed partial class PlayerWindow : Window
                     ApplyPlaybackControls();
                     UpdateQueueControls();
                     PlaybackStatus.IsOpen = false;
+                    ApplyServerDefaultTracks();
                 }
             }
             var swapChain = _player.GetSwapChain();
@@ -186,6 +199,7 @@ public sealed partial class PlayerWindow : Window
                 else Position.IsEnabled = false;
                 PositionText.Text = FormatPlaybackTime(seconds);
                 DurationText.Text = double.IsFinite(total) && total > 0 ? FormatPlaybackTime(total) : "–:––";
+                ObserveTrakt(seconds, total, _paused, _player.GetText("eof-reached") == "yes");
                 if (LyricsPanel.Visibility == Visibility.Visible && _lyrics is not null) CurrentLyric.Text = _lyrics.At(_positionTicks);
                 UpdateSkipSegment(double.IsFinite(total) && total > 0 ? checked((long)(total * 10_000_000)) : null);
                 // 上一次上报完成后才能排入下一次；只使用实际媒体时钟，不把点击播放当作已播放。
@@ -197,9 +211,14 @@ public sealed partial class PlayerWindow : Window
                 // 切集必须在本轮进度入队之后，避免同步完成的准备流程让旧 Progress 越过 Stopped。
                 CheckEpisodeEnd();
             }
+            if (_loaded && !_switchingEpisode) _lastPlaybackTracks = (_item.Id, CurrentSourceTracks());
             UpdateSystemMedia();
         }
-        catch (Exception error) { ShowFailure(error); }
+        catch (Exception error)
+        {
+            ShowFailure(error);
+            if (CanRecoverLoading(error) && _recoveryTask.IsCompleted) _recoveryTask = RecoverVideoLoadAsync();
+        }
     }
 
     /// <summary>暂停、继续或重播当前版本，不切换客户端或媒体源；结束状态优先解释为重新播放。</summary>
@@ -276,13 +295,24 @@ public sealed partial class PlayerWindow : Window
         _seekTimer.Stop();
         if (_closed) return;
         _loaded = _canSeek = false;
+        _traktTask = PauseFailedTraktAsync(_traktTask);
         RewindButton.IsEnabled = ForwardButton.IsEnabled = false;
         PauseButton.IsEnabled = Position.IsEnabled = TracksButton.IsEnabled = AdjustButton.IsEnabled = ChaptersButton.IsEnabled = false;
         SkipSegmentButton.Visibility = Visibility.Collapsed;
         UpdateQueueControls();
         PlaybackStatus.IsOpen = true;
         PlaybackStatus.Severity = InfoBarSeverity.Error;
-        PlaybackStatus.Message = $"播放失败（{error.GetType().Name}）。请关闭播放窗口后重试。";
+        var reason = error switch
+        {
+            MpvException { ErrorCode: -13 } => "媒体加载失败",
+            MpvException { ErrorCode: -14 } => "音频输出初始化失败",
+            MpvException { ErrorCode: -15 } => "视频输出初始化失败",
+            MpvException { ErrorCode: -16 } => "没有可播放的音视频轨道",
+            MpvException { ErrorCode: -17 } => "无法识别媒体格式",
+            TimeoutException => "媒体起播超时",
+            _ => $"播放失败（{error.GetType().Name}）"
+        };
+        PlaybackStatus.Message = reason + "。请关闭播放窗口后重试。";
         // 失败后停止音视频推进，不能只停 UI 定时器而让媒体在后台继续播放。
         var player = _player;
         if (_attached != 0) { MpvSession.Attach(VideoPanel, 0); _attached = 0; }
@@ -351,7 +381,10 @@ public sealed partial class PlayerWindow : Window
             try
             {
                 await _initializationTask;
+                await _recoveryTask;
+                await _routeTask;
                 await _transitionTask;
+                await _trackSaveTask;
                 await _vrTask;
                 await _lyricsTask;
                 await _musicArtworkTask;
@@ -368,6 +401,7 @@ public sealed partial class PlayerWindow : Window
             finally
             {
                 // 即使上面的进度或原生清理失败，也必须尝试停止已发起的服务器编码。
+                await FinishTraktAsync();
                 await _encodingStopTask;
                 await StopActiveEncodingAsync(_releaseTask);
                 _client.Dispose();

@@ -16,8 +16,13 @@ public sealed partial class MediaServerClient : IDisposable
     public Uri BaseUri { get; }
     /// <summary>用于认证 scheme 的协议族，在实例生命周期内固定。</summary>
     public ServerKind Kind { get; }
+    /// <summary>取流查询凭据遵循服务协议；Jellyfin 不依赖 legacy authorization。</summary>
+    private string TokenQueryParameter => Kind == ServerKind.Emby ? "api_key" : "ApiKey";
     /// <summary>稳定设备身份，登录前后必须一致。</summary>
     public string DeviceId { get; }
+    private long _readConnectionFailures;
+    /// <summary>JSON GET 因连接/网关失败或内部超时中断的次数；不含调用方取消、认证错误和写请求，不暴露请求地址。</summary>
+    public long ReadConnectionFailures => Interlocked.Read(ref _readConnectionFailures);
 
     /// <summary>建立固定身份连接；不连接网络，不保存令牌，非法地址或头值立即拒绝。</summary>
     /// <param name="address">HTTP(S) 根地址，支持端口、IPv6 和反代子路径，不含查询、片段或 userinfo。</param>
@@ -83,7 +88,12 @@ public sealed partial class MediaServerClient : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(username);
         using var json = await SendAsync(HttpMethod.Post, "Users/AuthenticateByName",
             new { Username = username, Pw = password }, cancellationToken);
-        var root = json.RootElement;
+        return ReadLoginResult(identity, json.RootElement, note, isPrivate);
+    }
+
+    /// <summary>密码与配对登录共享的身份校验；只有真实实例、用户和访问令牌完整时才生成本地账号。</summary>
+    private (ServerAccount Account, string Token) ReadLoginResult(ServerIdentity identity, JsonElement root, string note, bool isPrivate)
+    {
         var returnedId = Text(root, "ServerId");
         if (returnedId.Length != 0 && returnedId != identity.Id)
             throw new InvalidDataException("认证结果属于另一个服务器实例，未保存账号。");
@@ -110,11 +120,14 @@ public sealed partial class MediaServerClient : IDisposable
     /// <summary>读取当前用户可见媒体库；失败不转换为空列表。</summary>
     /// <param name="userId">当前绑定账号的服务端用户 ID。</param>
     /// <param name="cancellationToken">页面离开时取消。</param>
-    /// <returns>可见媒体库分页结构。</returns>
+    /// <returns>按服务端 OrderedViews 排序并排除 MyMediaExcludes 的媒体库；总数为过滤后数量。</returns>
     public async Task<MediaPage> GetLibrariesAsync(string userId, CancellationToken cancellationToken)
     {
+        var configuration = await ReadLibraryConfigurationAsync(userId, cancellationToken);
         using var json = await SendAsync(HttpMethod.Get, $"Users/{Segment(userId)}/Views", null, cancellationToken);
-        return ReadPage(json.RootElement);
+        var hidden = LibraryIds(configuration, "MyMediaExcludes").ToHashSet(StringComparer.Ordinal);
+        var items = OrderLibraries(ReadPage(json.RootElement).Items.Where(item => !hidden.Contains(item.Id)), configuration);
+        return new MediaPage(items, items.Length);
     }
 
     /// <summary>分页浏览直接子项，搜索时递归当前范围；所有查询值逐项编码。</summary>
@@ -156,12 +169,31 @@ public sealed partial class MediaServerClient : IDisposable
     /// <returns>调用方必须释放的 JSON 文档；网络、超时、非 2xx 和坏 JSON 均抛异常。</returns>
     private async Task<JsonDocument> SendAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
     {
+        try { return await SendJsonRequestAsync(method, path, body, cancellationToken); }
+        catch (HttpRequestException error) when (method == HttpMethod.Get && !cancellationToken.IsCancellationRequested &&
+            error.HttpRequestError != HttpRequestError.ConfigurationLimitExceeded &&
+            error.StatusCode is null or HttpStatusCode.RequestTimeout or HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout)
+        {
+            Interlocked.Increment(ref _readConnectionFailures);
+            throw;
+        }
+        catch (OperationCanceledException) when (method == HttpMethod.Get && !cancellationToken.IsCancellationRequested)
+        {
+            Interlocked.Increment(ref _readConnectionFailures);
+            throw;
+        }
+    }
+
+    private async Task<JsonDocument> SendJsonRequestAsync(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         // ResponseHeadersRead 的 HttpClient.Timeout 不覆盖响应正文，因此对整个读取过程施加同一时限。
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(method, path);
         if (body is not null) request.Content = JsonContent.Create(body, options: JsonSerializerOptions.Default);
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        timeout.Token.ThrowIfCancellationRequested();
         if (!response.IsSuccessStatusCode)
         {
             var message = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden

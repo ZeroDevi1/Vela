@@ -89,11 +89,15 @@ public sealed partial class MainWindow
             foreach (var label in new[] { "全部", "已看", "未看", "观看中" }) watch.Items.Add(label);
             watch.SelectedIndex = (int)_location.Query.Watch;
             var panel = new StackPanel { Spacing = 14, MinWidth = 300 };
+            if (_location.Page == BrowsePage.Aggregate)
+                panel.Children.Add(new TextBlock { Text = "以下排序、流派、标签、年份和观看状态仅应用于已保存服务器。TMDB/豆瓣按媒体类型筛选，保留来源排序。", TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(genre);
             panel.Children.Add(tag);
             panel.Children.Add(year);
             panel.Children.Add(watch);
             var sourceChoices = new List<CheckBox>();
+            var tmdbChoice = new CheckBox { Content = "TMDB（在发现窗口配置）", IsChecked = _location.IncludeTmdb };
+            var doubanChoice = new CheckBox { Content = "豆瓣（需要启用 MoviePilot）", IsChecked = _location.IncludeDouban };
             if (_location.Page == BrowsePage.Aggregate)
             {
                 panel.Children.Add(new TextBlock { Text = "搜索来源（私密账号不会参与）", TextWrapping = TextWrapping.Wrap });
@@ -104,6 +108,12 @@ public sealed partial class MainWindow
                     sourceChoices.Add(choice);
                     panel.Children.Add(choice);
                 }
+                panel.Children.Add(tmdbChoice); panel.Children.Add(doubanChoice);
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+                var all = new Button { Content = "全选来源" }; var none = new Button { Content = "取消全选" };
+                all.Click += (_, _) => { foreach (var choice in sourceChoices) choice.IsChecked = true; tmdbChoice.IsChecked = doubanChoice.IsChecked = true; };
+                none.Click += (_, _) => { foreach (var choice in sourceChoices) choice.IsChecked = false; tmdbChoice.IsChecked = doubanChoice.IsChecked = false; };
+                actions.Children.Add(all); actions.Children.Add(none); panel.Children.Add(actions);
             }
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "来源与筛选",
                 Content = new ScrollViewer { Content = panel, MaxHeight = 500, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
@@ -122,7 +132,8 @@ public sealed partial class MainWindow
             };
             var sources = reset || _location.Page != BrowsePage.Aggregate ? null : sourceChoices.Where(choice => choice.IsChecked == true)
                 .Select(choice => (Guid)choice.Tag).ToHashSet();
-            await BrowseAsync(_location with { Query = query, Sources = sources }, token);
+            await BrowseAsync(_location with { Query = query, Sources = sources,
+                IncludeTmdb = reset || tmdbChoice.IsChecked == true, IncludeDouban = !reset && doubanChoice.IsChecked == true }, token);
         });
     }
 
@@ -139,28 +150,41 @@ public sealed partial class MainWindow
             ItemsList.ItemsSource = null;
             EmptyLibrary.Visibility = Visibility.Collapsed;
             AggregateStatus.Visibility = Visibility.Visible;
-            AggregateStatus.Text = "输入关键词，在所选的非私密服务器中搜索。可按电影、剧集、单集、音乐或书籍筛选。";
-            SourceContext.Text = "跨服务器 · 独立账号";
+            AggregateStatus.Text = location.Sources is { Count: 0 } && !location.IncludeTmdb && !location.IncludeDouban ? "未选择搜索来源，请在来源与筛选中选择。"
+                : "输入关键词，在所选非私密服务器、TMDB 和豆瓣中搜索。默认选择所有非私密服务器与 TMDB；目录结果不代表已入库。";
+            SourceContext.Text = "多源搜索 · 服务器与目录身份独立";
             PreviousPage.IsEnabled = NextPage.IsEnabled = false;
             PageCount.Text = "";
             return;
         }
-        var result = await new FederatedMediaService(RequireStore()).QueryAsync(location.Query, location.Sources, token);
+        var directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "client");
+        var service = new MultiSourceSearchService(new FederatedMediaService(RequireStore()),
+            new TmdbCredentialStore(System.IO.Path.Combine(directory, "tmdb.bin")), new MoviePilotConnectionStore(System.IO.Path.Combine(directory, "moviepilot.bin")));
+        var result = await service.SearchAsync(location.Query, location.Sources, location.IncludeTmdb, location.IncludeDouban, token);
         token.ThrowIfCancellationRequested();
-        var cards = result.Sources.SelectMany(source => source.Page?.Items.Select(item =>
+        var cards = result.Library.Sources.SelectMany(source => source.Page?.Items.Select(item =>
             new MediaCard(item, source.Account.DisplayName, account: source.Account, showSource: true)) ?? []).ToArray();
+        var external = new[] { result.Tmdb, result.Douban }.OfType<ExternalSearchPage>().ToArray();
+        var externalCards = external.SelectMany(source => source.Catalog.Select(title => new ExternalSearchCard(title))
+            .Concat(source.Douban.Select(title => new ExternalSearchCard(title, source.ConnectionUri!, source.ConnectionUser!)))).ToArray();
+        var count = cards.Length + externalCards.Length;
+        var sourceCount = result.Library.Sources.Count + external.Length + (result.LibraryError is null ? 0 : 1);
         PrepareListPage(location);
-        SourceContext.Text = $"跨服务器 · {result.Sources.Count} 个来源";
-        ItemsList.ItemsSource = cards;
-        EmptyLibrary.Visibility = cards.Length == 0 && result.Sources.All(source => source.Error is null) ? Visibility.Visible : Visibility.Collapsed;
+        SourceContext.Text = $"多源搜索 · {sourceCount} 个来源 · 目录资料不代表已入库";
+        ItemsList.ItemsSource = cards.Cast<object>().Concat(externalCards).ToArray();
+        EmptyLibrary.Visibility = count == 0 && sourceCount > 0 && result.LibraryError is null && result.Library.Sources.All(source => source.Error is null) && external.All(source => source.Error is null)
+            ? Visibility.Visible : Visibility.Collapsed;
         AggregateStatus.Visibility = Visibility.Visible;
-        AggregateStatus.Text = result.Sources.Count == 0 ? "没有已选中的非私密服务器。请在来源与筛选中选择。" : string.Join("\n",
-            result.Sources.Select(source => $"{source.Account.DisplayName}：" + (source.Error ?? $"本页 {source.Page!.Items.Count} 项"
-                + (source.Page.TotalCount is { } total ? $" / 共 {total} 项" : ""))));
+        AggregateStatus.Text = sourceCount == 0 ? "未选择搜索来源，请在来源与筛选中选择。" : string.Join("\n",
+            result.Library.Sources.Select(source => $"{source.Account.DisplayName}：" + (source.Error ?? $"本页 {source.Page!.Items.Count} 项"
+                + (source.Page.TotalCount is { } total ? $" / 共 {total} 项" : "")))
+            .Concat(external.Select(source => $"{source.Source}：" + (source.Error ?? $"本页 {source.Catalog.Count + source.Douban.Count} 项 / 类型筛选前 {source.RawCount} 项")))
+            .Concat(result.LibraryError is null ? [] : new[] { "已保存服务器：" + result.LibraryError }))
+            + "\n排序、流派、标签、年份与观看筛选仅作用于服务器；目录使用来源排序。";
         PreviousPage.IsEnabled = location.Query.Start > 0;
-        NextPage.IsEnabled = result.Sources.Any(source => source.Page is { } page && (page.TotalCount is { } total
-            ? location.Query.Start + page.Items.Count < total : page.Items.Count == location.Query.Limit));
-        PageCount.Text = $"各源第 {location.Query.Start / location.Query.Limit + 1} 页 · 本页共 {cards.Length} 项";
+        NextPage.IsEnabled = result.Library.Sources.Any(source => source.Page is { } page && (page.TotalCount is { } total
+            ? location.Query.Start + page.Items.Count < total : page.Items.Count == location.Query.Limit)) || external.Any(source => source.HasNext);
+        PageCount.Text = $"各源第 {location.Query.Start / location.Query.Limit + 1} 页（来源页长各自独立） · 本页共 {count} 项";
         StartFederatedPosters(cards);
     }
 

@@ -17,6 +17,8 @@ public sealed partial class PlayerWindow
             var values = _player.ReadCapabilities();
             // 固定白名单不包含播放 URL、认证头或媒体路径；未知属性明确显示为不可用。
             var content = new StackPanel { Spacing = 12 };
+            content.Children.Add(new TextBlock { Text = "会话播放方式：" + _client.GetPlaybackMethod(_offer, _source), TextWrapping = TextWrapping.Wrap });
+            content.Children.Add(new TextBlock { Text = _offer.VideoRequest.MaxBitrate is { } bitrate ? $"请求码率上限：{bitrate / 1_000_000d:0.##} Mbps" : "请求码率上限：不限制", TextWrapping = TextWrapping.Wrap });
             foreach (var pair in values)
             {
                 var row = new Grid { ColumnSpacing = 24 };

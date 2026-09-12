@@ -32,20 +32,37 @@ public sealed partial class MediaServerClient
     /// <returns>最多 12 个视频条目及可用总数，空结果表示该分区暂无内容。</returns>
     public async Task<Vela.Domain.MediaPage> GetHomeShelfAsync(string userId, bool resume, CancellationToken cancellationToken)
     {
-        // 续播由服务端按用户筛选，不能从最新一页猜测；最近添加使用服务端创建时间排序。
+        if (resume) return await GetResumeItemsAsync(userId, 0, 12, cancellationToken);
+        // 最近添加使用服务端创建时间排序。
         var query = new Dictionary<string, string>
         {
             ["Limit"] = "12", ["Recursive"] = "true", ["EnableUserData"] = "true",
-            ["Fields"] = MetadataFields, ["MediaTypes"] = "Video"
+            ["Fields"] = MetadataFields, ["MediaTypes"] = "Video",
+            ["SortBy"] = "DateCreated", ["SortOrder"] = "Descending", ["IncludeItemTypes"] = "Movie,Episode"
         };
-        if (!resume)
+        using var json = await SendAsync(HttpMethod.Get, $"Users/{Segment(userId)}/Items?{Query(query)}", null, cancellationToken);
+        return ReadPage(json.RootElement);
+    }
+
+    /// <summary>按服务器顺序分页读取当前用户的未看完视频；失败和取消向调用方传播。</summary>
+    /// <param name="userId">固定账号的非空用户 ID。</param>
+    /// <param name="start">零起始偏移，不能为负。</param>
+    /// <param name="limit">每页 1 至 100 项。</param>
+    /// <param name="cancellationToken">取消信号。</param>
+    /// <returns>实际条目及服务端提供的总数；缺失总数保持 null。</returns>
+    public async Task<Vela.Domain.MediaPage> GetResumeItemsAsync(string userId, int start, int limit, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userId);
+        ArgumentOutOfRangeException.ThrowIfNegative(start);
+        if (limit is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(limit));
+        var query = new Dictionary<string, string>
         {
-            query["SortBy"] = "DateCreated";
-            query["SortOrder"] = "Descending";
-            query["IncludeItemTypes"] = "Movie,Episode";
-        }
-        var endpoint = resume ? "Items/Resume" : "Items";
-        using var json = await SendAsync(HttpMethod.Get, $"Users/{Segment(userId)}/{endpoint}?{Query(query)}", null, cancellationToken);
+            ["StartIndex"] = start.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["Limit"] = limit.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["MediaTypes"] = "Video", ["Fields"] = MetadataFields,
+            ["EnableUserData"] = "true", ["EnableTotalRecordCount"] = "true"
+        };
+        using var json = await SendAsync(HttpMethod.Get, $"Users/{Segment(userId)}/Items/Resume?{Query(query)}", null, cancellationToken);
         return ReadPage(json.RootElement);
     }
 

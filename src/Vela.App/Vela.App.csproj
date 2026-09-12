@@ -17,9 +17,12 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- WinUI 与 .NET 默认项均可能收集图标；先去重，再统一声明发布复制规则。 -->
-    <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png" />
+    <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png;Assets/tmdb-logo.svg" />
     <Content Include="Assets/vela-app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets/vela-app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets/tmdb-logo.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Remove="Assets/seerr-logos/*.svg" />
+    <Content Include="Assets/seerr-logos/*.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Compile Include="../Vela.Playback/MpvSession.cs" Link="Playback/MpvSession.cs" />
     <Content Include="../../.tools/mpv/libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />

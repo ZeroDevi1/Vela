@@ -151,6 +151,17 @@ public sealed partial class MainWindow
         });
     }
 
+    private async void ResumeAllClicked(object sender, RoutedEventArgs e)
+    {
+        await RunAsync(async token =>
+        {
+            var previous = CaptureNavigation();
+            await BrowseAsync(new("继续观看", new() { Limit = 30 }, BrowsePage.Resume), token);
+            _history.Push(previous);
+            LibraryView.IsBackEnabled = true;
+        });
+    }
+
     /// <summary>刷新当前列表、首页或完整详情；失败保留已有内容。</summary>
     /// <param name="sender">刷新按钮。</param>
     /// <param name="e">点击事件。</param>

@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
 using Vela.Infrastructure;
@@ -24,6 +24,8 @@ public sealed partial class MainWindow : Window
     private MediaItem? _detailItem;
     /// <summary>保持当前播放窗口存活；其网络与账号身份独立于浏览页。</summary>
     private PlayerWindow? _playerWindow;
+    private CatalogWindow? _catalogWindow;
+    private MoviePilotWindow? _moviePilotWindow;
 
     /// <summary>加载原生窗口与关闭回调；不在构造期间读账号或请求网络。</summary>
     public MainWindow()
@@ -38,6 +40,7 @@ public sealed partial class MainWindow : Window
         SetTitleBar(AppTitleBar);
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 900));
         Closed += WindowClosed;
+        InitializeRouteMonitoring();
     }
 
     /// <summary>首次加载时准备账号 schema 并列出保存账号；错误由统一状态栏显示。</summary>
@@ -75,16 +78,15 @@ public sealed partial class MainWindow : Window
     /// <returns>媒体库导航已显示；候选会话失败保留当前身份。</returns>
     private async Task EnterAccountAsync(ServerAccount account, string accessToken, CancellationToken token, bool clearHistory = true)
     {
-        var candidate = new MediaServerClient(account.BaseUri.AbsoluteUri, account.Kind, account.DeviceId, accessToken);
+        var connected = await new AccountRouteService(RequireStore()).ConnectAsync(account.Id, accessToken, token);
+        account = connected.Account;
+        var candidate = connected.Client;
         try
         {
-            await candidate.ValidateSessionAsync(account, token);
             var libraries = await candidate.GetLibrariesAsync(account.UserId, token);
             var shelves = await ReadHomeAsync(candidate, account.UserId, libraries.Items, token);
             token.ThrowIfCancellationRequested();
-            _client?.Dispose();
-            _client = candidate;
-            _account = account;
+            CommitBrowsingRoute(account, candidate);
             if (clearHistory) _history.Clear();
             _location = new("首页", new(), BrowsePage.Home);
             _showingDetail = false;
@@ -93,6 +95,7 @@ public sealed partial class MainWindow : Window
             LibraryView.IsBackEnabled = false;
             ConnectionView.Visibility = Visibility.Collapsed;
             SelectCurrentAccount();
+            UpdateAccounts(await RequireStore().ListAsync());
         }
         catch
         {
@@ -113,56 +116,70 @@ public sealed partial class MainWindow : Window
     {
         if (_detailItem is not { } item || _account is not { } account) return;
         var compatibleAudio = CompatibleAudioChoice.Visibility == Visibility.Visible && CompatibleAudioChoice.IsChecked == true;
-        await RunAsync(async token =>
+        await RunAsync(token => PlayItemAsync(item, account, token, compatibleAudio));
+    }
+
+    /// <summary>以实际所选条目建立播放协商及独立窗口；详情与多 CD 选段共用此入口，不能将分段进度写到主影片。</summary>
+    private async Task PlayItemAsync(MediaItem item, ServerAccount account, CancellationToken token, bool compatibleAudio = false)
+    {
+        var bitrate = VideoBitrateChoice.SelectedItem is ComboBoxItem { Tag: string value } ? int.Parse(value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+        var videoRequest = item.Type is "Movie" or "Episode" or "Video"
+            ? new VideoPlaybackRequest(bitrate > 0 ? bitrate : null, CompatibleVideoChoice.IsChecked == true) : null;
+        AudioQueue? audioQueue = item.Type is "MusicAlbum" or "Playlist"
+            ? await _client!.GetAudioQueueAsync(account.UserId, item, token) : null;
+        var playbackItem = audioQueue is null ? item : await _client!.GetItemAsync(account.UserId, audioQueue.Items[0].Id, token);
+        if (audioQueue is not null) playbackItem = playbackItem with { PositionTicks = 0 };
+        if (compatibleAudio && playbackItem.Type is not ("Audio" or "AudioBook")) throw new InvalidDataException("兼容音频仅支持音频条目。");
+        var offer = await _client!.GetPlaybackOfferAsync(account.UserId, playbackItem.Id, token, compatibleAudio, videoRequest);
+        PlaybackSource? selected = offer.Sources.Count == 1 ? offer.Sources[0] : null;
+        if (selected is null)
         {
-            AudioQueue? audioQueue = item.Type is "MusicAlbum" or "Playlist"
-                ? await _client!.GetAudioQueueAsync(account.UserId, item, token) : null;
-            var playbackItem = audioQueue is null ? item : await _client!.GetItemAsync(account.UserId, audioQueue.Items[0].Id, token);
-            if (audioQueue is not null) playbackItem = playbackItem with { PositionTicks = 0 };
-            if (compatibleAudio && playbackItem.Type is not ("Audio" or "AudioBook")) throw new InvalidDataException("兼容音频仅支持音频条目。");
-            var offer = await _client!.GetPlaybackOfferAsync(account.UserId, playbackItem.Id, token, compatibleAudio);
-            PlaybackSource? selected = offer.Sources.Count == 1 ? offer.Sources[0] : null;
-            if (selected is null)
+            var choices = new ComboBox { ItemsSource = offer.Sources, DisplayMemberPath = "Name", PlaceholderText = "选择媒体版本", HorizontalAlignment = HorizontalAlignment.Stretch };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "选择播放版本", Content = choices,
+                PrimaryButtonText = "播放", CloseButtonText = "取消", IsPrimaryButtonEnabled = false };
+            // 用户必须明确选择多版本中的一项；不以列表顺序替代播放意图。
+            choices.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choices.SelectedItem is PlaybackSource;
+            using var cancelDialog = token.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
+            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            selected = (PlaybackSource)choices.SelectedItem;
+        }
+        token.ThrowIfCancellationRequested();
+        _client.GetPlaybackMethod(offer, selected);
+        var accessToken = await RequireStore().ReadTokenAsync(account.Id);
+        token.ThrowIfCancellationRequested();
+        var playbackClient = new MediaServerClient(account.BaseUri.AbsoluteUri, account.Kind, account.DeviceId, accessToken);
+        try
+        {
+            var output = playbackItem.Type is "Movie" or "Episode" or "Video"
+                ? new VideoOutputSettings((VideoOutputMode)OutputModeChoice.SelectedIndex, (string)ToneMappingChoice.SelectedItem) : new();
+            var window = new PlayerWindow(playbackClient, playbackItem, offer, selected, account.UserId, account.Id, RequireStore(), audioQueue, output);
+            window.RouteRecovered += recovered =>
             {
-                var choices = new ComboBox { ItemsSource = offer.Sources, DisplayMemberPath = "Name", PlaceholderText = "选择媒体版本", HorizontalAlignment = HorizontalAlignment.Stretch };
-                var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "选择播放版本", Content = choices,
-                    PrimaryButtonText = "播放", CloseButtonText = "取消", IsPrimaryButtonEnabled = false };
-                // 用户必须明确选择多版本中的一项；不以列表顺序替代播放意图。
-                choices.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = choices.SelectedItem is PlaybackSource;
-                if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-                selected = (PlaybackSource)choices.SelectedItem;
-            }
-            token.ThrowIfCancellationRequested();
-            if ((offer.CompatibleAudio ? !selected.CanTranscode : !selected.CanDirectPlay && !selected.IsStrm && selected.RemoteUri is null) || selected.RequiresOpening)
-                throw new NotSupportedException("服务器未允许所选播放方式，或该版本需要直播打开流程。");
-            var accessToken = await RequireStore().ReadTokenAsync(account.Id);
-            token.ThrowIfCancellationRequested();
-            var playbackClient = new MediaServerClient(account.BaseUri.AbsoluteUri, account.Kind, account.DeviceId, accessToken);
-            try
-            {
-                var output = playbackItem.Type is "Movie" or "Episode" or "Video"
-                    ? new VideoOutputSettings((VideoOutputMode)OutputModeChoice.SelectedIndex, (string)ToneMappingChoice.SelectedItem) : new();
-                var window = new PlayerWindow(playbackClient, playbackItem, offer, selected, account.UserId, audioQueue, output);
-                window.ReportingFailed += message => { if (!_closed) ShowError(message); };
-                window.Closed += (_, _) => { if (ReferenceEquals(_playerWindow, window)) _playerWindow = null; };
-                _playerWindow?.Close();
-                _playerWindow = window;
-                window.Activate();
-            }
-            catch { playbackClient.Dispose(); throw; }
-        });
+                if (!_closed && ReferenceEquals(_playerWindow, window) && _account?.Id == recovered.Id)
+                    QueueRouteCheck(confirmedAddress: recovered.BaseUri);
+            };
+            window.ReportingFailed += message => { if (!_closed) ShowError(message); };
+            window.Closed += (_, _) => { if (ReferenceEquals(_playerWindow, window)) _playerWindow = null; };
+            _playerWindow?.Close();
+            _playerWindow = window;
+            window.Activate();
+        }
+        catch { playbackClient.Dispose(); throw; }
     }
 
     /// <summary>串行执行 UI 用例并在边界显示脱敏失败；关闭后禁止更新控件。</summary>
     /// <param name="action">接受取消信号的操作；不能吞掉异常或写凭据到状态文本。</param>
+    /// <param name="clearStatus">用户操作清除旧提示；后台选路在实际变化或失败前保留原提示。</param>
     /// <returns>操作成功、取消或已显示失败后完成，不伪造成功状态。</returns>
-    private async Task RunAsync(Func<CancellationToken, Task> action)
+    private async Task RunAsync(Func<CancellationToken, Task> action, bool clearStatus = true)
     {
         if (_operation is not null || _closed) return;
         using var cancellation = new CancellationTokenSource();
         _operation = cancellation;
         SetBusy(true);
-        Status.IsOpen = false;
+        if (clearStatus) Status.IsOpen = false;
+        var initialClient = _client;
+        var readFailures = initialClient?.ReadConnectionFailures ?? 0;
         try { await action(cancellation.Token); }
         catch (OperationCanceledException)
         {
@@ -193,14 +210,23 @@ public sealed partial class MainWindow : Window
                 System.Security.Cryptography.CryptographicException => "保存的凭据无法解密，请移除该本地账号后重新登录。",
                 System.IO.FileNotFoundException => "本地凭据文件缺失，请重新登录。",
                 System.IO.InvalidDataException => "服务器返回数据或本地配置无效。请检查服务器类型、地址和本地配置。",
-                NotSupportedException => "该媒体版本需要转码或直播支持，当前正在接入；请选择可直接播放的版本。",
+                TimeoutException when _loginDialogOpen => "本次配对等待已结束或配对码已失效，请重新获取配对码。",
+                NotSupportedException when _loginDialogOpen => "该服务器未启用 Quick Connect，请使用用户名和密码登录。",
+                NotSupportedException => "服务器未提供可用播放路径，或该条目需要尚未接入的直播打开流程；请检查播放权限与版本。",
                 _ => $"操作失败（{error.GetType().Name}），未完成当前请求。"
             }) + diagnosticFailure);
         }
         finally
         {
             _operation = null;
-            if (!_closed) SetBusy(false);
+            if (!_closed)
+            {
+                SetBusy(false);
+                if (!cancellation.IsCancellationRequested && !_rerouting && ReferenceEquals(initialClient, _client) &&
+                    initialClient is not null && initialClient.ReadConnectionFailures > readFailures)
+                    QueueRouteCheck(failedAddress: initialClient.BaseUri);
+                ScheduleRouteCheck();
+            }
         }
     }
 
@@ -217,6 +243,7 @@ public sealed partial class MainWindow : Window
         SearchBox.IsEnabled = !busy && (_account is not null || _location.Page == BrowsePage.Aggregate) && !_showingSettings;
         AccountNote.IsEnabled = PrivateAccount.IsEnabled = !busy;
         ServerAddress.IsEnabled = ServerType.IsEnabled = Username.IsEnabled = Password.IsEnabled = !busy;
+        LoginMethod.IsEnabled = !busy;
         LibraryView.IsEnabled = !busy;
     }
 
@@ -245,10 +272,16 @@ public sealed partial class MainWindow : Window
     private void WindowClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        StopRouteMonitoring();
         CancelPosters();
         _operation?.Cancel();
         _playerWindow?.Close();
         _client?.Dispose();
         _readerWindow?.Close();
+        _catalogWindow?.Close();
+        _moviePilotWindow?.Close();
+        _seerrWindow?.Close();
+        _traktWindow?.Close();
+        _adminWindow?.Close();
     }
 }

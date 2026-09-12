@@ -4,6 +4,12 @@ using WinRT;
 
 namespace Vela.Playback;
 
+/// <summary>保留 libmpv 错误码，供加载失败恢复区分输出/格式错误；不包含媒体地址。</summary>
+internal sealed class MpvException(int errorCode, string operation) : InvalidOperationException($"MPV {operation}失败：{errorCode}。")
+{
+    public int ErrorCode { get; } = errorCode;
+}
+
 /// <summary>客户端 libmpv 会话；调用方串行访问，并在销毁前从 XAML 面板解绑。</summary>
 internal sealed class MpvSession : IDisposable
 {
@@ -214,7 +220,7 @@ internal sealed class MpvSession : IDisposable
     /// <param name="operation">不含凭据或路径的操作名称。</param>
     private static void Check(int code, string operation)
     {
-        if (code < 0) throw new InvalidOperationException($"MPV {operation}失败：{code}。");
+        if (code < 0) throw new MpvException(code, operation);
     }
 
     /// <summary>销毁原生会话；可重复调用。调用方必须先停止轮询并解绑面板。</summary>

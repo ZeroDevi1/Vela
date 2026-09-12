@@ -1,6 +1,7 @@
 ﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
+using Vela.Infrastructure;
 
 namespace Vela.App;
 
@@ -16,7 +17,9 @@ public sealed partial class MainWindow
         /// <summary>非私密账号聚合查询。</summary>
         Aggregate,
         /// <summary>服务器计算的接下来观看。</summary>
-        NextUp
+        NextUp,
+        /// <summary>服务器计算的继续观看分页。</summary>
+        Resume
     }
 
     /// <summary>一次完整的可恢复分页位置；排序、搜索、筛选和源选择不拆成额外可变状态。</summary>
@@ -24,7 +27,10 @@ public sealed partial class MainWindow
     /// <param name="Query">不可变服务器查询。</param>
     /// <param name="Page">页面类型。</param>
     /// <param name="Sources">聚合源 ID；null 为所有非私密源，空集合为无选择。</param>
-    private sealed record BrowseLocation(string Title, MediaQuery Query, BrowsePage Page = BrowsePage.Items, IReadOnlySet<Guid>? Sources = null);
+    /// <param name="IncludeTmdb">聚合页默认启用 TMDB；其他页面忽略。</param>
+    /// <param name="IncludeDouban">聚合页可选 MoviePilot 豆瓣来源；其他页面忽略。</param>
+    private sealed record BrowseLocation(string Title, MediaQuery Query, BrowsePage Page = BrowsePage.Items, IReadOnlySet<Guid>? Sources = null,
+        bool IncludeTmdb = true, bool IncludeDouban = false);
 
     /// <summary>跨详情、人物页和聚合结果的返回位置。</summary>
     /// <param name="Account">原页面固定账号；聚合页可为空。</param>
@@ -71,6 +77,13 @@ public sealed partial class MainWindow
             return;
         }
         if (args.InvokedItemContainer?.Tag is not string tag) return;
+        if (tag == "subscriptions") { MoviePilotClicked(sender, new RoutedEventArgs()); SelectCurrentAccount(); return; }
+        if (tag == "catalog")
+        {
+            GetCatalogWindow().Activate();
+            SelectCurrentAccount();
+            return;
+        }
         if (_account is null && tag != "aggregate") { ShowLanding(); return; }
         await RunAsync(async token =>
         {
@@ -91,8 +104,38 @@ public sealed partial class MainWindow
     /// <param name="e">所选卡片。</param>
     private async void MediaClicked(object sender, ItemClickEventArgs e)
     {
+        if (e.ClickedItem is ExternalSearchCard external)
+        {
+            await OpenExternalSearchAsync(external); return;
+        }
         if (e.ClickedItem is not MediaCard card) return;
         await RunAsync(token => OpenMediaAsync(card.Item, token, card.Account));
+    }
+
+    private Task<bool> OpenCatalogResourceAsync(Guid accountId, string itemId, CatalogIdentity? identity) =>
+        OpenSourceResourceAsync(accountId, itemId, identity, false);
+
+    private Task<bool> OpenSeerrResourceAsync(Guid accountId, string itemId, CatalogIdentity? identity) =>
+        _seerrWindow?.AccountId == accountId ? OpenSourceResourceAsync(accountId, itemId, identity, true) : Task.FromResult(false);
+
+    private async Task<bool> OpenSourceResourceAsync(Guid accountId, string itemId, CatalogIdentity? identity, bool explicitAccount)
+    {
+        if (_closed || _operation is not null || _loginDialogOpen || _showingSettings) return false;
+        var opened = false;
+        Activate();
+        await RunAsync(async token =>
+        {
+            // 目录结果可能在账号移除、隐私设置或媒体元数据变化后才被点击，打开前重新核验。
+            var account = await RequireStore().GetAsync(accountId);
+            if (account.IsPrivate && !explicitAccount) throw new InvalidDataException("该账号已设为私密，请从账号入口打开。");
+            var previous = CaptureNavigation();
+            await OpenDetailAsync(itemId, account, token, expectedCatalog: identity);
+            _history.Push(previous);
+            LibraryView.IsBackEnabled = true;
+            SelectCurrentAccount();
+            opened = true;
+        });
+        return opened;
     }
 
     /// <summary>统一打开媒体；普通文件夹进入列表，系列、季、人物、专辑保留完整详情。</summary>
@@ -139,26 +182,36 @@ public sealed partial class MainWindow
     /// <summary>读取完整分页条件，成功后一次替换页面；聚合失败保留来源级状态。</summary>
     /// <param name="location">待进入的完整位置。</param>
     /// <param name="token">离页或取消信号。</param>
+    /// <param name="replacement">自动重选已验证的候选线路；主体读取成功后才提交，调用方释放未提交客户端。</param>
     /// <returns>页面提交后完成；全局请求失败不推进偏移。</returns>
-    private async Task BrowseAsync(BrowseLocation location, CancellationToken token)
+    private async Task BrowseAsync(BrowseLocation location, CancellationToken token,
+        (ServerAccount Account, MediaServerClient Client)? replacement = null)
     {
+        var client = replacement?.Client ?? _client;
+        var account = replacement?.Account ?? _account;
         if (location.Page == BrowsePage.Home)
         {
-            var libraries = await _client!.GetLibrariesAsync(_account!.UserId, token);
-            var shelves = await ReadHomeAsync(_client, _account.UserId, libraries.Items, token);
+            var libraries = await client!.GetLibrariesAsync(account!.UserId, token);
+            var shelves = await ReadHomeAsync(client, account.UserId, libraries.Items, token);
             token.ThrowIfCancellationRequested();
+            if (replacement is { } homeRoute) CommitBrowsingRoute(homeRoute.Account, homeRoute.Client);
             ShowHome(libraries.Items, shelves);
             return;
         }
         if (location.Page == BrowsePage.Aggregate)
         {
+            if (replacement is not null) throw new InvalidOperationException("聚合页面不能替换单服线路。");
             await BrowseAggregateAsync(location, token);
             return;
         }
-        var page = location.Page == BrowsePage.NextUp
-            ? await _client!.GetNextUpAsync(_account!.UserId, token, start: location.Query.Start)
-            : await _client!.GetItemsAsync(_account!.UserId, location.Query, token);
+        var page = location.Page switch
+        {
+            BrowsePage.NextUp => await client!.GetNextUpAsync(account!.UserId, token, start: location.Query.Start),
+            BrowsePage.Resume => await client!.GetResumeItemsAsync(account!.UserId, location.Query.Start, location.Query.Limit, token),
+            _ => await client!.GetItemsAsync(account!.UserId, location.Query, token)
+        };
         token.ThrowIfCancellationRequested();
+        if (replacement is { } route) CommitBrowsingRoute(route.Account, route.Client);
         PrepareListPage(location);
         SourceContext.Text = $"{_account!.Kind} / {_account.DisplayName}";
         ShowMediaCards(page.Items);
@@ -179,9 +232,9 @@ public sealed partial class MainWindow
         HomeView.Visibility = DetailView.Visibility = Visibility.Collapsed;
         PageTitle.Text = string.IsNullOrWhiteSpace(location.Query.Search) ? location.Title : $"{location.Title} · {location.Query.Search}";
         SearchBox.Text = location.Query.Search ?? "";
-        SearchBox.PlaceholderText = location.Page == BrowsePage.Aggregate ? "搜索所选非私密服务器" : location.Query.Favorites
+        SearchBox.PlaceholderText = location.Page == BrowsePage.Aggregate ? "搜索所选服务器、TMDB、豆瓣" : location.Query.Favorites
             ? "搜索当前账号收藏" : location.Query.ParentId is null ? "搜索当前服务器" : $"搜索：{location.Title}";
-        QueryToolbar.Visibility = location.Page == BrowsePage.NextUp ? Visibility.Collapsed : Visibility.Visible;
+        QueryToolbar.Visibility = location.Page is BrowsePage.NextUp or BrowsePage.Resume ? Visibility.Collapsed : Visibility.Visible;
         SyncQueryControls();
         LibraryView.SelectedItem = location.Page == BrowsePage.Aggregate ? AggregateNav : location.Query.Favorites ? FavoritesNav : HomeNav;
         LibraryView.IsBackEnabled = _history.Count > 0;

@@ -74,6 +74,8 @@
         <NavigationView x:Name="LibraryView" Grid.Row="2" IsSettingsVisible="True" IsBackButtonVisible="Visible" BackRequested="BackRequested" ItemInvoked="LibraryInvoked" OpenPaneLength="240" CompactModeThresholdWidth="640" ExpandedModeThresholdWidth="1008" Background="Transparent">
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="HomeNav" Content="首页" Tag="home" Icon="Home" />
+                <NavigationViewItem Content="发现" Tag="catalog" Icon="Find" />
+                <NavigationViewItem Content="我的订阅" Tag="subscriptions" Icon="Calendar" />
                 <NavigationViewItem x:Name="FavoritesNav" Content="收藏" Tag="favorites" Icon="Favorite" />
                 <NavigationViewItem x:Name="AggregateNav" Content="聚合搜索" Tag="aggregate" Icon="Find" />
                 <NavigationViewItem x:Name="MediaLibrariesNav" Content="媒体库" Icon="Library" IsExpanded="True" SelectsOnInvoked="False" Visibility="Collapsed" />
@@ -156,7 +158,7 @@
                                 <StackPanel Margin="24,0" Spacing="12">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <TextBlock Text="继续观看" FontSize="20" FontWeight="SemiBold" />
+                                        <StackPanel Orientation="Horizontal" Spacing="16"><TextBlock Text="继续观看" FontSize="20" FontWeight="SemiBold" /><Button Content="查看全部" Click="ResumeAllClicked" /></StackPanel>
                                         <StackPanel x:Name="HomeResumePager" Grid.Column="1" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
                                             <Button x:Name="HomeResumePrevious" Tag="HomeResume:-1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="上一组" ToolTipService.ToolTip="上一组"><FontIcon Glyph="&#xE76B;" FontSize="12" /></Button>
                                             <TextBlock x:Name="HomeResumePosition" VerticalAlignment="Center" Style="{StaticResource QuietText}" FontSize="12" />
@@ -250,6 +252,16 @@
                                                     <Button x:Name="ReadButton" Content="阅读" Style="{ThemeResource AccentButtonStyle}" Click="ReadClicked" Visibility="Collapsed" MinWidth="140" Height="42" />
                                                 </StackPanel>
                                                 <TextBlock x:Name="DetailProgress" FontSize="12" Style="{StaticResource QuietText}" />
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="DetailFavoriteButton" Content="收藏" Tag="favorite" Click="DetailUserStateClicked" />
+                                                    <Button x:Name="DetailPlayedButton" Content="标记已看" Tag="played" Click="DetailUserStateClicked" />
+                                                    <Button Content="刷新状态" Click="RefreshPageClicked" />
+                                                </StackPanel>
+                                                <TextBlock x:Name="DetailActionStatus" Style="{StaticResource QuietText}" AutomationProperties.LiveSetting="Polite" />
+                                                <StackPanel x:Name="DetailContainerActions" Orientation="Horizontal" Spacing="8">
+                                                    <Button x:Name="DetailPlaylistButton" Content="加入歌单…" Tag="playlist" Click="DetailContainerClicked" />
+                                                    <Button x:Name="DetailCollectionButton" Content="加入合集…" Tag="collection" Click="DetailContainerClicked" />
+                                                </StackPanel>
                                                 <TextBlock x:Name="DetailOverview" TextWrapping="Wrap" FontSize="15" LineHeight="25" MaxLines="4" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
                                                 <TextBlock x:Name="DetailState" FontSize="12" Style="{StaticResource QuietText}" />
                                                 <CheckBox x:Name="CompatibleAudioChoice" Content="兼容音频" ToolTipService.ToolTip="服务器转为 MP3 · 320 kbps · 双声道" Visibility="Collapsed" />
@@ -257,6 +269,18 @@
                                         </Grid>
                                     </StackPanel>
                                 </Grid>
+                                <StackPanel x:Name="DetailPartsSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
+                                    <TextBlock Text="影片分段 / 多 CD" FontSize="20" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="DetailPartsStatus" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                    <Button Content="刷新分段" Click="RefreshPartsClicked" />
+                                    <ListView x:Name="DetailPartsRows" SelectionMode="None" MaxHeight="340" AutomationProperties.Name="影片分段">
+                                        <ListView.ItemTemplate><DataTemplate><StackPanel Spacing="6" Margin="0,6">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Summary}" Style="{StaticResource QuietText}" TextWrapping="Wrap" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="播放此段" Tag="{Binding}" Click="PlayPartClicked" /><Button Content="从头播放此段" Tag="{Binding}" Click="RestartPartClicked" /></StackPanel>
+                                        </StackPanel></DataTemplate></ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
                                 <StackPanel x:Name="DetailChildrenSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
@@ -314,6 +338,14 @@
                                     </StackPanel>
                                 </Expander>
                                         <Expander x:Name="VideoOutputOptions" Header="播放选项" Margin="28,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Visibility="Collapsed"><StackPanel Spacing="12">
+                                            <ComboBox x:Name="VideoBitrateChoice" Header="播放码率上限（下次播放生效）" SelectedIndex="0">
+                                                <ComboBoxItem Content="原质量 · 不限制" Tag="0" />
+                                                <ComboBoxItem Content="20 Mbps" Tag="20000000" />
+                                                <ComboBoxItem Content="8 Mbps" Tag="8000000" />
+                                                <ComboBoxItem Content="4 Mbps" Tag="4000000" />
+                                                <ComboBoxItem Content="2 Mbps" Tag="2000000" />
+                                            </ComboBox>
+                                            <CheckBox x:Name="CompatibleVideoChoice" Content="兼容视频（服务器转换为 H.264）" ToolTipService.ToolTip="需要服务器允许转码；用于原文件无法播放的情况" />
                                             <ComboBox x:Name="OutputModeChoice" Header="视频输出（下次播放生效）" SelectedIndex="0">
                                                 <x:String>自动匹配显示目标</x:String><x:String>HDR 转 SDR</x:String><x:String>HDR10 / PQ 输出</x:String>
                                             </ComboBox>
@@ -348,6 +380,9 @@
                             <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><FontIcon Glyph="&#xE8B9;" FontSize="22" /><StackPanel Spacing="4"><TextBlock Text="媒体库" FontSize="16" /><TextBlock Text="首页背景与内容展示" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
                             <ToggleSwitch x:Name="FeaturedToggle" Header="显示首页精选背景" OnContent="开启" OffContent="关闭" Toggled="FeaturedToggleChanged" />
                         </Expander>
+                        <TextBlock Text="连接服务" FontSize="21" FontWeight="SemiBold" Margin="0,20,0,0" />
+                        <Button Content="MoviePilot 连接" Click="MoviePilotClicked" />
+                        <Button Content="Trakt 连接" Click="TraktClicked" />
                         <TextBlock Text="关于" FontSize="21" FontWeight="SemiBold" Margin="0,20,0,0" />
                         <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="{ThemeResource AppCardBrush}">
                             <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><Image Source="ms-appx:///Assets/vela-app-icon.png" Width="32" Height="32" /><StackPanel Spacing="4"><TextBlock Text="Vela for Windows" FontSize="16" /><TextBlock Text="Jellyfin / Emby 多服务器媒体客户端" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
@@ -362,11 +397,19 @@
                 <StackPanel Spacing="16" Padding="0,0,8,8">
                     <InfoBar x:Name="LoginStatus" IsOpen="False" IsClosable="True" Severity="Error" />
                     <TextBox x:Name="AccountNote" Header="显示名称" PlaceholderText="选填（使用服务器名称）" MaxLength="100" />
-                    <ComboBox x:Name="ServerType" Header="服务器类型" SelectedIndex="0" HorizontalAlignment="Stretch"><ComboBoxItem Content="Jellyfin" /><ComboBoxItem Content="Emby" /></ComboBox>
+                    <ComboBox x:Name="ServerType" Header="服务器类型" SelectedIndex="0" SelectionChanged="LoginMethodChanged" HorizontalAlignment="Stretch"><ComboBoxItem Content="Jellyfin" /><ComboBoxItem Content="Emby" /></ComboBox>
                     <TextBox x:Name="ServerAddress" Header="服务器地址" PlaceholderText="https://media.example.com:8096/emby" AutomationProperties.AutomationId="ServerAddress" />
                     <TextBlock Text="地址可包含端口与反向代理路径。" FontSize="12" Style="{StaticResource QuietText}" />
-                    <TextBox x:Name="Username" Header="用户名" PlaceholderText="必填" AutomationProperties.AutomationId="Username" />
-                    <PasswordBox x:Name="Password" Header="密码" PlaceholderText="选填" PasswordRevealMode="Peek" AutomationProperties.AutomationId="Password" />
+                    <ComboBox x:Name="LoginMethod" Header="登录方式" SelectedIndex="0" SelectionChanged="LoginMethodChanged" HorizontalAlignment="Stretch"><ComboBoxItem Content="用户名和密码" /><ComboBoxItem x:Name="QuickConnectOption" Content="Quick Connect（Jellyfin）" /></ComboBox>
+                    <StackPanel x:Name="PasswordFields" Spacing="16">
+                        <TextBox x:Name="Username" Header="用户名" PlaceholderText="必填" AutomationProperties.AutomationId="Username" />
+                        <PasswordBox x:Name="Password" Header="密码" PlaceholderText="选填" PasswordRevealMode="Peek" AutomationProperties.AutomationId="Password" />
+                    </StackPanel>
+                    <StackPanel x:Name="QuickConnectPanel" Spacing="8" Visibility="Collapsed">
+                        <TextBlock Text="获取配对码后，在已登录的 Jellyfin 设备中打开用户设置 → Quick Connect，输入下方配对码并授权。" TextWrapping="Wrap" />
+                        <TextBlock x:Name="QuickConnectCode" FontSize="32" FontWeight="SemiBold" IsTextSelectionEnabled="True" AutomationProperties.Name="Quick Connect 配对码" />
+                        <TextBlock x:Name="QuickConnectWait" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                    </StackPanel>
                     <CheckBox x:Name="PrivateAccount" Content="私密账号，不参与跨服聚合" />
                     <ProgressBar x:Name="LoginProgress" IsIndeterminate="True" Visibility="Collapsed" />
                 </StackPanel>

@@ -23,6 +23,10 @@ public enum ServerKind
 public sealed record ServerAccount(Guid Id, Uri BaseUri, ServerKind Kind, string ServerId,
     string ServerName, string UserId, string UserName, string DeviceId, string Note, bool IsPrivate)
 {
+    /// <summary>用户明确添加的同实例线路；旧账号为空时以 BaseUri 作为默认线路。</summary>
+    public IReadOnlyList<ServerLine> Lines { get; init; } = [];
+    /// <summary>允许连接时探测并选择可达线路；手动固定线路后关闭。</summary>
+    public bool AutoRouteEnabled { get; init; } = true;
     /// <summary>供原生账号列表显示；不包含地址或凭据。</summary>
     public string DisplayName => $"{(string.IsNullOrWhiteSpace(Note) ? ServerName : Note)} · {UserName}";
 }

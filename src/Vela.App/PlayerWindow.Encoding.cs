@@ -6,7 +6,7 @@ namespace Vela.App;
 public sealed partial class PlayerWindow
 {
     /// <summary>已向 MPV 提交取流、可能创建了服务器编码的会话；领取清理任务时置空以防重复停止。</summary>
-    private PlaybackOffer? _activeEncoding;
+    private (PlaybackOffer Offer, PlaybackSource Source)? _activeEncoding;
     /// <summary>当前会话编码清理任务；切换和关闭必须等待，客户端在任务完成前不可释放。</summary>
     private Task _encodingStopTask = Task.CompletedTask;
 
@@ -17,12 +17,13 @@ public sealed partial class PlayerWindow
     {
         // 在首次 await 前领取旧身份；后续新曲目不会被迟到的清理请求误停。
         var offer = _activeEncoding;
+        var client = _client;
         _activeEncoding = null;
         if (offer is null) return;
         try
         {
             try { await streamStopped; }
-            finally { await _client.StopEncodingAsync(offer, CancellationToken.None); }
+            finally { await client.StopEncodingAsync(offer.Value.Offer, offer.Value.Source, CancellationToken.None); }
         }
         catch (Exception error)
         {

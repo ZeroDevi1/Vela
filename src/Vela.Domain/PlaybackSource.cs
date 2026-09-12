@@ -11,6 +11,16 @@ namespace Vela.Domain;
 public sealed record PlaybackSource(string Id, string Name, bool CanDirectPlay, bool RequiresOpening,
     bool UseOriginalFile = false, bool IsStrm = false, Uri? RemoteUri = null)
 {
+    /// <summary>服务端允许重封装或音频转换后的直传；不等同于原文件直放。</summary>
+    public bool CanDirectStream { get; init; }
+    /// <summary>服务器协商的转码地址，可能包含令牌；只在内存使用，禁止输出。</summary>
+    public string? TranscodingUrl { get; init; }
+    /// <summary>服务器为当前用户选择的音频索引，null 表示未指定，不是 MPV aid。</summary>
+    public int? DefaultAudioStreamIndex { get; init; }
+    /// <summary>服务器字幕索引，-1 明确关闭，null 未指定，不是 MPV sid。</summary>
+    public int? DefaultSubtitleStreamIndex { get; init; }
+    /// <summary>当前版本的原始音频/字幕列表，用于协商选轨与跨集特征匹配。</summary>
+    public IReadOnlyList<PlaybackTrack> Tracks { get; init; } = [];
     /// <summary>服务端在本次能力协商中允许转码该版本；实际端点仍可能因权限或编码器失败而报错。</summary>
     public bool CanTranscode { get; init; }
     /// <summary>服务器给出的转码或直放不兼容原因代码；缺失为空，不推测为特定原因，不改变播放许可。</summary>
@@ -29,9 +39,19 @@ public sealed record PlaybackSource(string Id, string Name, bool CanDirectPlay, 
 /// <param name="Sources">全部媒体版本，不能静默选择同名的另一个版本。</param>
 public sealed record PlaybackOffer(string ItemId, string PlaySessionId, IReadOnlyList<PlaybackSource> Sources)
 {
+    /// <summary>本次视频偏好，连续播放沿用；默认原质量优先，允许必要的服务端转换。</summary>
+    public VideoPlaybackRequest VideoRequest { get; init; } = new();
+    /// <summary>协商时提交的固定版本选择；null 表示使用服务端默认轨道。</summary>
+    public PlaybackTrackSelection? TrackSelection { get; init; }
     /// <summary>本次明确请求音频 MP3 转码；取流与上报共用此标志，不能用于视频。</summary>
     public bool CompatibleAudio { get; init; }
 }
+
+/// <summary>视频请求：可选正数总码率（bit/s），以及主动要求兼容编码；不改变服务端权限。</summary>
+public sealed record VideoPlaybackRequest(int? MaxBitrate = null, bool ForceTranscoding = false);
+
+/// <summary>传给服务器的播放方式；HLS 转码端点统一报告 Transcode，不能依据源编码推测实际编码器行为。</summary>
+public enum PlaybackMethod { DirectPlay, DirectStream, Transcode }
 
 /// <summary>当前版本的外部文字字幕；交付地址可能含凭据，只保存在会话内存。</summary>
 /// <param name="Index">服务器轨道索引，非负，不等同于 MPV sid。</param>

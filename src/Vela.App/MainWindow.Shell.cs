@@ -28,6 +28,9 @@ public sealed partial class MainWindow
     /// <param name="accounts">完整本地账号集合，可以为空。</param>
     private void UpdateAccounts(IReadOnlyList<ServerAccount> accounts)
     {
+        // 同线路可同步新配置；地址不同必须等候选客户端成功提交，不能让 UI 身份先于连接改变。
+        if (_account is { } active && accounts.FirstOrDefault(account => account.Id == active.Id) is { } latest && latest.BaseUri == active.BaseUri)
+            _account = latest;
         foreach (var node in _accountNodes) LibraryView.MenuItems.Remove(node);
         _accountNodes.Clear();
         foreach (var account in accounts)
@@ -38,12 +41,27 @@ public sealed partial class MainWindow
                 TextTrimming = TextTrimming.CharacterEllipsis });
             labels.Children.Add(new TextBlock { Text = $"{account.UserName}{(account.IsPrivate ? " · 私密" : "")}", FontSize = 12,
                 Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (account.Lines.Count > 1)
+                labels.Children.Add(new TextBlock { Text = $"{account.Lines.FirstOrDefault(line => line.BaseUri == account.BaseUri)?.Name} · {(account.AutoRouteEnabled ? "自动" : "固定")}",
+                    FontSize = 11, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
             var menu = new MenuFlyout();
             var edit = new MenuFlyoutItem { Text = "编辑显示信息", Tag = account, Icon = new SymbolIcon(Symbol.Edit) };
             edit.Click += EditAccountClicked;
             var remove = new MenuFlyoutItem { Text = "移除本地账号", Tag = account, Icon = new SymbolIcon(Symbol.Delete) };
             remove.Click += RemoveAccountClicked;
             menu.Items.Add(edit);
+            var routes = new MenuFlyoutItem { Text = "管理线路", Tag = account, Icon = new SymbolIcon(Symbol.Link) };
+            routes.Click += ManageRoutesClicked;
+            menu.Items.Add(routes);
+            var libraries = new MenuFlyoutItem { Text = "管理媒体库显隐", Tag = account, Icon = new SymbolIcon(Symbol.Library) };
+            libraries.Click += ManageLibrariesClicked;
+            menu.Items.Add(libraries);
+            var seerr = new MenuFlyoutItem { Text = "Seerr 连接", Tag = account, Icon = new SymbolIcon(Symbol.Link) };
+            seerr.Click += SeerrClicked;
+            menu.Items.Add(seerr);
+            var administration = new MenuFlyoutItem { Text = "服务器信息、会话与日志", Tag = account, Icon = new SymbolIcon(Symbol.Setting) };
+            administration.Click += AdministrationClicked;
+            menu.Items.Add(administration);
             menu.Items.Add(remove);
             var node = new NavigationViewItem
             {
@@ -65,7 +83,7 @@ public sealed partial class MainWindow
     /// <summary>侧栏选中实际页面，账号身份由服务器节点与页面来源显示。</summary>
     private void SelectCurrentAccount() => LibraryView.SelectedItem = _location.Page switch
     {
-        BrowsePage.Home => HomeNav,
+        BrowsePage.Home or BrowsePage.NextUp or BrowsePage.Resume => HomeNav,
         BrowsePage.Aggregate => AggregateNav,
         _ when _location.Query.Favorites => FavoritesNav,
         _ => MediaLibrariesNav.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(node =>
@@ -120,13 +138,15 @@ public sealed partial class MainWindow
         if (_operation is not null || _store is null || _loginDialogOpen) return;
         ServerAddress.Text = Username.Text = AccountNote.Text = Password.Password = "";
         ServerType.SelectedIndex = 0;
+        LoginMethod.SelectedIndex = 0;
+        UpdateLoginMethod();
         PrivateAccount.IsChecked = false;
         LoginStatus.IsOpen = false;
         LoginDialog.XamlRoot = Root.XamlRoot;
         LoginDialog.RequestedTheme = Root.ActualTheme;
         _loginDialogOpen = true;
         try { await LoginDialog.ShowAsync(); }
-        finally { _loginDialogOpen = false; Password.Password = ""; }
+        finally { _loginDialogOpen = false; Password.Password = ""; ScheduleRouteCheck(); }
     }
 
     /// <summary>登录和本地保存完成后关闭弹窗，再验证并进入账号；失败保持可重试表单。</summary>
@@ -147,7 +167,9 @@ public sealed partial class MainWindow
                 using var login = new MediaServerClient(ServerAddress.Text,
                     ServerType.SelectedIndex == 1 ? ServerKind.Emby : ServerKind.Jellyfin, Guid.NewGuid().ToString("N"));
                 var identity = await login.GetIdentityAsync(token);
-                var result = await login.LoginAsync(identity, Username.Text, password, AccountNote.Text, PrivateAccount.IsChecked == true, token);
+                var result = LoginMethod.SelectedIndex == 1
+                    ? await PairQuickConnectAsync(login, identity, token)
+                    : await login.LoginAsync(identity, Username.Text, password, AccountNote.Text, PrivateAccount.IsChecked == true, token);
                 token.ThrowIfCancellationRequested();
                 // 本地提交不能拆成可取消的半个身份；保存后浏览失败可从侧栏重试。
                 await RequireStore().SaveNewAsync(result.Account, result.Token);
@@ -155,7 +177,12 @@ public sealed partial class MainWindow
                 saved = (result.Account, result.Token);
             });
         }
-        finally { deferral.Complete(); }
+        finally
+        {
+            QuickConnectCode.Text = "";
+            QuickConnectWait.Text = "";
+            deferral.Complete();
+        }
         if (saved is { } session)
         {
             // 先结束弹窗按钮的延迟，再关闭弹窗，后续浏览失败显示在主页面。
@@ -221,7 +248,10 @@ public sealed partial class MainWindow
                 PrimaryButtonText = "移除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             token.ThrowIfCancellationRequested();
+            if (_seerrWindow?.AccountId == account.Id) await _seerrWindow.CloseForRemovalAsync();
+            await new SeerrConnectionStore(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "client", "seerr")).RemoveAsync(account.Id);
             await RequireStore().RemoveAsync(account.Id);
+            if (_adminWindow?.AccountId == account.Id) _adminWindow.Close();
             if (_account?.Id == account.Id)
             {
                 // 已开启播放器持有独立会话；清理仅影响浏览，不偷偷更换其播放身份。

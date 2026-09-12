@@ -113,10 +113,11 @@ public sealed partial class PlayerWindow
     /// <param name="e">点击事件。</param>
     private void TracksClicked(object sender, RoutedEventArgs e)
     {
-        if (_player is null || !_loaded) return;
+        if (_player is null || !_loaded || _switchingEpisode) return;
         try
         {
             var flyout = new MenuFlyout();
+            if (_source.Tracks.Count > 0) AddSourceTracks(flyout);
             var audio = new MenuFlyoutSubItem { Text = "音轨" };
             var subtitles = new MenuFlyoutSubItem { Text = "字幕" };
             // 无字幕是明确选择，与默认轨道及尚未加载分开处理。
@@ -137,12 +138,18 @@ public sealed partial class PlayerWindow
             audio.IsEnabled = audio.Items.Count > 0;
             foreach (var subtitle in _source.ExternalSubtitles.Where(subtitle => !_externalSubtitleIds.ContainsKey(subtitle.Index)))
             {
-                var choice = new MenuFlyoutItem { Text = $"{subtitle.Name} · 外部", Tag = subtitle };
+                var choice = new MenuFlyoutItem { Text = $"{subtitle.Name} · 外部", Tag = (_offer.PlaySessionId, subtitle) };
                 choice.Click += ExternalSubtitleSelected;
                 subtitles.Items.Add(choice);
             }
-            flyout.Items.Add(audio);
-            flyout.Items.Add(subtitles);
+            if (_source.Tracks.Count > 0)
+            {
+                var native = new MenuFlyoutSubItem { Text = "当前播放流" };
+                native.Items.Add(audio);
+                native.Items.Add(subtitles);
+                flyout.Items.Add(native);
+            }
+            else { flyout.Items.Add(audio); flyout.Items.Add(subtitles); }
             flyout.ShowAt((FrameworkElement)sender);
         }
         catch (Exception error) { ShowFailure(error); }
@@ -156,7 +163,7 @@ public sealed partial class PlayerWindow
     /// <param name="selected">引擎报告的当前选择。</param>
     private void AddTrackChoice(MenuFlyoutSubItem parent, string label, string property, string id, bool selected)
     {
-        var choice = new ToggleMenuFlyoutItem { Text = label, IsChecked = selected, Tag = (property, id) };
+        var choice = new ToggleMenuFlyoutItem { Text = label, IsChecked = selected, Tag = (_offer.PlaySessionId, property, id) };
         choice.Click += TrackSelected;
         parent.Items.Add(choice);
     }
@@ -164,13 +171,20 @@ public sealed partial class PlayerWindow
     /// <summary>切换当前会话轨道；失败显示错误，不把菜单勾选状态当作引擎成功。</summary>
     /// <param name="sender">携带固定属性与轨道 ID 的菜单项。</param>
     /// <param name="e">选择事件。</param>
-    private void TrackSelected(object sender, RoutedEventArgs e)
+    private async void TrackSelected(object sender, RoutedEventArgs e)
     {
-        if (_closed || !_loaded) return;
+        if (_closed || !_loaded || _switchingEpisode) return;
         try
         {
-            var (property, id) = ((string, string))((ToggleMenuFlyoutItem)sender).Tag;
+            var (session, property, id) = ((string, string, string))((ToggleMenuFlyoutItem)sender).Tag;
+            if (session != _offer.PlaySessionId) return;
             _player?.Command("set", property, id);
+            if (_player?.GetText(property) != id) throw new InvalidDataException("播放器未确认轨道切换。");
+            if (_client.GetPlaybackMethod(_offer, _source) == PlaybackMethod.DirectPlay && SourceIndexForNativeTrack(property == "aid" ? "audio" : "sub", id) is { } index)
+            {
+                _trackSaveTask = RememberSelectionAsync(_item, _source, new(_source.Id, property == "aid" ? index : null, property == "sid" ? index : null));
+                await _trackSaveTask;
+            }
         }
         catch (Exception error) { ShowFailure(error); }
     }
@@ -178,19 +192,16 @@ public sealed partial class PlayerWindow
     /// <summary>加载当前版本的外部文字字幕并记录引擎实际分配的 ID，防止重复载入。</summary>
     /// <param name="sender">携带协商字幕身份的菜单项。</param>
     /// <param name="e">点击事件。</param>
-    private void ExternalSubtitleSelected(object sender, RoutedEventArgs e)
+    private async void ExternalSubtitleSelected(object sender, RoutedEventArgs e)
     {
-        if (_closed || !_loaded || _player is null) return;
+        if (_closed || !_loaded || _switchingEpisode || _player is null) return;
         try
         {
-            var subtitle = (Vela.Domain.PlaybackSubtitle)((MenuFlyoutItem)sender).Tag;
-            var uri = _client.GetSubtitleUri(_offer, _source, subtitle);
-            // 地址不经 Shell、不写日志；不设置全局认证头，避免字幕重定向泄漏令牌。
-            _player.Command("sub-add", uri.AbsoluteUri, "select", subtitle.Name);
-            var id = _player.GetText("sid");
-            if (!int.TryParse(id, CultureInfo.InvariantCulture, out var selected) || selected <= 0)
-                throw new InvalidDataException("外部字幕加载后没有可选轨道。");
-            _externalSubtitleIds.Add(subtitle.Index, id!);
+            var (session, subtitle) = ((string, PlaybackSubtitle))((MenuFlyoutItem)sender).Tag;
+            if (session != _offer.PlaySessionId) return;
+            LoadExternalSubtitle(subtitle);
+            _trackSaveTask = RememberSelectionAsync(_item, _source, new(_source.Id, SubtitleIndex: subtitle.Index));
+            await _trackSaveTask;
         }
         catch (Exception error) { ShowFailure(error); }
     }

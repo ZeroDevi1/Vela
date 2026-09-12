@@ -1,0 +1,27 @@
+<Window x:Class="Vela.App.TraktWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Trakt 连接 · Vela">
+    <Window.SystemBackdrop><MicaBackdrop /></Window.SystemBackdrop>
+    <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="Root" Loaded="WindowLoaded" Padding="24" Spacing="16">
+        <TextBlock Text="Trakt 连接" FontSize="28" FontWeight="SemiBold" />
+        <TextBlock Text="使用你自己的 Trakt 应用凭据，通过设备码授权。应用凭据和令牌仅以本机用户加密保存。" TextWrapping="Wrap" Opacity="0.7" />
+        <HyperlinkButton Content="创建或管理 Trakt API 应用" NavigateUri="https://app.trakt.tv/settings/apps" />
+        <TextBlock x:Name="ConnectionLabel" Text="尚未读取连接" TextWrapping="Wrap" />
+        <ToggleSwitch x:Name="ScrobbleToggle" Header="自动上报 Vela 播放状态" OffContent="关闭" OnContent="启用" Toggled="ScrobbleToggled" />
+        <TextBlock Text="启用后，从下次打开视频或切集开始，将电影/单集的外部编号和播放百分比发送给当前 Trakt 账号。停止时可能写入已看历史；关闭后停止后续上报。重新授权需再次启用。" TextWrapping="Wrap" Opacity="0.7" />
+        <TextBox x:Name="ClientId" Header="Client ID" MaxLength="4096" />
+        <PasswordBox x:Name="ClientSecret" Header="Client Secret（重新授权时输入）" MaxLength="4096" />
+        <TextBox x:Name="RedirectUri" Header="应用中配置的 Redirect URI（续期使用，须完全一致）" Text="urn:ietf:wg:oauth:2.0:oob" MaxLength="2048" />
+        <StackPanel Orientation="Horizontal" Spacing="12"><Button x:Name="AuthorizeButton" Content="开始设备码授权" Click="AuthorizeClicked" /><Button x:Name="ValidateButton" Content="验证连接 / 按需续期" Click="ValidateClicked" /><Button x:Name="CancelButton" Content="取消操作" Click="CancelClicked" Visibility="Collapsed" /></StackPanel>
+        <StackPanel x:Name="CodePanel" Spacing="10" Visibility="Collapsed"><TextBlock Text="在 Trakt 页面输入以下用户码并确认授权" TextWrapping="Wrap" /><TextBlock x:Name="UserCode" FontSize="32" FontWeight="SemiBold" IsTextSelectionEnabled="True" /><HyperlinkButton x:Name="VerificationLink" Content="打开 Trakt 验证页面" /><TextBlock x:Name="ExpiresLabel" TextWrapping="Wrap" /></StackPanel>
+        <ProgressBar x:Name="Progress" IsIndeterminate="True" Visibility="Collapsed" />
+        <InfoBar x:Name="Status" IsOpen="False" />
+        <Expander Header="我的 Trakt 记录" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsExpanded="True"><StackPanel Spacing="12">
+            <TextBlock Text="只读 Trakt 记录；时间按本机时区显示，不写回片库已看状态或播放位置。" TextWrapping="Wrap" />
+            <ComboBox x:Name="ActivityKind" SelectedIndex="0" AutomationProperties.Name="Trakt 记录类型"><ComboBoxItem Content="已看历史" /><ComboBoxItem Content="未看完" /><ComboBoxItem Content="正在观看" /></ComboBox>
+            <StackPanel Orientation="Horizontal" Spacing="10"><Button x:Name="ActivityRefresh" Content="读取 / 刷新所选记录" Click="ActivityRefreshClicked" /><Button x:Name="ActivityPrevious" Content="上一页" Click="ActivityPreviousClicked" IsEnabled="False" /><Button x:Name="ActivityNext" Content="下一页" Click="ActivityNextClicked" IsEnabled="False" /></StackPanel>
+            <TextBlock x:Name="ActivityCount" Text="尚未读取记录" TextWrapping="Wrap" />
+            <ListView x:Name="ActivityRows" MaxHeight="360" IsItemClickEnabled="True" ItemClick="ActivityClicked" SelectionMode="None"><ListView.ItemTemplate><DataTemplate><StackPanel Spacing="6" Margin="0,6"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" /><TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Opacity="0.7" /></StackPanel></DataTemplate></ListView.ItemTemplate></ListView>
+        </StackPanel></Expander>
+        <Button x:Name="LogoutButton" Content="退出并清除本机 Trakt 凭据" Click="LogoutClicked" />
+        <TextBlock Text="退出会取消本机授权和待处理请求，不删除 Trakt 历史，也不撤销网站上的应用授权。当前连接操作不会向 Trakt 上报播放。" TextWrapping="Wrap" Opacity="0.7" />
+    </StackPanel></ScrollViewer>
+</Window>

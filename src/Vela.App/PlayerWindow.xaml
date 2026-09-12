@@ -71,6 +71,7 @@
                                     <ScrollViewer MaxHeight="440" VerticalScrollBarVisibility="Auto">
                                         <StackPanel Width="240" Spacing="8">
                                             <TextBlock Text="播放设置" FontWeight="SemiBold" Margin="12,0,0,4" />
+                                            <Button x:Name="QualityButton" Content="画质与兼容播放" Click="QualityClicked" IsEnabled="False" Style="{StaticResource PlayerMenuButton}" />
                                             <ComboBox x:Name="SpeedChoice" Header="播放速度" SelectedIndex="3" SelectionChanged="SpeedChanged" HorizontalAlignment="Stretch">
                                                 <x:String>0.25</x:String><x:String>0.5</x:String><x:String>0.75</x:String><x:String>1</x:String><x:String>1.25</x:String><x:String>1.5</x:String><x:String>2</x:String><x:String>3</x:String><x:String>4</x:String>
                                             </ComboBox>

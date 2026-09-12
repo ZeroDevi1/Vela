@@ -7,7 +7,7 @@ using Vela.Domain;
 namespace Vela.Infrastructure;
 
 /// <summary>SQLite 保存账号元数据，独立文件使用 DPAPI CurrentUser 保存令牌；不存密码。</summary>
-public sealed class AccountStore
+public sealed partial class AccountStore
 {
     /// <summary>应用私有数据目录；调用方应使用当前 Windows 用户的 LocalApplicationData。</summary>
     private readonly string _directory;
