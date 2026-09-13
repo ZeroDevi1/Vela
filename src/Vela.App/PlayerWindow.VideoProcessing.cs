@@ -49,7 +49,7 @@ public sealed partial class PlayerWindow
             content.Children.Add(new TextBlock { Text = "用于 HDR 色调映射；开启后由引擎按 GPU 能力自动检测，关闭后使用内容元数据。此选项不代表显示器已输出 HDR。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
             content.Children.Add(brightness);
             content.Children.Add(new TextBlock { Text = "亮度只调整视频画面；显示器亮度请在 Windows 设置或显示器菜单中调整。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
-            content.Children.Add(new TextBlock { Text = "平滑运动使用显示器同步与插值；常规倍速超过 1.01 倍时关闭，恢复正常速度后重新启用。长按临时倍速保持原同步模式。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
+            content.Children.Add(new TextBlock { Text = "平滑运动使用显示器同步与插值；常规倍速超过 1.01 倍时关闭，恢复正常速度后重新启用。按住 H 临时倍速保持原同步模式。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
             content.Children.Add(new TextBlock { Text = "滤镜只在画面缩放时影响显示；去色带可减轻渐变中的条纹，可能增加显卡负载。设置保存到本机，正常与离线播放均沿用。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "视频处理",
                 Content = new ScrollViewer { Content = content, MaxHeight = Math.Max(120, Root.ActualHeight - 200) }, PrimaryButtonText = "应用", CloseButtonText = "取消" };

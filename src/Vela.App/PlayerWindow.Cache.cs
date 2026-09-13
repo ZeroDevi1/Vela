@@ -79,6 +79,7 @@ public sealed partial class PlayerWindow
         finally { _playbackSettingsBusy = false; }
     }
 
+    /// <summary>每秒更新缓冲文字和预加载调度；缓冲不足时释放下一集以优先供给当前媒体，诊断失败只显示状态。</summary>
     private void UpdateCacheStatus()
     {
         if (_player is null || DateTimeOffset.UtcNow - _cacheStatusUpdatedAt < TimeSpan.FromSeconds(1)) return;
@@ -91,7 +92,20 @@ public sealed partial class PlayerWindow
             var seconds = double.TryParse(duration, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value) && value >= 0 ? $"约 {value:0.#} 秒" : "时长未知";
             var amount = snapshot is not null && snapshot.RootElement.TryGetProperty("fw-bytes", out var bytes)
                 && bytes.TryGetInt64(out var count) && count >= 0 ? $" · {count / 1048576d:0.#} MiB" : "";
-            CacheStatus.Text = (_player.GetText("paused-for-cache") == "yes" ? "正在缓冲 · " : "已缓存 · ") + seconds + amount;
+            // MPV 的 raw-input-rate 为最近输入速率（字节/秒）；换算为 Mbps，缺失时不猜测网速。
+            var inputRate = snapshot is not null && snapshot.RootElement.TryGetProperty("raw-input-rate", out var rate)
+                && rate.TryGetInt64(out var bytesPerSecond) && bytesPerSecond >= 0 ? $" · 下载 {bytesPerSecond * 8d / 1_000_000:0.##} Mbps" : "";
+            // 缓冲期间显示轻量状态，避免用户只能通过媒体信息弹窗识别网络停顿。
+            var buffering = _player.GetText("paused-for-cache") == "yes";
+            CacheStatus.Text = (buffering ? "正在缓冲 · " : "已缓存 · ") + seconds + amount + inputRate;
+            CacheStatus.Visibility = buffering ? Visibility.Visible : Visibility.Collapsed;
+            if (buffering)
+            {
+                // 已尝试的预加载不在同一集内反复重启；取消仅影响下一集，不改变当前暂停意图。
+                _prefetchCancellation?.Cancel();
+                ReleaseCachedPrefetch();
+            }
+            else BeginNextEpisodePrefetch();
         }
         catch (Exception error)
         {

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -21,13 +21,13 @@ public sealed partial class PlayerWindow
         _player?.GetText("seekable") == "yes" && _player.GetText("partially-seekable") != "yes",
         _player?.GetText("demuxer-cache-state"));
 
-    /// <summary>统一提交绝对定位；取消旧滑动/临时倍速，刷新缓存范围，拒绝未缓存目标并显示原因，命令失败仍由调用方处理。</summary>
+    /// <summary>统一提交绝对定位；结束全景拖动和临时倍速，刷新缓存范围，拒绝未缓存目标并显示原因，命令失败仍由调用方处理。</summary>
     /// <param name="seconds">非负有限目标，单位秒；不能用下载量推定缓存范围。</param>
     /// <returns>实际命令成功提交为 true；窗口不可用或目标尚不可定位时 false。</returns>
     private bool SeekTo(double seconds)
     {
         if (_closed || !_loaded || _switchingEpisode || _player is null) return false;
-        // 新定位取代尚未松手的手势，避免之后松手又跳回旧预览目标。
+        // 新定位先结束全景拖动和临时倍速，避免旧输入状态跨定位保留。
         EndHoldSpeed();
         if (_closed || !_loaded || _switchingEpisode || _player is null) return false;
         // 新按钮或系统请求取代尚未提交的滑块请求，避免 250ms 后被旧目标拉回。

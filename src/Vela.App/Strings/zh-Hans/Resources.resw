@@ -488,20 +488,20 @@
   <data name="DetailExternalTrack" xml:space="preserve"><value>外部轨道</value></data>
   <data name="DetailSpecials" xml:space="preserve"><value>特别篇</value></data>
   <data name="DetailSeasonNumber" xml:space="preserve"><value>第 {0} 季</value></data>
-  <data name="DetailTypeMovie 电影 Movie" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeSeries 剧集 Series" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeSeason 季 Season" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeEpisode 单集 Episode" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeCollectionFolder 媒体库 Library" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeFolder 文件夹 Folder" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeAudio 音乐 Music" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeMusicAlbum 专辑 Album" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeMusicArtist 歌手 Artist" xml:space="preserve"><value></value></data>
-  <data name="DetailTypePlaylist 歌单 Playlist" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeAudioBook 有声书 Audiobook" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeBook 书籍 Book" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeVideo 视频 Video" xml:space="preserve"><value></value></data>
-  <data name="DetailTypePerson 人物 Person" xml:space="preserve"><value></value></data>
+  <data name="DetailTypeMovie" xml:space="preserve"><value>电影</value></data>
+  <data name="DetailTypeSeries" xml:space="preserve"><value>剧集</value></data>
+  <data name="DetailTypeSeason" xml:space="preserve"><value>季</value></data>
+  <data name="DetailTypeEpisode" xml:space="preserve"><value>单集</value></data>
+  <data name="DetailTypeCollectionFolder" xml:space="preserve"><value>媒体库</value></data>
+  <data name="DetailTypeFolder" xml:space="preserve"><value>文件夹</value></data>
+  <data name="DetailTypeAudio" xml:space="preserve"><value>音乐</value></data>
+  <data name="DetailTypeMusicAlbum" xml:space="preserve"><value>专辑</value></data>
+  <data name="DetailTypeMusicArtist" xml:space="preserve"><value>歌手</value></data>
+  <data name="DetailTypePlaylist" xml:space="preserve"><value>歌单</value></data>
+  <data name="DetailTypeAudioBook" xml:space="preserve"><value>有声书</value></data>
+  <data name="DetailTypeBook" xml:space="preserve"><value>书籍</value></data>
+  <data name="DetailTypeVideo" xml:space="preserve"><value>视频</value></data>
+  <data name="DetailTypePerson" xml:space="preserve"><value>人物</value></data>
   <data name="DetailPeopleHeading" xml:space="preserve"><value>演职人员</value></data>
   <data name="DetailOverviewHeading" xml:space="preserve"><value>简介与详细资料</value></data>
   <data name="DetailMediaInfoHeading" xml:space="preserve"><value>媒体信息与全部版本</value></data>

@@ -14,6 +14,8 @@ public sealed partial class MainWindow
     private DownloadNotifications? _downloadNotifications;
     private sealed record DownloadResolution(string Label, IReadOnlyList<DownloadQualityProfile> Profiles);
 
+    /// <summary>恢复下载队列并连接可选系统通知；通知组件错误由其独立日志记录。</summary>
+    /// <returns>队列打开、通知尝试注册以及观察任务启动后完成。</returns>
     private async Task InitializeDownloadsAsync()
     {
         var directory = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "client", "downloads");
@@ -21,7 +23,7 @@ public sealed partial class MainWindow
         if (_closed) { await queue.DisposeAsync(); return; }
         _downloads = queue;
         _downloadNotifications = new DownloadNotifications(() => DispatcherQueue.TryEnqueue(() => { if (!_closed) { Activate(); ShowDownloads(); } }),
-            message => { if (!_closed) ShowError(message); }, () => _interfaceText);
+            () => _interfaceText);
         _downloadNotifications.Initialize();
         _downloadNoticeClock.Tick += (_, _) =>
         {

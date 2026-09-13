@@ -31,6 +31,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Root.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(NavigationPointerPressed), true);
         HomeView.ViewChanged += HomeViewChanged;
         DetailActionStatus.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
             DetailActionStatus.Visibility = string.IsNullOrEmpty(DetailActionStatus.Text) ? Visibility.Collapsed : Visibility.Visible);
@@ -95,7 +96,7 @@ public sealed partial class MainWindow : Window
             var shelves = await ReadHomeAsync(candidate, account.UserId, libraries.Items, token);
             token.ThrowIfCancellationRequested();
             CommitBrowsingRoute(account, candidate);
-            if (clearHistory) _history.Clear();
+            if (clearHistory) { _history.Clear(); _forwardHistory.Clear(); }
             _location = new("首页", new(), BrowsePage.Home);
             _showingDetail = false;
             SourceContext.Text = $"{account.Kind} / {account.DisplayName}";

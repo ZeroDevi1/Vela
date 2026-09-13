@@ -283,7 +283,7 @@ public sealed partial class MainWindow
                 _client = null;
                 _account = null;
                 _detailItem = null;
-                _history.Clear();
+                _history.Clear(); _forwardHistory.Clear();
                 _settingsReturn = null;
                 _featuredCards = [];
                 _detailFixedCards = [];

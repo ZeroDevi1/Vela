@@ -9,10 +9,6 @@ public sealed partial class PlayerWindow
     private int _seekBackwardSeconds = 10, _seekForwardSeconds = 10;
     private bool _skipIntroEnabled = true, _chapterMarkersEnabled = true;
     private bool _startMaximized;
-    private bool _playerGesturesEnabled = true;
-    private bool _progressSeekGestureEnabled = true;
-    private bool _volumeBrightnessGesturesEnabled = true;
-    private bool _zoomGestureEnabled = true;
 
     private void UpdateSeekLabels()
     {
@@ -22,6 +18,9 @@ public sealed partial class PlayerWindow
         ToolTipService.SetToolTip(ForwardButton, $"前进 {_seekForwardSeconds} 秒（→）");
     }
 
+    /// <summary>编辑桌面播放偏好，保存快进后退间隔、H 键倍速与启动窗口状态。</summary>
+    /// <param name="sender">播放偏好入口。</param>
+    /// <param name="e">点击事件。</param>
     private async void SeekSettingsClicked(object sender, RoutedEventArgs e)
     {
         PlaybackOptionsFlyout.Hide();
@@ -37,7 +36,7 @@ public sealed partial class PlayerWindow
             };
             var backward = Choice("后退间隔（秒）", _seekBackwardSeconds);
             var forward = Choice("前进间隔（秒）", _seekForwardSeconds);
-            var hold = new ComboBox { Header = "长按临时倍速", ItemsSource = new double[] { 1.5, 2, 2.5, 3 }, SelectedItem = _holdSpeed, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var hold = new ComboBox { Header = "按住 H 临时倍速", ItemsSource = new double[] { 1.5, 2, 2.5, 3 }, SelectedItem = _holdSpeed, HorizontalAlignment = HorizontalAlignment.Stretch };
             var content = new StackPanel { Spacing = 12 };
             content.Children.Add(backward); content.Children.Add(forward); content.Children.Add(hold);
             var skipIntro = new CheckBox { Content = "显示片头 / 片尾跳过按钮", IsChecked = _skipIntroEnabled };
@@ -45,17 +44,6 @@ public sealed partial class PlayerWindow
             content.Children.Add(skipIntro); content.Children.Add(chapters);
             var maximized = new CheckBox { Content = "下次打开播放器时最大化窗口", IsChecked = _startMaximized };
             content.Children.Add(maximized);
-            var gestures = new CheckBox { Content = "启用画面手势（双击、长按和滑动）", IsChecked = _playerGesturesEnabled };
-            content.Children.Add(gestures);
-            var swipeSeek = new CheckBox { Content = "启用水平滑动定位（需开启画面手势）", IsChecked = _progressSeekGestureEnabled };
-            content.Children.Add(swipeSeek);
-            var vertical = new CheckBox { Content = "启用垂直滑动音量 / 画面亮度（需开启画面手势）", IsChecked = _volumeBrightnessGesturesEnabled };
-            content.Children.Add(vertical);
-            var pinch = new CheckBox { Content = "启用普通视频双指缩放（需开启画面手势）", IsChecked = _zoomGestureEnabled };
-            content.Children.Add(pinch);
-            content.Children.Add(new TextBlock { Text = "普通视频双指张开切换裁切填充，合拢恢复完整适应；全景展平的双指视场角控制只受手势总开关控制。也可通过对应设置菜单调整。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
-            content.Children.Add(new TextBlock { Text = "右侧上下滑动调整播放器音量，左侧调整视频画面亮度。松开保留本窗口设置，取消恢复；不修改系统音量或显示器亮度。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
-            content.Children.Add(new TextBlock { Text = "关闭后仍可点按显示控制条，使用按钮和键盘快捷键（包括 H 临时倍速）。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
             content.Children.Add(new TextBlock { Text = "按钮和方向键使用相同间隔。播放操作保存后立即生效；启动最大化从下次打开在线或离线播放器生效。", TextWrapping = TextWrapping.Wrap, MaxWidth = 360 });
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme,
                 Title = "播放操作偏好", Content = new ScrollViewer { Content = content, MaxHeight = Math.Max(120, Root.ActualHeight - 200) }, PrimaryButtonText = "保存", CloseButtonText = "取消" };
@@ -67,23 +55,13 @@ public sealed partial class PlayerWindow
             var nextChapters = chapters.IsChecked == true;
             var nextHoldSpeed = (double)hold.SelectedItem;
             var nextMaximized = maximized.IsChecked == true;
-            var nextGestures = gestures.IsChecked == true;
-            var nextSwipeSeek = swipeSeek.IsChecked == true;
-            var nextVertical = vertical.IsChecked == true;
-            var nextZoom = pinch.IsChecked == true;
             await _playbackPreferences.UpdateAsync(current => current with
             {
                 SeekBackwardSeconds = nextBackward, SeekForwardSeconds = nextForward, SkipIntroEnabled = nextSkip,
-                ChapterMarkersEnabled = nextChapters, HoldPlaybackSpeed = nextHoldSpeed, StartMaximized = nextMaximized,
-                PlayerGesturesEnabled = nextGestures, ProgressSeekGestureEnabled = nextSwipeSeek, VolumeBrightnessGesturesEnabled = nextVertical, ZoomGestureEnabled = nextZoom
+                ChapterMarkersEnabled = nextChapters, HoldPlaybackSpeed = nextHoldSpeed, StartMaximized = nextMaximized
             });
             saved = true;
             _startMaximized = nextMaximized;
-            _playerGesturesEnabled = nextGestures;
-            _progressSeekGestureEnabled = nextSwipeSeek;
-            _volumeBrightnessGesturesEnabled = nextVertical;
-            _zoomGestureEnabled = nextZoom;
-            if (!_closed && (!nextGestures || !nextSwipeSeek || !nextVertical || !nextZoom)) EndHoldSpeed();
             _holdSpeed = nextHoldSpeed;
             _seekBackwardSeconds = nextBackward; _seekForwardSeconds = nextForward;
             _skipIntroEnabled = nextSkip; _chapterMarkersEnabled = nextChapters;

@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
 using Vela.Playback;
@@ -28,8 +28,14 @@ public sealed partial class PlayerWindow
         ToolTipService.SetToolTip(NextEpisodeButton, nextLabel);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(NextEpisodeButton, nextLabel);
         NextEpisodeButton.IsEnabled = available && _loaded && !_switchingEpisode && (_audioQueue is null ? !_lastEpisode : _audioQueue.Adjacent(1) is not null);
-        PreviousTrackButton.Visibility = QueueButton.Visibility = RepeatQueue.Visibility = ShuffleQueue.Visibility = _audioQueue is null ? Visibility.Collapsed : Visibility.Visible;
-        PreviousTrackButton.IsEnabled = QueueButton.IsEnabled = _audioQueue is not null && _loaded && !_switchingEpisode;
+        QueueButton.Visibility = RepeatQueue.Visibility = ShuffleQueue.Visibility = _audioQueue is null ? Visibility.Collapsed : Visibility.Visible;
+        PreviousTrackButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        PreviousTrackButton.IsEnabled = available && _loaded && !_switchingEpisode && !_episodeListLoading;
+        QueueButton.IsEnabled = _audioQueue is not null && _loaded && !_switchingEpisode;
+        ToolTipService.SetToolTip(PreviousTrackButton, _audioQueue is null ? "上一集" : "上一首");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(PreviousTrackButton, _audioQueue is null ? "上一集" : "上一首");
+        EpisodeListButton.IsEnabled = _loaded && !_switchingEpisode;
+        UpdateTransportLayout();
         RepeatQueue.IsEnabled = ShuffleQueue.IsEnabled = !_switchingEpisode;
         LyricsButton.IsEnabled = !_switchingEpisode;
         CompatibleAudioButton.IsEnabled = !_switchingEpisode;
@@ -43,7 +49,7 @@ public sealed partial class PlayerWindow
     /// <summary>通过引擎 eof-reached 判定结束，不用估算剩余时长触发提前切集。</summary>
     private void CheckEpisodeEnd()
     {
-        if (!_loaded || _focusSuspended || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _sleepPauseRequested || _endHandled || _lastEpisode || AutoNext.IsChecked != true ||
+        if (!_loaded || _focusSuspended || _episodePickerOpen || _episodeListLoading || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _sleepPauseRequested || _endHandled || _lastEpisode || AutoNext.IsChecked != true ||
             (_audioQueue is null && (_item.Type != "Episode" || string.IsNullOrWhiteSpace(_item.Metadata.SeriesId)))) return;
         if (_player?.GetText("eof-reached") != "yes") return;
         _endHandled = true;
@@ -65,9 +71,11 @@ public sealed partial class PlayerWindow
     /// <param name="retryCompatibleAudio">明确重试当前音频的 MP3 转码，保留条目、版本和当前位置；false 按队列切换。</param>
     /// <param name="reconfigure">当前视频的画质或轨道调整；固定版本、当前位置和暂停状态，不能与兼容音频重试同时使用。</param>
     /// <param name="replacement">同账号已验证的候选线路客户端；必须搭配 reconfigure，旧上报和编码清理结束后才接管。</param>
-    /// <returns>新加载命令提交、无下一集、取消或错误展示后完成；关闭流程等待此任务。</returns>
+    /// <param name="episodeDirection">视频相邻切换方向，-1 上一集、1 下一集；显式目标或重配时忽略。</param>
+    /// <param name="episodeId">从当前系列列表选中的条目 ID；重新读取并校验系列后才播放。</param>
+    /// <returns>新加载命令提交、无相邻集、取消或错误展示后完成；关闭流程等待此任务。</returns>
     private async Task AdvanceEpisodeAsync(int? queueIndex = null, bool retryCompatibleAudio = false, PlaybackReconfiguration? reconfigure = null,
-        MediaServerClient? replacement = null)
+        MediaServerClient? replacement = null, int episodeDirection = 1, string? episodeId = null)
     {
         EndHoldSpeed();
         _switchingEpisode = true;
@@ -86,14 +94,19 @@ public sealed partial class PlayerWindow
             if (retryCompatibleAudio && _item.Type is not ("Audio" or "AudioBook")) throw new InvalidOperationException("兼容模式仅支持音频。");
             var targetIndex = restarting ? _audioQueue?.Index : _audioQueue is null ? null : queueIndex ?? _audioQueue.Adjacent(1);
             var next = restarting ? _item with { PositionTicks = _positionTicks }
-                : _audioQueue is null ? await _client.GetFollowingEpisodeAsync(_userId, _item, _lifetime.Token)
+                : _audioQueue is null ? episodeId is not null
+                    ? await _client.GetItemAsync(_userId, episodeId, _lifetime.Token)
+                    : await _client.GetAdjacentEpisodeAsync(_userId, _item, episodeDirection, _lifetime.Token)
                 : targetIndex is { } index ? await _client.GetItemAsync(_userId, _audioQueue.Items[index].Id, _lifetime.Token) : null;
             if (next is null)
             {
-                _lastEpisode = true;
-                ShowQueueStatus(_audioQueue is null ? "已是本系列最后一集。" : "播放队列已结束。", InfoBarSeverity.Informational);
+                if (episodeDirection == 1) _lastEpisode = true;
+                ShowQueueStatus(_audioQueue is null ? episodeDirection == -1 ? "已是本系列第一集。" : "已是本系列最后一集。" : "播放队列已结束。", InfoBarSeverity.Informational);
                 return;
             }
+            // 视频目标始终属于当前系列，服务端变化不能导致播放其他作品。
+            if (_audioQueue is null && !restarting && (next.Type != "Episode" || next.Metadata.SeriesId != _item.Metadata.SeriesId))
+                throw new InvalidDataException("目标单集已不属于当前系列，请重新打开剧集列表。");
             if (_audioQueue is not null && !restarting)
             {
                 if (next.Type is not ("Audio" or "AudioBook")) throw new InvalidDataException("队列曲目类型已改变。");

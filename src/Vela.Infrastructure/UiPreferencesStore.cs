@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Vela.Domain;
 
 namespace Vela.Infrastructure;
 
@@ -19,7 +20,16 @@ public enum UiLanguage { SimplifiedChinese, English }
 /// <param name="Theme">主题；默认深色。</param>
 /// <param name="ShowFeatured">首页是否显示带背景图的精选区，不改变服务端数据。</param>
 /// <param name="Language">界面语言；旧配置缺省为简体中文。未迁移的文本仍保留原文。</param>
-public sealed record UiPreferences(UiTheme Theme = UiTheme.Dark, bool ShowFeatured = true, UiLanguage Language = UiLanguage.SimplifiedChinese);
+public sealed record UiPreferences(UiTheme Theme = UiTheme.Dark, bool ShowFeatured = true, UiLanguage Language = UiLanguage.SimplifiedChinese)
+{
+    /// <summary>以账号 GUID 和媒体库 ID 组成键，分别保存各库的排序字段和方向；旧配置默认为空。</summary>
+    public Dictionary<string, LibrarySortPreference> LibrarySorts { get; init; } = new();
+}
+
+/// <summary>单个媒体库的持久排序，不包含分页或临时筛选。</summary>
+/// <param name="Sort">服务端排序字段。</param>
+/// <param name="Descending">true 表示降序。</param>
+public sealed record LibrarySortPreference(MediaSort Sort, bool Descending);
 
 /// <summary>以原子文件替换保存小型界面偏好；读写失败直接向 UI 报告。</summary>
 public sealed class UiPreferencesStore
@@ -75,6 +85,8 @@ public sealed class UiPreferencesStore
     private static void Validate(UiPreferences value)
     {
         ArgumentNullException.ThrowIfNull(value);
+        if (value.LibrarySorts is null || value.LibrarySorts.Any(entry => string.IsNullOrWhiteSpace(entry.Key) || entry.Value is null || !Enum.IsDefined(entry.Value.Sort)))
+            throw new InvalidDataException("媒体库排序配置无效。");
         if (!Enum.IsDefined(value.Theme)) throw new InvalidDataException("界面主题配置无效。");
         if (!Enum.IsDefined(value.Language)) throw new InvalidDataException("界面语言配置无效。");
     }

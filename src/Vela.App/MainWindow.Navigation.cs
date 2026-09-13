@@ -64,7 +64,7 @@ public sealed partial class MainWindow
             await RunAsync(async token =>
             {
                 await OpenMediaAsync(library, token, pushHistory: false);
-                _history.Clear();
+                _history.Clear(); _forwardHistory.Clear();
                 LibraryView.IsBackEnabled = false;
             });
             if (!_closed) SelectCurrentAccount();
@@ -95,7 +95,7 @@ public sealed partial class MainWindow
                 _ => new BrowseLocation("首页", new(), BrowsePage.Home)
             };
             await BrowseAsync(location, token);
-            _history.Clear();
+            _history.Clear(); _forwardHistory.Clear();
             LibraryView.IsBackEnabled = false;
         });
     }
@@ -131,7 +131,7 @@ public sealed partial class MainWindow
             if (account.IsPrivate && !explicitAccount) throw new InvalidDataException("该账号已设为私密，请从账号入口打开。");
             var previous = CaptureNavigation();
             await OpenDetailAsync(itemId, account, token, expectedCatalog: identity);
-            _history.Push(previous);
+            RememberNavigation(previous);
             LibraryView.IsBackEnabled = true;
             SelectCurrentAccount();
             opened = true;
@@ -155,10 +155,13 @@ public sealed partial class MainWindow
             var query = item.Metadata.CollectionType == "music"
                 ? new MediaQuery { ParentId = item.Id, Recursive = true, Types = ["MusicAlbum"] }
                 : new MediaQuery { ParentId = item.Id };
+            // 仅在重新进入媒体库时恢复排序；返回历史仍使用原始完整查询。
+            if (_account is not null && _preferences.LibrarySorts.TryGetValue($"{_account.Id:N}/{item.Id}", out var savedSort))
+                query = query with { Sort = savedSort.Sort, Descending = savedSort.Descending };
             await BrowseAsync(new(item.Name, query), token);
         }
         else await OpenDetailAsync(item.Id, source ?? _account ?? throw new InvalidOperationException("未选择来源账号。"), token);
-        if (pushHistory) _history.Push(previous);
+        if (pushHistory) RememberNavigation(previous);
         LibraryView.IsBackEnabled = _history.Count > 0;
     }
 
@@ -175,7 +178,7 @@ public sealed partial class MainWindow
             if (_showingDetail && _detailItem is { Type: "Series" or "Season" } series)
                 location = new($"{series.Name} · 单集搜索", new() { ParentId = series.Id, Types = ["Episode"], Recursive = true, Search = args.QueryText });
             await BrowseAsync(location, token);
-            _history.Push(previous);
+            RememberNavigation(previous);
             LibraryView.IsBackEnabled = true;
         });
     }
@@ -266,6 +269,13 @@ public sealed partial class MainWindow
     /// <param name="args">返回事件。</param>
     private async void BackRequested(NavigationView sender, NavigationViewBackRequestedEventArgs args)
     {
+        await NavigateBackAsync();
+    }
+
+    /// <summary>执行返回；网络恢复成功后才移动历史，失败允许重试。</summary>
+    /// <returns>返回操作结束后完成。</returns>
+    private async Task NavigateBackAsync()
+    {
         await RunAsync(async token =>
         {
             if (_showingSettings)
@@ -276,8 +286,11 @@ public sealed partial class MainWindow
             }
             else if (_history.TryPeek(out var previous))
             {
+                // 当前完整位置用于前进恢复；失败时两侧历史不动。
+                var current = CaptureNavigation();
                 await RestoreNavigationAsync(previous, token);
                 _history.Pop();
+                _forwardHistory.Push(current);
             }
             LibraryView.IsBackEnabled = _history.Count > 0;
         });

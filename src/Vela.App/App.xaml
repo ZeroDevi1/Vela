@@ -9,10 +9,10 @@
             <!-- 根窗口引用的主题资源必须先于窗口实例化注册，不能定义在使用它的根元素内部。 -->
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <Color x:Key="AppSurfaceColor">#15171C</Color>
+                    <Color x:Key="AppSurfaceColor">#111111</Color>
                     <SolidColorBrush x:Key="AppSurfaceBrush" Color="{StaticResource AppSurfaceColor}" />
                     <SolidColorBrush x:Key="AppPaneBrush" Color="#202020" />
-                    <SolidColorBrush x:Key="AppCardBrush" Color="#22252D" />
+                    <SolidColorBrush x:Key="AppCardBrush" Color="#202020" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <Color x:Key="AppSurfaceColor">#F5F5F5</Color>

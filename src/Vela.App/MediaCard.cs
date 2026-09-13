@@ -68,9 +68,9 @@ public sealed class MediaCard(MediaItem item, string source, bool landscape = fa
     public Microsoft.UI.Xaml.Visibility ProgressVisibility => Item.RunTimeTicks is > 0 && Item.PositionTicks > 0
         ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
     /// <summary>媒体库与单集用横卡；电影和剧集保持 2:3 海报比例，单位 DIP。</summary>
-    public double CardWidth { get; init; } = landscape ? 260 : 160;
+    public double CardWidth { get; init; } = landscape ? 220 : 144;
     /// <summary>海报高度，单位 DIP；专辑为正方形，媒体库与单集为 16:9。</summary>
-    public double PosterHeight { get; init; } = landscape ? 146.25 : album ? 160 : 240;
+    public double PosterHeight { get; init; } = landscape ? 123.75 : album ? 144 : 216;
     /// <summary>当前图片；尚未加载、缺图或失败时为 null。</summary>
     public BitmapImage? Poster { get; private set; }
     /// <summary>无图原因和读取状态，图片失败不能伪装成功。</summary>

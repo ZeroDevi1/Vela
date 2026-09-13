@@ -94,6 +94,7 @@ public sealed partial class MainWindow
         "Series" => client.GetSeasonsAsync(userId, detail.Id, token),
         "Season" when detail.Metadata.SeriesId is { } seriesId => client.GetEpisodesAsync(userId, seriesId, detail.Id, start, token),
         "Season" => client.GetItemsAsync(userId, new MediaQuery { ParentId = detail.Id, Start = start, Limit = 100, Sort = MediaSort.IndexNumber, Types = ["Episode"] }, token),
+        "Episode" when detail.Metadata.SeriesId is { } seriesId && detail.Metadata.SeasonId is { } seasonId => client.GetEpisodesAsync(userId, seriesId, seasonId, start, token),
         "MusicAlbum" => client.GetItemsAsync(userId, new MediaQuery { ParentId = detail.Id, Start = start, Limit = 100, Sort = MediaSort.IndexNumber, Types = ["Audio"] }, token),
         "Playlist" => client.GetPlaylistItemsAsync(userId, detail.Id, start, token),
         "MusicArtist" => client.GetItemsAsync(userId, new MediaQuery { PersonId = detail.Id, Recursive = true, Start = start, Limit = 100, Types = ["Audio"] }, token),
@@ -173,9 +174,11 @@ public sealed partial class MainWindow
         DetailFilters.Children.Clear();
         foreach (var genre in detail.Metadata.Genres) AddDetailFilter(genre, true);
         foreach (var tag in detail.Metadata.Tags) AddDetailFilter(tag, false);
-        var posterItem = detail.Type == "Season" && detail.PrimaryImageTag is not null ? detail
+        // 单集优先使用自己的横向剧照；季/系列继续使用竖海报，避免把系列海报裁成剧照。
+        var posterItem = detail.Type == "Episode" ? detail : detail.Type == "Season" && detail.PrimaryImageTag is not null ? detail
             : seriesArtwork?.PrimaryImageTag is not null ? seriesArtwork : detail;
-        var poster = new MediaCard(posterItem, _account.DisplayName);
+        var poster = new MediaCard(posterItem, _account.DisplayName, landscape: detail.Type == "Episode",
+            preferBackdrop: detail.Type == "Episode" && detail.PrimaryImageTag is null);
         DetailPosterPanel.DataContext = poster;
         DetailPosterPanel.Visibility = poster.ArtworkTag is not null ? Visibility.Visible : Visibility.Collapsed;
         var artwork = new MediaCard(detail.BackdropImageTag is not null ? detail : seriesArtwork ?? detail, _account.DisplayName, preferBackdrop: true, featured: true);
@@ -193,7 +196,8 @@ public sealed partial class MainWindow
         DetailRelatedStatus.Text = related.Error ?? (relatedCards.Length == 0 ? InterfaceText("DetailNoRelated", "暂无相关作品。") : "");
         DetailRelatedSection.Visibility = detail.Type is "Movie" or "Series" or "Person" ? Visibility.Visible : Visibility.Collapsed;
         DetailChildrenTitle.Text = detail.Type switch { "Series" => InterfaceText("DetailSeasons", "季"), "MusicAlbum" or "MusicArtist" => InterfaceText("DetailTracks", "曲目"), "Playlist" => InterfaceText("DetailPlaylistItems", "歌单内容"), _ => InterfaceText("DetailEpisodes", "剧集") };
-        DetailChildrenSection.Visibility = detail.Type is "Series" or "Season" or "MusicAlbum" or "MusicArtist" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
+        DetailChildrenSection.Visibility = detail.Type is "Series" or "Season" or "MusicAlbum" or "MusicArtist" or "Playlist" ||
+            detail.Type == "Episode" && detail.Metadata.SeasonId is not null && detail.Metadata.SeriesId is not null ? Visibility.Visible : Visibility.Collapsed;
         _detailFixedCards = (artwork.UsesBackdrop ? new[] { poster, artwork } : [poster]).Concat(people).Concat(relatedCards).ToArray();
         RenderDetailChildren(children, childrenStart);
         UpdateDetailLayout();
@@ -220,7 +224,7 @@ public sealed partial class MainWindow
         {
             var previous = CaptureNavigation();
             await BrowseAsync(new(filter.Value, new() { Recursive = true, Genre = filter.IsGenre ? filter.Value : null, Tag = filter.IsGenre ? null : filter.Value }), token);
-            _history.Push(previous);
+            RememberNavigation(previous);
             LibraryView.IsBackEnabled = true;
         });
     }
@@ -242,6 +246,8 @@ public sealed partial class MainWindow
         DetailChildren.Visibility = episodes ? Visibility.Collapsed : Visibility.Visible;
         DetailEpisodes.Visibility = episodes ? Visibility.Visible : Visibility.Collapsed;
         DetailChildren.ItemsSource = episodes ? Array.Empty<MediaCard>() : cards;
+        // 横向剧照与竖海报各按实际卡片高度留出标题空间，不保留一整排空白。
+        DetailChildren.Height = cards.Length > 0 ? cards.Max(card => card.PosterHeight) + 68 : 284;
         _compactEpisodes = episodes && section.Page?.TotalCount > 100;
         DetailEpisodes.ItemsSource = episodes ? cards : Array.Empty<MediaCard>();
         EpisodeNumberInput.Text = "";

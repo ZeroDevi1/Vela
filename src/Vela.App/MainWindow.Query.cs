@@ -49,7 +49,7 @@ public sealed partial class MainWindow
     private async void SortSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingQuery || SortChoice.SelectedItem is not ComboBoxItem { Tag: string tag } || !Enum.TryParse<MediaSort>(tag, out var sort)) return;
-        await RunAsync(token => BrowseAsync(_location with { Query = _location.Query with { Sort = sort, Start = 0 } }, token));
+        await RunAsync(token => ChangeLibrarySortAsync(_location.Query with { Sort = sort, Start = 0 }, token));
         if (!_closed) SyncQueryControls();
     }
 
@@ -58,7 +58,28 @@ public sealed partial class MainWindow
     /// <param name="e">点击事件。</param>
     private async void SortDirectionClicked(object sender, RoutedEventArgs e)
     {
-        await RunAsync(token => BrowseAsync(_location with { Query = _location.Query with { Descending = !_location.Query.Descending, Start = 0 } }, token));
+        await RunAsync(token => ChangeLibrarySortAsync(_location.Query with { Descending = !_location.Query.Descending, Start = 0 }, token));
+        if (!_closed) SyncQueryControls();
+    }
+
+    /// <summary>查询成功后保存当前媒体库排序；磁盘失败明确上报，保留已加载页面。</summary>
+    /// <param name="query">新排序与保留的筛选条件。</param>
+    /// <param name="token">当前操作取消信号。</param>
+    /// <returns>页面加载和偏好保存结束后完成。</returns>
+    private async Task ChangeLibrarySortAsync(MediaQuery query, CancellationToken token)
+    {
+        await BrowseAsync(_location with { Query = query }, token);
+        if (!_preferencesLoaded || _account is null || _location.Page != BrowsePage.Items || query.ParentId is not { } libraryId
+            || !MediaLibrariesNav.MenuItems.OfType<NavigationViewItem>().Any(node => node.Tag is MediaItem library && library.Id == libraryId)) return;
+        // 复制偏好后原子保存，写入失败不篡改内存中的持久配置。
+        var sorts = new Dictionary<string, LibrarySortPreference>(_preferences.LibrarySorts)
+        {
+            [$"{_account.Id:N}/{libraryId}"] = new(query.Sort, query.Descending)
+        };
+        // 完整配置保留主题、语言和其他媒体库的选择。
+        var preferences = _preferences with { LibrarySorts = sorts };
+        await _preferenceStore.SaveAsync(preferences);
+        _preferences = preferences;
     }
 
     /// <summary>切换媒体类型，作用于整个服务端结果集而非当前页。</summary>

@@ -19,10 +19,15 @@ public sealed partial class PlayerWindow
     private string? _prefetchAttemptItem;
     private bool _prefetchEnabled = true;
 
+    /// <summary>仅在当前媒体至少缓存 30 秒且不在缓冲时启动一次预加载；条件不足时留待后续缓存轮询，不发网络请求。</summary>
     private void BeginNextEpisodePrefetch()
     {
         if (_closed || !_loaded || _switchingEpisode || !_prefetchEnabled || _preparedEpisode is not null || !_prefetchTask.IsCompleted || !_prefetchReleaseTask.IsCompleted ||
             _item.Type != "Episode" || string.IsNullOrWhiteSpace(_item.Metadata.SeriesId) || _prefetchAttemptItem == _item.Id) return;
+        // file-loaded 只表示容器已打开，不能证明续播定位完成或当前集的带宽充足。
+        if (_player is null || _player.GetText("paused-for-cache") == "yes" ||
+            !double.TryParse(_player.GetText("demuxer-cache-duration"), CultureInfo.InvariantCulture, out var bufferedSeconds) ||
+            !double.IsFinite(bufferedSeconds) || bufferedSeconds < 30) return;
         _prefetchAttemptItem = _item.Id;
         _prefetchCancellation?.Dispose();
         _prefetchCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);

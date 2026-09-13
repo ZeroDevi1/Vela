@@ -54,8 +54,9 @@ public sealed partial class MainWindow
     {
         var offset = _homeOffset;
         UpdateLibraryNavigation(libraries);
+        // 媒体库入口使用 200 × 112.5 DIP 横图，与继续观看的横卡保持相近的视觉权重。
         var libraryCards = libraries.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true)
-            { CardWidth = 136, PosterHeight = 76.5 }).ToArray();
+            { CardWidth = 200, PosterHeight = 112.5 }).ToArray();
         var resumeCards = shelves.Resume.Items.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true)).ToArray();
         var nextUpCards = shelves.NextUp.Items.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true)).ToArray();
         HomeLibraries.ItemsSource = libraryCards;
@@ -167,7 +168,7 @@ public sealed partial class MainWindow
         {
             var previous = CaptureNavigation();
             await BrowseAsync(new(InterfaceText("HomeNextUp", "接下来观看"), new() { Limit = 30 }, BrowsePage.NextUp), token);
-            _history.Push(previous);
+            RememberNavigation(previous);
             LibraryView.IsBackEnabled = true;
         });
     }
@@ -178,7 +179,7 @@ public sealed partial class MainWindow
         {
             var previous = CaptureNavigation();
             await BrowseAsync(new(InterfaceText("HomeResume", "继续观看"), new() { Limit = 30 }, BrowsePage.Resume), token);
-            _history.Push(previous);
+            RememberNavigation(previous);
             LibraryView.IsBackEnabled = true;
         });
     }

@@ -18,8 +18,8 @@
                 </Style>
                 <ItemsPanelTemplate x:Key="HorizontalShelfPanel"><ItemsStackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
                 <DataTemplate x:Key="PersonCardTemplate">
-                    <StackPanel Width="160" Spacing="10" ToolTipService.ToolTip="{Binding Name}">
-                        <Border Width="144" Height="144" CornerRadius="72" Background="{ThemeResource AppCardBrush}" HorizontalAlignment="Center">
+                    <StackPanel Width="144" Spacing="6" ToolTipService.ToolTip="{Binding Name}">
+                        <Border Width="144" Height="216" CornerRadius="4" Background="{ThemeResource AppCardBrush}" HorizontalAlignment="Center">
                             <Grid><FontIcon Glyph="&#xE77B;" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><Image Source="{Binding Poster}" Stretch="UniformToFill" /></Grid>
                         </Border>
                         <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
@@ -46,8 +46,8 @@
                     </Grid>
                 </DataTemplate>
                 <DataTemplate x:Key="MediaPosterTemplate">
-                    <StackPanel Width="{Binding CardWidth}" Spacing="8" ToolTipService.ToolTip="{Binding Name}">
-                        <Border Height="{Binding PosterHeight}" CornerRadius="12" Background="{ThemeResource AppCardBrush}">
+                    <StackPanel Width="{Binding CardWidth}" Spacing="5" ToolTipService.ToolTip="{Binding Name}">
+                        <Border Height="{Binding PosterHeight}" CornerRadius="4" Background="{ThemeResource AppCardBrush}">
                             <Grid>
                                 <StackPanel Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Center">
                                     <FontIcon ToolTipService.ToolTip="{Binding ImageStatus}" Glyph="&#xE8B9;" FontSize="28" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -59,9 +59,9 @@
                                 <ProgressBar Value="{Binding WatchProgress}" Visibility="{Binding ProgressVisibility}" Maximum="100" VerticalAlignment="Bottom" Height="4" AutomationProperties.Name="观看进度" />
                             </Grid>
                         </Border>
-                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Metadata}" FontSize="12" Style="{StaticResource QuietText}" MaxLines="1" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding Source}" Visibility="{Binding SourceVisibility}" FontSize="11" Style="{StaticResource QuietText}" MaxLines="1" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Name}" FontWeight="Normal" FontSize="14" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Metadata}" TextAlignment="Center" FontSize="12" Style="{StaticResource QuietText}" MaxLines="1" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Source}" TextAlignment="Center" Visibility="{Binding SourceVisibility}" FontSize="11" Style="{StaticResource QuietText}" MaxLines="1" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </DataTemplate>
             </ResourceDictionary>
@@ -163,7 +163,7 @@
                                         </StackPanel>
                                     </Grid>
                                     <TextBlock x:Name="HomeLibrariesStatus" Style="{StaticResource QuietText}" />
-                                    <ListView x:Name="HomeLibraries" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="144" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="媒体库" />
+                                    <ListView x:Name="HomeLibraries" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="180" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="媒体库" />
                                 </StackPanel>
                                 <StackPanel Margin="24,0" Spacing="12">
                                     <Grid>
@@ -176,7 +176,7 @@
                                         </StackPanel>
                                     </Grid>
                                     <TextBlock x:Name="HomeResumeStatus" Style="{StaticResource QuietText}" />
-                                    <ListView x:Name="HomeResume" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="214" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="继续观看" />
+                                    <ListView x:Name="HomeResume" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="192" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="继续观看" />
                                 </StackPanel>
                                 <StackPanel Margin="24,0" Spacing="12">
                                     <Grid>
@@ -189,7 +189,7 @@
                                         </StackPanel>
                                     </Grid>
                                     <TextBlock x:Name="HomeNextUpStatus" Style="{StaticResource QuietText}" />
-                                    <ListView x:Name="HomeNextUp" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="214" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="接下来观看" />
+                                    <ListView x:Name="HomeNextUp" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="192" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="接下来观看" />
                                 </StackPanel>
 
                                 <StackPanel x:Name="HomeLibraryLatest" Spacing="28" />
@@ -232,7 +232,7 @@
                                             <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="Transparent" Offset="0.25" /><GradientStop Color="{ThemeResource AppSurfaceColor}" Offset="1" /></LinearGradientBrush></Rectangle.Fill></Rectangle>
                                         </Grid>
                                     </Border>
-                                    <StackPanel Margin="32,20,32,0" Spacing="32">
+                                    <StackPanel Margin="28,16,28,0" Spacing="20">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                             <StackPanel Spacing="4">
@@ -244,13 +244,13 @@
                                             </StackPanel>
                                             <Button Grid.Column="1" Click="RefreshPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="刷新详情" ToolTipService.ToolTip="刷新"><FontIcon Glyph="&#xE72C;" FontSize="16" /></Button>
                                         </Grid>
-                                        <Grid x:Name="DetailColumns" ColumnSpacing="28" RowSpacing="20" SizeChanged="DetailColumnsSizeChanged">
+                                        <Grid x:Name="DetailColumns" ColumnSpacing="32" RowSpacing="20" SizeChanged="DetailColumnsSizeChanged">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="200" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                            <Border x:Name="DetailPosterPanel" Height="300" Width="200" CornerRadius="10" VerticalAlignment="Top" HorizontalAlignment="Left" Background="{ThemeResource AppCardBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                                            <Border x:Name="DetailPosterPanel" Grid.RowSpan="2" Height="390" Width="260" CornerRadius="4" VerticalAlignment="Top" HorizontalAlignment="Left" Background="{ThemeResource AppCardBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                                                 <Grid><TextBlock Text="{Binding ImageStatus}" TextWrapping="Wrap" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center" /><Image Source="{Binding Poster}" Stretch="UniformToFill" /></Grid>
                                             </Border>
-                                            <StackPanel x:Name="DetailInformation" Grid.Column="1" Spacing="16" MaxWidth="860" HorizontalAlignment="Left">
+                                            <StackPanel x:Name="DetailInformation" Grid.Column="1" Spacing="14" HorizontalAlignment="Stretch">
                                                 <StackPanel Spacing="6">
                                                     <TextBlock x:Name="DetailName" FontSize="32" FontWeight="SemiBold" TextWrapping="Wrap" />
                                                     <TextBlock x:Name="DetailOriginalTitle" FontSize="15" Style="{StaticResource QuietText}" />
@@ -276,26 +276,11 @@
                                                     </Button>
                                                 </StackPanel>
                                                 <TextBlock x:Name="DetailActionStatus" Visibility="Collapsed" Style="{StaticResource QuietText}" AutomationProperties.LiveSetting="Polite" />
-                                                <TextBlock x:Name="DetailOverview" TextWrapping="Wrap" FontSize="15" LineHeight="25" MaxLines="4" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
+                                                <TextBlock x:Name="DetailOverview" TextWrapping="Wrap" FontSize="14" LineHeight="23" IsTextSelectionEnabled="True" />
                                                 <TextBlock x:Name="DetailState" FontSize="12" Style="{StaticResource QuietText}" />
                                                 <CheckBox x:Name="CompatibleAudioChoice" Content="兼容音频" ToolTipService.ToolTip="服务器转为 MP3 · 320 kbps · 双声道" Visibility="Collapsed" />
                                             </StackPanel>
-                                        </Grid>
-                                    </StackPanel>
-                                </Grid>
-                                <StackPanel x:Name="DetailPartsSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
-                                    <TextBlock x:Name="DetailPartsHeading" Text="影片分段 / 多 CD" FontSize="20" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="DetailPartsStatus" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
-                                    <Button x:Name="DetailPartsRefreshButton" Content="刷新分段" Click="RefreshPartsClicked" />
-                                    <ListView x:Name="DetailPartsRows" SelectionMode="None" MaxHeight="340" AutomationProperties.Name="影片分段">
-                                        <ListView.ItemTemplate><DataTemplate><StackPanel Spacing="6" Margin="0,6">
-                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding Summary}" Style="{StaticResource QuietText}" TextWrapping="Wrap" />
-                                            <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="{Binding PlayLabel}" Tag="{Binding}" Click="PlayPartClicked" /><Button Content="{Binding RestartLabel}" Tag="{Binding}" Click="RestartPartClicked" /></StackPanel>
-                                        </StackPanel></DataTemplate></ListView.ItemTemplate>
-                                    </ListView>
-                                </StackPanel>
-                                <StackPanel x:Name="DetailChildrenSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
+                                <StackPanel x:Name="DetailChildrenSection" Grid.Column="1" Grid.Row="1" Margin="0" Spacing="12" Visibility="Collapsed">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <TextBlock x:Name="DetailChildrenTitle" FontSize="20" FontWeight="SemiBold" />
@@ -313,11 +298,26 @@
                                     </StackPanel>
                                     <TextBlock x:Name="DetailChildrenPage" Style="{StaticResource QuietText}" />
                                     <TextBlock x:Name="DetailChildrenStatus" Style="{StaticResource QuietText}" />
-                                    <ListView x:Name="DetailChildren" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="308" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="季与单集" />
+                                    <ListView x:Name="DetailChildren" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="284" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="季与单集" />
                                     <ListView x:Name="DetailEpisodes" Visibility="Collapsed" ItemTemplate="{StaticResource EpisodeRowTemplate}" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="Single" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="单集列表">
-                                        <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0,0,0,8" /><Setter Property="Background" Value="{ThemeResource LayerFillColorDefaultBrush}" /><Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" /><Setter Property="BorderThickness" Value="1" /><Setter Property="CornerRadius" Value="10" /><Setter Property="AutomationProperties.Name" Value="{Binding EpisodeTitle}" /></Style></ListView.ItemContainerStyle>
+                                        <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0,0,0,8" /><Setter Property="Background" Value="Transparent" /><Setter Property="BorderThickness" Value="0" /><Setter Property="CornerRadius" Value="4" /><Setter Property="AutomationProperties.Name" Value="{Binding EpisodeTitle}" /></Style></ListView.ItemContainerStyle>
                                     </ListView>
 
+                                </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Grid>
+                                <StackPanel x:Name="DetailPartsSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
+                                    <TextBlock x:Name="DetailPartsHeading" Text="影片分段 / 多 CD" FontSize="20" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="DetailPartsStatus" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                    <Button x:Name="DetailPartsRefreshButton" Content="刷新分段" Click="RefreshPartsClicked" />
+                                    <ListView x:Name="DetailPartsRows" SelectionMode="None" MaxHeight="340" AutomationProperties.Name="影片分段">
+                                        <ListView.ItemTemplate><DataTemplate><StackPanel Spacing="6" Margin="0,6">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                            <TextBlock Text="{Binding Summary}" Style="{StaticResource QuietText}" TextWrapping="Wrap" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="{Binding PlayLabel}" Tag="{Binding}" Click="PlayPartClicked" /><Button Content="{Binding RestartLabel}" Tag="{Binding}" Click="RestartPartClicked" /></StackPanel>
+                                        </StackPanel></DataTemplate></ListView.ItemTemplate>
+                                    </ListView>
                                 </StackPanel>
                                 <StackPanel x:Name="DetailPeopleSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
                                     <Grid>
@@ -329,7 +329,7 @@
                                             <Button x:Name="DetailPeopleNext" Tag="DetailPeople:1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="下一组" ToolTipService.ToolTip="下一组"><FontIcon Glyph="&#xE76C;" FontSize="12" /></Button>
                                         </StackPanel>
                                     </Grid>
-                                    <ListView x:Name="DetailPeople" ItemTemplate="{StaticResource PersonCardTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="220" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="演职人员" />
+                                    <ListView x:Name="DetailPeople" ItemTemplate="{StaticResource PersonCardTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="284" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="演职人员" />
                                 </StackPanel>
                                 <StackPanel x:Name="DetailRelatedSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
                                     <Grid>
@@ -342,7 +342,7 @@
                                         </StackPanel>
                                     </Grid>
                                     <TextBlock x:Name="DetailRelatedStatus" Style="{StaticResource QuietText}" />
-                                    <ListView x:Name="DetailRelated" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="308" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="相关作品" />
+                                    <ListView x:Name="DetailRelated" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="284" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="相关作品" />
                                 </StackPanel>
                                 <Expander x:Name="DetailOverviewSection" Header="简介与详细资料" Margin="28,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                     <StackPanel Spacing="16">

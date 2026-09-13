@@ -488,20 +488,20 @@
   <data name="DetailExternalTrack" xml:space="preserve"><value>External track</value></data>
   <data name="DetailSpecials" xml:space="preserve"><value>Specials</value></data>
   <data name="DetailSeasonNumber" xml:space="preserve"><value>Season {0}</value></data>
-  <data name="DetailTypeMovie 电影 Movie" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeSeries 剧集 Series" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeSeason 季 Season" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeEpisode 单集 Episode" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeCollectionFolder 媒体库 Library" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeFolder 文件夹 Folder" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeAudio 音乐 Music" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeMusicAlbum 专辑 Album" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeMusicArtist 歌手 Artist" xml:space="preserve"><value></value></data>
-  <data name="DetailTypePlaylist 歌单 Playlist" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeAudioBook 有声书 Audiobook" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeBook 书籍 Book" xml:space="preserve"><value></value></data>
-  <data name="DetailTypeVideo 视频 Video" xml:space="preserve"><value></value></data>
-  <data name="DetailTypePerson 人物 Person" xml:space="preserve"><value></value></data>
+  <data name="DetailTypeMovie" xml:space="preserve"><value>Movie</value></data>
+  <data name="DetailTypeSeries" xml:space="preserve"><value>Series</value></data>
+  <data name="DetailTypeSeason" xml:space="preserve"><value>Season</value></data>
+  <data name="DetailTypeEpisode" xml:space="preserve"><value>Episode</value></data>
+  <data name="DetailTypeCollectionFolder" xml:space="preserve"><value>Library</value></data>
+  <data name="DetailTypeFolder" xml:space="preserve"><value>Folder</value></data>
+  <data name="DetailTypeAudio" xml:space="preserve"><value>Music</value></data>
+  <data name="DetailTypeMusicAlbum" xml:space="preserve"><value>Album</value></data>
+  <data name="DetailTypeMusicArtist" xml:space="preserve"><value>Artist</value></data>
+  <data name="DetailTypePlaylist" xml:space="preserve"><value>Playlist</value></data>
+  <data name="DetailTypeAudioBook" xml:space="preserve"><value>Audiobook</value></data>
+  <data name="DetailTypeBook" xml:space="preserve"><value>Book</value></data>
+  <data name="DetailTypeVideo" xml:space="preserve"><value>Video</value></data>
+  <data name="DetailTypePerson" xml:space="preserve"><value>Person</value></data>
   <data name="DetailPeopleHeading" xml:space="preserve"><value>Cast and crew</value></data>
   <data name="DetailOverviewHeading" xml:space="preserve"><value>Overview and details</value></data>
   <data name="DetailMediaInfoHeading" xml:space="preserve"><value>Media information and all versions</value></data>

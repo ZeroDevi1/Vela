@@ -58,7 +58,7 @@ public sealed partial class PlayerWindow
             panel.Children.Add(projection); panel.Children.Add(yaw); panel.Children.Add(pitch); panel.Children.Add(fov);
             panel.Children.Add(new TextBlock { Text = "180° 和鱼眼投影的水平范围为 ±90°；左右/上下格式取左眼/上眼。", TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(new TextBlock { Text = "开启展平后可用滚轮或触屏双指调整视场角：向上滚动或张开放大，向下滚动或合拢缩小。", TextWrapping = TextWrapping.Wrap });
-            panel.Children.Add(new TextBlock { Text = "拖动画面观察四周；两侧各 18% 区域的上下滑动保留音量/画面亮度调整。进度请使用控制条或方向键。", TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock { Text = "按住鼠标左键拖动画面观察四周，滚轮调整视场角。进度、音量和画面亮度使用控制条或对应设置。", TextWrapping = TextWrapping.Wrap });
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "VRTo2D",
                 Content = new ScrollViewer { Content = panel, MaxHeight = Math.Max(120, Root.ActualHeight - 200) },
                 PrimaryButtonText = "应用", SecondaryButtonText = "关闭展平", CloseButtonText = "取消", IsPrimaryButtonEnabled = false };
@@ -82,9 +82,12 @@ public sealed partial class PlayerWindow
         catch (Exception error) { ShowFailure(error); }
     }
 
+    /// <summary>鼠标滚轮调整全景视场角，不依赖旧触屏手势偏好。</summary>
+    /// <param name="sender">视频输入层。</param>
+    /// <param name="e">滚轮方向与步数。</param>
     private void VrPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
-        if (!_playerGesturesEnabled || !CanHoldSpeed() || _vrShader is null || _vrProjection is null) return;
+        if (!CanHoldSpeed() || _vrShader is null || _vrProjection is null) return;
         var properties = e.GetCurrentPoint(VideoInteraction).Properties;
         if (properties.IsHorizontalMouseWheel || properties.MouseWheelDelta == 0) return;
         if (!_vrTask.IsCompleted && !_vrViewUpdating) return;

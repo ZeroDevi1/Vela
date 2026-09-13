@@ -17,11 +17,16 @@ public sealed partial class PlayerWindow
         await _transitionTask;
     }
 
-    /// <summary>与源音乐播放器一致，超过三秒时先回到本曲开头，否则切换上一项。</summary>
+    /// <summary>视频切换上一集；音频保留超过三秒先回到本曲开头的规则。</summary>
     /// <param name="sender">上一首按钮。</param>
     /// <param name="e">用户点击事件。</param>
     private async void PreviousTrackClicked(object sender, RoutedEventArgs e)
-        => await PlayPreviousTrackAsync();
+    {
+        if (_audioQueue is not null) { await PlayPreviousTrackAsync(); return; }
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _episodeListLoading || _item.Type != "Episode") return;
+        _transitionTask = AdvanceEpisodeAsync(episodeDirection: -1);
+        await _transitionTask;
+    }
 
     /// <summary>窗口和系统上一首共用的三秒回退规则；失败显式显示，切换任务仍由关闭流程等待。</summary>
     /// <returns>回到本曲开头、切换完成或无需操作后完成。</returns>

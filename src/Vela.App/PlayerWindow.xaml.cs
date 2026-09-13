@@ -42,8 +42,10 @@ public sealed partial class PlayerWindow : Window
     private readonly CancellationTokenSource _lifetime = new();
     /// <summary>本窗口的暂停意图。</summary>
     private bool _paused;
-    /// <summary>起播时间，超过网络超时后仍未加载则显式失败。</summary>
+    /// <summary>提交 loadfile 的时间，用于显示等待时长及限制整个起播过程。</summary>
     private DateTimeOffset _startedAt;
+    /// <summary>慢速媒体的起播总预算，单位秒；原生加载错误仍立即报告，不自动重复请求。</summary>
+    private const int StartupTimeoutSeconds = 90;
     /// <summary>是否收到 MPV file-loaded 事件。</summary>
     private bool _loaded;
     /// <summary>当前引擎报告的定位能力；尚未加载、切换或释放时为 false，不由媒体扩展名猜测。</summary>
@@ -139,10 +141,6 @@ public sealed partial class PlayerWindow : Window
                 _hardwareDecoding = cache.HardwareDecoding;
                 _videoProcessing = cache.VideoProcessing ?? new();
                 _startMaximized = cache.StartMaximized;
-                _playerGesturesEnabled = cache.PlayerGesturesEnabled;
-                _progressSeekGestureEnabled = cache.ProgressSeekGestureEnabled;
-                _volumeBrightnessGesturesEnabled = cache.VolumeBrightnessGesturesEnabled;
-                _zoomGestureEnabled = cache.ZoomGestureEnabled;
                 _audioDevice = cache.AudioDevice;
                 if (!_closed && _startMaximized && AppWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
                 UpdateSeekLabels();
@@ -222,14 +220,23 @@ public sealed partial class PlayerWindow : Window
                 MpvSession.Attach(VideoPanel, swapChain);
                 _attached = swapChain;
             }
-            if (!_loaded && DateTimeOffset.UtcNow - _startedAt > TimeSpan.FromSeconds(30))
-                throw new TimeoutException("媒体起播超时。");
+            if (!_loaded)
+            {
+                // 连接和容器探测可能尚无可读位置，显示等待过程而不是把黑屏当作正在播放。
+                var elapsedSeconds = (int)(DateTimeOffset.UtcNow - _startedAt).TotalSeconds;
+                if (elapsedSeconds >= StartupTimeoutSeconds) throw new TimeoutException("媒体起播超时。");
+                PlaybackStatus.IsOpen = true;
+                PlaybackStatus.Message = elapsedSeconds < 30 ? $"正在加载媒体… {elapsedSeconds} 秒"
+                    : $"媒体响应较慢，仍在等待加载… {elapsedSeconds} / {StartupTimeoutSeconds} 秒";
+            }
             if (_player.GetPosition() is { } seconds)
             {
                 UpdateCacheStatus();
                 var seekState = ReadSeekState();
                 _canSeek = _loaded && seekState.Available;
                 SeekAvailability.Text = seekState.FullSeek ? "" : _canSeek ? "可在已缓存区间内跳转" : "正在等待可定位数据";
+                // 完整可定位时释放提示行高度，受限状态仍向用户说明可用范围。
+                SeekAvailability.Visibility = seekState.FullSeek ? Visibility.Collapsed : Visibility.Visible;
                 RewindButton.IsEnabled = ForwardButton.IsEnabled = _canSeek && !_switchingEpisode;
                 _paused = _player.GetText("pause") == "yes";
                 UpdatePauseAppearance(_player.GetText("eof-reached") == "yes", _paused);
@@ -331,7 +338,7 @@ public sealed partial class PlayerWindow : Window
     private void ResizeVideo()
     {
         if (_player is null || VideoPanel.ActualWidth <= 0 || VideoPanel.ActualHeight <= 0) return;
-        // 手势保存的是开始时的视口尺寸；缩放窗口后应重新起手。
+        // 全景鼠标拖动保存开始时的视口尺寸；缩放窗口后应重新按下鼠标。
         EndHoldSpeed();
         _player.Resize(Math.Max(1, (int)Math.Round(VideoPanel.ActualWidth * VideoPanel.CompositionScaleX)),
             Math.Max(1, (int)Math.Round(VideoPanel.ActualHeight * VideoPanel.CompositionScaleY)));
@@ -367,7 +374,7 @@ public sealed partial class PlayerWindow : Window
             MpvException { ErrorCode: -15 } => "视频输出初始化失败",
             MpvException { ErrorCode: -16 } => "没有可播放的音视频轨道",
             MpvException { ErrorCode: -17 } => "无法识别媒体格式",
-            TimeoutException => "媒体起播超时",
+            TimeoutException => $"媒体在 {StartupTimeoutSeconds} 秒内未完成加载，请检查媒体连接或尝试较低画质",
             _ => $"播放失败（{error.GetType().Name}）"
         };
         PlaybackStatus.Message = reason + "。请关闭播放窗口后重试。";

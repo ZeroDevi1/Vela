@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Vela.Playback;
@@ -10,21 +10,18 @@ namespace Vela.App;
 
 public sealed partial class PlayerWindow
 {
-    private readonly DispatcherTimer _holdSpeedTimer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    /// <summary>用户配置的 H 键临时倍速。</summary>
     private double _holdSpeed = 2;
+    /// <summary>临时倍速所属引擎与进入之前的速度，避免切集后恢复到错误实例。</summary>
     private MpvSession? _holdSpeedPlayer;
     private string? _speedBeforeHold;
+    /// <summary>当前全景鼠标拖动指针和按下位置（DIP）。</summary>
     private uint? _holdPointer;
     private Point _holdOrigin;
+    /// <summary>H 键是否仍被按住，用于防止按键重复触发。</summary>
     private bool _holdKey;
-    private bool _holdPointerMoved;
-    private MpvSession? _swipeSeekPlayer;
-    private double? _swipeSeekTarget;
-    private double _swipeSeekStart, _swipeSeekDuration, _swipeSeekWidth;
-    private MpvSession? _swipeValuePlayer;
-    private bool _swipeValueVolume;
-    private double _swipeValueStart, _swipeValueHeight;
 
+    /// <summary>Windows 仅保留 H 键临时倍速和鼠标滚轮全景控制；全景画面保留鼠标拖动，不注册触屏手势。</summary>
     private void InitializeHoldSpeed()
     {
         VideoInteraction.PointerPressed += HoldPointerPressed;
@@ -41,109 +38,55 @@ public sealed partial class PlayerWindow
             e.Handled = true;
         }), true);
         Activated += (_, e) => { if (e.WindowActivationState == WindowActivationState.Deactivated) EndHoldSpeed(); };
-        _holdSpeedTimer.Tick += (_, _) => { _holdSpeedTimer.Stop(); BeginHoldSpeed(); };
     }
 
+    /// <summary>确认视频引擎可接受鼠标视角或键盘临时倍速；浮层打开时暂停这些输入。</summary>
+    /// <returns>引擎已加载且未切集、锁定或关闭时为 true。</returns>
     private bool CanHoldSpeed() => !_closed && !_controlsLocked && _loaded && !_switchingEpisode && _player is not null &&
         _item.Type is not ("Audio" or "AudioBook") && !HasPlaybackPopup();
 
+    /// <summary>仅在全景模式捕获鼠标左键拖动；触摸与普通视频不触发长按或滑动。</summary>
+    /// <param name="sender">视频输入层。</param>
+    /// <param name="e">包含设备类型及按键状态的指针事件。</param>
     private void HoldPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (TryPinchPressed(e)) return;
-        if (!_playerGesturesEnabled || !CanHoldSpeed() || _holdPointer is not null || _holdKey || !e.GetCurrentPoint(VideoInteraction).Properties.IsLeftButtonPressed) return;
+        if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse || !IsVrActive || !CanHoldSpeed()
+            || _holdPointer is not null || _holdKey || !e.GetCurrentPoint(VideoInteraction).Properties.IsLeftButtonPressed) return;
         VideoInteraction.Focus(FocusState.Pointer);
-        if (!VideoInteraction.CapturePointer(e.Pointer)) { _pinchPoints.Remove(e.Pointer.PointerId); return; }
+        if (!VideoInteraction.CapturePointer(e.Pointer)) return;
         _holdPointer = e.Pointer.PointerId;
-        _holdPointerMoved = false;
         _holdOrigin = e.GetCurrentPoint(VideoInteraction).Position;
-        _holdSpeedTimer.Start();
     }
 
+    /// <summary>拖动全景视角；不改变普通视频进度、音量、亮度或缩放。</summary>
+    /// <param name="sender">视频输入层。</param>
+    /// <param name="e">当前鼠标位置。</param>
     private void HoldPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (TryPinchMoved(e)) return;
         if (_holdPointer != e.Pointer.PointerId) return;
+        if (!IsVrActive || !CanHoldSpeed()) { EndHoldSpeed(); return; }
         try
         {
-            if (!_playerGesturesEnabled || !CanHoldSpeed()) { EndHoldSpeed(); return; }
+            // 相对按下点的 DIP 位移仅用于全景角度换算。
             var point = e.GetCurrentPoint(VideoInteraction).Position;
-            var dx = point.X - _holdOrigin.X;
-            var dy = point.Y - _holdOrigin.Y;
-            if (Math.Abs(dx) > 12 || Math.Abs(dy) > 12) _holdPointerMoved = true;
-            if (_holdSpeedPlayer is not null)
-            {
-                if (Math.Abs(dx) > 12 || Math.Abs(dy) > 12) EndHoldSpeed();
-                return;
-            }
-            if (TryVrDragMoved(dx, dy)) { e.Handled = true; return; }
-            if (_swipeValuePlayer is not null)
-            {
-                if (!ReferenceEquals(_swipeValuePlayer, _player)) { EndHoldSpeed(); return; }
-                ApplySwipeValue(dy);
-                e.Handled = true;
-                return;
-            }
-            if (_swipeSeekPlayer is null)
-            {
-                if (Math.Abs(dy) > 12 && Math.Abs(dy) >= Math.Abs(dx))
-                {
-                    _holdSpeedTimer.Stop();
-                    if (!_volumeBrightnessGesturesEnabled) { EndHoldSpeed(); return; }
-                    _swipeValueVolume = _holdOrigin.X > VideoInteraction.ActualWidth / 2;
-                    var property = _swipeValueVolume ? "volume" : "brightness";
-                    if (!double.TryParse(_player!.GetText(property), CultureInfo.InvariantCulture, out _swipeValueStart) || !double.IsFinite(_swipeValueStart))
-                        throw new InvalidDataException("无法读取滑动调整的初始值。");
-                    _swipeValueHeight = VideoInteraction.ActualHeight;
-                    _swipeValuePlayer = _player;
-                    ApplySwipeValue(dy);
-                    e.Handled = true;
-                    return;
-                }
-                if (Math.Abs(dx) <= 12) return;
-                _holdSpeedTimer.Stop();
-                if (!_progressSeekGestureEnabled || !_canSeek) { EndHoldSpeed(); return; }
-                if (Math.Abs(dx) < 50 || Math.Abs(dx) <= Math.Abs(dy)) return;
-                _swipeSeekStart = _player!.GetPosition() ?? throw new InvalidDataException("无法读取定位起点。");
-                _swipeSeekDuration = double.TryParse(_player.GetText("duration"), CultureInfo.InvariantCulture, out var duration) && double.IsFinite(duration) && duration > 0 ? duration : 0;
-                _swipeSeekWidth = VideoInteraction.ActualWidth;
-                _swipeSeekPlayer = _player;
-            }
-            _swipeSeekTarget = PlaybackSwipeSeek.Target(_swipeSeekStart, _swipeSeekDuration, dx, _swipeSeekWidth);
-            HoldSpeedStatus.Text = $"{FormatPlaybackTime(_swipeSeekTarget.Value)} · 松开定位";
-            HoldSpeedStatus.Visibility = Visibility.Visible;
-            e.Handled = true;
+            e.Handled = TryVrDragMoved(point.X - _holdOrigin.X, point.Y - _holdOrigin.Y);
         }
         catch (Exception error) { EndHoldSpeed(); ShowFailure(error); }
     }
 
+    /// <summary>松开鼠标后结束全景拖动并释放捕获。</summary>
+    /// <param name="sender">视频输入层。</param>
+    /// <param name="e">释放的鼠标指针。</param>
     private void HoldPointerReleased(object sender, PointerRoutedEventArgs e)
     {
-        if (_pinchPlayer is not null)
-        {
-            if (_pinchPoints.ContainsKey(e.Pointer.PointerId)) EndHoldSpeed();
-            e.Handled = true;
-            return;
-        }
-        _pinchPoints.Remove(e.Pointer.PointerId);
         if (_holdPointer != e.Pointer.PointerId) return;
-        var target = ReferenceEquals(_swipeSeekPlayer, _player) ? _swipeSeekTarget : null;
-        // 正常松手保留实时调整；其他结束路径恢复初值。
-        if (ReferenceEquals(_swipeValuePlayer, _player) && _playerGesturesEnabled && _volumeBrightnessGesturesEnabled && CanHoldSpeed())
-        {
-            _swipeValuePlayer = null;
-            e.Handled = true;
-        }
         EndHoldSpeed();
-        if (target is null || !_playerGesturesEnabled || !_progressSeekGestureEnabled || _controlsLocked) return;
-        e.Handled = true;
-        try { SeekTo(target.Value); }
-        catch (Exception error) { ShowFailure(error); }
     }
 
+    /// <summary>H 键按下后临时改变速度，保存原速度供松键或失焦恢复。</summary>
     private void BeginHoldSpeed()
     {
-        if (!_holdKey && (_holdPointer is null || _holdPointerMoved)) return;
-        if (!CanHoldSpeed() || !_playerGesturesEnabled && !_holdKey || _holdSpeedPlayer is not null || _swipeSeekPlayer is not null || _swipeValuePlayer is not null || _pinchPlayer is not null) return;
+        if (!_holdKey || !CanHoldSpeed() || _holdSpeedPlayer is not null) return;
         try
         {
             var player = _player!;
@@ -160,51 +103,22 @@ public sealed partial class PlayerWindow
         catch (Exception error) { EndHoldSpeed(restore: false); ShowFailure(error); }
     }
 
-    private void EndHoldSpeed(bool restore = true, bool keepPinch = false)
+    /// <summary>恢复临时倍速并释放全景拖动；关闭、失焦、切集均可重复调用。</summary>
+    /// <param name="restore">true 恢复仍属于当前引擎的速度；false 仅清理输入状态。</param>
+    private void EndHoldSpeed(bool restore = true)
     {
-        _holdSpeedTimer.Stop();
-        var valuePlayer = _swipeValuePlayer;
-        _swipeValuePlayer = null;
+        // 先清空捕获状态，避免释放指针引发的回调重复恢复。
         var player = _holdSpeedPlayer;
         var previous = _speedBeforeHold;
         _holdSpeedPlayer = null;
-        _vrDragPlayer = null;
-        _swipeSeekPlayer = null;
-        _swipeSeekTarget = null;
         _speedBeforeHold = null;
+        _vrDragPlayer = null;
         _holdPointer = null;
-        _holdPointerMoved = false;
         _holdKey = false;
         HoldSpeedStatus.Visibility = Visibility.Collapsed;
-        if (!keepPinch)
-        {
-            _pinchPlayer = null;
-            _pinchPoints.Clear();
-            VideoInteraction.ReleasePointerCaptures();
-        }
-        if (valuePlayer is not null && ReferenceEquals(valuePlayer, _player))
-        {
-            try { SetSwipeValue(valuePlayer, _swipeValueStart); }
-            catch (Exception error) { ShowFailure(error); }
-        }
+        VideoInteraction.ReleasePointerCaptures();
         if (!restore || player is null || previous is null || !ReferenceEquals(player, _player)) return;
         try { player.Command("set", "speed", previous); }
         catch (Exception error) { ShowFailure(error); }
-    }
-
-    private void ApplySwipeValue(double deltaY)
-    {
-        var target = PlaybackSwipeValue.Target(_swipeValueStart, deltaY, _swipeValueHeight, _swipeValueVolume ? 0 : -100, 100);
-        if (!_swipeValueVolume) target = Math.Round(target);
-        SetSwipeValue(_swipeValuePlayer!, target);
-        HoldSpeedStatus.Text = _swipeValueVolume ? $"音量 {target:0}%" : $"画面亮度 {target:0}";
-        HoldSpeedStatus.Visibility = Visibility.Visible;
-    }
-
-    private void SetSwipeValue(MpvSession player, double value)
-    {
-        player.Command("set", _swipeValueVolume ? "volume" : "brightness", value.ToString(CultureInfo.InvariantCulture));
-        if (_swipeValueVolume) Volume.Value = value;
-        else _videoProcessing = _videoProcessing with { Brightness = (int)Math.Round(value) };
     }
 }

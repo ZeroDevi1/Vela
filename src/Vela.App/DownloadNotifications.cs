@@ -4,14 +4,14 @@ using Vela.Domain;
 
 namespace Vela.App;
 
-/// <summary>只发布已保存的下载结果；系统通知不可用时由宿主显示限制，不影响下载结果。</summary>
-internal sealed class DownloadNotifications(Action openDownloads, Action<string> unavailable, Func<UiText?>? language = null) : IDisposable
+/// <summary>只发布已保存的下载结果；可选系统通知不可用时记录诊断，不显示全局警告。</summary>
+/// <param name="openDownloads">用户点击系统通知后打开下载列表的回调。</param>
+/// <param name="language">获取当前界面语言；未加载资源时使用初始文本。</param>
+internal sealed class DownloadNotifications(Action openDownloads, Func<UiText?>? language = null) : IDisposable
 {
     private bool _registered, _failed;
     // 每次发出通知时取当前资源，不重发已进入系统通知中心的历史结果。
     private string Text(string key, string initial) => language?.Invoke()?.Text(key) ?? initial;
-    private string Format(string key, string initial, params object[] arguments) => language?.Invoke()?.Format(key, arguments)
-        ?? string.Format(System.Globalization.CultureInfo.InvariantCulture, initial, arguments);
     private void Invoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args) => openDownloads();
 
     public void Initialize()
@@ -64,30 +64,33 @@ internal sealed class DownloadNotifications(Action openDownloads, Action<string>
         }
     }
 
-    private void ReportFailure(string stage, Exception error)
+    /// <summary>记录脱敏的通知组件错误；日志不可写时退回诊断输出，不干扰媒体浏览或下载。</summary>
+    /// <param name="stage">失败的通知生命周期阶段。</param>
+    /// <param name="error">原始异常，仅记录类型和 HRESULT。</param>
+    private static void ReportFailure(string stage, Exception error)
     {
-        var diagnosticFailure = "";
+        // 诊断内容不包含异常消息、媒体名称或激活参数。
+        var diagnostic = $"{DateTimeOffset.UtcNow:O} stage={stage} type={error.GetType().FullName} hresult=0x{error.HResult:X8}";
         try
         {
+            // 通知组件自己的诊断目录，与下载状态存储分离。
             var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "client");
             Directory.CreateDirectory(directory);
-            // 不记录异常消息、媒体名称或激活参数，避免诊断文件包含用户数据。
-            File.WriteAllText(Path.Combine(directory, "notification-error.log"),
-                $"{DateTimeOffset.UtcNow:O} stage={stage} type={error.GetType().FullName} hresult=0x{error.HResult:X8}");
+            File.WriteAllText(Path.Combine(directory, "notification-error.log"), diagnostic);
         }
         catch (Exception diagnosticError) when (diagnosticError is IOException or UnauthorizedAccessException)
         {
-            diagnosticFailure = Text("OperationLogFailed", " 诊断日志写入失败。");
+            System.Diagnostics.Trace.TraceWarning($"{diagnostic} logType={diagnosticError.GetType().FullName} logHresult=0x{diagnosticError.HResult:X8}");
         }
-        unavailable(Format("DownloadNoticeUnavailable", "系统下载通知不可用（0x{0:X8}）；下载任务仍可在应用内查看。请检查 Windows 通知设置或运行时组件。", error.HResult) + diagnosticFailure);
     }
 
+    /// <summary>释放系统通知注册；清理失败只写诊断，不修改下载记录。</summary>
     public void Dispose()
     {
         if (!_registered) return;
         AppNotificationManager.Default.NotificationInvoked -= Invoked;
         try { AppNotificationManager.Default.Unregister(); }
-        catch { unavailable(Text("DownloadNoticeCleanupFailed", "系统通知资源清理失败，下载记录不受影响。")); }
+        catch (Exception error) { ReportFailure("unregister", error); }
         _registered = false;
     }
 }
