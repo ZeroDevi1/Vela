@@ -24,18 +24,18 @@ public sealed partial class MainWindow
                     (item.Tag as string ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)));
             if (selectedType is null)
             {
-                selectedType = new ComboBoxItem { Tag = types, Content = string.Join("、", _location.Query.Types.Select(MediaCard.TypeLabel)) };
+                selectedType = new ComboBoxItem { Tag = types, Content = string.Join(" / ", _location.Query.Types.Select(QueryMediaTypeLabel)) };
                 BrowseTypeChoice.Items.Add(selectedType);
             }
             BrowseTypeChoice.SelectedItem = selectedType;
-            SortDirectionButton.Content = _location.Query.Descending ? "降序 ↓" : "升序 ↑";
+            SortDirectionButton.Content = _location.Query.Descending ? InterfaceText("SortDescending", "降序 ↓") : InterfaceText("SortAscending", "升序 ↑");
             var descriptions = new List<string>();
-            if (_location.Query.Genre is { Length: > 0 } genre) descriptions.Add($"类型：{genre}");
-            if (_location.Query.Tag is { Length: > 0 } tag) descriptions.Add($"标签：{tag}");
-            if (_location.Query.Year is { } year) descriptions.Add($"年份：{year}");
+            if (_location.Query.Genre is { Length: > 0 } genre) descriptions.Add(FormatInterfaceText("FilterGenreSummary", "类型：{0}", genre));
+            if (_location.Query.Tag is { Length: > 0 } tag) descriptions.Add(FormatInterfaceText("FilterTagSummary", "标签：{0}", tag));
+            if (_location.Query.Year is { } year) descriptions.Add(FormatInterfaceText("FilterYearSummary", "年份：{0}", year));
             if (_location.Query.Watch != MediaWatchFilter.All) descriptions.Add(_location.Query.Watch switch
             {
-                MediaWatchFilter.Played => "已看", MediaWatchFilter.Unplayed => "未看", _ => "观看中"
+                MediaWatchFilter.Played => InterfaceText("FilterPlayed", "已看"), MediaWatchFilter.Unplayed => InterfaceText("FilterUnplayed", "未看"), _ => InterfaceText("FilterInProgress", "观看中")
             });
             FilterSummary.Text = string.Join(" · ", descriptions);
             FilterSummary.Visibility = descriptions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -82,25 +82,25 @@ public sealed partial class MainWindow
     {
         await RunAsync(async token =>
         {
-            var genre = new TextBox { Header = "类型 / 流派", Text = _location.Query.Genre ?? "", PlaceholderText = "例如：剧情（留空不限）" };
-            var tag = new TextBox { Header = "标签", Text = _location.Query.Tag ?? "", PlaceholderText = "服务器标签（留空不限）" };
-            var year = new NumberBox { Header = "年份", Minimum = 1, Maximum = 9999, Value = _location.Query.Year ?? double.NaN, PlaceholderText = "不限" };
-            var watch = new ComboBox { Header = "观看状态", HorizontalAlignment = HorizontalAlignment.Stretch };
-            foreach (var label in new[] { "全部", "已看", "未看", "观看中" }) watch.Items.Add(label);
+            var genre = new TextBox { Header = InterfaceText("FilterGenre", "类型 / 流派"), Text = _location.Query.Genre ?? "", PlaceholderText = InterfaceText("FilterGenreHint", "例如：剧情（留空不限）") };
+            var tag = new TextBox { Header = InterfaceText("FilterTag", "标签"), Text = _location.Query.Tag ?? "", PlaceholderText = InterfaceText("FilterTagHint", "服务器标签（留空不限）") };
+            var year = new NumberBox { Header = InterfaceText("FilterYear", "年份"), Minimum = 1, Maximum = 9999, Value = _location.Query.Year ?? double.NaN, PlaceholderText = InterfaceText("FilterAny", "不限") };
+            var watch = new ComboBox { Header = InterfaceText("FilterWatch", "观看状态"), HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var label in new[] { InterfaceText("FilterAll", "全部"), InterfaceText("FilterPlayed", "已看"), InterfaceText("FilterUnplayed", "未看"), InterfaceText("FilterInProgress", "观看中") }) watch.Items.Add(label);
             watch.SelectedIndex = (int)_location.Query.Watch;
             var panel = new StackPanel { Spacing = 14, MinWidth = 300 };
             if (_location.Page == BrowsePage.Aggregate)
-                panel.Children.Add(new TextBlock { Text = "以下排序、流派、标签、年份和观看状态仅应用于已保存服务器。TMDB/豆瓣按媒体类型筛选，保留来源排序。", TextWrapping = TextWrapping.Wrap });
+                panel.Children.Add(new TextBlock { Text = InterfaceText("FilterAggregateHint", "以下排序、流派、标签、年份和观看状态仅应用于已保存服务器。TMDB/豆瓣按媒体类型筛选，保留来源排序。"), TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(genre);
             panel.Children.Add(tag);
             panel.Children.Add(year);
             panel.Children.Add(watch);
             var sourceChoices = new List<CheckBox>();
-            var tmdbChoice = new CheckBox { Content = "TMDB（在发现窗口配置）", IsChecked = _location.IncludeTmdb };
-            var doubanChoice = new CheckBox { Content = "豆瓣（需要启用 MoviePilot）", IsChecked = _location.IncludeDouban };
+            var tmdbChoice = new CheckBox { Content = InterfaceText("FilterTmdb", "TMDB（在发现窗口配置）"), IsChecked = _location.IncludeTmdb };
+            var doubanChoice = new CheckBox { Content = InterfaceText("FilterDouban", "豆瓣（需要启用 MoviePilot）"), IsChecked = _location.IncludeDouban };
             if (_location.Page == BrowsePage.Aggregate)
             {
-                panel.Children.Add(new TextBlock { Text = "搜索来源（私密账号不会参与）", TextWrapping = TextWrapping.Wrap });
+                panel.Children.Add(new TextBlock { Text = InterfaceText("FilterSources", "搜索来源（私密账号不会参与）"), TextWrapping = TextWrapping.Wrap });
                 foreach (var account in (await RequireStore().ListAsync()).Where(account => !account.IsPrivate))
                 {
                     var choice = new CheckBox { Content = account.DisplayName, Tag = account.Id,
@@ -110,20 +110,20 @@ public sealed partial class MainWindow
                 }
                 panel.Children.Add(tmdbChoice); panel.Children.Add(doubanChoice);
                 var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-                var all = new Button { Content = "全选来源" }; var none = new Button { Content = "取消全选" };
+                var all = new Button { Content = InterfaceText("FilterSelectAll", "全选来源") }; var none = new Button { Content = InterfaceText("FilterSelectNone", "取消全选") };
                 all.Click += (_, _) => { foreach (var choice in sourceChoices) choice.IsChecked = true; tmdbChoice.IsChecked = doubanChoice.IsChecked = true; };
                 none.Click += (_, _) => { foreach (var choice in sourceChoices) choice.IsChecked = false; tmdbChoice.IsChecked = doubanChoice.IsChecked = false; };
                 actions.Children.Add(all); actions.Children.Add(none); panel.Children.Add(actions);
             }
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "来源与筛选",
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = InterfaceText("QueryFilters", "来源与筛选"),
                 Content = new ScrollViewer { Content = panel, MaxHeight = 500, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
-                PrimaryButtonText = "应用", SecondaryButtonText = "重置筛选", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary };
+                PrimaryButtonText = InterfaceText("FilterApply", "应用"), SecondaryButtonText = InterfaceText("FilterReset", "重置筛选"), CloseButtonText = InterfaceText("Cancel", "取消"), DefaultButton = ContentDialogButton.Primary };
             var result = await dialog.ShowAsync();
             if (result == ContentDialogResult.None) return;
             token.ThrowIfCancellationRequested();
             var reset = result == ContentDialogResult.Secondary;
             if (!reset && !double.IsNaN(year.Value) && (!double.IsFinite(year.Value) || year.Value != Math.Truncate(year.Value)))
-                throw new ArgumentException("年份必须为整数。");
+                throw new ArgumentException(InterfaceText("FilterIntegerYear", "年份必须为整数。"));
             var query = _location.Query with
             {
                 Genre = reset ? null : genre.Text.Trim(), Tag = reset ? null : tag.Text.Trim(),
@@ -150,9 +150,10 @@ public sealed partial class MainWindow
             ItemsList.ItemsSource = null;
             EmptyLibrary.Visibility = Visibility.Collapsed;
             AggregateStatus.Visibility = Visibility.Visible;
-            AggregateStatus.Text = location.Sources is { Count: 0 } && !location.IncludeTmdb && !location.IncludeDouban ? "未选择搜索来源，请在来源与筛选中选择。"
-                : "输入关键词，在所选非私密服务器、TMDB 和豆瓣中搜索。默认选择所有非私密服务器与 TMDB；目录结果不代表已入库。";
-            SourceContext.Text = "多源搜索 · 服务器与目录身份独立";
+            AggregateStatus.Text = location.Sources is { Count: 0 } && !location.IncludeTmdb && !location.IncludeDouban
+                ? InterfaceText("AggregateNoSources", "未选择搜索来源，请在来源与筛选中选择。")
+                : InterfaceText("AggregateSearchHint", "输入关键词，在所选非私密服务器、TMDB 和豆瓣中搜索。默认选择所有非私密服务器与 TMDB；目录结果不代表已入库。");
+            SourceContext.Text = InterfaceText("AggregateContext", "多源搜索 · 服务器与目录身份独立");
             PreviousPage.IsEnabled = NextPage.IsEnabled = false;
             PageCount.Text = "";
             return;
@@ -170,21 +171,23 @@ public sealed partial class MainWindow
         var count = cards.Length + externalCards.Length;
         var sourceCount = result.Library.Sources.Count + external.Length + (result.LibraryError is null ? 0 : 1);
         PrepareListPage(location);
-        SourceContext.Text = $"多源搜索 · {sourceCount} 个来源 · 目录资料不代表已入库";
+        SourceContext.Text = FormatInterfaceText("AggregateSourceCount", "多源搜索 · {0} 个来源 · 目录资料不代表已入库", sourceCount);
         ItemsList.ItemsSource = cards.Cast<object>().Concat(externalCards).ToArray();
         EmptyLibrary.Visibility = count == 0 && sourceCount > 0 && result.LibraryError is null && result.Library.Sources.All(source => source.Error is null) && external.All(source => source.Error is null)
             ? Visibility.Visible : Visibility.Collapsed;
         AggregateStatus.Visibility = Visibility.Visible;
-        AggregateStatus.Text = sourceCount == 0 ? "未选择搜索来源，请在来源与筛选中选择。" : string.Join("\n",
-            result.Library.Sources.Select(source => $"{source.Account.DisplayName}：" + (source.Error ?? $"本页 {source.Page!.Items.Count} 项"
-                + (source.Page.TotalCount is { } total ? $" / 共 {total} 项" : "")))
-            .Concat(external.Select(source => $"{source.Source}：" + (source.Error ?? $"本页 {source.Catalog.Count + source.Douban.Count} 项 / 类型筛选前 {source.RawCount} 项")))
-            .Concat(result.LibraryError is null ? [] : new[] { "已保存服务器：" + result.LibraryError }))
-            + "\n排序、流派、标签、年份与观看筛选仅作用于服务器；目录使用来源排序。";
+        AggregateStatus.Text = sourceCount == 0 ? InterfaceText("AggregateNoSources", "未选择搜索来源，请在来源与筛选中选择。") : string.Join("\n",
+            result.Library.Sources.Select(source => FormatInterfaceText("AggregateSourceStatus", "{0}：{1}", source.Account.DisplayName,
+                LocalizeSearchFailure(source.Error, source.Failure) ?? FormatInterfaceText("AggregateItems", "本页 {0} 项", source.Page!.Items.Count)
+                + (source.Page.TotalCount is { } total ? FormatInterfaceText("AggregateTotal", " / 共 {0} 项", total) : "")))
+            .Concat(external.Select(source => FormatInterfaceText("AggregateSourceStatus", "{0}：{1}", source.Source,
+                LocalizeSearchFailure(source.Error, source.Failure) ?? FormatInterfaceText("AggregateCatalogItems", "本页 {0} 项 / 类型筛选前 {1} 项", source.Catalog.Count + source.Douban.Count, source.RawCount))))
+            .Concat(result.LibraryError is null ? [] : new[] { FormatInterfaceText("AggregateSourceStatus", "{0}：{1}", InterfaceText("AggregateSavedServers", "已保存服务器"), LocalizeSearchFailure(result.LibraryError, result.LibraryFailure)!) }))
+            + "\n" + InterfaceText("AggregateFilterScope", "排序、流派、标签、年份与观看筛选仅作用于服务器；目录使用来源排序。");
         PreviousPage.IsEnabled = location.Query.Start > 0;
         NextPage.IsEnabled = result.Library.Sources.Any(source => source.Page is { } page && (page.TotalCount is { } total
             ? location.Query.Start + page.Items.Count < total : page.Items.Count == location.Query.Limit)) || external.Any(source => source.HasNext);
-        PageCount.Text = $"各源第 {location.Query.Start / location.Query.Limit + 1} 页（来源页长各自独立） · 本页共 {count} 项";
+        PageCount.Text = FormatInterfaceText("AggregatePage", "各源第 {0} 页（来源页长各自独立） · 本页共 {1} 项", location.Query.Start / location.Query.Limit + 1, count);
         StartFederatedPosters(cards);
     }
 
@@ -217,7 +220,7 @@ public sealed partial class MainWindow
         catch (Exception)
         {
             if (token.IsCancellationRequested || _closed) return;
-            foreach (var card in cards) card.SetPoster(null, "来源封面加载失败");
+            foreach (var card in cards) card.SetPoster(null, InterfaceText("AggregatePosterFailed", "来源封面加载失败"));
         }
     }
 }

@@ -13,10 +13,13 @@ public enum UiTheme
     Light
 }
 
+public enum UiLanguage { SimplifiedChinese, English }
+
 /// <summary>不含账号或凭据的本地界面偏好。</summary>
 /// <param name="Theme">主题；默认深色。</param>
 /// <param name="ShowFeatured">首页是否显示带背景图的精选区，不改变服务端数据。</param>
-public sealed record UiPreferences(UiTheme Theme = UiTheme.Dark, bool ShowFeatured = true);
+/// <param name="Language">界面语言；旧配置缺省为简体中文。未迁移的文本仍保留原文。</param>
+public sealed record UiPreferences(UiTheme Theme = UiTheme.Dark, bool ShowFeatured = true, UiLanguage Language = UiLanguage.SimplifiedChinese);
 
 /// <summary>以原子文件替换保存小型界面偏好；读写失败直接向 UI 报告。</summary>
 public sealed class UiPreferencesStore
@@ -33,7 +36,7 @@ public sealed class UiPreferencesStore
     }
 
     /// <summary>读取用户偏好；仅在首次使用、文件不存在时返回默认值。</summary>
-    /// <returns>有效配置；损坏、未知主题或 I/O 错误直接抛出，不静默覆盖原文件。</returns>
+    /// <returns>有效配置；损坏、未知主题/语言或 I/O 错误直接抛出，不静默覆盖原文件。</returns>
     public async Task<UiPreferences> LoadAsync()
     {
         string json;
@@ -67,11 +70,12 @@ public sealed class UiPreferencesStore
         }
     }
 
-    /// <summary>拒绝未知主题枚举，避免损坏配置被误认为系统主题。</summary>
+    /// <summary>拒绝未知主题或语言枚举，避免损坏配置被误认为有效偏好。</summary>
     /// <param name="value">待读取或保存的配置对象。</param>
     private static void Validate(UiPreferences value)
     {
         ArgumentNullException.ThrowIfNull(value);
         if (!Enum.IsDefined(value.Theme)) throw new InvalidDataException("界面主题配置无效。");
+        if (!Enum.IsDefined(value.Language)) throw new InvalidDataException("界面语言配置无效。");
     }
 }

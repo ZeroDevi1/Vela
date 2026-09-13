@@ -31,6 +31,9 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        HomeView.ViewChanged += HomeViewChanged;
+        DetailActionStatus.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) =>
+            DetailActionStatus.Visibility = string.IsNullOrEmpty(DetailActionStatus.Text) ? Visibility.Collapsed : Visibility.Visible);
         InitializeShelves();
         ToneMappingChoice.ItemsSource = VideoOutputSettings.ToneMappings;
         ToneMappingChoice.SelectedIndex = 0;
@@ -38,8 +41,11 @@ public sealed partial class MainWindow : Window
         AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "vela-app.ico"));
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        Root.ActualThemeChanged += (_, _) => UpdateTitleBarTheme();
+        UpdateTitleBarTheme();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 900));
         Closed += WindowClosed;
+        AppWindow.Closing += MainClosing;
         InitializeRouteMonitoring();
     }
 
@@ -67,6 +73,8 @@ public sealed partial class MainWindow : Window
             token.ThrowIfCancellationRequested();
             _preferencesLoaded = true;
             ApplyPreferences();
+            await InitializeDownloadsAsync();
+            await LoadVideoOutputPreferencesAsync(token);
         });
     }
 
@@ -119,9 +127,28 @@ public sealed partial class MainWindow : Window
         await RunAsync(token => PlayItemAsync(item, account, token, compatibleAudio));
     }
 
+    private void UpdateTitleBarTheme()
+    {
+        // 扩展标题栏不会自动跟随页面主题，显式同步系统按钮的前景色。
+        var dark = Root.ActualTheme == ElementTheme.Dark;
+        var foreground = dark ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
+        var titleBar = AppWindow.TitleBar;
+        titleBar.ButtonForegroundColor = foreground;
+        titleBar.ButtonHoverForegroundColor = foreground;
+        titleBar.ButtonPressedForegroundColor = foreground;
+        titleBar.ButtonInactiveForegroundColor = Microsoft.UI.Colors.Gray;
+        titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+        titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+        titleBar.ButtonHoverBackgroundColor = dark
+            ? Windows.UI.Color.FromArgb(255, 48, 48, 48) : Windows.UI.Color.FromArgb(255, 229, 229, 229);
+        titleBar.ButtonPressedBackgroundColor = dark
+            ? Windows.UI.Color.FromArgb(255, 64, 64, 64) : Windows.UI.Color.FromArgb(255, 204, 204, 204);
+    }
+
     /// <summary>以实际所选条目建立播放协商及独立窗口；详情与多 CD 选段共用此入口，不能将分段进度写到主影片。</summary>
     private async Task PlayItemAsync(MediaItem item, ServerAccount account, CancellationToken token, bool compatibleAudio = false)
     {
+        if (await TryPlayOfflineAsync(item, account, token)) return;
         var bitrate = VideoBitrateChoice.SelectedItem is ComboBoxItem { Tag: string value } ? int.Parse(value, System.Globalization.CultureInfo.InvariantCulture) : 0;
         var videoRequest = item.Type is "Movie" or "Episode" or "Video"
             ? new VideoPlaybackRequest(bitrate > 0 ? bitrate : null, CompatibleVideoChoice.IsChecked == true) : null;
@@ -151,7 +178,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var output = playbackItem.Type is "Movie" or "Episode" or "Video"
-                ? new VideoOutputSettings((VideoOutputMode)OutputModeChoice.SelectedIndex, (string)ToneMappingChoice.SelectedItem) : new();
+                ? ReadVideoOutputSelection() : new();
             var window = new PlayerWindow(playbackClient, playbackItem, offer, selected, account.UserId, account.Id, RequireStore(), audioQueue, output);
             window.RouteRecovered += recovered =>
             {
@@ -159,7 +186,12 @@ public sealed partial class MainWindow : Window
                     QueueRouteCheck(confirmedAddress: recovered.BaseUri);
             };
             window.ReportingFailed += message => { if (!_closed) ShowError(message); };
-            window.Closed += (_, _) => { if (ReferenceEquals(_playerWindow, window)) _playerWindow = null; };
+            window.Closed += (_, _) =>
+            {
+                InvalidateHomeCache();
+                if (ReferenceEquals(_playerWindow, window)) _playerWindow = null;
+            };
+            InvalidateHomeCache();
             _playerWindow?.Close();
             _playerWindow = window;
             window.Activate();
@@ -183,7 +215,7 @@ public sealed partial class MainWindow : Window
         try { await action(cancellation.Token); }
         catch (OperationCanceledException)
         {
-            if (!_closed) ShowError(cancellation.IsCancellationRequested ? "操作已取消。" : "连接超时，请重试。");
+            if (!_closed) ShowError(cancellation.IsCancellationRequested ? InterfaceText("OperationCancelled", "操作已取消。") : InterfaceText("OperationTimeout", "连接超时，请重试。"));
         }
         catch (Exception error)
         {
@@ -199,21 +231,21 @@ public sealed partial class MainWindow : Window
             catch (Exception diagnosticError) when (diagnosticError is System.IO.IOException or UnauthorizedAccessException)
             {
                 // 日志不可写不能掩盖原始失败；把诊断自身的失败同时展示给用户。
-                diagnosticFailure = " 诊断日志写入失败。";
+                diagnosticFailure = InterfaceText("OperationLogFailed", " 诊断日志写入失败。");
             }
             // 不展示底层异常 Message：网络异常可能包含服务器 URL 或敏感查询。
             if (!_closed) ShowError((error switch
             {
-                HttpRequestException request when request.StatusCode is { } code => $"服务器请求失败（HTTP {(int)code}），请检查账号或权限。",
-                HttpRequestException => "无法连接服务器，请检查地址、网络和 TLS 证书。",
-                ArgumentException => "操作参数或服务器数据无效，请检查当前请求。",
-                System.Security.Cryptography.CryptographicException => "保存的凭据无法解密，请移除该本地账号后重新登录。",
-                System.IO.FileNotFoundException => "本地凭据文件缺失，请重新登录。",
-                System.IO.InvalidDataException => "服务器返回数据或本地配置无效。请检查服务器类型、地址和本地配置。",
-                TimeoutException when _loginDialogOpen => "本次配对等待已结束或配对码已失效，请重新获取配对码。",
-                NotSupportedException when _loginDialogOpen => "该服务器未启用 Quick Connect，请使用用户名和密码登录。",
-                NotSupportedException => "服务器未提供可用播放路径，或该条目需要尚未接入的直播打开流程；请检查播放权限与版本。",
-                _ => $"操作失败（{error.GetType().Name}），未完成当前请求。"
+                HttpRequestException request when request.StatusCode is { } code => FormatInterfaceText("OperationHttpError", "服务器请求失败（HTTP {0}），请检查账号或权限。", (int)code),
+                HttpRequestException => InterfaceText("OperationConnectionFailed", "无法连接服务器，请检查地址、网络和 TLS 证书。"),
+                ArgumentException => InterfaceText("OperationInvalidArguments", "操作参数或服务器数据无效，请检查当前请求。"),
+                System.Security.Cryptography.CryptographicException => InterfaceText("OperationCredentialsFailed", "保存的凭据无法解密，请移除该本地账号后重新登录。"),
+                System.IO.FileNotFoundException => InterfaceText("OperationCredentialsMissing", "本地凭据文件缺失，请重新登录。"),
+                System.IO.InvalidDataException => InterfaceText("OperationInvalidData", "服务器返回数据或本地配置无效。请检查服务器类型、地址和本地配置。"),
+                TimeoutException when _loginDialogOpen => InterfaceText("OperationPairExpired", "本次配对等待已结束或配对码已失效，请重新获取配对码。"),
+                NotSupportedException when _loginDialogOpen => InterfaceText("OperationPairUnsupported", "该服务器未启用 Quick Connect，请使用用户名和密码登录。"),
+                NotSupportedException => InterfaceText("OperationPlaybackUnsupported", "服务器未提供可用播放路径，或该条目需要尚未接入的直播打开流程；请检查播放权限与版本。"),
+                _ => FormatInterfaceText("OperationFailed", "操作失败（{0}），未完成当前请求。", error.GetType().Name)
             }) + diagnosticFailure);
         }
         finally
@@ -239,7 +271,7 @@ public sealed partial class MainWindow : Window
         LoginDialog.IsPrimaryButtonEnabled = !busy && _store is not null;
         LoginProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         AddServerButton.IsEnabled = !busy && _store is not null;
-        ThemeChoice.IsEnabled = FeaturedToggle.IsEnabled = !busy && _preferencesLoaded;
+        ThemeChoice.IsEnabled = FeaturedToggle.IsEnabled = LanguageChoice.IsEnabled = !busy && _preferencesLoaded;
         SearchBox.IsEnabled = !busy && (_account is not null || _location.Page == BrowsePage.Aggregate) && !_showingSettings;
         AccountNote.IsEnabled = PrivateAccount.IsEnabled = !busy;
         ServerAddress.IsEnabled = ServerType.IsEnabled = Username.IsEnabled = Password.IsEnabled = !busy;
@@ -272,6 +304,8 @@ public sealed partial class MainWindow : Window
     private void WindowClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
+        _downloadNoticeClock.Stop();
+        _downloadNotifications?.Dispose();
         StopRouteMonitoring();
         CancelPosters();
         _operation?.Cancel();
@@ -283,5 +317,6 @@ public sealed partial class MainWindow : Window
         _seerrWindow?.Close();
         _traktWindow?.Close();
         _adminWindow?.Close();
+        _downloadWindow?.Close();
     }
 }

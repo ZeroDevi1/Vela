@@ -1,4 +1,4 @@
-using Microsoft.UI.Windowing;
+﻿using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -18,6 +18,7 @@ public sealed partial class PlayerWindow
     /// <summary>浮层不参与视频尺寸测量；菜单、暂停、错误和键盘操作期间保持可见。</summary>
     private void InitializePlayerChrome()
     {
+        InitializeHoldSpeed();
         Root.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(PlayerPointerMoved), true);
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(PlayerPointerMoved), true);
         TransportPanel.PointerEntered += (_, _) => { _overTransport = true; RevealPlayerChrome(); };
@@ -25,12 +26,13 @@ public sealed partial class PlayerWindow
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PlayerKeyDown), true);
         _chromeTimer.Tick += (_, _) =>
         {
-            if (_closed) return;
+            if (_closed || _controlsLocked) return;
             var keepVisible = !_loaded || _paused || _switchingEpisode || PlaybackStatus.IsOpen ||
                 _item.Type is "Audio" or "AudioBook" || _overTransport || _keyboardNavigation ||
                 _seekTimer.IsEnabled || HasPlaybackPopup();
             var visible = keepVisible || DateTimeOffset.UtcNow - _lastInteraction < TimeSpan.FromSeconds(3);
-            PlayerHeading.Visibility = TransportPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            TransportPanel.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            PlayerHeading.Visibility = visible && AppWindow.Presenter.Kind != AppWindowPresenterKind.CompactOverlay ? Visibility.Visible : Visibility.Collapsed;
             if (!visible) StopPreview();
             var fullscreen = AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
             FullscreenGlyph.Glyph = fullscreen ? "\uE73F" : "\uE740";
@@ -38,6 +40,7 @@ public sealed partial class PlayerWindow
             ToolTipService.SetToolTip(FullscreenButton, fullscreen ? "退出全屏（Esc）" : "全屏（F）");
         };
         Root.SizeChanged += (_, _) => UpdateTransportLayout();
+        AppWindow.Changed += (_, args) => { if (args.DidPresenterChange) UpdateTransportLayout(); };
         TransportPanel.SizeChanged += (_, _) =>
         {
             var margin = new Thickness(24, 0, 24, TransportPanel.ActualHeight + 40);
@@ -56,9 +59,25 @@ public sealed partial class PlayerWindow
 
     private void UpdateTransportLayout()
     {
-        var narrow = Root.ActualWidth < 560;
+        var mini = AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay;
+        LeftPlaybackTools.Visibility = SpeedButton.Visibility = MediaInformationButton.Visibility = MoreOptionsButton.Visibility = CacheStatus.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
+        RewindButton.Visibility = ForwardButton.Visibility = mini ? Visibility.Collapsed : Visibility.Visible;
+        ToolTipService.SetToolTip(MiniPlayerButton, mini ? "返回普通窗口（Esc / M）" : "迷你播放器（M）");
+        AutomationProperties.SetName(MiniPlayerButton, mini ? "返回普通窗口" : "迷你播放器");
+        if (mini)
+        {
+            PlayerHeading.Visibility = Visibility.Collapsed;
+            Grid.SetRow(PrimaryPlaybackTools, 0); Grid.SetColumn(PrimaryPlaybackTools, 0); Grid.SetColumnSpan(PrimaryPlaybackTools, 2);
+            Grid.SetRow(RightPlaybackTools, 0); Grid.SetColumn(RightPlaybackTools, 2); Grid.SetColumnSpan(RightPlaybackTools, 1);
+            PrimaryPlaybackTools.HorizontalAlignment = HorizontalAlignment.Left;
+            return;
+        }
+        var narrow = Root.ActualWidth < 820;
+        var compact = Root.ActualWidth < 540;
         Grid.SetRow(LeftPlaybackTools, narrow ? 1 : 0);
-        Grid.SetRow(RightPlaybackTools, narrow ? 1 : 0);
+        Grid.SetRow(RightPlaybackTools, compact ? 2 : narrow ? 1 : 0);
+        Grid.SetColumn(RightPlaybackTools, compact ? 0 : 2);
+        Grid.SetColumnSpan(RightPlaybackTools, compact ? 3 : 1);
         Grid.SetColumn(PrimaryPlaybackTools, narrow ? 0 : 1);
         Grid.SetColumnSpan(PrimaryPlaybackTools, narrow ? 3 : 1);
         PrimaryPlaybackTools.HorizontalAlignment = HorizontalAlignment.Center;
@@ -67,7 +86,9 @@ public sealed partial class PlayerWindow
     private void RevealPlayerChrome()
     {
         _lastInteraction = DateTimeOffset.UtcNow;
-        PlayerHeading.Visibility = TransportPanel.Visibility = Visibility.Visible;
+        if (_controlsLocked) return;
+        TransportPanel.Visibility = Visibility.Visible;
+        PlayerHeading.Visibility = AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void PlayerPointerMoved(object sender, PointerRoutedEventArgs e)
@@ -83,9 +104,15 @@ public sealed partial class PlayerWindow
             if (current == TransportPanel) { _keyboardNavigation = true; break; }
         RevealPlayerChrome();
         if (e.Handled || _closed || HasPlaybackPopup()) return;
-        if (e.Key == VirtualKey.Escape && AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen)
+        if (_controlsLocked)
         {
-            AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+            if (e.Key is VirtualKey.L or VirtualKey.Escape) SetControlsLocked(false);
+            e.Handled = e.Key != VirtualKey.Tab;
+            return;
+        }
+        if (e.Key == VirtualKey.Escape && AppWindow.Presenter.Kind is AppWindowPresenterKind.FullScreen or AppWindowPresenterKind.CompactOverlay)
+        {
+            SetPlayerPresenter(AppWindowPresenterKind.Overlapped);
             e.Handled = true;
             return;
         }
@@ -103,19 +130,37 @@ public sealed partial class PlayerWindow
         }
         switch (e.Key)
         {
+            case VirtualKey.L when _loaded && !_switchingEpisode:
+                SetControlsLocked(true); break;
+            case VirtualKey.H when CanHoldSpeed():
+                if (!_holdKey && _holdPointer is null) { _holdKey = true; BeginHoldSpeed(); }
+                break;
+            case VirtualKey.M:
+                MiniPlayerClicked(MiniPlayerButton, new RoutedEventArgs()); break;
             case VirtualKey.Space when PauseButton.IsEnabled:
                 PauseClicked(PauseButton, new RoutedEventArgs()); break;
             case VirtualKey.Left when RewindButton.IsEnabled:
-                SeekRelative(-10); break;
+                RewindClicked(RewindButton, new RoutedEventArgs()); break;
             case VirtualKey.Right when ForwardButton.IsEnabled:
-                SeekRelative(10); break;
+                ForwardClicked(ForwardButton, new RoutedEventArgs()); break;
             default: return;
         }
         e.Handled = true;
     }
 
+    private void MiniPlayerClicked(object sender, RoutedEventArgs e) => SetPlayerPresenter(
+        AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.CompactOverlay);
+
+    private void SetPlayerPresenter(AppWindowPresenterKind kind)
+    {
+        if (_closed) return;
+        try { AppWindow.SetPresenter(kind); UpdateTransportLayout(); RevealPlayerChrome(); }
+        catch { ShowQueueStatus("窗口模式切换失败，当前播放会话保留。", InfoBarSeverity.Error); }
+    }
+
     private void VideoTapped(object sender, TappedRoutedEventArgs e)
     {
+        if (_controlsLocked) { e.Handled = true; return; }
         RevealPlayerChrome();
         // 单击只唤出控制层并交还快捷键焦点，双击全屏不会顺带切换播放状态。
         VideoInteraction.Focus(FocusState.Pointer);
@@ -123,6 +168,7 @@ public sealed partial class PlayerWindow
 
     private void VideoDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
+        if (_controlsLocked || !_playerGesturesEnabled) { e.Handled = true; return; }
         RevealPlayerChrome();
         FullscreenClicked(FullscreenButton, new RoutedEventArgs());
         e.Handled = true;

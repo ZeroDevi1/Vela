@@ -94,7 +94,7 @@ public sealed class FederatedMediaService
                 FileNotFoundException => "本地凭据缺失，请重新登录",
                 InvalidDataException => "服务器身份或数据不匹配",
                 _ => $"读取失败（{error.GetType().Name}）"
-            });
+            }) { Failure = error is InvalidDataException ? new(SearchFailureKind.IdentityMismatch) : SearchFailureClassifier.Classify(error) };
         }
         finally { gate.Release(); }
     }

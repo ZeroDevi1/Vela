@@ -18,7 +18,7 @@ public sealed partial class MainWindow
         var quick = LoginMethod.SelectedIndex == 1;
         PasswordFields.Visibility = quick ? Visibility.Collapsed : Visibility.Visible;
         QuickConnectPanel.Visibility = quick ? Visibility.Visible : Visibility.Collapsed;
-        LoginDialog.PrimaryButtonText = quick ? "获取配对码" : "登录";
+        LoginDialog.PrimaryButtonText = quick ? InterfaceText("PairCode", "获取配对码") : InterfaceText("SignIn", "登录");
         if (quick) Password.Password = "";
     }
 
@@ -36,11 +36,12 @@ public sealed partial class MainWindow
         {
             while (true)
             {
-                QuickConnectWait.Text = $"等待其他设备授权，还剩 {Math.Max(0, (int)(challenge.WaitUntil - DateTimeOffset.UtcNow).TotalSeconds)} 秒。";
+                QuickConnectWait.Text = string.Format(System.Globalization.CultureInfo.CurrentCulture,
+                    InterfaceText("PairWait", "等待其他设备授权，还剩 {0} 秒。"), Math.Max(0, (int)(challenge.WaitUntil - DateTimeOffset.UtcNow).TotalSeconds));
                 await Task.Delay(TimeSpan.FromSeconds(3), deadline.Token);
                 if (await login.IsQuickConnectAuthorizedAsync(challenge, deadline.Token)) break;
             }
-            QuickConnectWait.Text = "已授权，正在登录…";
+            QuickConnectWait.Text = InterfaceText("PairAuthorized", "已授权，正在登录…");
             return await login.LoginWithQuickConnectAsync(identity, challenge, AccountNote.Text, PrivateAccount.IsChecked == true, deadline.Token);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)

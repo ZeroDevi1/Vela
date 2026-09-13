@@ -14,6 +14,8 @@ public sealed partial class PlayerWindow : Window
     /// <summary>本窗口独占客户端，关闭时释放。</summary>
     private MediaServerClient _client;
     private readonly Guid _accountId;
+    /// <summary>窗口固定的本地账号，用于移除账号时结束匹配播放；不随浏览页切换。</summary>
+    public Guid AccountId => _accountId;
     private readonly AccountStore _accountStore;
     /// <summary>已明确选择的条目，包含初始续播位置。</summary>
     private MediaItem _item;
@@ -92,7 +94,7 @@ public sealed partial class PlayerWindow : Window
         SleepButton.Visibility = LyricsButton.Visibility;
         CompatibleAudioButton.Visibility = LyricsButton.Visibility;
         var videoVisibility = LyricsButton.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-        FullscreenButton.Visibility = AdjustButton.Visibility = VrButton.Visibility = OutputButton.Visibility = videoVisibility;
+        FullscreenButton.Visibility = AdjustButton.Visibility = VrButton.Visibility = OutputButton.Visibility = VideoLayoutButton.Visibility = DecodingButton.Visibility = VideoProcessingButton.Visibility = videoVisibility;
         UpdateQueueControls();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 960));
         _timer.Tick += PollPlayback;
@@ -109,6 +111,9 @@ public sealed partial class PlayerWindow : Window
     private async void PlayerLoaded(object sender, RoutedEventArgs e)
     {
         Root.Loaded -= PlayerLoaded;
+        if (_closed || _playbackStarted) return;
+        try { AcquirePlaybackFocus(); }
+        catch (Exception error) { ShowFailure(error); return; }
         _playbackStarted = true;
         InitializeSystemMedia();
         _musicArtworkTask = UpdateMusicPresentationAsync();
@@ -118,28 +123,78 @@ public sealed partial class PlayerWindow : Window
 
     /// <summary>解析媒体地址并建立共享 MPV 会话；关闭中途完成时主动释放，所有失败显示在窗口。</summary>
     /// <returns>起播命令已提交或失败已显示后完成；关闭流程可安全等待。</returns>
-    private async Task InitializePlaybackAsync(bool restoreTracks = true)
+    private async Task InitializePlaybackAsync(bool restoreTracks = true, PreparedEpisode? prepared = null)
     {
         try
         {
+            if (!_playbackPreferencesLoaded)
+            {
+                var cache = await _playbackPreferences.LoadAsync();
+                _cacheMiB = cache.Mebibytes; _cacheSeconds = cache.Seconds;
+                _seekBackwardSeconds = cache.SeekBackwardSeconds; _seekForwardSeconds = cache.SeekForwardSeconds;
+                _skipIntroEnabled = cache.SkipIntroEnabled; _chapterMarkersEnabled = cache.ChapterMarkersEnabled;
+                _prefetchEnabled = cache.PrefetchNextEpisodeEnabled;
+                _holdSpeed = cache.HoldPlaybackSpeed;
+                _subtitleStyle = cache.SubtitleStyle;
+                _hardwareDecoding = cache.HardwareDecoding;
+                _videoProcessing = cache.VideoProcessing ?? new();
+                _startMaximized = cache.StartMaximized;
+                _playerGesturesEnabled = cache.PlayerGesturesEnabled;
+                _progressSeekGestureEnabled = cache.ProgressSeekGestureEnabled;
+                _volumeBrightnessGesturesEnabled = cache.VolumeBrightnessGesturesEnabled;
+                _zoomGestureEnabled = cache.ZoomGestureEnabled;
+                _audioDevice = cache.AudioDevice;
+                if (!_closed && _startMaximized && AppWindow.Presenter is OverlappedPresenter presenter) presenter.Maximize();
+                UpdateSeekLabels();
+                _playbackPreferencesLoaded = true;
+            }
             if (restoreTracks) (_offer, _source) = await RestoreRememberedTracksAsync(_item, _offer, _source);
-            var uri = await _client.ResolvePlaybackStreamAsync(_offer, _source, _item.Type is "Audio" or "AudioBook", _lifetime.Token);
+            var uri = prepared?.Uri ?? await _client.ResolvePlaybackStreamAsync(_offer, _source, _item.Type is "Audio" or "AudioBook", _lifetime.Token);
             _playbackUri = uri;
-            if (_closed) return;
-            var player = await Task.Run(() => new MpvSession(_videoOutput.CreateOptions()));
+            if (_closed) { if (prepared is not null) await ReleasePreparedEpisodeAsync(prepared); return; }
+            var player = prepared?.Player ?? await Task.Run(() => new MpvSession(_videoOutput.CreateOptions()));
             if (_closed) { await Task.Run(player.Dispose); return; }
             _player = player;
+            if (prepared?.EncodingStarted == true) _activeEncoding = (_offer, _source);
+            _audioDeviceUnavailable = !PlayerAudioOutput.Apply(player, _audioDevice);
+            if (prepared is null) player.Command("set", "hwdec", _hardwareDecoding);
+            ApplyVideoProcessing();
+            ApplyCacheSettings(_cacheMiB, _cacheSeconds);
+            CacheStatus.Text = "等待缓存状态";
             // 睡眠计时可能在异步创建引擎期间到期；加载前设置 pause，避免新曲目短暂出声。
-            _paused = _sleepPauseRequested || _resumePaused;
+            _paused = _sleepPauseRequested || _resumePaused || _focusSuspended || _audioDeviceUnavailable;
             if (_paused) player.Command("set", "pause", "yes");
             ResizeVideo();
             // URL 只交给库函数，不经过命令行、shell 或日志；MPV 不加载用户脚本。
             if (_client.GetPlaybackMethod(_offer, _source) != PlaybackMethod.DirectPlay) _activeEncoding = (_offer, _source);
-            player.Command("loadfile", uri.AbsoluteUri);
+            if (prepared is null) player.Command("loadfile", uri.AbsoluteUri);
+            else
+            {
+                OnMediaLoaded();
+                player.Command("set", "pause", _paused ? "yes" : "no");
+            }
             _startedAt = DateTimeOffset.UtcNow;
             _timer.Start();
         }
         catch (Exception error) { ShowFailure(error); }
+    }
+
+    private void OnMediaLoaded()
+    {
+        if (_player is null) return;
+        _loaded = true;
+        if (_item.PositionTicks > 0)
+            _player.Command("seek", (_item.PositionTicks / 10_000_000d).ToString(CultureInfo.InvariantCulture), "absolute+exact");
+        PauseButton.IsEnabled = true;
+        TracksButton.IsEnabled = AdjustButton.IsEnabled = ChaptersButton.IsEnabled = true;
+        ApplyPlaybackControls();
+        ApplyVideoLayout();
+        UpdateQueueControls();
+        PlaybackStatus.IsOpen = false;
+        if (_audioDeviceUnavailable) ShowQueueStatus(AudioDeviceUnavailableMessage, InfoBarSeverity.Warning);
+        ApplyServerDefaultTracks();
+        ApplySubtitleStyle();
+        BeginNextEpisodePrefetch();
     }
 
     /// <summary>轮询 MPV 并绑定真实交换链，媒体加载后恢复进度；错误停止轮询但保留窗口信息。</summary>
@@ -156,17 +211,11 @@ public sealed partial class PlayerWindow : Window
                 if (id == 0) break;
                 if (id == 8)
                 {
-                    _loaded = true;
-                    if (_item.PositionTicks > 0)
-                        _player.Command("seek", (_item.PositionTicks / 10_000_000d).ToString(CultureInfo.InvariantCulture), "absolute+exact");
-                    PauseButton.IsEnabled = true;
-                    TracksButton.IsEnabled = AdjustButton.IsEnabled = ChaptersButton.IsEnabled = true;
-                    ApplyPlaybackControls();
-                    UpdateQueueControls();
-                    PlaybackStatus.IsOpen = false;
-                    ApplyServerDefaultTracks();
+                    OnMediaLoaded();
                 }
+                if (id == 17) ApplyVideoLayout();
             }
+            if (_videoLayoutPending) ApplyVideoLayout();
             var swapChain = _player.GetSwapChain();
             if (swapChain != 0 && swapChain != _attached)
             {
@@ -177,6 +226,7 @@ public sealed partial class PlayerWindow : Window
                 throw new TimeoutException("媒体起播超时。");
             if (_player.GetPosition() is { } seconds)
             {
+                UpdateCacheStatus();
                 var seekState = ReadSeekState();
                 _canSeek = _loaded && seekState.Available;
                 SeekAvailability.Text = seekState.FullSeek ? "" : _canSeek ? "可在已缓存区间内跳转" : "正在等待可定位数据";
@@ -233,15 +283,15 @@ public sealed partial class PlayerWindow : Window
         catch (Exception error) { ShowFailure(error); }
     }
 
-    /// <summary>向后跳转 10 秒，未知位置时由 MPV 报错。</summary>
+    /// <summary>按保存的后退间隔跳转，未知位置时由 MPV 报错。</summary>
     /// <param name="sender">后退按钮。</param>
     /// <param name="e">点击事件。</param>
-    private void RewindClicked(object sender, RoutedEventArgs e) => SeekRelative(-10);
+    private void RewindClicked(object sender, RoutedEventArgs e) => SeekRelative(-_seekBackwardSeconds);
 
-    /// <summary>向前跳转 10 秒，超出时长由 MPV 限制。</summary>
+    /// <summary>按保存的前进间隔跳转，超出时长由 MPV 限制。</summary>
     /// <param name="sender">前进按钮。</param>
     /// <param name="e">点击事件。</param>
-    private void ForwardClicked(object sender, RoutedEventArgs e) => SeekRelative(10);
+    private void ForwardClicked(object sender, RoutedEventArgs e) => SeekRelative(_seekForwardSeconds);
 
     /// <summary>按秒数相对跳转；关闭、切换或引擎不可定位时不发命令，成功提交后请求进度上报。</summary>
     /// <param name="seconds">正数前进、负数后退，单位秒。</param>
@@ -258,7 +308,7 @@ public sealed partial class PlayerWindow : Window
     /// <summary>使用 Windows presenter 切换全屏；关闭保持标准窗口行为。</summary>
     /// <param name="sender">全屏按钮。</param>
     /// <param name="e">点击事件。</param>
-    private void FullscreenClicked(object sender, RoutedEventArgs e) => AppWindow.SetPresenter(
+    private void FullscreenClicked(object sender, RoutedEventArgs e) => SetPlayerPresenter(
         AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen ? AppWindowPresenterKind.Overlapped : AppWindowPresenterKind.FullScreen);
 
     /// <summary>面板尺寸改变时同步真实像素尺寸。</summary>
@@ -281,20 +331,27 @@ public sealed partial class PlayerWindow : Window
     private void ResizeVideo()
     {
         if (_player is null || VideoPanel.ActualWidth <= 0 || VideoPanel.ActualHeight <= 0) return;
+        // 手势保存的是开始时的视口尺寸；缩放窗口后应重新起手。
+        EndHoldSpeed();
         _player.Resize(Math.Max(1, (int)Math.Round(VideoPanel.ActualWidth * VideoPanel.CompositionScaleX)),
             Math.Max(1, (int)Math.Round(VideoPanel.ActualHeight * VideoPanel.CompositionScaleY)));
         if (_attached != 0) MpvSession.UpdateCompositionScale(VideoPanel, _attached);
+        ApplyVideoLayout();
     }
 
     /// <summary>显示脱敏失败并停止定时器；不展示媒体 URL 或库函数原始错误正文。</summary>
     /// <param name="error">原始错误，只显示类型。</param>
     private void ShowFailure(Exception error)
     {
+        EndHoldSpeed(restore: false);
+        if (_controlsLocked) SetControlsLocked(false);
         StopSleepTimer();
         _timer.Stop();
         _seekTimer.Stop();
         if (_closed) return;
         _loaded = _canSeek = false;
+        _prefetchCancellation?.Cancel();
+        ReleaseCachedPrefetch();
         _traktTask = PauseFailedTraktAsync(_traktTask);
         RewindButton.IsEnabled = ForwardButton.IsEnabled = false;
         PauseButton.IsEnabled = Position.IsEnabled = TracksButton.IsEnabled = AdjustButton.IsEnabled = ChaptersButton.IsEnabled = false;
@@ -302,6 +359,7 @@ public sealed partial class PlayerWindow : Window
         UpdateQueueControls();
         PlaybackStatus.IsOpen = true;
         PlaybackStatus.Severity = InfoBarSeverity.Error;
+        PlaybackStatus.IsClosable = false;
         var reason = error switch
         {
             MpvException { ErrorCode: -13 } => "媒体加载失败",
@@ -360,6 +418,10 @@ public sealed partial class PlayerWindow : Window
         e.Cancel = true;
         if (_closed) return;
         _closed = true;
+        UpdateDisplayRequest(false);
+        try { _player?.Command("set", "pause", "yes"); PlaybackFocus.Release(this); }
+        catch (Exception error) { ReportingFailed?.Invoke($"关闭前暂停播放失败（{error.GetType().Name}）。"); }
+        EndHoldSpeed(restore: false);
         _chromeTimer.Stop();
         StopSleepTimer();
         ReleaseSystemMedia();
@@ -386,6 +448,7 @@ public sealed partial class PlayerWindow : Window
                 await _transitionTask;
                 await _trackSaveTask;
                 await _vrTask;
+                await _monitorBrightnessTask;
                 await _lyricsTask;
                 await _musicArtworkTask;
                 await _previewTask;
@@ -404,7 +467,12 @@ public sealed partial class PlayerWindow : Window
                 await FinishTraktAsync();
                 await _encodingStopTask;
                 await StopActiveEncodingAsync(_releaseTask);
+                await _prefetchReleaseTask;
+                await DrainPrefetchAsync(discard: true);
+                _prefetchCancellation?.Dispose();
                 _client.Dispose();
+                UpdateDisplayRequest(false);
+                PlaybackFocus.Release(this);
                 _lifetime.Dispose();
                 _canClose = true;
                 Close();

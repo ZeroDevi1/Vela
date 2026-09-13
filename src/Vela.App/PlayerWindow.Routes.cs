@@ -34,7 +34,7 @@ public sealed partial class PlayerWindow
                 _pendingPlaybackRoute = null;
                 var revision = _routeRevision;
                 // 主窗不能打断播放器自己的模态选择；关闭窗口可取消等待，不占用 UI 线程。
-                while (!_playbackStarted || !_initializationTask.IsCompleted || _switchingEpisode || _qualityDialogOpen || !_loaded && _timer.IsEnabled)
+                while (!_playbackStarted || !_initializationTask.IsCompleted || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || !_loaded && _timer.IsEnabled)
                     await Task.Delay(100, _lifetime.Token);
                 _lifetime.Token.ThrowIfCancellationRequested();
                 if (revision != _routeRevision || _client.BaseUri == pending.Account.BaseUri) continue;
@@ -46,7 +46,7 @@ public sealed partial class PlayerWindow
                         await pending.Store.ReadTokenAsync(_accountId), _lifetime.Token);
                     if (revision != _routeRevision) continue;
                     // 验证期间用户可能切集或打开设置，回到稳定状态后再捕获当前媒体与轨道。
-                    while (_switchingEpisode || _qualityDialogOpen || !_loaded && _timer.IsEnabled)
+                    while (_switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || !_loaded && _timer.IsEnabled)
                         await Task.Delay(100, _lifetime.Token);
                     _lifetime.Token.ThrowIfCancellationRequested();
                     if (revision != _routeRevision) continue;

@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -21,11 +21,14 @@ public sealed partial class PlayerWindow
         _player?.GetText("seekable") == "yes" && _player.GetText("partially-seekable") != "yes",
         _player?.GetText("demuxer-cache-state"));
 
-    /// <summary>统一提交绝对定位；刷新缓存范围，拒绝未缓存目标并显示原因，命令失败仍由调用方处理。</summary>
+    /// <summary>统一提交绝对定位；取消旧滑动/临时倍速，刷新缓存范围，拒绝未缓存目标并显示原因，命令失败仍由调用方处理。</summary>
     /// <param name="seconds">非负有限目标，单位秒；不能用下载量推定缓存范围。</param>
     /// <returns>实际命令成功提交为 true；窗口不可用或目标尚不可定位时 false。</returns>
     private bool SeekTo(double seconds)
     {
+        if (_closed || !_loaded || _switchingEpisode || _player is null) return false;
+        // 新定位取代尚未松手的手势，避免之后松手又跳回旧预览目标。
+        EndHoldSpeed();
         if (_closed || !_loaded || _switchingEpisode || _player is null) return false;
         // 新按钮或系统请求取代尚未提交的滑块请求，避免 250ms 后被旧目标拉回。
         _seekTimer.Stop();
@@ -51,7 +54,10 @@ public sealed partial class PlayerWindow
             if (!SeekTo(0)) return;
             _endHandled = false;
         }
-        _player.Command("set", "pause", pause ? "yes" : "no");
+        EndHoldSpeed();
+        if (!_loaded || _player is null) return;
+        if (!pause) AcquirePlaybackFocus();
+        _player?.Command("set", "pause", pause ? "yes" : "no");
         if (!pause) _sleepPauseRequested = false;
         _reportState.RequestProgress();
     }
@@ -86,6 +92,7 @@ public sealed partial class PlayerWindow
         if (_player is null) return;
         _player.Command("set", "speed", Convert.ToString(SpeedChoice.SelectedItem, CultureInfo.InvariantCulture) ?? "1");
         _player.Command("set", "volume", Volume.Value.ToString(CultureInfo.InvariantCulture));
+        ApplyMotionSettings();
     }
 
     /// <summary>应用用户选定的 0.25–4 倍速度，设置失败明确停止当前播放。</summary>
@@ -93,7 +100,9 @@ public sealed partial class PlayerWindow
     /// <param name="e">选择变化。</param>
     private void SpeedChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (SpeedButton is not null && sender is ComboBox choice) SpeedButton.Content = $"{choice.SelectedItem}×";
         if (!_loaded || _closed) return;
+        EndHoldSpeed();
         try { ApplyPlaybackControls(); }
         catch (Exception error) { ShowFailure(error); }
     }
@@ -129,9 +138,7 @@ public sealed partial class PlayerWindow
                 var type = _player.GetText(prefix + "type");
                 if (type is not ("audio" or "sub")) continue;
                 var id = _player.GetText(prefix + "id") ?? throw new InvalidDataException("轨道缺少身份。");
-                var label = string.Join(" · ", new[] { _player.GetText(prefix + "title"), _player.GetText(prefix + "lang"),
-                    _player.GetText(prefix + "codec") }.Where(value => !string.IsNullOrWhiteSpace(value)));
-                if (label.Length == 0) label = $"轨道 {id}";
+                var label = PlayerTrackLabel.Create(id, key => _player.GetText(prefix + key));
                 AddTrackChoice(type == "audio" ? audio : subtitles, label, type == "audio" ? "aid" : "sid", id,
                     _player.GetText(prefix + "selected") == "yes");
             }
@@ -241,36 +248,6 @@ public sealed partial class PlayerWindow
         try
         {
             SeekTo((double)((MenuFlyoutItem)sender).Tag);
-        }
-        catch (Exception error) { ShowFailure(error); }
-    }
-
-    /// <summary>编辑当前会话字幕延迟、缩放和位置；保留 ASS 样式为默认，用户可明确覆盖。</summary>
-    /// <param name="sender">字幕调整按钮。</param>
-    /// <param name="e">点击事件。</param>
-    private async void SubtitleAdjustClicked(object sender, RoutedEventArgs e)
-    {
-        PlaybackOptionsFlyout.Hide();
-        if (_player is null || !_loaded) return;
-        try
-        {
-            var delay = SubtitleNumber("延迟（秒，正数延后）", "sub-delay", -10, 10, 0.1);
-            var scale = SubtitleNumber("文字缩放", "sub-scale", 0.25, 4, 0.1);
-            var position = SubtitleNumber("垂直位置（%，100 为原位）", "sub-pos", 0, 100, 1);
-            var ass = new CheckBox { Content = "覆盖 ASS 字幕样式", IsChecked = _player.GetText("sub-ass-override") == "force" };
-            var content = new StackPanel { Spacing = 12 };
-            content.Children.Add(delay); content.Children.Add(scale); content.Children.Add(position); content.Children.Add(ass);
-            content.Children.Add(new TextBlock { Text = "图形字幕不支持文字样式调整。", TextWrapping = TextWrapping.Wrap });
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = ElementTheme.Dark, Title = "字幕调整",
-                Content = content, PrimaryButtonText = "应用", CloseButtonText = "取消" };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary || _closed || _player is null) return;
-            // 先检查全部值，再开始改变引擎状态；非数字输入不能静默变为默认值。
-            if (new[] { delay, scale, position }.Any(input => !double.IsFinite(input.Value) || input.Value < input.Minimum || input.Value > input.Maximum))
-                throw new ArgumentException("字幕设置超出允许范围。");
-            _player.Command("set", "sub-delay", delay.Value.ToString(CultureInfo.InvariantCulture));
-            _player.Command("set", "sub-scale", scale.Value.ToString(CultureInfo.InvariantCulture));
-            _player.Command("set", "sub-pos", position.Value.ToString(CultureInfo.InvariantCulture));
-            _player.Command("set", "sub-ass-override", ass.IsChecked == true ? "force" : "yes");
         }
         catch (Exception error) { ShowFailure(error); }
     }

@@ -77,6 +77,7 @@ public sealed partial class MainWindow
             return;
         }
         if (args.InvokedItemContainer?.Tag is not string tag) return;
+        if (tag == "downloads") { ShowDownloads(); return; }
         if (tag == "subscriptions") { MoviePilotClicked(sender, new RoutedEventArgs()); SelectCurrentAccount(); return; }
         if (tag == "catalog")
         {
@@ -191,6 +192,8 @@ public sealed partial class MainWindow
         var account = replacement?.Account ?? _account;
         if (location.Page == BrowsePage.Home)
         {
+            token.ThrowIfCancellationRequested();
+            if (replacement is null && account is not null && TryRestoreHome(account)) return;
             var libraries = await client!.GetLibrariesAsync(account!.UserId, token);
             var shelves = await ReadHomeAsync(client, account.UserId, libraries.Items, token);
             token.ThrowIfCancellationRequested();
@@ -224,6 +227,13 @@ public sealed partial class MainWindow
     /// <param name="location">实际展示的查询位置。</param>
     private void PrepareListPage(BrowseLocation location)
     {
+        location = location.Page switch
+        {
+            BrowsePage.Resume => location with { Title = InterfaceText("HomeResume", "继续观看") },
+            BrowsePage.NextUp => location with { Title = InterfaceText("HomeNextUp", "接下来观看") },
+            BrowsePage.Aggregate => location with { Title = InterfaceText("NavAggregate", "聚合搜索") },
+            _ => location
+        };
         _location = location;
         _detailItem = null;
         _showingDetail = false;
@@ -232,8 +242,8 @@ public sealed partial class MainWindow
         HomeView.Visibility = DetailView.Visibility = Visibility.Collapsed;
         PageTitle.Text = string.IsNullOrWhiteSpace(location.Query.Search) ? location.Title : $"{location.Title} · {location.Query.Search}";
         SearchBox.Text = location.Query.Search ?? "";
-        SearchBox.PlaceholderText = location.Page == BrowsePage.Aggregate ? "搜索所选服务器、TMDB、豆瓣" : location.Query.Favorites
-            ? "搜索当前账号收藏" : location.Query.ParentId is null ? "搜索当前服务器" : $"搜索：{location.Title}";
+        SearchBox.PlaceholderText = location.Page == BrowsePage.Aggregate ? InterfaceText("SearchAggregate", "搜索所选服务器、TMDB、豆瓣") : location.Query.Favorites
+            ? InterfaceText("SearchFavorites", "搜索当前账号收藏") : location.Query.ParentId is null ? InterfaceText("SearchServer", "搜索当前服务器") : FormatInterfaceText("SearchWithin", "搜索：{0}", location.Title);
         QueryToolbar.Visibility = location.Page is BrowsePage.NextUp or BrowsePage.Resume ? Visibility.Collapsed : Visibility.Visible;
         SyncQueryControls();
         LibraryView.SelectedItem = location.Page == BrowsePage.Aggregate ? AggregateNav : location.Query.Favorites ? FavoritesNav : HomeNav;
@@ -247,8 +257,8 @@ public sealed partial class MainWindow
     {
         PreviousPage.IsEnabled = query.Start > 0;
         NextPage.IsEnabled = page.TotalCount is { } total ? query.Start + page.Items.Count < total : page.Items.Count == query.Limit;
-        PageCount.Text = page.Items.Count == 0 ? "没有匹配的媒体" : $"第 {query.Start + 1}–{query.Start + page.Items.Count} 项"
-            + (page.TotalCount is { } count ? $" / 共 {count} 项" : "");
+        PageCount.Text = page.Items.Count == 0 ? InterfaceText("NoMatchingMedia", "没有匹配的媒体") : FormatInterfaceText("ItemsRange", "第 {0}–{1} 项", query.Start + 1, query.Start + page.Items.Count)
+            + (page.TotalCount is { } count ? FormatInterfaceText("ItemsTotal", " / 共 {0} 项", count) : "");
     }
 
     /// <summary>恢复设置入口或完整媒体历史，读回成功才弹栈。</summary>

@@ -18,7 +18,8 @@ internal sealed class MpvSession : IDisposable
 
     /// <summary>创建 D3D11 composition 会话；缺 DLL、选项不支持或初始化失败时抛异常。</summary>
     /// <param name="renderingOptions">可选的可信渲染配置；仅允许固定色彩输出选项，null 沿用默认配置。</param>
-    public MpvSession(IReadOnlyDictionary<string, string>? renderingOptions = null)
+    /// <param name="localFilesOnly">离线会话禁用外部引用、自动伴随文件及 FFmpeg 网络协议；调用方仍须只传已校验的本地绝对路径。</param>
+    public MpvSession(IReadOnlyDictionary<string, string>? renderingOptions = null, bool localFilesOnly = false)
     {
         _handle = Native.Create();
         if (_handle == 0) throw new InvalidOperationException("mpv_create 返回空句柄。");
@@ -30,13 +31,21 @@ internal sealed class MpvSession : IDisposable
                 ["config"] = "no", ["load-scripts"] = "no", ["ytdl"] = "no",
                 ["vo"] = "gpu", ["gpu-api"] = "d3d11", ["gpu-context"] = "d3d11",
                 ["d3d11-output-mode"] = "composition", ["d3d11-composition-size"] = "640x360",
-                ["hwdec"] = "auto-safe", ["keep-open"] = "yes", ["idle"] = "yes"
+                ["hwdec"] = "auto-safe", ["keep-open"] = "yes", ["idle"] = "yes",
+                // 沿用源字幕缩放默认值；已保存的用户样式在加载时覆盖，不套用 Android 横竖屏补偿。
+                ["sub-scale"] = "1.5"
             })
                 Check(Native.SetOption(_handle, option.Key, option.Value), option.Key);
+            if (localFilesOnly)
+            {
+                Check(Native.SetOption(_handle, "access-references", "no"), "离线引用限制");
+                Check(Native.SetOption(_handle, "autoload-files", "no"), "离线伴随文件限制");
+                Check(Native.SetOption(_handle, "demuxer-lavf-o", "protocol_whitelist=file"), "离线协议限制");
+            }
             if (renderingOptions is not null)
             {
                 // 渲染选项只能覆盖色彩链路，不允许覆盖脚本、认证、网络或窗口隔离配置。
-                string[] allowed = ["vo", "target-trc", "target-prim", "d3d11-output-csp", "target-colorspace-hint", "tone-mapping", "hdr-compute-peak"];
+                string[] allowed = ["vo", "target-trc", "target-prim", "d3d11-output-csp", "target-colorspace-hint", "tone-mapping", "hdr-compute-peak", "video-output-levels"];
                 foreach (var option in renderingOptions)
                 {
                     if (!allowed.Contains(option.Key)) throw new ArgumentException("渲染选项不在允许范围内。", nameof(renderingOptions));

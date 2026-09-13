@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
 using Vela.Playback;
@@ -43,7 +43,7 @@ public sealed partial class PlayerWindow
     /// <summary>通过引擎 eof-reached 判定结束，不用估算剩余时长触发提前切集。</summary>
     private void CheckEpisodeEnd()
     {
-        if (!_loaded || _switchingEpisode || _qualityDialogOpen || _sleepPauseRequested || _endHandled || _lastEpisode || AutoNext.IsChecked != true ||
+        if (!_loaded || _focusSuspended || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _sleepPauseRequested || _endHandled || _lastEpisode || AutoNext.IsChecked != true ||
             (_audioQueue is null && (_item.Type != "Episode" || string.IsNullOrWhiteSpace(_item.Metadata.SeriesId)))) return;
         if (_player?.GetText("eof-reached") != "yes") return;
         _endHandled = true;
@@ -55,7 +55,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">点击事件。</param>
     private async void NextEpisodeClicked(object sender, RoutedEventArgs e)
     {
-        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _lastEpisode) return;
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _lastEpisode) return;
         _transitionTask = AdvanceEpisodeAsync();
         await _transitionTask;
     }
@@ -69,11 +69,15 @@ public sealed partial class PlayerWindow
     private async Task AdvanceEpisodeAsync(int? queueIndex = null, bool retryCompatibleAudio = false, PlaybackReconfiguration? reconfigure = null,
         MediaServerClient? replacement = null)
     {
+        EndHoldSpeed();
         _switchingEpisode = true;
         UpdateQueueControls();
         var committing = false;
+        PreparedEpisode? prepared = null;
         try
         {
+            await _prefetchReleaseTask;
+            await DrainPrefetchAsync(discard: retryCompatibleAudio || reconfigure is not null);
             await _trackSaveTask;
             if (replacement is not null && reconfigure is null) throw new ArgumentException("线路重建必须保留当前播放设置。");
             var preparationClient = replacement ?? _client;
@@ -108,6 +112,15 @@ public sealed partial class PlayerWindow
             // 在停止旧播放之前校验转换地址和身份；这里只解析地址，不启动编码。
             await preparationClient.ResolvePlaybackStreamAsync(offer, source, next.Type is "Audio" or "AudioBook", _lifetime.Token);
 
+            if (!restarting && PreparedEpisodeMatches(preparationClient, offer, source))
+            {
+                prepared = _preparedEpisode;
+                _preparedEpisode = null;
+                offer = prepared!.Offer;
+                source = prepared.Source;
+            }
+            else await DrainPrefetchAsync(discard: true);
+
             // 从此处开始停止旧时钟；所有旧上报必须结束，才能改变条目与版本身份。
             committing = true;
             StopPreview();
@@ -141,6 +154,7 @@ public sealed partial class PlayerWindow
             }
             // 轨道 ID、跳过区间和续播状态都属于单个文件，不能带入下一集。
             _item = next;
+            _prefetchAttemptItem = null;
             _recoveryBudget.SetItem(next.Id);
             _lastPlaybackTracks = null;
             if (targetIndex is { } committedIndex) _audioQueue!.Commit(committedIndex);
@@ -150,6 +164,7 @@ public sealed partial class PlayerWindow
             if (restarting) _trackRestoreWarning = null;
             _reportState.Reset();
             _loaded = _canSeek = _paused = _endHandled = _lastEpisode = _segmentsInitialized = false;
+            ChapterMarkerStrip.Children.Clear(); ChapterMarkerStrip.Height = 0;
             _activeSegment = null;
             _externalSubtitleIds.Clear();
             _vrShader = null;
@@ -165,7 +180,9 @@ public sealed partial class PlayerWindow
             PauseButton.IsEnabled = Position.IsEnabled = TracksButton.IsEnabled = AdjustButton.IsEnabled = ChaptersButton.IsEnabled = false;
             SkipSegmentButton.Visibility = Visibility.Collapsed;
             ShowQueueStatus(restarting ? "正在应用播放设置…" : _audioQueue is null ? "正在准备下一集…" : "正在准备曲目…", InfoBarSeverity.Informational);
-            await InitializePlaybackAsync(restoreTracks: false);
+            var adopted = prepared;
+            prepared = null;
+            await InitializePlaybackAsync(restoreTracks: false, prepared: adopted);
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception error)
@@ -176,8 +193,9 @@ public sealed partial class PlayerWindow
         }
         finally
         {
+            if (prepared is not null) await ReleasePreparedEpisodeAsync(prepared);
             _switchingEpisode = false;
-            if (!_closed) UpdateQueueControls();
+            if (!_closed) { UpdateQueueControls(); BeginNextEpisodePrefetch(); }
         }
     }
 
@@ -204,6 +222,7 @@ public sealed partial class PlayerWindow
     {
         if (_closed) return;
         PlaybackStatus.IsOpen = true;
+        PlaybackStatus.IsClosable = severity == InfoBarSeverity.Informational;
         PlaybackStatus.Message = message;
         PlaybackStatus.Severity = severity;
     }

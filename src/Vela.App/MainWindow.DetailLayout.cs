@@ -19,8 +19,8 @@ public sealed partial class MainWindow
         Grid.SetRow(DetailInformation, narrow && hasPoster ? 1 : 0);
         DetailPosterPanel.Width = narrow ? 120 : 200;
         DetailPosterPanel.Height = narrow ? 180 : 300;
-        DetailName.FontSize = narrow ? 26 : 32;
-        DetailBackdropPanel.Height = narrow ? 320 : 400;
+        DetailName.FontSize = narrow ? 28 : 40;
+        DetailBackdropPanel.Height = narrow ? 420 : 560;
     }
 
     // 模板依据自身可用宽度响应，导航栏展开/收起与窗口缩放使用同一规则。

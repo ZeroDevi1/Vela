@@ -12,6 +12,7 @@ public sealed partial class MainWindow
     /// <summary>刷新或移除账号时解除动态分区回调，释放上一批媒体和图片。</summary>
     private void ClearLibraryShelves()
     {
+        _homeLanguageUpdates.Clear();
         foreach (var key in _libraryShelfKeys)
         {
             if (!_shelfPages.Remove(key, out var state)) continue;
@@ -26,7 +27,7 @@ public sealed partial class MainWindow
     private MediaCard[] AddLibraryShelf(LibraryShelf shelf)
     {
         var key = $"library-{_libraryShelfKeys.Count}";
-        var title = $"最近添加 · {shelf.Library.Name}";
+        var title = FormatInterfaceText("HomeLatest", "最近添加 · {0}", shelf.Library.Name);
         var cards = shelf.Result.Items.Select(item => new MediaCard(item, _account!.DisplayName, album: item.Type is "MusicAlbum" or "Audio")
             { PreferSeriesPoster = item.Type is "Episode" or "Season" }).ToArray();
         var section = new StackPanel { Margin = new Thickness(24, 0, 24, 0), Spacing = 12 };
@@ -40,7 +41,6 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(0, 4, 8, 4)
         };
-        AutomationProperties.SetName(open, $"打开{shelf.Library.Name}媒体库");
         open.Click += async (_, _) => await RunAsync(token => OpenMediaAsync(shelf.Library, token));
         header.Children.Add(open);
         var pager = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
@@ -73,7 +73,16 @@ public sealed partial class MainWindow
         RegisterShelf(key, new ShelfPage(list, pager, previous, next, position));
         _libraryShelfKeys.Add(key);
         list.ItemsSource = cards;
-        SetShelfState(list, status, cards.Length, shelf.Result.Error, "暂无最近添加的媒体。");
+        SetShelfState(list, status, cards.Length, shelf.Result.Error, "HomeNoLatest", "暂无最近添加的媒体。");
+        RegisterHomeLanguageUpdate(() =>
+        {
+            var translatedTitle = FormatInterfaceText("HomeLatest", "最近添加 · {0}", shelf.Library.Name);
+            ((TextBlock)open.Content).Text = translatedTitle + "  ›";
+            AutomationProperties.SetName(open, FormatInterfaceText("HomeOpenLibrary", "打开{0}媒体库", shelf.Library.Name));
+            AutomationProperties.SetName(list, translatedTitle);
+            SetHomeButtonLabel(previous, FormatInterfaceText("HomeShelfPrevious", "{0}上一组", translatedTitle));
+            SetHomeButtonLabel(next, FormatInterfaceText("HomeShelfNext", "{0}下一组", translatedTitle));
+        });
         section.Children.Add(list);
         HomeLibraryLatest.Children.Add(section);
         return cards;

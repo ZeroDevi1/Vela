@@ -1,4 +1,4 @@
-﻿<Window x:Class="Vela.App.MainWindow"
+<Window x:Class="Vela.App.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Vela for Windows">
@@ -17,6 +17,15 @@
                     <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
                 </Style>
                 <ItemsPanelTemplate x:Key="HorizontalShelfPanel"><ItemsStackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                <DataTemplate x:Key="PersonCardTemplate">
+                    <StackPanel Width="160" Spacing="10" ToolTipService.ToolTip="{Binding Name}">
+                        <Border Width="144" Height="144" CornerRadius="72" Background="{ThemeResource AppCardBrush}" HorizontalAlignment="Center">
+                            <Grid><FontIcon Glyph="&#xE77B;" Foreground="{ThemeResource TextFillColorSecondaryBrush}" /><Image Source="{Binding Poster}" Stretch="UniformToFill" /></Grid>
+                        </Border>
+                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Metadata}" Style="{StaticResource QuietText}" FontSize="12" TextAlignment="Center" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                </DataTemplate>
                 <DataTemplate x:Key="EpisodeRowTemplate">
                     <Grid ColumnSpacing="20" RowSpacing="12" Padding="12" SizeChanged="EpisodeRowSizeChanged">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="200" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -38,7 +47,7 @@
                 </DataTemplate>
                 <DataTemplate x:Key="MediaPosterTemplate">
                     <StackPanel Width="{Binding CardWidth}" Spacing="8" ToolTipService.ToolTip="{Binding Name}">
-                        <Border Height="{Binding PosterHeight}" CornerRadius="4" Background="{ThemeResource AppCardBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <Border Height="{Binding PosterHeight}" CornerRadius="12" Background="{ThemeResource AppCardBrush}">
                             <Grid>
                                 <StackPanel Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Center">
                                     <FontIcon ToolTipService.ToolTip="{Binding ImageStatus}" Glyph="&#xE8B9;" FontSize="28" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -74,17 +83,18 @@
         <NavigationView x:Name="LibraryView" Grid.Row="2" IsSettingsVisible="True" IsBackButtonVisible="Visible" BackRequested="BackRequested" ItemInvoked="LibraryInvoked" OpenPaneLength="240" CompactModeThresholdWidth="640" ExpandedModeThresholdWidth="1008" Background="Transparent">
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="HomeNav" Content="首页" Tag="home" Icon="Home" />
-                <NavigationViewItem Content="发现" Tag="catalog" Icon="Find" />
-                <NavigationViewItem Content="我的订阅" Tag="subscriptions" Icon="Calendar" />
+                <NavigationViewItem x:Name="DiscoverNav" Content="发现" Tag="catalog" Icon="Find" />
+                <NavigationViewItem x:Name="SubscriptionsNav" Content="我的订阅" Tag="subscriptions" Icon="Calendar" />
+                <NavigationViewItem x:Name="DownloadsNav" Content="下载" Tag="downloads" Icon="Download" SelectsOnInvoked="False" />
                 <NavigationViewItem x:Name="FavoritesNav" Content="收藏" Tag="favorites" Icon="Favorite" />
                 <NavigationViewItem x:Name="AggregateNav" Content="聚合搜索" Tag="aggregate" Icon="Find" />
                 <NavigationViewItem x:Name="MediaLibrariesNav" Content="媒体库" Icon="Library" IsExpanded="True" SelectsOnInvoked="False" Visibility="Collapsed" />
                 <NavigationViewItemSeparator />
-                <NavigationViewItemHeader Content="服务器" />
+                <NavigationViewItemHeader x:Name="ServersNavHeader" Content="服务器" />
             </NavigationView.MenuItems>
             <NavigationView.PaneFooter>
                 <Button x:Name="AddServerButton" Click="AddServerClicked" Margin="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                    <StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Glyph="&#xE710;" FontSize="18" /><TextBlock Text="添加服务器" /></StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Glyph="&#xE710;" FontSize="18" /><TextBlock x:Name="AddServerCaption" Text="添加服务器" /></StackPanel>
                 </Button>
             </NavigationView.PaneFooter>
             <Grid>
@@ -93,10 +103,10 @@
                         <FontIcon Glyph="&#xE968;" FontSize="64" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <TextBlock x:Name="ConnectionTitle" Text="连接媒体服务器" FontSize="26" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center" />
                         <TextBlock x:Name="ConnectionHint" Text="Jellyfin 或 Emby" Style="{StaticResource QuietText}" FontSize="16" TextAlignment="Center" />
-                        <Button Content="添加服务器" Style="{ThemeResource AccentButtonStyle}" Click="AddServerClicked" HorizontalAlignment="Center" Padding="24,10" />
+                        <Button x:Name="ConnectionAddServerButton" Content="添加服务器" Style="{ThemeResource AccentButtonStyle}" Click="AddServerClicked" HorizontalAlignment="Center" Padding="24,10" />
                     </StackPanel>
                 </Grid>
-                <Grid x:Name="BrowserContent" Visibility="Collapsed" Background="{ThemeResource LayerFillColorDefaultBrush}" CornerRadius="8,0,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,1,0,0">
+                <Grid x:Name="BrowserContent" Visibility="Collapsed" Background="{ThemeResource AppSurfaceBrush}" CornerRadius="16,0,0,0">
                     <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                     <Grid x:Name="PageHeading" Margin="24,16,24,20" RowSpacing="14">
                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
@@ -126,7 +136,7 @@
                                         <ComboBoxItem Content="随机" Tag="Random" /><ComboBoxItem Content="集 / 曲目编号" Tag="IndexNumber" />
                                     </ComboBox>
                                     <Button x:Name="SortDirectionButton" Content="升序 ↑" Click="SortDirectionClicked" />
-                                    <Button Content="来源与筛选" Click="FilterClicked" />
+                                    <Button x:Name="QueryFiltersButton" Content="来源与筛选" Click="FilterClicked" />
                                 </StackPanel>
                             </ScrollViewer>
                             <TextBlock x:Name="FilterSummary" Style="{StaticResource QuietText}" Visibility="Collapsed" />
@@ -140,12 +150,12 @@
                                 <Grid Margin="24,0">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                     <TextBlock x:Name="HomeSource" Style="{StaticResource QuietText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                    <Button Grid.Column="1" Click="RefreshPageClicked" AutomationProperties.Name="刷新首页" ToolTipService.ToolTip="刷新首页"><FontIcon Glyph="&#xE72C;" FontSize="16" /></Button>
+                                    <Button x:Name="HomeRefreshButton" Grid.Column="1" Click="RefreshPageClicked" AutomationProperties.Name="刷新首页" ToolTipService.ToolTip="刷新首页"><FontIcon Glyph="&#xE72C;" FontSize="16" /></Button>
                                 </Grid>
                                 <StackPanel Margin="24,0" Spacing="12">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <TextBlock Text="我的媒体" FontSize="20" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="HomeLibrariesHeading" Text="我的媒体" FontSize="20" FontWeight="SemiBold" />
                                         <StackPanel x:Name="HomeLibrariesPager" Grid.Column="1" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
                                             <Button x:Name="HomeLibrariesPrevious" Tag="HomeLibraries:-1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="上一组" ToolTipService.ToolTip="上一组"><FontIcon Glyph="&#xE76B;" FontSize="12" /></Button>
                                             <TextBlock x:Name="HomeLibrariesPosition" VerticalAlignment="Center" Style="{StaticResource QuietText}" FontSize="12" />
@@ -158,7 +168,7 @@
                                 <StackPanel Margin="24,0" Spacing="12">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <StackPanel Orientation="Horizontal" Spacing="16"><TextBlock Text="继续观看" FontSize="20" FontWeight="SemiBold" /><Button Content="查看全部" Click="ResumeAllClicked" /></StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="16"><TextBlock x:Name="HomeResumeHeading" Text="继续观看" FontSize="20" FontWeight="SemiBold" /><Button x:Name="HomeResumeAllButton" Content="查看全部" Click="ResumeAllClicked" /></StackPanel>
                                         <StackPanel x:Name="HomeResumePager" Grid.Column="1" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
                                             <Button x:Name="HomeResumePrevious" Tag="HomeResume:-1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="上一组" ToolTipService.ToolTip="上一组"><FontIcon Glyph="&#xE76B;" FontSize="12" /></Button>
                                             <TextBlock x:Name="HomeResumePosition" VerticalAlignment="Center" Style="{StaticResource QuietText}" FontSize="12" />
@@ -171,7 +181,7 @@
                                 <StackPanel Margin="24,0" Spacing="12">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <StackPanel Orientation="Horizontal" Spacing="16"><TextBlock Text="接下来观看" FontSize="20" FontWeight="SemiBold" /><Button Content="查看全部" Click="NextUpAllClicked" /></StackPanel>
+                                        <StackPanel Orientation="Horizontal" Spacing="16"><TextBlock x:Name="HomeNextUpHeading" Text="接下来观看" FontSize="20" FontWeight="SemiBold" /><Button x:Name="HomeNextUpAllButton" Content="查看全部" Click="NextUpAllClicked" /></StackPanel>
                                         <StackPanel x:Name="HomeNextUpPager" Grid.Column="1" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
                                             <Button x:Name="HomeNextUpPrevious" Tag="HomeNextUp:-1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="上一组" ToolTipService.ToolTip="上一组"><FontIcon Glyph="&#xE76B;" FontSize="12" /></Button>
                                             <TextBlock x:Name="HomeNextUpPosition" VerticalAlignment="Center" Style="{StaticResource QuietText}" FontSize="12" />
@@ -195,7 +205,7 @@
                                         <TextBlock Text="{Binding Name}" Foreground="White" FontSize="28" FontWeight="SemiBold" MaxLines="2" TextWrapping="Wrap" TextTrimming="CharacterEllipsis" />
                                         <TextBlock Text="{Binding Metadata}" Foreground="#E6FFFFFF" FontSize="15" />
                                         <StackPanel Orientation="Horizontal" Spacing="12">
-                                            <Button Content="查看详情" Style="{ThemeResource AccentButtonStyle}" Click="FeaturedOpenClicked" Padding="24,10" />
+                                            <Button x:Name="FeaturedOpenButton" Content="查看详情" Style="{ThemeResource AccentButtonStyle}" Click="FeaturedOpenClicked" Padding="24,10" />
                                             <Button x:Name="PreviousFeatured" Click="PreviousFeaturedClicked" AutomationProperties.Name="上一部精选" ToolTipService.ToolTip="上一部"><FontIcon Glyph="&#xE76B;" FontSize="16" /></Button>
                                             <TextBlock x:Name="FeaturedPosition" Foreground="White" VerticalAlignment="Center" />
                                             <Button x:Name="NextFeatured" Click="NextFeaturedClicked" AutomationProperties.Name="下一部精选" ToolTipService.ToolTip="下一部"><FontIcon Glyph="&#xE76C;" FontSize="16" /></Button>
@@ -213,15 +223,16 @@
                             <TextBlock Text="试试其他关键词，或选择另一个媒体库。" Style="{StaticResource QuietText}" TextAlignment="Center" />
                         </StackPanel>
                         <ScrollViewer x:Name="DetailView" Visibility="Collapsed" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-                            <StackPanel Spacing="28" Padding="0,0,0,32">
+                            <StackPanel Spacing="36" Padding="0,0,0,40">
                                 <Grid>
                                     <Border x:Name="DetailBackdropPanel" Height="400" VerticalAlignment="Top" Visibility="Collapsed">
                                         <Grid>
-                                            <Image Source="{Binding Poster}" Stretch="UniformToFill" Opacity="0.42" />
-                                            <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="{ThemeResource AppSurfaceColor}" Offset="0" /><GradientStop Color="Transparent" Offset="0.28" /><GradientStop Color="{ThemeResource AppSurfaceColor}" Offset="1" /></LinearGradientBrush></Rectangle.Fill></Rectangle>
+                                            <Image Source="{Binding Poster}" Stretch="UniformToFill" Opacity="0.20" />
+                                            <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="{ThemeResource AppSurfaceColor}" Offset="0" /><GradientStop Color="Transparent" Offset="0.85" /></LinearGradientBrush></Rectangle.Fill></Rectangle>
+                                            <Rectangle><Rectangle.Fill><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="Transparent" Offset="0.25" /><GradientStop Color="{ThemeResource AppSurfaceColor}" Offset="1" /></LinearGradientBrush></Rectangle.Fill></Rectangle>
                                         </Grid>
                                     </Border>
-                                    <StackPanel Margin="28,16,28,0" Spacing="24">
+                                    <StackPanel Margin="32,20,32,0" Spacing="32">
                                         <Grid ColumnSpacing="12">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                             <StackPanel Spacing="4">
@@ -239,7 +250,7 @@
                                             <Border x:Name="DetailPosterPanel" Height="300" Width="200" CornerRadius="10" VerticalAlignment="Top" HorizontalAlignment="Left" Background="{ThemeResource AppCardBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
                                                 <Grid><TextBlock Text="{Binding ImageStatus}" TextWrapping="Wrap" Margin="16" HorizontalAlignment="Center" VerticalAlignment="Center" /><Image Source="{Binding Poster}" Stretch="UniformToFill" /></Grid>
                                             </Border>
-                                            <StackPanel x:Name="DetailInformation" Grid.Column="1" Spacing="14">
+                                            <StackPanel x:Name="DetailInformation" Grid.Column="1" Spacing="16" MaxWidth="860" HorizontalAlignment="Left">
                                                 <StackPanel Spacing="6">
                                                     <TextBlock x:Name="DetailName" FontSize="32" FontWeight="SemiBold" TextWrapping="Wrap" />
                                                     <TextBlock x:Name="DetailOriginalTitle" FontSize="15" Style="{StaticResource QuietText}" />
@@ -255,13 +266,16 @@
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <Button x:Name="DetailFavoriteButton" Content="收藏" Tag="favorite" Click="DetailUserStateClicked" />
                                                     <Button x:Name="DetailPlayedButton" Content="标记已看" Tag="played" Click="DetailUserStateClicked" />
-                                                    <Button Content="刷新状态" Click="RefreshPageClicked" />
+                                                    <Button x:Name="DetailMoreButton" Content="更多操作" CornerRadius="18">
+                                                        <Button.Flyout><Flyout x:Name="DetailMoreFlyout"><StackPanel x:Name="DetailContainerActions" Spacing="8">
+                                                            <Button x:Name="DetailDownloadButton" Content="下载…" Click="DownloadClicked" />
+                                                            <Button x:Name="DetailPlaylistButton" Content="加入歌单…" Tag="playlist" Click="DetailContainerClicked" />
+                                                            <Button x:Name="DetailCollectionButton" Content="加入合集…" Tag="collection" Click="DetailContainerClicked" />
+                                                            <Button x:Name="DetailRefreshButton" Content="刷新状态" Click="RefreshPageClicked" />
+                                                        </StackPanel></Flyout></Button.Flyout>
+                                                    </Button>
                                                 </StackPanel>
-                                                <TextBlock x:Name="DetailActionStatus" Style="{StaticResource QuietText}" AutomationProperties.LiveSetting="Polite" />
-                                                <StackPanel x:Name="DetailContainerActions" Orientation="Horizontal" Spacing="8">
-                                                    <Button x:Name="DetailPlaylistButton" Content="加入歌单…" Tag="playlist" Click="DetailContainerClicked" />
-                                                    <Button x:Name="DetailCollectionButton" Content="加入合集…" Tag="collection" Click="DetailContainerClicked" />
-                                                </StackPanel>
+                                                <TextBlock x:Name="DetailActionStatus" Visibility="Collapsed" Style="{StaticResource QuietText}" AutomationProperties.LiveSetting="Polite" />
                                                 <TextBlock x:Name="DetailOverview" TextWrapping="Wrap" FontSize="15" LineHeight="25" MaxLines="4" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True" />
                                                 <TextBlock x:Name="DetailState" FontSize="12" Style="{StaticResource QuietText}" />
                                                 <CheckBox x:Name="CompatibleAudioChoice" Content="兼容音频" ToolTipService.ToolTip="服务器转为 MP3 · 320 kbps · 双声道" Visibility="Collapsed" />
@@ -270,14 +284,14 @@
                                     </StackPanel>
                                 </Grid>
                                 <StackPanel x:Name="DetailPartsSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
-                                    <TextBlock Text="影片分段 / 多 CD" FontSize="20" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="DetailPartsHeading" Text="影片分段 / 多 CD" FontSize="20" FontWeight="SemiBold" />
                                     <TextBlock x:Name="DetailPartsStatus" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
-                                    <Button Content="刷新分段" Click="RefreshPartsClicked" />
+                                    <Button x:Name="DetailPartsRefreshButton" Content="刷新分段" Click="RefreshPartsClicked" />
                                     <ListView x:Name="DetailPartsRows" SelectionMode="None" MaxHeight="340" AutomationProperties.Name="影片分段">
                                         <ListView.ItemTemplate><DataTemplate><StackPanel Spacing="6" Margin="0,6">
                                             <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                             <TextBlock Text="{Binding Summary}" Style="{StaticResource QuietText}" TextWrapping="Wrap" />
-                                            <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="播放此段" Tag="{Binding}" Click="PlayPartClicked" /><Button Content="从头播放此段" Tag="{Binding}" Click="RestartPartClicked" /></StackPanel>
+                                            <StackPanel Orientation="Horizontal" Spacing="8"><Button Content="{Binding PlayLabel}" Tag="{Binding}" Click="PlayPartClicked" /><Button Content="{Binding RestartLabel}" Tag="{Binding}" Click="RestartPartClicked" /></StackPanel>
                                         </StackPanel></DataTemplate></ListView.ItemTemplate>
                                     </ListView>
                                 </StackPanel>
@@ -295,7 +309,7 @@
                                     <StackPanel x:Name="DetailServerPager" Orientation="Horizontal" Spacing="12"><Button x:Name="DetailPreviousChildren" Content="上一页" Tag="-1" Click="DetailChildrenPageClicked" /><ComboBox x:Name="EpisodeRangeChoice" MinWidth="180" SelectionChanged="EpisodeRangeChanged" AutomationProperties.Name="剧集分段" /><Button x:Name="DetailNextChildren" Content="下一页" Tag="1" Click="DetailChildrenPageClicked" /></StackPanel>
                                     <StackPanel x:Name="EpisodeJumpPanel" Orientation="Horizontal" Spacing="8" Visibility="Collapsed">
                                         <TextBox x:Name="EpisodeNumberInput" PlaceholderText="输入集号，例如 1000" Width="200" KeyDown="EpisodeNumberKeyDown" AutomationProperties.Name="定位集号" />
-                                        <Button Content="定位" Click="EpisodeJumpClicked" />
+                                        <Button x:Name="EpisodeJumpButton" Content="定位" Click="EpisodeJumpClicked" />
                                     </StackPanel>
                                     <TextBlock x:Name="DetailChildrenPage" Style="{StaticResource QuietText}" />
                                     <TextBlock x:Name="DetailChildrenStatus" Style="{StaticResource QuietText}" />
@@ -308,14 +322,14 @@
                                 <StackPanel x:Name="DetailPeopleSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
                                     <Grid>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <TextBlock Text="演职人员" FontSize="20" FontWeight="SemiBold" />
+                                        <TextBlock x:Name="DetailPeopleHeading" Text="演职人员" FontSize="20" FontWeight="SemiBold" />
                                         <StackPanel x:Name="DetailPeoplePager" Grid.Column="1" Orientation="Horizontal" Spacing="4" Visibility="Collapsed">
                                             <Button x:Name="DetailPeoplePrevious" Tag="DetailPeople:-1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="上一组" ToolTipService.ToolTip="上一组"><FontIcon Glyph="&#xE76B;" FontSize="12" /></Button>
                                             <TextBlock x:Name="DetailPeoplePosition" VerticalAlignment="Center" Style="{StaticResource QuietText}" FontSize="12" />
                                             <Button x:Name="DetailPeopleNext" Tag="DetailPeople:1" Click="ShelfPageClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="下一组" ToolTipService.ToolTip="下一组"><FontIcon Glyph="&#xE76C;" FontSize="12" /></Button>
                                         </StackPanel>
                                     </Grid>
-                                    <ListView x:Name="DetailPeople" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="308" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="演职人员" />
+                                    <ListView x:Name="DetailPeople" ItemTemplate="{StaticResource PersonCardTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="220" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="演职人员" />
                                 </StackPanel>
                                 <StackPanel x:Name="DetailRelatedSection" Margin="28,0" Spacing="12" Visibility="Collapsed">
                                     <Grid>
@@ -330,7 +344,7 @@
                                     <TextBlock x:Name="DetailRelatedStatus" Style="{StaticResource QuietText}" />
                                     <ListView x:Name="DetailRelated" ItemTemplate="{StaticResource MediaPosterTemplate}" ItemContainerStyle="{StaticResource ShelfItemStyle}" ItemsPanel="{StaticResource HorizontalShelfPanel}" Height="308" IsItemClickEnabled="True" ItemClick="MediaClicked" SelectionMode="None" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" AutomationProperties.Name="相关作品" />
                                 </StackPanel>
-                                <Expander Header="简介与详细资料" Margin="28,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <Expander x:Name="DetailOverviewSection" Header="简介与详细资料" Margin="28,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                     <StackPanel Spacing="16">
                                         <TextBlock x:Name="DetailFullOverview" TextWrapping="Wrap" IsTextSelectionEnabled="True" LineHeight="24" />
                                         <TextBlock x:Name="DetailMetadataText" Style="{StaticResource QuietText}" IsTextSelectionEnabled="True" />
@@ -347,10 +361,18 @@
                                             </ComboBox>
                                             <CheckBox x:Name="CompatibleVideoChoice" Content="兼容视频（服务器转换为 H.264）" ToolTipService.ToolTip="需要服务器允许转码；用于原文件无法播放的情况" />
                                             <ComboBox x:Name="OutputModeChoice" Header="视频输出（下次播放生效）" SelectedIndex="0">
-                                                <x:String>自动匹配显示目标</x:String><x:String>HDR 转 SDR</x:String><x:String>HDR10 / PQ 输出</x:String>
+                                                <ComboBoxItem x:Name="OutputAutoItem" Content="自动匹配显示目标" /><ComboBoxItem x:Name="OutputSdrItem" Content="HDR 转 SDR" /><ComboBoxItem x:Name="OutputHdrItem" Content="HDR10 / PQ 输出" />
                                             </ComboBox>
                                             <ComboBox x:Name="ToneMappingChoice" Header="色调映射" />
-                                            <TextBlock Text="HDR10 输出需要 Windows HDR 和显示器支持。DV 由播放器处理元数据，不代表原生杜比视界信号输出。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                            <ComboBox x:Name="OutputLevelsChoice" Header="色彩输出范围" SelectedIndex="0">
+                                                <ComboBoxItem Content="自动" Tag="auto" />
+                                                <ComboBoxItem Content="完整范围" Tag="full" />
+                                                <ComboBoxItem Content="有限范围" Tag="limited" />
+                                            </ComboBox>
+                                            <TextBlock x:Name="OutputRangeHint" Text="输出范围需与显示设备设置匹配；不确定时保持自动。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                            <Button x:Name="SaveOutputDefaultsButton" Content="保存为默认色彩输出" Click="SaveVideoOutputClicked" />
+                                            <TextBlock x:Name="OutputPersistenceHint" Text="保存后重启保留，离线视频也会使用；未保存的选择只用于本窗口后续播放。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                            <TextBlock x:Name="OutputHdrHint" Text="HDR10 输出需要 Windows HDR 和显示器支持。DV 由播放器处理元数据，不代表原生杜比视界信号输出。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
                                         </StackPanel></Expander>
                                 <Expander x:Name="DetailMediaInfoSection" Header="媒体信息与全部版本" Margin="28,0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Visibility="Collapsed">
                                     <TextBlock x:Name="DetailMediaInfo" FontFamily="Cascadia Mono" FontSize="13" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
@@ -370,23 +392,56 @@
                 </Grid>
                 <ScrollViewer x:Name="SettingsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="24,20,24,32" Spacing="12">
-                        <TextBlock Text="设置" Style="{ThemeResource TitleTextBlockStyle}" Margin="0,0,0,12" />
-                        <TextBlock Text="通用" FontSize="21" FontWeight="SemiBold" />
+                        <TextBlock x:Name="SettingsHeading" Text="设置" Style="{ThemeResource TitleTextBlockStyle}" Margin="0,0,0,12" />
+                        <TextBlock x:Name="GeneralSettingsHeading" Text="通用" FontSize="21" FontWeight="SemiBold" />
+                        <ComboBox x:Name="LanguageChoice" Header="界面语言" SelectionChanged="LanguageChoiceChanged" HorizontalAlignment="Left" MinWidth="180">
+                            <ComboBoxItem Content="简体中文" /><ComboBoxItem Content="English" />
+                        </ComboBox>
+                        <TextBlock x:Name="LanguageCoverage" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
                         <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="{ThemeResource AppCardBrush}">
-                            <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><FontIcon Glyph="&#xE790;" FontSize="22" /><StackPanel Spacing="4"><TextBlock Text="主题" FontSize="16" /><TextBlock Text="选择深色、浅色或跟随 Windows" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
+                            <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><FontIcon Glyph="&#xE790;" FontSize="22" /><StackPanel Spacing="4"><TextBlock x:Name="ThemeCardTitle" Text="主题" FontSize="16" /><TextBlock x:Name="ThemeCardDescription" Text="选择深色、浅色或跟随 Windows" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
                             <ComboBox x:Name="ThemeChoice" Header="应用主题" SelectionChanged="ThemeChoiceChanged" HorizontalAlignment="Left" MinWidth="180"><ComboBoxItem Content="跟随系统" /><ComboBoxItem Content="深色" /><ComboBoxItem Content="浅色" /></ComboBox>
                         </Expander>
                         <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="{ThemeResource AppCardBrush}">
-                            <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><FontIcon Glyph="&#xE8B9;" FontSize="22" /><StackPanel Spacing="4"><TextBlock Text="媒体库" FontSize="16" /><TextBlock Text="首页背景与内容展示" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
+                            <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><FontIcon Glyph="&#xE8B9;" FontSize="22" /><StackPanel Spacing="4"><TextBlock x:Name="LibraryCardTitle" Text="媒体库" FontSize="16" /><TextBlock x:Name="LibraryCardDescription" Text="首页背景与内容展示" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
                             <ToggleSwitch x:Name="FeaturedToggle" Header="显示首页精选背景" OnContent="开启" OffContent="关闭" Toggled="FeaturedToggleChanged" />
                         </Expander>
-                        <TextBlock Text="连接服务" FontSize="21" FontWeight="SemiBold" Margin="0,20,0,0" />
-                        <Button Content="MoviePilot 连接" Click="MoviePilotClicked" />
-                        <Button Content="Trakt 连接" Click="TraktClicked" />
-                        <TextBlock Text="关于" FontSize="21" FontWeight="SemiBold" Margin="0,20,0,0" />
+                        <TextBlock x:Name="ServicesSettingsHeading" Text="连接服务" FontSize="21" FontWeight="SemiBold" Margin="0,20,0,0" />
+                        <Button x:Name="MoviePilotSettingsLink" Content="MoviePilot 连接" Click="MoviePilotClicked" />
+                        <Button x:Name="TraktSettingsLink" Content="Trakt 连接" Click="TraktClicked" />
+                        <TextBlock x:Name="AboutSettingsHeading" Text="关于" FontSize="21" FontWeight="SemiBold" Margin="0,20,0,0" />
                         <Expander HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="{ThemeResource AppCardBrush}">
-                            <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><Image Source="ms-appx:///Assets/vela-app-icon.png" Width="32" Height="32" /><StackPanel Spacing="4"><TextBlock Text="Vela for Windows" FontSize="16" /><TextBlock Text="Jellyfin / Emby 多服务器媒体客户端" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
-                            <StackPanel Spacing="10"><TextBlock x:Name="AppVersionText" /></StackPanel>
+                            <Expander.Header><StackPanel Orientation="Horizontal" Spacing="18"><Image Source="ms-appx:///Assets/vela-app-icon.png" Width="32" Height="32" /><StackPanel Spacing="4"><TextBlock Text="Vela for Windows" FontSize="16" /><TextBlock x:Name="AboutAppDescription" Text="Jellyfin / Emby 多服务器媒体客户端" Style="{StaticResource QuietText}" FontSize="13" /></StackPanel></StackPanel></Expander.Header>
+                            <StackPanel Spacing="10">
+                                <TextBlock x:Name="AppVersionText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                <TextBlock x:Name="AboutOriginDescription" Text="Windows 版本基于 Vela / JellyCine 移植。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                <Image Source="ms-appx:///Assets/tmdb-logo.svg" Width="96" HorizontalAlignment="Left" AutomationProperties.Name="TMDB" Margin="0,8,0,0" />
+                                <TextBlock Text="This product uses the TMDB API but is not endorsed or certified by TMDB." TextWrapping="Wrap" FontSize="13" />
+                                <TextBlock Text="本产品使用 TMDB API，但未经 TMDB 认可或认证。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                <HyperlinkButton Content="The Movie Database（TMDB）" Tag="tmdb" Click="AboutLinkClicked" />
+                                <HyperlinkButton x:Name="AboutSourceLink" Content="Windows 源码" Tag="source" Click="AboutLinkClicked" />
+                                <HyperlinkButton x:Name="AboutFeedbackLink" Content="Windows 问题反馈" Tag="feedback" Click="AboutLinkClicked" />
+                                <TextBlock x:Name="AboutRepositoryAccess" Text="Windows 仓库尚未确认公开可访问；若出现 404，请登录有访问权限的 GitHub 账号后重试。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                <TextBlock x:Name="AboutFeedbackHint" Text="反馈时请附版本、复现步骤和媒体格式；请勿附账号密码、令牌或含认证参数的链接。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                <HyperlinkButton x:Name="AboutUpstreamLink" Content="Vela 原项目" Tag="upstream" Click="AboutLinkClicked" />
+                                <Expander x:Name="AboutPrivacySection" Header="Windows 数据与隐私说明" Expanding="PrivacyNoticeExpanding" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                    <TextBlock x:Name="PrivacyNoticeText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                </Expander>
+                                <HyperlinkButton x:Name="AboutPrivacyLink" Content="原项目隐私政策" Tag="privacy" Click="AboutLinkClicked" />
+                                <HyperlinkButton x:Name="AboutLicenseLink" Content="原项目开源许可（GPLv3）" Tag="license" Click="AboutLinkClicked" />
+                                <Expander x:Name="AboutLicenseSection" Header="原项目许可全文（离线）" Expanding="UpstreamLicenseExpanding" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock x:Name="AboutLicenseHint" Text="来自 Vela 原项目的 GPLv3 原文。第三方组件与服务标识另有各自声明。" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
+                                        <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                            <TextBlock x:Name="UpstreamLicenseText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Expander>
+                                <HyperlinkButton x:Name="AboutContactLink" Content="联系原项目作者（邮件）" Tag="contact" Click="AboutLinkClicked" />
+                                <HyperlinkButton x:Name="AboutCoffeeLink" Content="支持原项目作者 · Buy Me a Coffee" Tag="coffee" Click="AboutLinkClicked" />
+                                <HyperlinkButton x:Name="AboutPatreonLink" Content="支持 JellyCine 原作者 · Patreon" Tag="patreon" Click="AboutLinkClicked" />
+                                <InfoBar x:Name="AboutLinkStatus" IsOpen="False" Severity="Warning" />
+                            </StackPanel>
                         </Expander>
                     </StackPanel>
                 </ScrollViewer>
@@ -399,14 +454,14 @@
                     <TextBox x:Name="AccountNote" Header="显示名称" PlaceholderText="选填（使用服务器名称）" MaxLength="100" />
                     <ComboBox x:Name="ServerType" Header="服务器类型" SelectedIndex="0" SelectionChanged="LoginMethodChanged" HorizontalAlignment="Stretch"><ComboBoxItem Content="Jellyfin" /><ComboBoxItem Content="Emby" /></ComboBox>
                     <TextBox x:Name="ServerAddress" Header="服务器地址" PlaceholderText="https://media.example.com:8096/emby" AutomationProperties.AutomationId="ServerAddress" />
-                    <TextBlock Text="地址可包含端口与反向代理路径。" FontSize="12" Style="{StaticResource QuietText}" />
+                    <TextBlock x:Name="ServerAddressHint" Text="地址可包含端口与反向代理路径。" FontSize="12" Style="{StaticResource QuietText}" />
                     <ComboBox x:Name="LoginMethod" Header="登录方式" SelectedIndex="0" SelectionChanged="LoginMethodChanged" HorizontalAlignment="Stretch"><ComboBoxItem Content="用户名和密码" /><ComboBoxItem x:Name="QuickConnectOption" Content="Quick Connect（Jellyfin）" /></ComboBox>
                     <StackPanel x:Name="PasswordFields" Spacing="16">
                         <TextBox x:Name="Username" Header="用户名" PlaceholderText="必填" AutomationProperties.AutomationId="Username" />
                         <PasswordBox x:Name="Password" Header="密码" PlaceholderText="选填" PasswordRevealMode="Peek" AutomationProperties.AutomationId="Password" />
                     </StackPanel>
                     <StackPanel x:Name="QuickConnectPanel" Spacing="8" Visibility="Collapsed">
-                        <TextBlock Text="获取配对码后，在已登录的 Jellyfin 设备中打开用户设置 → Quick Connect，输入下方配对码并授权。" TextWrapping="Wrap" />
+                        <TextBlock x:Name="QuickConnectHint" Text="获取配对码后，在已登录的 Jellyfin 设备中打开用户设置 → Quick Connect，输入下方配对码并授权。" TextWrapping="Wrap" />
                         <TextBlock x:Name="QuickConnectCode" FontSize="32" FontWeight="SemiBold" IsTextSelectionEnabled="True" AutomationProperties.Name="Quick Connect 配对码" />
                         <TextBlock x:Name="QuickConnectWait" TextWrapping="Wrap" Style="{StaticResource QuietText}" />
                     </StackPanel>

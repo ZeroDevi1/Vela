@@ -27,15 +27,18 @@ public sealed partial class PlayerWindow
     /// <summary>同步真实加载、暂停、结束、队列边界与时间轴；互操作失败仅禁用系统集成并明确提示。</summary>
     private void UpdateSystemMedia()
     {
+        UpdateDisplayRequest(!_closed && _loaded && !_switchingEpisode && !_focusSuspended && PlaybackFocus.Owns(this)
+            && _item.Type is not ("Audio" or "AudioBook") && !_paused && _player?.GetText("eof-reached") == "no");
         if (_systemMedia is not { } controls) return;
         try
         {
             // 切换期间不能让排队的媒体键操作旧条目。
-            var ready = _loaded && !_closed && !_switchingEpisode && _player is not null;
-            controls.IsEnabled = !_closed;
+            var ownsFocus = PlaybackFocus.Owns(this) && !_focusSuspended;
+            var ready = ownsFocus && _loaded && !_closed && !_switchingEpisode && _player is not null;
+            controls.IsEnabled = !_closed && ownsFocus;
             controls.IsPlayEnabled = controls.IsPauseEnabled = ready;
-            controls.IsNextEnabled = ready && NextEpisodeButton.IsEnabled;
-            controls.IsPreviousEnabled = ready && _audioQueue is not null && (_positionTicks > TimeSpan.FromSeconds(3).Ticks || _audioQueue.Adjacent(-1) is not null);
+            controls.IsNextEnabled = ready && !_qualityDialogOpen && !_playbackSettingsBusy && NextEpisodeButton.IsEnabled;
+            controls.IsPreviousEnabled = ready && !_qualityDialogOpen && !_playbackSettingsBusy && _audioQueue is not null && (_positionTicks > TimeSpan.FromSeconds(3).Ticks || _audioQueue.Adjacent(-1) is not null);
             controls.PlaybackStatus = !ready ? MediaPlaybackStatus.Closed : _player!.GetText("eof-reached") == "yes"
                 ? MediaPlaybackStatus.Stopped : _paused ? MediaPlaybackStatus.Paused : MediaPlaybackStatus.Playing;
             if (_systemMediaItemId != _item.Id)
@@ -75,14 +78,17 @@ public sealed partial class PlayerWindow
     {
         var button = args.Button;
         var item = _item;
-        DispatcherQueue.TryEnqueue(() => { if (ReferenceEquals(item, _item) && ReferenceEquals(sender, _systemMedia)) HandleSystemButton(button); });
+        var focusRevision = Volatile.Read(ref _focusRevision);
+        DispatcherQueue.TryEnqueue(() => { if (focusRevision == _focusRevision && ReferenceEquals(item, _item) && ReferenceEquals(sender, _systemMedia)) HandleSystemButton(button); });
     }
 
     /// <summary>执行明确播放/暂停或串行切歌；未加载、切集中及关闭时丢弃请求，错误沿用播放失败处理。</summary>
     /// <param name="button">系统请求的按钮；未启用的按钮不执行。</param>
     private async void HandleSystemButton(SystemMediaTransportControlsButton button)
     {
-        if (_closed || !_loaded || _switchingEpisode || _player is null) return;
+        if (_closed || !_loaded || _switchingEpisode || _player is null || _focusSuspended || !PlaybackFocus.Owns(this)) return;
+        // 设置预览/保存持有当前会话；暂停仍可用，但不能借媒体键切换或重建引擎。
+        if ((_qualityDialogOpen || _playbackSettingsBusy) && button is SystemMediaTransportControlsButton.Next or SystemMediaTransportControlsButton.Previous) return;
         try
         {
             if (button is SystemMediaTransportControlsButton.Play or SystemMediaTransportControlsButton.Pause)
@@ -109,10 +115,11 @@ public sealed partial class PlayerWindow
     {
         var position = args.RequestedPlaybackPosition;
         var item = _item;
+        var focusRevision = Volatile.Read(ref _focusRevision);
         DispatcherQueue.TryEnqueue(() =>
         {
             // 在回到 UI 线程之前若发生切歌，丢弃属于旧曲目的定位请求。
-            if (!ReferenceEquals(item, _item) || !ReferenceEquals(sender, _systemMedia) || _closed || !_loaded || _switchingEpisode || _player is null || !Position.IsEnabled) return;
+            if (focusRevision != _focusRevision || _focusSuspended || !PlaybackFocus.Owns(this) || !ReferenceEquals(item, _item) || !ReferenceEquals(sender, _systemMedia) || _closed || !_loaded || _switchingEpisode || _player is null || !Position.IsEnabled) return;
             try
             {
                 _seekTimer.Stop();

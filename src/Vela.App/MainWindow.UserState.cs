@@ -13,6 +13,8 @@ public sealed partial class MainWindow
         if (!previous.HasValue) return;
         await RunAsync(async token =>
         {
+            // 超时也可能已经写入服务端，不能继续将旧首页当作当前观看状态。
+            InvalidateHomeCache();
             var confirmed = false;
             try
             {
@@ -23,7 +25,7 @@ public sealed partial class MainWindow
                 DetailView.ChangeView(null, offset, null, true);
                 var actual = favorite ? _detailItem?.IsFavorite : _detailItem?.Played;
                 if (actual != !previous.Value)
-                    DetailActionStatus.Text = "服务器已接受操作，但回读状态与请求不一致，请刷新确认。";
+                    DetailActionStatus.Text = InterfaceText("DetailWriteMismatch", "服务器已接受操作，但回读状态与请求不一致，请刷新确认。");
             }
             catch
             {
@@ -32,8 +34,8 @@ public sealed partial class MainWindow
                 {
                     DetailFavoriteButton.IsEnabled = DetailPlayedButton.IsEnabled = false;
                     DetailActionStatus.Text = confirmed
-                        ? "服务器已确认更新，但页面刷新失败；请刷新状态后继续操作。"
-                        : "操作未获确认，服务器状态可能已改变；请刷新状态后再操作。";
+                        ? InterfaceText("DetailRefreshFailed", "服务器已确认更新，但页面刷新失败；请刷新状态后继续操作。")
+                        : InterfaceText("DetailWriteUnconfirmed", "操作未获确认，服务器状态可能已改变；请刷新状态后再操作。");
                 }
                 throw;
             }

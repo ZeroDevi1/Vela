@@ -4,6 +4,7 @@
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.26100.0</TargetPlatformMinVersion>
     <RootNamespace>Vela.App</RootNamespace>
+    <DefaultLanguage>zh-Hans</DefaultLanguage>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/vela-app.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
@@ -16,6 +17,8 @@
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Assets/PrivacyWindows.txt" LogicalName="Vela.App.Privacy.Windows.zh-CN.txt" WithCulture="false" />
+    <EmbeddedResource Include="../../licenses/vela-source-46ebde8bff42/LICENSE" LogicalName="Vela.App.UpstreamLicense.txt" WithCulture="false" />
     <!-- WinUI 与 .NET 默认项均可能收集图标；先去重，再统一声明发布复制规则。 -->
     <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png;Assets/tmdb-logo.svg" />
     <Content Include="Assets/vela-app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

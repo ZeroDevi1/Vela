@@ -59,7 +59,7 @@ dotnet build src/Vela.App/Vela.App.csproj -p:Platform=x64 --no-restore
 
 ## Windows Release 构建
 
-2026-09-12 真实测试包已发布到 `artifacts/Vela-win-x64-20260912-224737`，从该目录启动 `Vela.App.exe` 并保留全部依赖文件。功能开发已按用户要求暂停；当前进度、待修复/未完成项与测试反馈记录见 [Release 测试交接](docs/implementation/2026-09-12-release-test-handoff.md)。旧 `artifacts/Vela-win-x64` 未更新。
+2026-09-13 已按「先 UI 后功能集成」恢复开发，新测试包位于 `artifacts/Vela-win-x64-20260913-ui-integration`。从该目录启动 `Vela.App.exe` 并保留全部依赖文件。详情 UI、首页缓存、播放缓存/预览及媒体信息/倍速的实现与验证边界见 [本轮记录](docs/implementation/2026-09-13-ui-integration.md)；完整待办仍见 [Release 测试交接](docs/implementation/2026-09-12-release-test-handoff.md)。旧测试包未覆盖。
 
 Vela 图标来自 JellyCine 的 `branding/vela/vela-app-icon.png`，已复制到 `src/Vela.App/Assets`。EXE、主窗口和播放器窗口共用多尺寸 ICO，标题栏使用 PNG；生成方法见该目录的 README。
 

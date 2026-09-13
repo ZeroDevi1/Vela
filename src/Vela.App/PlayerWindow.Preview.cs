@@ -36,7 +36,13 @@ public sealed partial class PlayerWindow
         _previewCancellation?.Cancel();
         SeekPreview.Visibility = Visibility.Visible;
         SeekPreviewImage.Source = null;
-        SeekPreviewText.Text = TimeSpan.FromTicks(_previewTicks).ToString(@"hh\:mm\:ss");
+        SeekPreviewImage.Visibility = Visibility.Collapsed;
+        var chapter = _item.Metadata.Chapters.Where(chapter => chapter.StartTicks <= _previewTicks)
+            .OrderByDescending(chapter => chapter.StartTicks).FirstOrDefault();
+        SeekPreviewText.Text = FormatPlaybackTime(_previewTicks / (double)TimeSpan.TicksPerSecond)
+            + (!_chapterMarkersEnabled || string.IsNullOrWhiteSpace(chapter?.Name) ? "" : $" · {chapter.Name}");
+        var point = e.GetCurrentPoint(Root).Position;
+        SeekPreview.Margin = new Thickness(Math.Clamp(point.X - 110, 12, Math.Max(12, Root.ActualWidth - 244)), 0, 12, TransportPanel.ActualHeight + 40);
         _previewTimer.Stop();
         _previewTimer.Start();
     }
@@ -77,7 +83,7 @@ public sealed partial class PlayerWindow
         try
         {
             var info = _item.Metadata.Trickplay.Where(info => info.MatchesSource(_source.Id)).OrderBy(info => info.Width).FirstOrDefault();
-            if (info is null) { SeekPreviewText.Text += " · 暂无预览"; return; }
+            if (info is null) { SeekPreviewText.Text += "\n此版本暂无服务端缩略图"; return; }
             var cell = info.Locate(ticks);
             var key = (_item.Id, info.SourceId, info.Width, cell.Sheet);
             var bytes = _previewKey == key ? _previewBytes : await _client.GetTrickplayImageAsync(_item.Id, info, cell.Sheet, cancellation.Token);
@@ -98,7 +104,11 @@ public sealed partial class PlayerWindow
             var bitmap = new WriteableBitmap(info.Width, info.Height);
             using (var output = bitmap.PixelBuffer.AsStream()) await output.WriteAsync(pixels.DetachPixelData(), cancellation.Token);
             bitmap.Invalidate();
-            if (!_closed && revision == _previewRevision) SeekPreviewImage.Source = bitmap;
+            if (!_closed && revision == _previewRevision)
+            {
+                SeekPreviewImage.Source = bitmap;
+                SeekPreviewImage.Visibility = Visibility.Visible;
+            }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception error)

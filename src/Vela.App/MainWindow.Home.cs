@@ -13,7 +13,8 @@ public sealed partial class MainWindow
     private int _featuredIndex;
 
     /// <summary>单个首页分区的数据与可重试错误；失败不能伪装为空库。</summary>
-    private sealed record ShelfResult(IReadOnlyList<MediaItem> Items, string? Error);
+    private sealed record ShelfFailure(string Key, string InitialText, int? HttpStatus = null);
+    private sealed record ShelfResult(IReadOnlyList<MediaItem> Items, ShelfFailure? Error);
     private sealed record LibraryShelf(MediaItem Library, ShelfResult Result);
     private sealed record HomeResult(ShelfResult Resume, ShelfResult NextUp, LibraryShelf[] Latest);
 
@@ -22,11 +23,13 @@ public sealed partial class MainWindow
         try { return new((await read()).Items, null); }
         catch (HttpRequestException error)
         {
-            return new([], error.StatusCode is { } code ? $"加载失败（HTTP {(int)code}），请点击刷新重试。" : "网络连接失败，请点击刷新重试。");
+            return new([], error.StatusCode is { } code
+                ? new("HomeHttpError", "加载失败（HTTP {0}），请点击刷新重试。", (int)code)
+                : new("HomeNetworkError", "网络连接失败，请点击刷新重试。"));
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
-            return new([], "加载超时，请点击刷新重试。");
+            return new([], new("HomeTimeoutError", "加载超时，请点击刷新重试。"));
         }
     }
 
@@ -49,6 +52,7 @@ public sealed partial class MainWindow
     /// <summary>候选账号成功提交后一次更新所有分区；图片共享一个取消批次。</summary>
     private void ShowHome(IReadOnlyList<MediaItem> libraries, HomeResult shelves)
     {
+        var offset = _homeOffset;
         UpdateLibraryNavigation(libraries);
         var libraryCards = libraries.Select(item => new MediaCard(item, _account!.DisplayName, landscape: true)
             { CardWidth = 136, PosterHeight = 76.5 }).ToArray();
@@ -57,10 +61,10 @@ public sealed partial class MainWindow
         HomeLibraries.ItemsSource = libraryCards;
         HomeResume.ItemsSource = resumeCards;
         HomeNextUp.ItemsSource = nextUpCards;
-        SetShelfState(HomeLibraries, HomeLibrariesStatus, libraries.Count, null, "当前账号没有可见媒体库。");
-        SetShelfState(HomeResume, HomeResumeStatus, resumeCards.Length, shelves.Resume.Error, "暂无未看完的视频。");
-        SetShelfState(HomeNextUp, HomeNextUpStatus, nextUpCards.Length, shelves.NextUp.Error, "暂无接下来观看的剧集。");
         ClearLibraryShelves();
+        SetShelfState(HomeLibraries, HomeLibrariesStatus, libraries.Count, null, "HomeNoLibraries", "当前账号没有可见媒体库。");
+        SetShelfState(HomeResume, HomeResumeStatus, resumeCards.Length, shelves.Resume.Error, "HomeNoResume", "暂无未看完的视频。");
+        SetShelfState(HomeNextUp, HomeNextUpStatus, nextUpCards.Length, shelves.NextUp.Error, "HomeNoNextUp", "暂无接下来观看的剧集。");
         var latestCards = shelves.Latest.SelectMany(AddLibraryShelf).ToArray();
         _featuredCards = shelves.Latest.SelectMany(shelf => shelf.Result.Items).Concat(shelves.Resume.Items)
             .Where(item => item.BackdropImageTag is not null && item.BackdropItemId is not null)
@@ -68,17 +72,28 @@ public sealed partial class MainWindow
             .Select(item => new MediaCard(item, _account!.DisplayName, landscape: true, preferBackdrop: true, featured: true)).ToArray();
         _featuredIndex = 0;
         ShowFeatured();
-        StartPosters(libraryCards.Concat(resumeCards).Concat(latestCards).Concat(nextUpCards).Concat(_featuredCards).ToArray());
+        _homeCachedCards = libraryCards.Concat(resumeCards).Concat(latestCards).Concat(nextUpCards).Concat(_featuredCards).ToArray();
+        _homeCacheAccount = shelves.Resume.Error is null && shelves.NextUp.Error is null && shelves.Latest.All(shelf => shelf.Result.Error is null)
+            ? _account : null;
+        _homeCachedAt = DateTimeOffset.UtcNow;
+        StartPosters(_homeCachedCards);
+        ShowHomePage();
+        HomeView.UpdateLayout();
+        HomeView.ChangeView(null, offset, null, disableAnimation: true);
+    }
+
+    private void ShowHomePage()
+    {
         ShowMediaPage();
         PageHeading.Visibility = Visibility.Collapsed;
         HomeSource.Text = $"{_account!.Kind} / {_account.DisplayName}";
-        _location = new("首页", new(), BrowsePage.Home);
+        _location = new(InterfaceText("NavHome", "首页"), new(), BrowsePage.Home);
         QueryToolbar.Visibility = AggregateStatus.Visibility = Visibility.Collapsed;
         _showingDetail = false;
         _detailItem = null;
-        PageTitle.Text = "首页";
+        PageTitle.Text = InterfaceText("NavHome", "首页");
         SearchBox.Text = "";
-        SearchBox.PlaceholderText = "搜索当前服务器";
+        SearchBox.PlaceholderText = InterfaceText("SearchServer", "搜索当前服务器");
         ItemsList.Visibility = DetailView.Visibility = EmptyLibrary.Visibility = Pagination.Visibility = Visibility.Collapsed;
         HomeView.Visibility = Visibility.Visible;
         LibraryView.IsBackEnabled = _history.Count > 0;
@@ -91,11 +106,17 @@ public sealed partial class MainWindow
     /// <param name="count">成功返回的条目数。</param>
     /// <param name="error">脱敏错误，成功为 null。</param>
     /// <param name="emptyText">成功但零条目的文案。</param>
-    private static void SetShelfState(ListView list, TextBlock status, int count, string? error, string emptyText)
+    /// <param name="emptyKey">空态的语言资源键。</param>
+    private void SetShelfState(ListView list, TextBlock status, int count, ShelfFailure? error, string emptyKey, string emptyText)
     {
         list.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        status.Text = error ?? (count == 0 ? emptyText : "");
-        status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        RegisterHomeLanguageUpdate(() =>
+        {
+            status.Text = error is { } failure
+                ? failure.HttpStatus is { } code ? FormatInterfaceText(failure.Key, failure.InitialText, code) : InterfaceText(failure.Key, failure.InitialText)
+                : count == 0 ? InterfaceText(emptyKey, emptyText) : "";
+            status.Visibility = status.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        });
     }
 
     /// <summary>绑定当前精选与手动分页；关闭偏好或没有背景图时隐藏整区。</summary>
@@ -145,7 +166,7 @@ public sealed partial class MainWindow
         await RunAsync(async token =>
         {
             var previous = CaptureNavigation();
-            await BrowseAsync(new("接下来观看", new() { Limit = 30 }, BrowsePage.NextUp), token);
+            await BrowseAsync(new(InterfaceText("HomeNextUp", "接下来观看"), new() { Limit = 30 }, BrowsePage.NextUp), token);
             _history.Push(previous);
             LibraryView.IsBackEnabled = true;
         });
@@ -156,7 +177,7 @@ public sealed partial class MainWindow
         await RunAsync(async token =>
         {
             var previous = CaptureNavigation();
-            await BrowseAsync(new("继续观看", new() { Limit = 30 }, BrowsePage.Resume), token);
+            await BrowseAsync(new(InterfaceText("HomeResume", "继续观看"), new() { Limit = 30 }, BrowsePage.Resume), token);
             _history.Push(previous);
             LibraryView.IsBackEnabled = true;
         });
@@ -165,6 +186,10 @@ public sealed partial class MainWindow
     /// <summary>刷新当前列表、首页或完整详情；失败保留已有内容。</summary>
     /// <param name="sender">刷新按钮。</param>
     /// <param name="e">点击事件。</param>
-    private async void RefreshPageClicked(object sender, RoutedEventArgs e) =>
+    private async void RefreshPageClicked(object sender, RoutedEventArgs e)
+    {
+        DetailMoreFlyout.Hide();
+        InvalidateHomeCache();
         await RunAsync(token => _showingDetail && _detailItem is { } detail ? OpenDetailAsync(detail.Id, _account!, token, _detailChildrenStart) : BrowseAsync(_location, token));
+    }
 }

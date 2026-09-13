@@ -9,6 +9,14 @@ public sealed record PlaybackMarker(string Name, long StartTicks, long EndTicks)
 /// <summary>将服务端章节标记转换为片头片尾区间；普通章节标题不会触发跳过。</summary>
 public static class PlaybackMarkers
 {
+    /// <summary>章节起点映射为进度条的 0–1 比例；去重排序，忽略负值和不在已知时长内的位置。未知时长返回空。</summary>
+    public static IReadOnlyList<double> ChapterPositions(IReadOnlyList<MediaChapter> chapters, long? durationTicks)
+    {
+        if (durationTicks is null or <= 0) return [];
+        return chapters.Select(chapter => chapter.StartTicks).Where(ticks => ticks >= 0 && ticks < durationTicks.Value)
+            .Distinct().Order().Select(ticks => ticks / (double)durationTicks.Value).ToArray();
+    }
+
     /// <summary>识别服务端 MarkerType 和源应用支持的标准标记名称，忽略无效区间。</summary>
     /// <param name="chapters">当前条目的章节，允许无序或重复；负位置不使用。</param>
     /// <param name="durationTicks">当前版本实际时长；未知为 null，片尾无终点时不能推断。</param>

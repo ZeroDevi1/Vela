@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "status": "partial",
+  "repository": "https://github.com/ZeroDevi1/Vela",
+  "revision": "46ebde8bff42551db38c2b691c48432381334bfa",
+  "documents": [
+    {
+      "file": "vela-source-46ebde8bff42/LICENSE",
+      "sourcePath": "LICENSE",
+      "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+    },
+    {
+      "file": "vela-source-46ebde8bff42/BRANDING.md",
+      "sourcePath": "branding/vela/README.md",
+      "sha256": "8aa436ca86aa3b4f8eca2a29252a062fbc61f28d5ac06ec2ac9b93be9dee577e"
+    }
+  ],
+  "assets": [
+    {
+      "file": "src/Vela.App/Assets/vela-app-icon.png",
+      "sourcePath": "branding/vela/vela-app-icon.png",
+      "sha256": "cc632dd3df5f4d5494900721535a856afd74cdc983c4c87327de98e27267e3d5"
+    },
+    {
+      "file": "src/Vela.App/Assets/seerr-logos/cinemax.svg",
+      "sourcePath": "shared/src/androidMain/assets/logos/cinemax.svg",
+      "sha256": "35fb20390a053b5c2e464f41a2a0d466f139aa9b52ffa015eeff4d728c34da06"
+    },
+    {
+      "file": "src/Vela.App/Assets/seerr-logos/discovery_plus.svg",
+      "sourcePath": "shared/src/androidMain/assets/logos/discovery_plus.svg",
+      "sha256": "5fcaafbfb52b159de70ec7c57a05d349a53cb55ebbe0a7a2c63f36e54f56efa3"
+    },
+    {
+      "file": "src/Vela.App/Assets/seerr-logos/disney_plus.svg",
+      "sourcePath": "shared/src/androidMain/assets/logos/disney_plus.svg",
+      "sha256": "c85e53325c1602cd03099fe2ec2b00ac7725c1a03e910b9522bdc81137fa75de"
+    },
+    {
+      "file": "src/Vela.App/Assets/seerr-logos/marvel_studios.svg",
+      "sourcePath": "shared/src/androidMain/assets/logos/marvel_studios.svg",
+      "sha256": "68bb0d313b54878bc0e8a61855a61131ef5c3a4022898f2fd9de7ed3ffc1323b"
+    },
+    {
+      "file": "src/Vela.App/Assets/seerr-logos/nbc.svg",
+      "sourcePath": "shared/src/androidMain/assets/logos/nbc.svg",
+      "sha256": "b330d6ad297fe66bb771bb03cf02bc39883946f85578a8a1292b0a0bbacd3586"
+    },
+    {
+      "file": "src/Vela.App/Assets/seerr-logos/peacock.svg",
+      "sourcePath": "shared/src/androidMain/assets/logos/peacock.svg",
+      "sha256": "1848b405e98794b9229ec64b068b5420a12b38c33aae17fa0e02ad965de93a9b"
+    }
+  ],
+  "notes": [
+    "ICO 由源 PNG 经 scripts/build_app_icon.py 转换，源图与本地副本哈希一致。",
+    "原项目 LICENSE 与品牌说明不等于所有第三方服务标志的独立许可证明。",
+    "TMDB 标识使用当前应用已有 SVG；原始下载文件及适用品牌规则仍待完整核对。"
+  ]
+}

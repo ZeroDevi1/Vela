@@ -13,7 +13,7 @@ public sealed partial class PlayerWindow
     private async void QualityClicked(object sender, RoutedEventArgs e)
     {
         PlaybackOptionsFlyout.Hide();
-        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen) return;
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy) return;
         _qualityDialogOpen = true;
         try
         {

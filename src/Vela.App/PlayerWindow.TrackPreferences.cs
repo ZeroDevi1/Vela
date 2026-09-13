@@ -90,7 +90,7 @@ public sealed partial class PlayerWindow
 
     private async void ResetTracksSelected(object sender, RoutedEventArgs e)
     {
-        if (_closed || !_loaded || _switchingEpisode || !Equals(((MenuFlyoutItem)sender).Tag, _offer.PlaySessionId)) return;
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || !Equals(((MenuFlyoutItem)sender).Tag, _offer.PlaySessionId)) return;
         _transitionTask = ResetDefaultTracksAsync();
         await _transitionTask;
     }
@@ -113,7 +113,7 @@ public sealed partial class PlayerWindow
 
     private async void SourceTrackSelected(object sender, RoutedEventArgs e)
     {
-        if (_closed || !_loaded || _switchingEpisode || _player is null) return;
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _player is null) return;
         try
         {
             var (session, type, index) = ((string, string, int))((ToggleMenuFlyoutItem)sender).Tag;

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "packages": [
+        "Microsoft.Data.Sqlite/10.0.12",
+        "Microsoft.Data.Sqlite.Core/10.0.12",
+        "System.Security.Cryptography.ProtectedData/10.0.12"
+      ],
+      "license": "MIT",
+      "file": "dotnet-95017c711e6a/LICENSE.TXT",
+      "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+      "source": "https://raw.githubusercontent.com/dotnet/dotnet/95017c711e6afc1085133d440e42b4bd78155701/LICENSE.TXT",
+      "revision": "95017c711e6afc1085133d440e42b4bd78155701",
+      "evidence": "包 nuspec repository commit 与固定源码版本一致。"
+    },
+    {
+      "packages": [
+        "SQLitePCLRaw.bundle_e_sqlite3/2.1.12",
+        "SQLitePCLRaw.core/2.1.12",
+        "SQLitePCLRaw.lib.e_sqlite3/2.1.12",
+        "SQLitePCLRaw.provider.e_sqlite3/2.1.12"
+      ],
+      "license": "Apache-2.0",
+      "file": "sqlitepclraw-2.1.12/LICENSE.TXT",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "source": "https://raw.githubusercontent.com/ericsink/SQLitePCL.raw/ca835d21508bff43121c65081035840ac5006c4c/LICENSE.TXT",
+      "revision": "ca835d21508bff43121c65081035840ac5006c4c",
+      "evidence": "上游 v2.1.12 标签解析到此提交，包声明 Apache-2.0；不据此推定所含 SQLite 原生库的完整许可。"
+    },
+    {
+      "packages": [
+        "Microsoft.Windows.SDK.BuildTools/10.0.28000.2526",
+        "Microsoft.Windows.SDK.NET.Ref/10.0.26100.57"
+      ],
+      "license": null,
+      "licenseUrl": "https://aka.ms/WinSDKLicenseURL",
+      "file": "windows-sdk-buildtools-10.0.28000.2526/sdk_license.rtf",
+      "sha256": "dd07eb178e00c6bba4148457fc00ff77cd4887eb521d504186fe59c9ec8bbe62",
+      "source": "https://download.microsoft.com/download/0/F/F/0FF2B061-47DD-4F55-89B6-FD1D8C44F14D/sdk_license.rtf",
+      "revision": null,
+      "evidence": "两个精确版本的 nuspec 均声明同一许可 URL，于 2026-09-13 解析到微软下载地址；保留 RTF 原始字节和检索时哈希。"
+    }
+  ]
+}

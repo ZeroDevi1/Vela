@@ -32,7 +32,8 @@ public sealed class MultiSourceSearchService
         await Task.WhenAll(library, catalog, external);
         token.ThrowIfCancellationRequested();
         var libraryResult = await library;
-        return new(libraryResult.Page, await catalog, await external, libraryResult.Error);
+        return new(libraryResult.Page, await catalog, await external, libraryResult.Error)
+            { LibraryFailure = libraryResult.Error is null ? null : new(SearchFailureKind.AccountList) };
     }
     private async Task<(FederatedMediaPage Page, string? Error)> ReadLibraryAsync(MediaQuery query, IReadOnlySet<Guid>? accounts, CancellationToken token)
     {
@@ -45,23 +46,23 @@ public sealed class MultiSourceSearchService
     {
         try
         {
-            if (page > 500) return new(source, [], [], 0, false, "该目录来源最多支持 500 页，请缩小关键词范围。");
+            if (page > 500) return new(source, [], [], 0, false, "该目录来源最多支持 500 页，请缩小关键词范围。") { Failure = new(SearchFailureKind.PageLimit) };
             if (source == "TMDB")
             {
                 var credential = await _tmdbStore.LoadAsync(token);
-                if (credential is null) return new(source, [], [], 0, false, "尚未配置 TMDB，请在发现窗口配置。");
+                if (credential is null) return new(source, [], [], 0, false, "尚未配置 TMDB，请在发现窗口配置。") { Failure = new(SearchFailureKind.TmdbMissing) };
                 using var client = _tmdbClient(credential);
                 var result = await client.SearchAsync(query.Search!, page, token);
                 return new(source, result.Items.Where(title => MatchesType(query.Types, title.MediaType)).ToArray(), [], result.Items.Count,
                     page < result.TotalPages && result.Items.Count > 0, null);
             }
             var connection = await _moviePilotStore.LoadAsync(token);
-            if (connection is not { Enabled: true }) return new(source, [], [], 0, false, "尚未连接或已停用 MoviePilot，请在“我的订阅”中登录启用。");
+            if (connection is not { Enabled: true }) return new(source, [], [], 0, false, "尚未连接或已停用 MoviePilot，请在“我的订阅”中登录启用。") { Failure = new(SearchFailureKind.MoviePilotDisabled) };
             using var moviePilot = _moviePilotClient(connection);
             var titles = await moviePilot.SearchDoubanAsync(query.Search!, page, token);
             var current = await _moviePilotStore.LoadAsync(token);
             if (current is not { Enabled: true } || current.ApiUri != connection.ApiUri || current.UserName != connection.UserName)
-                return new(source, [], [], 0, false, "MoviePilot 连接已变化，请刷新搜索。");
+                return new(source, [], [], 0, false, "MoviePilot 连接已变化，请刷新搜索。") { Failure = new(SearchFailureKind.MoviePilotChanged) };
             return new(source, [], titles.Where(title => MatchesType(query.Types, title.MediaType)).ToArray(), titles.Count, titles.Count == 30 && page < 500, null, connection.ApiUri, connection.UserName);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -75,7 +76,7 @@ public sealed class MultiSourceSearchService
                 OperationCanceledException => "来源请求超时",
                 System.Security.Cryptography.CryptographicException => "本机凭据无法解密，请重新配置或登录。",
                 _ => $"来源读取失败（{error.GetType().Name}）"
-            });
+            }) { Failure = SearchFailureClassifier.Classify(error) };
         }
     }
     private static bool MatchesType(IReadOnlyList<string> types, CatalogMediaType? type) => types.Count == 0 || type switch

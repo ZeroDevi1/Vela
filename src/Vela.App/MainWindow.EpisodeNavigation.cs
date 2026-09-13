@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         {
             EpisodeRangeChoice.ItemsSource = page?.TotalCount is int count && count > 0
                 ? Enumerable.Range(0, (count + 99) / 100).Select(index => new EpisodeRange(index * 100,
-                    $"第 {index * 100 + 1}–{Math.Min(count, (index + 1) * 100)} 项")).ToArray() : [];
+                    FormatInterfaceText("EpisodeRange", "第 {0}–{1} 项", index * 100 + 1, Math.Min(count, (index + 1) * 100)))).ToArray() : [];
             EpisodeRangeChoice.SelectedIndex = start / 100;
             EpisodeRangeChoice.Visibility = episodes && page?.TotalCount is > 100 ? Visibility.Visible : Visibility.Collapsed;
             EpisodeJumpPanel.Visibility = episodes && _detailItem?.Metadata.SeriesId is not null ? Visibility.Visible : Visibility.Collapsed;
@@ -60,7 +60,7 @@ public sealed partial class MainWindow
         if (_detailItem is not { Type: "Season" } season || season.Metadata.SeriesId is not { } seriesId) return;
         if (!int.TryParse(EpisodeNumberInput.Text.Trim(), out var number) || number < 0)
         {
-            DetailChildrenStatus.Text = "请输入有效的非负整数集号。";
+            DetailChildrenStatus.Text = InterfaceText("EpisodeInvalidNumber", "请输入有效的非负整数集号。");
             DetailChildrenStatus.Visibility = Visibility.Visible;
             return;
         }
@@ -69,14 +69,14 @@ public sealed partial class MainWindow
             var found = await _client!.FindEpisodePositionAsync(_account!.UserId, seriesId, season.Id, number, token);
             if (found is null)
             {
-                DetailChildrenStatus.Text = $"本季没有第 {number} 集。可使用标题搜索，或选择其他分段。";
+                DetailChildrenStatus.Text = FormatInterfaceText("EpisodeNotFound", "本季没有第 {0} 集。可使用标题搜索，或选择其他分段。", number);
                 DetailChildrenStatus.Visibility = Visibility.Visible;
                 return;
             }
             var start = found.Value.Offset / 100 * 100;
             var page = await ReadDetailChildrenAsync(_client, _account.UserId, season, start, token);
             token.ThrowIfCancellationRequested();
-            if (!page.Items.Any(item => item.Id == found.Value.ItemId)) throw new InvalidDataException("剧集列表已变化，请重新定位。");
+            if (!page.Items.Any(item => item.Id == found.Value.ItemId)) throw new InvalidDataException(InterfaceText("EpisodeListChanged", "剧集列表已变化，请重新定位。"));
             RenderDetailChildren(new(page, null), start);
             FocusEpisode(found.Value.ItemId);
         });

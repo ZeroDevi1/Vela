@@ -1,4 +1,4 @@
-﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Vela.Domain;
@@ -33,17 +33,21 @@ public sealed partial class MainWindow
             _account = latest;
         foreach (var node in _accountNodes) LibraryView.MenuItems.Remove(node);
         _accountNodes.Clear();
+        _accountLanguageUpdates.Clear();
         foreach (var account in accounts)
         {
             // 显示字段与固定账号对象分开，自动化名称不调用包含内部身份的 record.ToString。
             var labels = new StackPanel { Spacing = 2, Margin = new Thickness(0, 5, 8, 5) };
             labels.Children.Add(new TextBlock { Text = string.IsNullOrWhiteSpace(account.Note) ? account.ServerName : account.Note,
                 TextTrimming = TextTrimming.CharacterEllipsis });
-            labels.Children.Add(new TextBlock { Text = $"{account.UserName}{(account.IsPrivate ? " · 私密" : "")}", FontSize = 12,
-                Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
+            var userLabel = new TextBlock { FontSize = 12, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis };
+            labels.Children.Add(userLabel);
+            TextBlock? routeLabel = null;
             if (account.Lines.Count > 1)
-                labels.Children.Add(new TextBlock { Text = $"{account.Lines.FirstOrDefault(line => line.BaseUri == account.BaseUri)?.Name} · {(account.AutoRouteEnabled ? "自动" : "固定")}",
-                    FontSize = 11, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis });
+            {
+                routeLabel = new TextBlock { FontSize = 11, Opacity = 0.65, TextTrimming = TextTrimming.CharacterEllipsis };
+                labels.Children.Add(routeLabel);
+            }
             var menu = new MenuFlyout();
             var edit = new MenuFlyoutItem { Text = "编辑显示信息", Tag = account, Icon = new SymbolIcon(Symbol.Edit) };
             edit.Click += EditAccountClicked;
@@ -69,14 +73,29 @@ public sealed partial class MainWindow
                 Icon = new FontIcon { Glyph = "\uE968", FontSize = 20 },
                 ContextFlyout = menu, HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
-            ToolTipService.SetToolTip(node, $"{account.ServerName} · {account.Kind}\n{account.UserName} · 右键管理账号");
-            AutomationProperties.SetName(node, $"{account.DisplayName}，{account.Kind}，{account.UserName}");
+            void UpdateLanguage()
+            {
+                userLabel.Text = account.UserName + (account.IsPrivate ? " · " + InterfaceText("AccountPrivate", "私密") : "");
+                if (routeLabel is not null)
+                    routeLabel.Text = $"{account.Lines.FirstOrDefault(line => line.BaseUri == account.BaseUri)?.Name} · "
+                        + (account.AutoRouteEnabled ? InterfaceText("AccountRouteAuto", "自动") : InterfaceText("AccountRouteFixed", "固定"));
+                edit.Text = InterfaceText("AccountEdit", "编辑显示信息");
+                remove.Text = InterfaceText("AccountRemoveLocal", "移除本地账号");
+                routes.Text = InterfaceText("AccountRoutes", "管理线路");
+                libraries.Text = InterfaceText("LibraryManage", "管理媒体库显隐");
+                seerr.Text = InterfaceText("AccountSeerr", "Seerr 连接");
+                administration.Text = InterfaceText("AccountAdministration", "服务器信息、会话与日志");
+                ToolTipService.SetToolTip(node, FormatInterfaceText("AccountTooltip", "{0} · {1}\n{2} · 右键管理账号", account.ServerName, account.Kind, account.UserName));
+                AutomationProperties.SetName(node, FormatInterfaceText("AccountAccessibility", "{0}，{1}，{2}", account.DisplayName, account.Kind, account.UserName));
+            }
+            _accountLanguageUpdates.Add(UpdateLanguage);
+            UpdateLanguage();
             LibraryView.MenuItems.Add(node);
             _accountNodes.Add(node);
         }
         ConnectionHint.Text = accounts.Count == 0
-            ? "添加 Jellyfin 或 Emby 服务器，开始浏览你的电影、剧集与收藏。"
-            : "从左侧选择一个服务器账号，或添加新的服务器。";
+            ? InterfaceText("ConnectionEmpty", "添加 Jellyfin 或 Emby 服务器，开始浏览你的电影、剧集与收藏。")
+            : InterfaceText("ConnectionChoose", "从左侧选择一个服务器账号，或添加新的服务器。");
         SelectCurrentAccount();
     }
 
@@ -127,7 +146,7 @@ public sealed partial class MainWindow
         SettingsView.Visibility = Visibility.Visible;
         SearchBox.IsEnabled = false;
         LibraryView.IsBackEnabled = true;
-        AppVersionText.Text = $"版本 {typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}";
+        ApplyInterfaceLanguage();
     }
 
     /// <summary>打开空白登录表单；关闭后清除密码，现有会话在候选验证成功前保持有效。</summary>
@@ -215,18 +234,19 @@ public sealed partial class MainWindow
         if (sender is not MenuFlyoutItem { Tag: ServerAccount account }) return;
         await RunAsync(async token =>
         {
-            var name = new TextBox { Header = "显示名称", Text = account.Note, MaxLength = 100 };
-            var privacy = new CheckBox { Content = "私密账号，不参与跨服聚合", IsChecked = account.IsPrivate };
+            var name = new TextBox { Header = InterfaceText("AccountDisplayName", "显示名称"), Text = account.Note, MaxLength = 100 };
+            var privacy = new CheckBox { Content = InterfaceText("PrivateAccount", "私密账号，不参与跨服聚合"), IsChecked = account.IsPrivate };
             var content = new StackPanel { Spacing = 16 };
             content.Children.Add(name);
             content.Children.Add(privacy);
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "编辑显示信息",
-                Content = content, PrimaryButtonText = "保存", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = InterfaceText("AccountEdit", "编辑显示信息"),
+                Content = content, PrimaryButtonText = InterfaceText("AccountSave", "保存"), CloseButtonText = InterfaceText("Cancel", "取消"), DefaultButton = ContentDialogButton.Primary };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             token.ThrowIfCancellationRequested();
             var updated = await RequireStore().UpdatePresentationAsync(account.Id, name.Text, privacy.IsChecked == true);
             if (_account?.Id == updated.Id)
             {
+                InvalidateHomeCache();
                 _account = updated;
                 SourceContext.Text = HomeSource.Text = $"{updated.Kind} / {updated.DisplayName}";
                 DetailSource.Text = $"{updated.Kind} · {updated.DisplayName}";
@@ -235,7 +255,7 @@ public sealed partial class MainWindow
         });
     }
 
-    /// <summary>确认后删除固定本地账号及令牌；删除当前身份时释放浏览会话。</summary>
+    /// <summary>确认后结束匹配账号的在线播放并删除本地账号及令牌；删除当前身份时释放浏览会话。</summary>
     /// <param name="sender">携带待删除账号的菜单项。</param>
     /// <param name="e">菜单点击事件。</param>
     private async void RemoveAccountClicked(object sender, RoutedEventArgs e)
@@ -243,18 +263,21 @@ public sealed partial class MainWindow
         if (sender is not MenuFlyoutItem { Tag: ServerAccount account }) return;
         await RunAsync(async token =>
         {
-            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = "移除本地账号？",
-                Content = $"将移除 {account.DisplayName} 的本地登录信息，不删除服务端账号或媒体。",
-                PrimaryButtonText = "移除", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.ActualTheme, Title = InterfaceText("AccountRemoveTitle", "移除本地账号？"),
+                Content = FormatInterfaceText("AccountRemoveHint", "将结束该账号的在线播放并移除 {0} 的本地登录信息，不删除服务端账号或媒体。", account.DisplayName),
+                PrimaryButtonText = InterfaceText("AccountRemove", "移除"), CloseButtonText = InterfaceText("Cancel", "取消"), DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             token.ThrowIfCancellationRequested();
             if (_seerrWindow?.AccountId == account.Id) await _seerrWindow.CloseForRemovalAsync();
             await new SeerrConnectionStore(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "client", "seerr")).RemoveAsync(account.Id);
+            // 先停止使用待移除身份的播放；最终上报和编码清理由播放器持有的独立客户端完成。
+            if (_playerWindow?.AccountId == account.Id) _playerWindow.Close();
             await RequireStore().RemoveAsync(account.Id);
             if (_adminWindow?.AccountId == account.Id) _adminWindow.Close();
             if (_account?.Id == account.Id)
             {
-                // 已开启播放器持有独立会话；清理仅影响浏览，不偷偷更换其播放身份。
+                InvalidateHomeCache();
+                _homeOffset = 0;
                 CancelPosters();
                 _client?.Dispose();
                 _client = null;
@@ -286,6 +309,8 @@ public sealed partial class MainWindow
             Root.RequestedTheme = _preferences.Theme switch { UiTheme.Dark => ElementTheme.Dark, UiTheme.Light => ElementTheme.Light, _ => ElementTheme.Default };
             ThemeChoice.SelectedIndex = (int)_preferences.Theme;
             FeaturedToggle.IsOn = _preferences.ShowFeatured;
+            LanguageChoice.SelectedIndex = (int)_preferences.Language;
+            ApplyInterfaceLanguage();
             ShowFeatured();
         }
         finally { _applyingPreferences = false; }

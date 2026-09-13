@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -120,10 +120,11 @@ public sealed partial class MainWindow
         _detailItem = detail;
         DetailActionStatus.Text = "";
         DetailPlaylistButton.IsEnabled = DetailCollectionButton.IsEnabled = true;
-        DetailContainerActions.Visibility = detail.Type == "Person" ? Visibility.Collapsed : Visibility.Visible;
-        DetailFavoriteButton.Content = detail.IsFavorite == true ? "取消收藏" : "收藏";
+        DetailMoreButton.Visibility = detail.Type == "Person" ? Visibility.Collapsed : Visibility.Visible;
+        DetailDownloadButton.Visibility = detail.Type is "Movie" or "Episode" or "Video" or "MusicVideo" or "Audio" or "AudioBook" or "Season" or "Series" ? Visibility.Visible : Visibility.Collapsed;
+        DetailFavoriteButton.Content = detail.IsFavorite == true ? InterfaceText("DetailUnfavorite", "取消收藏") : InterfaceText("DetailFavorite", "收藏");
         DetailFavoriteButton.IsEnabled = detail.IsFavorite.HasValue;
-        DetailPlayedButton.Content = detail.Played == true ? "标记未看" : "标记已看";
+        DetailPlayedButton.Content = detail.Played == true ? InterfaceText("DetailMarkUnplayed", "标记未看") : InterfaceText("DetailMarkPlayed", "标记已看");
         DetailPlayedButton.IsEnabled = detail.Played.HasValue;
         DetailPlayedButton.Visibility = detail.Type is "Movie" or "Series" or "Season" or "Episode" or "Video" or "Audio" or "AudioBook" ? Visibility.Visible : Visibility.Collapsed;
         _showingDetail = true;
@@ -132,33 +133,33 @@ public sealed partial class MainWindow
         DetailView.Visibility = Visibility.Visible;
         PageHeading.Visibility = Visibility.Collapsed;
         QueryToolbar.Visibility = HomeView.Visibility = ItemsList.Visibility = EmptyLibrary.Visibility = Pagination.Visibility = AggregateStatus.Visibility = Visibility.Collapsed;
-        PageTitle.Text = MediaCard.TypeLabel(detail.Type) + "详情";
+        PageTitle.Text = FormatInterfaceText("DetailTitleFormat", "{0}详情", DetailTypeLabel(detail.Type));
         SourceContext.Text = DetailSource.Text = $"{_account!.Kind} / {_account.DisplayName}";
         DetailName.Text = detail.Type == "Season" && detail.Metadata.SeriesName.Length > 0 ? detail.Metadata.SeriesName : detail.Name;
         DetailSeriesLink.Content = detail.Metadata.SeriesName;
         DetailSeriesLink.Visibility = detail.Type is "Season" or "Episode" && detail.Metadata.SeriesId is not null ? Visibility.Visible : Visibility.Collapsed;
-        DetailSeasonLink.Content = detail.Metadata.ParentIndexNumber is { } parentSeason ? MediaCard.SeasonLabel(parentSeason) : detail.Metadata.SeasonName;
+        DetailSeasonLink.Content = detail.Metadata.ParentIndexNumber is { } parentSeason ? DetailSeasonLabel(parentSeason) : detail.Metadata.SeasonName;
         DetailSeasonLink.Visibility = detail.Type == "Episode" && detail.Metadata.SeasonId is not null && DetailSeasonLink.Content is string { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed;
         DetailBrowseChildren.Visibility = detail.Type is "Series" or "Season" ? Visibility.Visible : Visibility.Collapsed;
-        DetailBrowseChildren.Content = detail.Type == "Series" ? "选择季" : "浏览剧集";
+        DetailBrowseChildren.Content = detail.Type == "Series" ? InterfaceText("DetailSelectSeason", "选择季") : InterfaceText("DetailBrowseEpisodes", "浏览剧集");
         DetailOriginalTitle.Text = detail.Metadata.OriginalTitle;
         DetailOriginalTitle.Visibility = detail.Metadata.OriginalTitle.Length > 0 && detail.Metadata.OriginalTitle != detail.Name ? Visibility.Visible : Visibility.Collapsed;
-        var ordinal = detail.Type == "Season" && detail.Metadata.IndexNumber is { } seasonIndex ? MediaCard.SeasonLabel(seasonIndex)
+        var ordinal = detail.Type == "Season" && detail.Metadata.IndexNumber is { } seasonIndex ? DetailSeasonLabel(seasonIndex)
             : detail.Type == "Episode" && detail.Metadata.IndexNumber is { } episodeIndex ? $"{(detail.Metadata.ParentIndexNumber is { } parentIndex ? $"S{parentIndex}" : "")}E{episodeIndex}" : "";
         DetailMeta.Text = (ordinal.Length > 0 ? ordinal + " · " : "") + FormatDetailMeta(detail);
         DetailTagline.Text = string.Join("\n", detail.Metadata.Taglines);
         DetailTagline.Visibility = detail.Metadata.Taglines.Count > 0 && DetailTagline.Text != DetailName.Text ? Visibility.Visible : Visibility.Collapsed;
-        DetailProgress.Text = detail.PositionTicks > 0 ? $"上次观看到 {TimeSpan.FromTicks(detail.PositionTicks):h\\:mm\\:ss}" : "尚无续播记录";
+        DetailProgress.Text = detail.PositionTicks > 0 ? FormatInterfaceText("DetailLastPosition", "上次观看到 {0}", TimeSpan.FromTicks(detail.PositionTicks).ToString(@"h\:mm\:ss")) : InterfaceText("DetailNoResume", "尚无续播记录");
         PlayButton.Visibility = detail.Type is "Movie" or "Episode" or "Video" or "Audio" or "AudioBook" or "MusicAlbum" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
-        PlayButton.Content = detail.Type is "MusicAlbum" or "Playlist" ? "播放全部" : detail.PositionTicks > 0 ? "继续播放" : "播放";
+        PlayButton.Content = detail.Type is "MusicAlbum" or "Playlist" ? InterfaceText("DetailPlayAll", "播放全部") : detail.PositionTicks > 0 ? InterfaceText("DetailResume", "继续播放") : InterfaceText("DetailPlay", "播放");
         DetailProgress.Visibility = PlayButton.Visibility == Visibility.Visible && detail.PositionTicks > 0 ? Visibility.Visible : Visibility.Collapsed;
         ReadButton.Visibility = detail.Type == "Book" ? Visibility.Visible : Visibility.Collapsed;
         VideoOutputOptions.Visibility = detail.Type is "Movie" or "Episode" or "Video" ? Visibility.Visible : Visibility.Collapsed;
         CompatibleAudioChoice.Visibility = detail.Type is "Audio" or "AudioBook" or "MusicAlbum" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
         CompatibleAudioChoice.IsChecked = false;
-        DetailOverview.Text = string.IsNullOrWhiteSpace(detail.Overview) ? "暂无简介" : detail.Overview;
+        DetailOverview.Text = string.IsNullOrWhiteSpace(detail.Overview) ? InterfaceText("DetailNoOverview", "暂无简介") : detail.Overview;
         DetailFullOverview.Text = DetailOverview.Text;
-        DetailState.Text = string.Join(" · ", new[] { detail.IsFavorite == true ? "已收藏" : "", detail.Played == true ? "已看" : "" }.Where(value => value.Length > 0));
+        DetailState.Text = string.Join(" · ", new[] { detail.IsFavorite == true ? InterfaceText("DetailFavorited", "已收藏") : "", detail.Played == true ? InterfaceText("DetailPlayed", "已看") : "" }.Where(value => value.Length > 0));
         DetailState.Visibility = DetailState.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         DetailMetadataText.Text = FormatCatalogMetadata(detail);
         DetailMediaInfo.Text = FormatMediaInformation(detail.Metadata);
@@ -167,7 +168,7 @@ public sealed partial class MainWindow
         DetailChaptersSection.Visibility = detail.Metadata.Chapters.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         DetailEpisodeSearch.Visibility = Visibility.Collapsed;
         DetailEpisodeSearch.Text = "";
-        SearchBox.PlaceholderText = detail.Type is "Series" or "Season" ? "搜索此剧集中的单集" : "搜索当前服务器";
+        SearchBox.PlaceholderText = detail.Type is "Series" or "Season" ? InterfaceText("SearchEpisodes", "搜索此剧集中的单集") : InterfaceText("SearchServer", "搜索当前服务器");
         SearchBox.Text = "";
         DetailFilters.Children.Clear();
         foreach (var genre in detail.Metadata.Genres) AddDetailFilter(genre, true);
@@ -186,12 +187,12 @@ public sealed partial class MainWindow
             { Subtitle = person.Role.Length > 0 ? person.Role : person.Type }).ToArray();
         DetailPeople.ItemsSource = people;
         DetailPeopleSection.Visibility = people.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        DetailRelatedTitle.Text = detail.Type == "Person" ? "参演与制作作品" : "类似作品";
+        DetailRelatedTitle.Text = detail.Type == "Person" ? InterfaceText("DetailCredits", "参演与制作作品") : InterfaceText("DetailRelated", "类似作品");
         var relatedCards = (related.Page?.Items ?? []).Select(item => new MediaCard(item, _account.DisplayName)).ToArray();
         DetailRelated.ItemsSource = relatedCards;
-        DetailRelatedStatus.Text = related.Error ?? (relatedCards.Length == 0 ? "暂无相关作品。" : "");
+        DetailRelatedStatus.Text = related.Error ?? (relatedCards.Length == 0 ? InterfaceText("DetailNoRelated", "暂无相关作品。") : "");
         DetailRelatedSection.Visibility = detail.Type is "Movie" or "Series" or "Person" ? Visibility.Visible : Visibility.Collapsed;
-        DetailChildrenTitle.Text = detail.Type switch { "Series" => "季", "MusicAlbum" or "MusicArtist" => "曲目", "Playlist" => "歌单内容", _ => "剧集" };
+        DetailChildrenTitle.Text = detail.Type switch { "Series" => InterfaceText("DetailSeasons", "季"), "MusicAlbum" or "MusicArtist" => InterfaceText("DetailTracks", "曲目"), "Playlist" => InterfaceText("DetailPlaylistItems", "歌单内容"), _ => InterfaceText("DetailEpisodes", "剧集") };
         DetailChildrenSection.Visibility = detail.Type is "Series" or "Season" or "MusicAlbum" or "MusicArtist" or "Playlist" ? Visibility.Visible : Visibility.Collapsed;
         _detailFixedCards = (artwork.UsesBackdrop ? new[] { poster, artwork } : [poster]).Concat(people).Concat(relatedCards).ToArray();
         RenderDetailChildren(children, childrenStart);
@@ -244,18 +245,18 @@ public sealed partial class MainWindow
         _compactEpisodes = episodes && section.Page?.TotalCount > 100;
         DetailEpisodes.ItemsSource = episodes ? cards : Array.Empty<MediaCard>();
         EpisodeNumberInput.Text = "";
-        DetailChildrenStatus.Text = section.Error ?? (cards.Length == 0 ? "暂无内容。" : "");
+        DetailChildrenStatus.Text = section.Error ?? (cards.Length == 0 ? InterfaceText("DetailNoContent", "暂无内容。") : "");
         DetailChildrenStatus.Visibility = DetailChildrenStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _detailChildrenStart = start;
         var hasPrevious = start > 0;
         var hasNext = _detailItem?.Type != "Series" && section.Page is { } page && (page.TotalCount is { } total ? start + page.Items.Count < total : page.Items.Count == 100);
         DetailPreviousChildren.IsEnabled = hasPrevious;
         DetailNextChildren.IsEnabled = hasNext;
-        DetailChildrenPage.Text = cards.Length > 0 ? $"显示第 {start + 1}–{start + cards.Length} 项" + (section.Page?.TotalCount is { } count ? $" / 共 {count} 项" : "") : "";
+        DetailChildrenPage.Text = cards.Length > 0 ? FormatInterfaceText("ItemsRange", "显示第 {0}–{1} 项", start + 1, start + cards.Length) + (section.Page?.TotalCount is { } count ? FormatInterfaceText("AggregateTotal", " / 共 {0} 项", count) : "") : "";
         SyncEpisodeNavigation(section.Page, start, episodes);
         // 请求期间祖先导航被禁用，控件 IsEnabled 的有效值不能用于判断是否存在分页。
         DetailServerPager.Visibility = hasPrevious || hasNext ? Visibility.Visible : Visibility.Collapsed;
-        if (episodes && section.Page?.TotalCount is { } episodeCount) DetailChildrenTitle.Text = $"剧集 · {episodeCount} 集";
+        if (episodes && section.Page?.TotalCount is { } episodeCount) DetailChildrenTitle.Text = FormatInterfaceText("DetailEpisodeCount", "剧集 · {0} 集", episodeCount);
         StartPosters(_detailFixedCards.Concat(cards).ToArray());
     }
 
@@ -278,13 +279,13 @@ public sealed partial class MainWindow
     /// <summary>组合真实年份、时长、评分及分级，未知字段直接省略。</summary>
     /// <param name="item">已读取详情。</param>
     /// <returns>不含虚构评分的展示文本。</returns>
-    private static string FormatDetailMeta(MediaItem item)
+    private string FormatDetailMeta(MediaItem item)
     {
         var values = new List<string>();
-        if (item.Type is not ("Season" or "Episode") || item.Metadata.IndexNumber is null) values.Add(MediaCard.TypeLabel(item.Type));
+        if (item.Type is not ("Season" or "Episode") || item.Metadata.IndexNumber is null) values.Add(DetailTypeLabel(item.Type));
         if (item.Year is { } year) values.Add(year.ToString(CultureInfo.InvariantCulture));
-        if (item.RunTimeTicks is > 0) values.Add($"{TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalMinutes:0} 分钟");
-        if (item.Metadata.CommunityRating is { } rating) values.Add($"评分 {rating:0.0}");
+        if (item.RunTimeTicks is > 0) values.Add(FormatInterfaceText("DetailMinutes", "{0:0} 分钟", TimeSpan.FromTicks(item.RunTimeTicks.Value).TotalMinutes));
+        if (item.Metadata.CommunityRating is { } rating) values.Add(FormatInterfaceText("DetailRating", "评分 {0:0.0}", rating));
         if (item.Metadata.OfficialRating.Length > 0) values.Add(item.Metadata.OfficialRating);
         return string.Join(" · ", values);
     }
@@ -292,32 +293,33 @@ public sealed partial class MainWindow
     /// <summary>组合服务端目录与人员元数据，缺失值不显示空标签。</summary>
     /// <param name="item">已读取的详情。</param>
     /// <returns>可选择复制的多行元数据，不含路径或凭据。</returns>
-    private static string FormatCatalogMetadata(MediaItem item)
+    private string FormatCatalogMetadata(MediaItem item)
     {
         var lines = new List<string>();
-        if (item.Metadata.PremiereDate is { } date) lines.Add($"发行 / 首播：{date:yyyy-MM-dd}");
-        if (item.Metadata.Studios.Count > 0) lines.Add($"制作：{string.Join("、", item.Metadata.Studios)}");
-        var crew = item.Metadata.People.Where(person => person.Type is "Director" or "Writer").Select(person => $"{person.Name}（{(person.Type == "Director" ? "导演" : "编剧")}）");
+        if (item.Metadata.PremiereDate is { } date) lines.Add(FormatInterfaceText("DetailPremiere", "发行 / 首播：{0:yyyy-MM-dd}", date));
+        if (item.Metadata.Studios.Count > 0) lines.Add(FormatInterfaceText("DetailStudios", "制作：{0}", string.Join(InterfaceText("DetailListSeparator", "、"), item.Metadata.Studios)));
+        var crew = item.Metadata.People.Where(person => person.Type is "Director" or "Writer").Select(person => FormatInterfaceText("DetailCrew", "{0}（{1}）", person.Name,
+            person.Type == "Director" ? InterfaceText("DetailDirector", "导演") : InterfaceText("DetailWriter", "编剧")));
         lines.AddRange(crew);
-        if (item.Metadata.Artists.Count > 0) lines.Add($"艺术家：{string.Join("、", item.Metadata.Artists)}");
-        if (item.Metadata.Album.Length > 0) lines.Add($"专辑：{item.Metadata.Album}");
-        if (item.Metadata.SeriesName.Length > 0) lines.Add($"系列：{item.Metadata.SeriesName}");
-        if (item.Metadata.Status.Length > 0) lines.Add($"状态：{item.Metadata.Status}");
-        lines.AddRange(item.Metadata.ProviderIds.Select(pair => $"{pair.Key}：{pair.Value}"));
+        if (item.Metadata.Artists.Count > 0) lines.Add(FormatInterfaceText("DetailArtists", "艺术家：{0}", string.Join(InterfaceText("DetailListSeparator", "、"), item.Metadata.Artists)));
+        if (item.Metadata.Album.Length > 0) lines.Add(FormatInterfaceText("DetailAlbum", "专辑：{0}", item.Metadata.Album));
+        if (item.Metadata.SeriesName.Length > 0) lines.Add(FormatInterfaceText("DetailSeries", "系列：{0}", item.Metadata.SeriesName));
+        if (item.Metadata.Status.Length > 0) lines.Add(FormatInterfaceText("DetailStatus", "状态：{0}", item.Metadata.Status));
+        lines.AddRange(item.Metadata.ProviderIds.Select(pair => FormatInterfaceText("AggregateSourceStatus", "{0}：{1}", pair.Key, pair.Value)));
         return string.Join("\n", lines);
     }
 
     /// <summary>格式化每个版本及其真实视频、音频、字幕技术信息。</summary>
     /// <param name="metadata">服务端返回的版本与轨道。</param>
     /// <returns>只读多行信息；源 HDR/DV 标签明确不代表输出状态。</returns>
-    private static string FormatMediaInformation(MediaMetadata metadata)
+    private string FormatMediaInformation(MediaMetadata metadata)
     {
         var text = new StringBuilder();
         foreach (var version in metadata.Versions)
         {
             text.AppendLine($"{version.Name} · {version.Container}");
-            if (version.Size is { } bytes) text.AppendLine($"大小：{bytes / 1073741824d:0.00} GiB");
-            if (version.BitRate is { } bitrate) text.AppendLine($"总码率：{bitrate / 1000000d:0.00} Mb/s");
+            if (version.Size is { } bytes) text.AppendLine(FormatInterfaceText("DetailSize", "大小：{0:0.00} GiB", bytes / 1073741824d));
+            if (version.BitRate is { } bitrate) text.AppendLine(FormatInterfaceText("DetailBitrate", "总码率：{0:0.00} Mb/s", bitrate / 1000000d));
             foreach (var stream in version.Streams) text.AppendLine(FormatStream(stream));
             text.AppendLine();
         }
@@ -329,19 +331,19 @@ public sealed partial class MainWindow
     /// <summary>显示单个轨道的可用字段，所有单位明确。</summary>
     /// <param name="stream">真实轨道信息。</param>
     /// <returns>供媒体信息区域使用的单行文本。</returns>
-    private static string FormatStream(MediaStream stream)
+    private string FormatStream(MediaStream stream)
     {
         var parts = new List<string> { stream.Type, stream.DisplayTitle.Length > 0 ? stream.DisplayTitle : stream.Codec };
         if (stream.Language.Length > 0) parts.Add(stream.Language);
         if (stream.Width is { } width && stream.Height is { } height) parts.Add($"{width}×{height}");
         if (stream.FrameRate is { } fps) parts.Add($"{fps:0.###} fps");
-        if (stream.Channels is { } channels) parts.Add($"{channels} 声道");
+        if (stream.Channels is { } channels) parts.Add(FormatInterfaceText("DetailChannels", "{0} 声道", channels));
         if (stream.SampleRate is { } hz) parts.Add($"{hz} Hz");
         if (stream.BitDepth is { } depth) parts.Add($"{depth} bit");
         if (stream.BitRate is { } bitrate) parts.Add($"{bitrate / 1000d:0} kb/s");
-        if (stream.VideoRange.Length > 0) parts.Add($"源格式 {stream.VideoRange}");
+        if (stream.VideoRange.Length > 0) parts.Add(FormatInterfaceText("DetailSourceFormat", "源格式 {0}", stream.VideoRange));
         if (stream.DolbyVisionProfile is { } profile) parts.Add($"Dolby Vision profile {profile}");
-        if (stream.IsExternal == true) parts.Add("外部轨道");
+        if (stream.IsExternal == true) parts.Add(InterfaceText("DetailExternalTrack", "外部轨道"));
         return string.Join(" · ", parts.Where(part => part.Length > 0));
     }
 }

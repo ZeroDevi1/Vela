@@ -12,7 +12,7 @@ public sealed partial class PlayerWindow
     private async void CompatibleAudioClicked(object sender, RoutedEventArgs e)
     {
         PlaybackOptionsFlyout.Hide();
-        if (_closed || _switchingEpisode || _item.Type is not ("Audio" or "AudioBook")) return;
+        if (_closed || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _item.Type is not ("Audio" or "AudioBook")) return;
         _transitionTask = AdvanceEpisodeAsync(retryCompatibleAudio: true);
         await _transitionTask;
     }
@@ -27,7 +27,7 @@ public sealed partial class PlayerWindow
     /// <returns>回到本曲开头、切换完成或无需操作后完成。</returns>
     private async Task PlayPreviousTrackAsync()
     {
-        if (_closed || !_loaded || _switchingEpisode || _audioQueue is null) return;
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _audioQueue is null) return;
         try
         {
             if (_player?.GetPosition() is > 3)
@@ -71,7 +71,7 @@ public sealed partial class PlayerWindow
     private async void AudioQueueClicked(object sender, RoutedEventArgs e)
     {
         PlaybackOptionsFlyout.Hide();
-        if (_closed || !_loaded || _switchingEpisode || _audioQueue is null) return;
+        if (_closed || !_loaded || _switchingEpisode || _qualityDialogOpen || _playbackSettingsBusy || _audioQueue is null) return;
         _transitionTask = ChooseAudioQueueAsync();
         await _transitionTask;
     }

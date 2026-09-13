@@ -106,7 +106,7 @@ public sealed partial class MainWindow
                     UpdateAccounts(await RequireStore().ListAsync());
                     var line = AccountRouteService.GetLines(connection.Account).Single(value => value.BaseUri == connection.Account.BaseUri);
                     Status.Severity = InfoBarSeverity.Informational;
-                    Status.Message = $"已自动切换到线路「{line.Name}」。";
+                    Status.Message = FormatInterfaceText("RouteSwitched", "已自动切换到线路「{0}」。", line.Name);
                     Status.IsOpen = true;
                 }
                 finally { if (!ReferenceEquals(_client, connection.Client)) connection.Client.Dispose(); }
@@ -118,6 +118,8 @@ public sealed partial class MainWindow
     /// <summary>候选页面数据已经读取后提交线路；同账号视频排队重连，其余旧播放结束，旧上报保持原身份。</summary>
     private void CommitBrowsingRoute(ServerAccount account, MediaServerClient candidate)
     {
+        InvalidateHomeCache();
+        _homeOffset = 0;
         if (_playerWindow is { } player && (_account?.Id != account.Id || _account.BaseUri != account.BaseUri) &&
             !player.RequestRouteChange(account, RequireStore())) player.Close();
         CancelPosters();

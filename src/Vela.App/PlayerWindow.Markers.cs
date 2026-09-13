@@ -1,4 +1,6 @@
-using Microsoft.UI.Xaml;
+﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Vela.Domain;
 
 namespace Vela.App;
@@ -23,7 +25,9 @@ public sealed partial class PlayerWindow
             _segments = PlaybackMarkers.Build(_item.Metadata.Chapters, durationTicks);
             _segmentDuration = durationTicks;
             _segmentsInitialized = true;
+            RenderChapterMarkers();
         }
+        if (!_skipIntroEnabled || _controlsLocked) { _activeSegment = null; SkipSegmentButton.Visibility = Visibility.Collapsed; return; }
         _activeSegment = _segments.FirstOrDefault(segment => _positionTicks >= segment.StartTicks && _positionTicks < segment.EndTicks);
         SkipSegmentButton.Visibility = _activeSegment is null ? Visibility.Collapsed : Visibility.Visible;
         if (_activeSegment is { } current) SkipSegmentButton.Content = $"跳过{current.Name}";
@@ -34,7 +38,7 @@ public sealed partial class PlayerWindow
     /// <param name="e">用户点击事件。</param>
     private void SkipSegmentClicked(object sender, RoutedEventArgs e)
     {
-        if (_closed || !_loaded || _player is null || _activeSegment is not { } segment) return;
+        if (_closed || _controlsLocked || !_loaded || !_skipIntroEnabled || _player is null || _activeSegment is not { } segment) return;
         try
         {
             var seconds = _player.GetPosition();
@@ -42,5 +46,22 @@ public sealed partial class PlayerWindow
             SeekTo(segment.EndTicks / 10_000_000d);
         }
         catch (Exception error) { ShowFailure(error); }
+    }
+
+    private void ChapterMarkerSizeChanged(object sender, SizeChangedEventArgs e) => RenderChapterMarkers();
+
+    private void RenderChapterMarkers()
+    {
+        ChapterMarkerStrip.Children.Clear();
+        var positions = _chapterMarkersEnabled ? PlaybackMarkers.ChapterPositions(_item.Metadata.Chapters, _segmentDuration) : [];
+        ChapterMarkerStrip.Height = positions.Count > 0 ? 4 : 0;
+        if (ChapterMarkerStrip.ActualWidth <= 0) return;
+        foreach (var position in positions)
+        {
+            var marker = new Microsoft.UI.Xaml.Shapes.Rectangle { Width = 2, Height = 4,
+                Fill = new SolidColorBrush(Microsoft.UI.Colors.White), Opacity = 0.7 };
+            Canvas.SetLeft(marker, position * Math.Max(0, ChapterMarkerStrip.ActualWidth - 2));
+            ChapterMarkerStrip.Children.Add(marker);
+        }
     }
 }
