@@ -15,6 +15,8 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _model = new AppModel();
+        var model = _model;
+        _model.PlayHandler = request => Player.PlayerWindow.Show(model, request);
         _window = new MainWindow(_model);
         _window.Closed += (_, _) => _model.Dispose();
         _window.Activate();

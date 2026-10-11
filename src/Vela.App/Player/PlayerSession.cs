@@ -1,0 +1,558 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.Extensions.Logging;
+using Microsoft.UI.Dispatching;
+using Vela.Core;
+using Vela.Data;
+using Vela.Network;
+using Vela.Player;
+
+namespace Vela.App.Player;
+
+/// <summary>
+/// 一次播放会话的编排：选流（按内核能力请求服务器）→ 定内核 → 加载 → 音轨 / 字幕 → 上报、片段、下一集。
+/// 与界面无关的判定都在 <see cref="PlaybackRules"/> / <see cref="PlaybackEngineChoice"/>；这里只负责把它们串起来。
+/// 生命周期：随播放器窗口创建，<see cref="StartAsync"/> 起播，切集复用同一实例，<see cref="CloseAsync"/> 后不可再用。
+/// 只在 UI 线程使用。
+/// </summary>
+public sealed partial class PlayerSession : ObservableObject
+{
+    /// <summary>关闭时等待「停止」上报送达的上限；超过后不再等待，避免服务器不可达时窗口关不掉。</summary>
+    private static readonly TimeSpan StopReportTimeout = TimeSpan.FromSeconds(3);
+
+    private readonly AppModel _model;
+    private readonly PlayerPreferences _preferences;
+    private readonly TrackMemory _trackMemory;
+    private readonly PlaybackSegmentProvider _segmentProvider = new(new CommunitySegmentsClient());
+    private readonly AutoSkipState _autoSkip = new();
+    private readonly DispatcherQueueTimer _ticker;
+    private readonly ILogger _logger;
+
+    private PlaybackRequest _request;
+    private MediaServerClient? _client;
+    private SavedServer? _server;
+    private PlaybackReporter? _reporter;
+    /// <summary>每次起播 / 重新选流 / 关闭时递增；异步步骤完成后据此丢弃过期结果。</summary>
+    private int _generation;
+    /// <summary>内核加载完成后还需应用音轨 / 字幕并发送 Start 上报。</summary>
+    private bool _pendingApply;
+    /// <summary>当前条目已定过音轨 / 字幕（重新选流时沿用，不再按偏好重选）。</summary>
+    private bool _tracksChosen;
+    /// <summary>当前条目已自动重试过一次；再失败就显示错误卡。</summary>
+    private bool _retried;
+    private bool _endHandled;
+    /// <summary>当前条目改为「服务器转码为 4K」。</summary>
+    private bool _downscaled;
+    /// <summary>mpv 无法创建（缺少 libmpv 或初始化失败），本会话内只用系统内核。</summary>
+    private bool _mpvUnavailable = !MpvEngine.IsAvailable;
+    private bool _closed;
+
+    public PlayerController Controller { get; }
+
+    [ObservableProperty] public partial MediaItem? Item { get; private set; }
+    /// <summary>当前码流；外部地址播放或尚未选流时为 null。</summary>
+    [ObservableProperty] public partial ResolvedStream? Stream { get; private set; }
+    [ObservableProperty] public partial string Title { get; private set; }
+    [ObservableProperty] public partial string? Subtitle { get; private set; }
+    /// <summary>正在请求服务器（起播或重新选流）。</summary>
+    [ObservableProperty] public partial bool IsPreparing { get; private set; }
+    /// <summary>无法继续播放的原因；非 null 时界面显示错误卡。</summary>
+    [ObservableProperty] public partial string? Error { get; private set; }
+    /// <summary>当前音轨（<c>MediaStream.Index</c>）。</summary>
+    [ObservableProperty] public partial int? AudioIndex { get; private set; }
+    /// <summary>当前字幕（<c>MediaStream.Index</c>）；null 为关闭。</summary>
+    [ObservableProperty] public partial int? SubtitleIndex { get; private set; }
+    [ObservableProperty] public partial QualityOption Quality { get; private set; } = QualityOption.All[0];
+    [ObservableProperty] public partial MediaItem? NextItem { get; private set; }
+    [ObservableProperty] public partial MediaItem? PreviousItem { get; private set; }
+
+    public PlayerSession(AppModel model, PlaybackRequest request)
+    {
+        _model = model;
+        _request = request;
+        _preferences = model.PlayerPreferences;
+        _trackMemory = new TrackMemory(model.Preferences);
+        _logger = model.LoggerFactory.CreateLogger<PlayerSession>();
+        Title = request.Title;
+        Controller = new PlayerController(CreateEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv), _preferences)
+        {
+            OnPlayNext = () => _ = PlayNextAsync(),
+            OnPlayPrevious = () => _ = PlayPreviousAsync()
+        };
+        _ticker = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        _ticker.Interval = TimeSpan.FromSeconds(1);
+        _ticker.Tick += (_, _) => Tick();
+    }
+
+    /// <summary>mpv 是否可用（「切换内核」菜单据此决定是否显示 mpv）。</summary>
+    public bool MpvAvailable => !_mpvUnavailable;
+
+    /// <summary>是否有服务器条目（外部地址播放时没有音轨 / 字幕 / 画质选项）。</summary>
+    public bool HasServerItem => _request.ItemId is not null;
+
+    /// <summary>条目海报地址（系统「正在播放」的缩略图）；没有图片时为 null。</summary>
+    public Uri? PosterUrl(MediaItem item) => _model.ImageUrl(item, MediaImageKind.Primary, 480);
+
+    // 起播
+
+    /// <summary>起播当前请求。失败不抛出，原因写入 <see cref="Error"/>。</summary>
+    public async Task StartAsync()
+    {
+        var generation = ++_generation;
+        IsPreparing = true;
+        Error = null;
+        _ticker.Start();
+        try
+        {
+            if (_request.Url is { } url)
+            {
+                UseEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv);
+                Controller.Load(new PlaybackSource
+                {
+                    Url = url, Title = _request.Title, ForwardBufferSeconds = _preferences.ForwardBufferSeconds, UsesDefaultSubtitle = true
+                });
+                return;
+            }
+            _server = _model.Servers.Servers.FirstOrDefault(server => server.Id == _request.ServerId);
+            _client = _model.Client(_request.ServerId!);
+            if (_server is null || _client is null) throw new InvalidOperationException("服务器不存在或尚未登录");
+            // 重新取一次条目：列表里的续播位置可能已过期。
+            var item = await _client.ItemAsync(_request.ItemId!);
+            if (generation != _generation) return;
+            Item = item;
+            Title = item.Kind == MediaItemKind.Episode ? item.SeriesName ?? item.Name : item.Name;
+            Subtitle = item.Kind == MediaItemKind.Episode ? string.Join(" · ", new[] { item.EpisodeLabel, item.Name }.Where(text => !string.IsNullOrEmpty(text))) : null;
+            var options = _request.Options;
+            var start = options.StartPosition ?? PlaybackRules.ResumePosition(item, _preferences.ResumePlayback && !options.StartFromBeginning);
+            await ResolveAndLoadAsync(item, start, resetMetadata: true, generation);
+            if (generation != _generation) return;
+            _ = LoadSegmentsAsync(item, generation);
+            _ = LoadNeighboursAsync(item, generation);
+        }
+        catch (Exception error) when (error is ApiException or PlaybackResolveException or InvalidOperationException or HttpRequestException or TaskCanceledException)
+        {
+            if (generation == _generation) Error = error.Message;
+        }
+        finally
+        {
+            if (generation == _generation) IsPreparing = false;
+        }
+    }
+
+    /// <summary>选流、定内核并交给内核加载。调用方负责异常处理与过期检查。</summary>
+    /// <param name="forceEngine">用户在「切换内核」或失败重试时指定的内核；null 按偏好。</param>
+    private async Task ResolveAndLoadAsync(MediaItem item, double start, bool resetMetadata, int generation, PlaybackEngineKind? forceEngine = null)
+    {
+        var client = _client!;
+        var options = _request.Options;
+        var mode = forceEngine switch
+        {
+            PlaybackEngineKind.Mpv => PlaybackEngineMode.Mpv,
+            PlaybackEngineKind.System => PlaybackEngineMode.System,
+            _ => _preferences.EngineMode
+        };
+        if (_mpvUnavailable) mode = PlaybackEngineMode.System;
+
+        Task<ResolvedStream> Resolve(PlaybackEngineKind kind, int? audio = null, int? burn = null) => PlaybackResolver.ResolveAsync(
+            item, _server!, client,
+            PlaybackRules.EffectiveCapabilities(
+                PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos,
+                _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate),
+            kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
+            options.MediaSourceId, _model.LibraryPreferences.PreferredVersion, start, audio, burn);
+
+        // 1. 按请求内核的能力选流；片源有 mpv 处理不了的特性时改按系统内核。
+        var requested = PlaybackEngineChoice.RequestedEngine(mode);
+        var stream = await Resolve(requested);
+        if (generation != _generation) return;
+        var source = stream.MediaSource;
+        var limitation = PlaybackEngineChoice.MpvLimitationFor(
+            new PlaybackEngineChoice.SourceTraits(source.IsDiscImage, source.VideoStream?.DolbyVisionProfile));
+        if (PlaybackEngineChoice.SwitchesToSystemForLimitation(mode, requested, limitation))
+        {
+            requested = PlaybackEngineKind.System;
+            stream = await Resolve(requested);
+            if (generation != _generation) return;
+            source = stream.MediaSource;
+        }
+
+        // 2. 定音轨与字幕：同一条目重新选流时沿用当前选择。
+        int? subtitle, audio;
+        if (_tracksChosen)
+        {
+            (subtitle, audio) = (SubtitleIndex, AudioIndex);
+        }
+        else
+        {
+            // 图形字幕只有 mpv 直放时能由内核渲染，其余情况要服务器烧录。
+            var graphicNeedsBurnIn = requested == PlaybackEngineKind.System || stream.Method == StreamMethod.Transcode;
+            subtitle = PlaybackRules.InitialSubtitle(
+                source, options.SubtitleStreamIndex,
+                _preferences.RememberSubtitle ? _trackMemory.SubtitleLanguage(item) : null, _preferences.PreferredSubtitleLanguage,
+                candidate => graphicNeedsBurnIn && !candidate.IsTextSubtitle);
+            var defaultAudio = source.DefaultAudioStreamIndex ?? source.AudioStreams.FirstOrDefault()?.Index;
+            audio = options.AudioStreamIndex ?? PlaybackRules.PreferredAudio(
+                source, defaultAudio, _preferences.RememberAudioTrack ? _trackMemory.AudioLanguage(item) : null, _preferences.PreferredAudioLanguage)
+                ?? defaultAudio;
+        }
+        var subtitleStream = source.SubtitleStreams.FirstOrDefault(candidate => candidate.Index == subtitle);
+
+        // 3. 转码流（及系统内核）里的图形字幕要服务器烧录，非默认音轨也要写进转码请求。
+        var burn = subtitleStream is { IsTextSubtitle: false } && (requested == PlaybackEngineKind.System || stream.Method == StreamMethod.Transcode)
+            ? subtitle
+            : null;
+        var transcodeAudio = stream.Method == StreamMethod.Transcode && audio != source.DefaultAudioStreamIndex ? audio : null;
+        if (burn is not null || transcodeAudio is not null)
+        {
+            stream = await Resolve(requested, transcodeAudio, burn);
+            if (generation != _generation) return;
+            source = stream.MediaSource;
+        }
+        var actual = requested;
+        var directPlay = stream.Method == StreamMethod.DirectPlay;
+
+        // 4. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
+        var previousReporter = _reporter;
+        var previousPosition = Controller.Engine.CurrentTime;
+        UseEngine(actual);
+        Stream = stream;
+        AudioIndex = audio;
+        SubtitleIndex = subtitle;
+        _tracksChosen = true;
+        _pendingApply = true;
+        _endHandled = false;
+        Controller.Load(
+            new PlaybackSource
+            {
+                Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                // 服务器的默认音轨（Emby 会记住上次选择）不一定是文件里标记的默认轨，直放时须明确告诉内核。
+                // 转码流里只有服务器选好的一条音轨，且不带字幕轨：序号只对直放有意义。
+                AudioOrdinal = directPlay && audio is { } audioIndex ? PlaybackRules.EmbeddedOrdinal(source.AudioStreams, audioIndex) : null,
+                SubtitleOrdinal = directPlay && subtitleStream is { IsExternal: not true }
+                    ? PlaybackRules.EmbeddedOrdinal(source.SubtitleStreams, subtitleStream.Index)
+                    : null
+            },
+            resetMetadata);
+        if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
+
+        // 旧码流的「停止」上报会结束服务器上的旧转码进程；与新会话的上报各自串行，互不影响。
+        if (previousReporter is not null) _ = previousReporter.StopAsync(previousPosition);
+        _reporter = new PlaybackReporter(
+            client,
+            new PlaybackReportState(item.Id, source.Id, stream.PlaySessionId, start, false, stream.ReportPlayMethod, audio, subtitle),
+            stream.Method == StreamMethod.Transcode,
+            onFailure: (name, reason) => _logger.LogWarning("播放上报 {Event} 失败：{Reason}", name, reason));
+    }
+
+    /// <summary>确保当前内核是 <paramref name="kind"/>；mpv 创建失败时改用系统内核并提示。</summary>
+    private void UseEngine(PlaybackEngineKind kind)
+    {
+        if (Controller.Engine.Kind == kind && Controller.Engine.Status.Kind != PlaybackStatusKind.Failed) return;
+        Controller.ReplaceEngine(CreateEngine(kind));
+    }
+
+    private IPlaybackEngine CreateEngine(PlaybackEngineKind kind)
+    {
+        if (kind == PlaybackEngineKind.Mpv && !_mpvUnavailable)
+        {
+            try
+            {
+                return new MpvEngine(new MpvEngineOptions(_preferences.DecodeMode == DecodeMode.Hardware, _preferences.SoftwareDecodeThreads));
+            }
+            catch (Exception error) when (error is DllNotFoundException or InvalidOperationException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                _mpvUnavailable = true;
+                _logger.LogError(error, "mpv 内核初始化失败，改用系统内核");
+            }
+        }
+        return new MediaPlayerEngine();
+    }
+
+    private async Task LoadSegmentsAsync(MediaItem item, int generation)
+    {
+        try
+        {
+            var segments = await _segmentProvider.SegmentsAsync(item, _client!);
+            if (generation == _generation || Item?.Id == item.Id) Controller.Segments = segments;
+        }
+        catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            // 片段只是增强功能：取不到时没有「跳过片头」，不影响播放。
+            _logger.LogInformation("片段信息不可用：{Reason}", error.Message);
+        }
+    }
+
+    /// <summary>剧集的上一集 / 下一集（按全剧播出顺序）。</summary>
+    private async Task LoadNeighboursAsync(MediaItem item, int generation)
+    {
+        PreviousItem = null;
+        NextItem = null;
+        if (item.Kind != MediaItemKind.Episode || item.SeriesId is null) return;
+        try
+        {
+            var episodes = await _client!.EpisodesAsync(item.SeriesId);
+            if (generation != _generation && Item?.Id != item.Id) return;
+            var index = episodes.ToList().FindIndex(episode => episode.Id == item.Id);
+            if (index < 0) return;
+            PreviousItem = index > 0 ? episodes[index - 1] : null;
+            NextItem = index + 1 < episodes.Count ? episodes[index + 1] : null;
+        }
+        catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            _logger.LogInformation("剧集列表不可用，上一集 / 下一集不显示：{Reason}", error.Message);
+        }
+    }
+
+    // 播放循环
+
+    private void Tick()
+    {
+        if (_closed) return;
+        var engine = Controller.Engine;
+        var status = engine.Status;
+        if (status.Kind == PlaybackStatusKind.Failed)
+        {
+            HandleFailure(status.Error ?? "播放失败");
+            return;
+        }
+        if (status.Kind is PlaybackStatusKind.Idle or PlaybackStatusKind.Loading) return;
+
+        if (_pendingApply)
+        {
+            _pendingApply = false;
+            _ = ApplyTracksAsync();
+            _reporter?.Start();
+        }
+        _reporter?.Tick(engine.CurrentTime, status.Kind == PlaybackStatusKind.Paused);
+
+        var (action, segment) = _autoSkip.Tick(Controller.ActiveSkippableSegment, _preferences.AutoSkipIntro, _preferences.HintBeforeSkip);
+        if (action == AutoSkipState.Action.ShowHint) Controller.ShowMessage("即将跳过片头", seconds: AutoSkipState.HintDuration.TotalSeconds);
+        else if (action == AutoSkipState.Action.Skip && segment is not null) Controller.Skip(segment);
+
+        var ended = status.Kind == PlaybackStatusKind.Ended;
+        if (NextItem is { } next)
+        {
+            if (PlaybackRules.ShouldPresentUpNext(engine.CurrentTime, engine.Duration, ended, Controller.Segments))
+            {
+                Controller.PresentUpNext(
+                    new UpNextInfo(next.Name, next.EpisodeLabel, _model.ImageUrl(next, MediaImageKind.Primary, 320)),
+                    _preferences.AutoPlayNext ? PlaybackRules.UpNextCountdown : null);
+            }
+        }
+        else if (ended && !_endHandled)
+        {
+            // 没有下一集：播完即关闭播放器（关闭时发送 Stopped）。
+            _endHandled = true;
+            Controller.OnRequestClose?.Invoke();
+        }
+    }
+
+    /// <summary>首次失败自动重试一次：mpv 失败改用系统内核，转码流失败重新请求；再失败显示错误卡。</summary>
+    private void HandleFailure(string reason)
+    {
+        if (Error is not null || IsPreparing) return;
+        if (_retried || Item is null)
+        {
+            Error = reason;
+            return;
+        }
+        _retried = true;
+        if (Controller.Engine.Kind == PlaybackEngineKind.Mpv)
+        {
+            Controller.ShowMessage("mpv 播放失败，已改用系统内核");
+            _ = RestartAsync(PlaybackEngineKind.System);
+        }
+        else if (Stream?.Method == StreamMethod.Transcode)
+        {
+            _ = RestartAsync();
+        }
+        else
+        {
+            Error = reason;
+        }
+    }
+
+    /// <summary>内核就绪后应用字幕样式与起播时选定的字幕（内嵌音轨 / 字幕轨已随 <see cref="PlaybackSource"/> 交给内核）。</summary>
+    private async Task ApplyTracksAsync()
+    {
+        if (Stream is not { } stream) return;
+        if (Controller.Engine is ISubtitleRendering renderer) renderer.SetSubtitleStyle(_preferences.SubtitleScale, _preferences.SubtitleBottomOffset / 10);
+        if (!await ApplySubtitleAsync(SubtitleIndex) && SubtitleIndex is not null) Controller.ShowMessage("字幕加载失败");
+    }
+
+    /// <summary>在当前码流上显示字幕（不重新选流）。</summary>
+    /// <returns>当前码流上做不到（需要服务器烧录）或加载失败时为 false。</returns>
+    private async Task<bool> ApplySubtitleAsync(int? index)
+    {
+        if (Stream is not { } stream || Item is not { } item) return index is null;
+        var engine = Controller.Engine;
+        var renderer = engine as ISubtitleRendering;
+        Controller.SubtitleTrack = null;
+        if (index is null)
+        {
+            renderer?.SelectEmbeddedSubtitle(null);
+            return stream.BurnedSubtitleIndex is null;
+        }
+        if (stream.MediaSource.SubtitleStreams.FirstOrDefault(candidate => candidate.Index == index) is not { } subtitle) return false;
+        if (stream.BurnedSubtitleIndex == index) return true;
+        if (renderer is not null)
+        {
+            // mpv：直放时内嵌轨直接选；外挂轨、转码流（码流里没有字幕轨）或内嵌序号对不上时，加载服务器给的原始字幕文件。
+            if (stream.Method == StreamMethod.DirectPlay && subtitle.IsExternal != true && PlaybackRules.EmbeddedOrdinal(stream.MediaSource.SubtitleStreams, subtitle.Index) is { } ordinal
+                && renderer.SelectEmbeddedSubtitle(ordinal))
+            {
+                return true;
+            }
+            return subtitle.IsTextSubtitle && renderer.LoadExternalSubtitle(
+                _client!.SubtitleStreamUrl(item.Id, stream.MediaSource.Id, subtitle.Index, subtitle.Codec), subtitle.DisplayTitle, subtitle.Language);
+        }
+        if (!subtitle.IsTextSubtitle || stream.BurnedSubtitleIndex is not null) return false;
+        try
+        {
+            var generation = _generation;
+            var text = await _client!.SubtitleTextAsync(item.Id, stream.MediaSource.Id, subtitle.Index, subtitle.Codec);
+            if (generation != _generation || SubtitleIndex != index) return true;
+            var cues = subtitle.Codec?.ToLowerInvariant() is "subrip" or "srt" ? SubtitleFileParser.Parse(text, ".srt") : WebVttParser.Parse(text);
+            Controller.SubtitleTrack = new SubtitleTrack(cues);
+            return true;
+        }
+        catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            _logger.LogWarning("字幕加载失败：{Reason}", error.Message);
+            return false;
+        }
+    }
+
+    // 用户操作
+
+    /// <summary>切换音轨：直放时在内核内切换，否则按该音轨重新选流并从当前位置继续。</summary>
+    public async Task SelectAudioAsync(int index)
+    {
+        if (Stream is not { } stream || Item is not { } item || AudioIndex == index) return;
+        var language = stream.MediaSource.AudioStreams.FirstOrDefault(candidate => candidate.Index == index)?.Language;
+        if (_preferences.RememberAudioTrack) _trackMemory.RememberAudio(language, item);
+        AudioIndex = index;
+        if (stream.Method == StreamMethod.DirectPlay && PlaybackRules.EmbeddedOrdinal(stream.MediaSource.AudioStreams, index) is { } ordinal
+            && Controller.Engine.SelectAudioTrack(ordinal))
+        {
+            _reporter?.Flush(Controller.Engine.CurrentTime, AudioIndex, SubtitleIndex);
+            return;
+        }
+        await RestartAsync();
+    }
+
+    /// <summary>切换字幕（null 关闭）：当前码流上能显示就直接显示，否则（图形字幕需烧录、或要取消烧录）重新选流。</summary>
+    public async Task SelectSubtitleAsync(int? index)
+    {
+        if (Stream is not { } stream || Item is not { } item || SubtitleIndex == index) return;
+        if (_preferences.RememberSubtitle)
+        {
+            var language = index is null
+                ? TrackMemory.SubtitleOff
+                : stream.MediaSource.SubtitleStreams.FirstOrDefault(candidate => candidate.Index == index)?.Language;
+            _trackMemory.RememberSubtitle(language, item);
+        }
+        SubtitleIndex = index;
+        if (await ApplySubtitleAsync(index))
+        {
+            _reporter?.Flush(Controller.Engine.CurrentTime, AudioIndex, SubtitleIndex);
+            return;
+        }
+        await RestartAsync();
+    }
+
+    /// <summary>设定「串流画质」并从当前位置重新选流。</summary>
+    public Task SelectQualityAsync(QualityOption quality)
+    {
+        if (quality == Quality) return Task.CompletedTask;
+        Quality = quality;
+        return RestartAsync();
+    }
+
+    /// <summary>错误卡「服务器转码为 4K」：本机解码器打不开的超高分辨率片源。</summary>
+    public Task RetryDownscaledAsync()
+    {
+        _downscaled = true;
+        return RestartAsync();
+    }
+
+    /// <summary>从当前位置重新选流（重试、切换内核、切换画质等）。失败不抛出，原因写入 <see cref="Error"/>。</summary>
+    /// <param name="engine">指定内核；null 按偏好。</param>
+    public async Task RestartAsync(PlaybackEngineKind? engine = null)
+    {
+        if (Item is not { } item || _closed) return;
+        var generation = ++_generation;
+        var position = Controller.Engine.CurrentTime;
+        IsPreparing = true;
+        Error = null;
+        try
+        {
+            await ResolveAndLoadAsync(item, position, resetMetadata: false, generation, engine);
+        }
+        catch (Exception error) when (error is ApiException or PlaybackResolveException or InvalidOperationException or HttpRequestException or TaskCanceledException)
+        {
+            if (generation == _generation) Error = error.Message;
+        }
+        finally
+        {
+            if (generation == _generation) IsPreparing = false;
+        }
+    }
+
+    public Task PlayNextAsync() => NextItem is { } next ? SwitchToAsync(next) : Task.CompletedTask;
+
+    public Task PlayPreviousAsync() => PreviousItem is { } previous ? SwitchToAsync(previous) : Task.CompletedTask;
+
+    /// <summary>在同一窗口内换成另一个条目：结束当前条目的上报，按新条目重新起播。</summary>
+    public async Task SwitchToAsync(MediaItem item, PlaybackOptions? options = null)
+    {
+        if (_closed) return;
+        var reporter = _reporter;
+        _reporter = null;
+        if (reporter is not null) _ = reporter.StopAsync(Controller.Engine.CurrentTime);
+        Controller.Engine.Pause();
+        _request = PlaybackRequest.ForItem(item, options);
+        _tracksChosen = false;
+        _retried = false;
+        _downscaled = false;
+        _pendingApply = false;
+        _autoSkip.Reset();
+        Stream = null;
+        await StartAsync();
+    }
+
+    /// <summary>截图保存到「图片\Vela」。</summary>
+    /// <returns>保存的文件路径；内核无法提供画面或写入失败时为 null。</returns>
+    public async Task<string?> CaptureScreenshotAsync()
+    {
+        var extension = _preferences.ScreenshotFormat == ScreenshotFormat.Png ? "png" : "jpg";
+        var name = string.Concat(Title.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+        try
+        {
+            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Vela");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, $"{name} {DateTime.Now:yyyyMMdd-HHmmss}.{extension}");
+            return await Controller.Engine.CaptureFrameAsync(path, _preferences.ScreenshotQuality) ? path : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning("截图保存失败：{Reason}", error.Message);
+            return null;
+        }
+    }
+
+    /// <summary>结束会话：发送 Stopped（最多等待 <see cref="StopReportTimeout"/>）并释放内核。可重复调用。</summary>
+    public async Task CloseAsync()
+    {
+        if (_closed) return;
+        _closed = true;
+        _generation++;
+        _ticker.Stop();
+        var position = Controller.Engine.CurrentTime;
+        Controller.Shutdown();
+        if (_reporter is { } reporter)
+        {
+            _reporter = null;
+            await Task.WhenAny(reporter.StopAsync(position), Task.Delay(StopReportTimeout));
+        }
+    }
+}

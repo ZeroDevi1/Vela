@@ -604,3 +604,36 @@ VLC 相对 mpv 只多出蓝光菜单与 Chromecast 两项，前者本计划已�
 | 大播放按钮、章节与预告片起播、「→|」跳到最新已播出 | W4 | 播放入口已写好但不显示；「→|」未做 | 依赖 W5 的播放器；「→|」留到界面验收 |
 | 头图背景渐变（`BackdropTone`）、Mac 式右侧操作列、compact 竖排版式 | W4 | 头图 + 一行操作按钮，各档共用一套结构 | 功能优先，外观留到界面验收 |
 | 「更多 → 管理元数据」 | W8 | 仅「刷新元数据」 | 元数据管理页在 W8 |
+
+### W5 播放器核心（2026-10-11，🟡 进行中：可播放，面板与手势未齐）
+
+- **Core / Data**：`IPreferenceStore`；`PlaybackResolver`、`PlaybackReporter`、`PlaybackSegmentProvider`；`PlaybackRules`（续播位置、起播字幕 / 音轨、下一集判定、能力叠加、内嵌轨序号）、`TrackMemory`、`QualityOption`、`AutoSkipState`。
+- **Player**：`IPlaybackEngine` + `ISubtitleRendering` / `IVideoDecodeDiagnosing`；`MpvEngine`（`SwapChainPanel` + D3D11 composition，250 ms 轮询，起播位置 / 轨道随 `loadfile` 前的选项给出，libass 渲染字幕，截图）；`MediaPlayerEngine`（`MediaPlayerElement`，HLS 走 `AdaptiveMediaSource`）；`PlayerController`；`PlayerPreferences`、`PlayerGestureModel`、`ScrollSeekAccumulator`、WebVTT / SRT / ASS 解析；`PlaybackCapabilityProbe`（暂为按内核的保守固定值）。
+- **App**：`PlayerSession`（选流 → 定内核 → 加载 → 字幕 / 上报 / 片段 / 上下集，失败自动重试一次）、`PlayerWindow`（独立窗口：进度条与缓冲、播放信息 / 音轨 / 字幕 / 串流画质 / 倍速 / 更多菜单、跳过片头、下一集卡、错误卡、键盘与鼠标）、`NowPlaying`（SMTC + 防熄屏）。`AppModel.PlayHandler` 已接入，详情页与卡片的播放入口随之出现。libmpv 由 `Vela.App.csproj` 从 `.tools/mpv` 复制，缺失时只用系统内核。
+- 验证：203 个测试通过。真实 Emby 4.10 上用 UI 自动化 + 播放信息面板 + 截图核对：
+  - mpv 直放 4K HDR10 HEVC（`d3d11va`，PQ → gamma2.2 色调映射）、4K 杜比视界 MKV、1080p / 576p H.264；位置推进、远距离定位、快进、暂停。
+  - 续播（详情页「继续播放 · 2:35」→ 从该位置起播）；关闭后服务器记录的进度更新（首页出现「已观看 3%」）。
+  - 起播按记忆选中日语音轨与 ASS 字幕（内核轨道 `jpn` / `chi ass`）；播放中切换音轨（解码器 `ac3` → `dts`）与字幕。
+  - 剧集：标题「诡秘之主 / S01E05 · 英雄」，上一集 / 下一集按钮可用，切到 E06 从头播放。
+  - 「串流画质 720P」→ 服务器转码 HLS，mpv 播放（720×405）；系统内核直放 MP4、播放转封装（HEVC 4K）与转码 HLS（从头或近距离定位）。
+  - 截图保存到「图片\Vela」（JPEG，画面正确）。
+- **未验证**：全部界面外观；下一集卡与倒计时、播完自动关闭（会把用户库里的条目标成已看，未在真实库上触发；判定有单测）；自动跳过片头；触屏点击；媒体键（SMTC）与防熄屏的实际效果；外部地址播放；Jellyfin；字幕的画面效果（只核对了内核轨道状态）。
+
+已知问题：
+
+| 问题 | 证据 | 处理 |
+|---|---|---|
+| 转码 HLS 远距离定位 / 从较深位置续播后一直缓冲（两个内核都有） | Emby 的播放列表是整片时间轴（截图对比：列表 36 秒处与原片 36 秒是同一画面），请求远处分片时系统内核收到 `MediaSegment 500`，mpv 停在 `seeking`；从头播放与 20 秒内的定位正常 | 未解决。方案：按起播点裁剪播放列表、内核时间轴加偏移，播放器内的远距离定位改为重新选流（Emby 网页端的做法）；需单独实现并回归字幕同步 |
+| 片源码率高于链路带宽时频繁缓冲 | 4K 原盘 66–78 Mbps，测试链路约 36–40 Mbps | 属于网络条件；可用「串流画质」降码率（受上一条限制） |
+
+偏离与待办：
+
+| 项 | 本文原定 | 实际 | 原因 |
+|---|---|---|---|
+| 转码流的内核 | 服务器转码的 HLS 交系统内核（§2.3 / §5） | 自动 / mpv 模式下 HLS 也由 mpv 播放；系统内核只在用户选「系统」或原盘时使用。`PlaybackEngineChoice` 相应去掉「转码即系统内核」「为内嵌字幕改用 mpv」两条规则 | 实测系统内核播 Emby HLS 远距离定位后卡死，且不读内嵌字幕；mpv 播 HLS 正常，少一次换内核 |
+| 能力探测 | `PlaybackCapabilityProbe` 实测显示器 HDR、AV1 硬解、音频直通 | 按内核给保守固定值（mpv：AV1 / HDR10 支持、杜比视界不声明；系统：均不声明） | 实测探测留到 W6（HDR 与直通） |
+| 拖动预览帧（`ScrubPreviewer`）、OSD、自定义按钮显隐、章节 / 剧集面板、在线字幕搜索、字幕字号 / 位置调节面板、预加载下一集、播放器独立亮度 | W5 | 未做（拖动时只显示时间与偏移） | 先打通播放主链路；下一批提交 |
+| 触屏手势（横滑进度、亮度 / 音量、长按倍速、捏合、锁定） | W5 | 只有单击 / 双击分区动作；判定逻辑 `PlayerGestureModel` 已移植并有单测 | 同上 |
+| 鼠标右键双击动作、静止时隐藏指针 | W5 | 未做 | 同上 |
+| 主窗口「播放」菜单、媒体库「随机播放」入口 | W5 | 未接 | 同上 |
+| 系统内核截图、旋转 90° 后重新适配画面 | W5 | 系统内核不支持截图（提示「当前内核或画面无法截图」）；旋转后按原尺寸显示 | `MediaPlayer` 取帧需帧服务器模式，后续再做；mpv 内核两者均正常 |

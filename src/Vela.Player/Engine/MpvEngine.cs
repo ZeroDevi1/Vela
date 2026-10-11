@@ -1,0 +1,386 @@
+using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Vela.Core;
+
+namespace Vela.Player;
+
+/// <summary>mpv 内核的可调选项，来自播放偏好。</summary>
+/// <param name="HardwareDecoding">硬解（D3D11VA，失败时 mpv 自动回退软解）；false 为始终软解。</param>
+/// <param name="SoftwareDecodeThreads">软解线程数；0 为自动。</param>
+public sealed record MpvEngineOptions(bool HardwareDecoding = true, int SoftwareDecodeThreads = 0);
+
+/// <summary>
+/// libmpv 内核：直放原文件（MKV 等任意容器）、自己渲染内嵌 / 外挂字幕、D3D11 composition 输出到 <see cref="SwapChainPanel"/>。
+/// 生命周期：构造即创建 mpv 实例与画面面板；<see cref="Stop"/> 解绑交换链并销毁实例，之后不可再用。
+/// 只能在创建它的 UI 线程访问（mpv 调用均为同步的短调用，状态靠 250 ms 定时器轮询）。
+/// </summary>
+public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDecodeDiagnosing
+{
+    /// <summary>状态轮询间隔。与 macOS 版的观察刷新间隔一致，进度条足够平滑且开销可忽略。</summary>
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+    /// <summary>起播后多久仍没有视频输出才判定「有声无画」（秒，经验值：硬解回退软解通常在 1 秒内完成）。</summary>
+    private const double DecodeIssueGrace = 3;
+
+    private readonly MpvSession _session;
+    private readonly SwapChainPanel _panel = new();
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
+    private readonly DispatcherQueueTimer _timer;
+    /// <summary>当前绑定到面板的交换链（mpv 借用指针）；0 为未绑定。VO 重建后指针会变，轮询时重新绑定。</summary>
+    private nint _attachedSwapChain;
+    /// <summary>已发出 loadfile 且尚未收到「文件已加载」。</summary>
+    private bool _loading;
+    /// <summary>当前文件已加载（可读取时长、轨道）。</summary>
+    private bool _loaded;
+    private string? _failure;
+    private bool _stopped;
+
+    /// <summary>应用目录下是否带有 libmpv；缺失时调用方改用系统内核并提示。</summary>
+    public static bool IsAvailable => File.Exists(Path.Combine(AppContext.BaseDirectory, "libmpv-2.dll"));
+
+    /// <exception cref="DllNotFoundException">应用目录缺少 libmpv。</exception>
+    /// <exception cref="InvalidOperationException">mpv 初始化失败。</exception>
+    public MpvEngine(MpvEngineOptions? options = null)
+    {
+        options ??= new MpvEngineOptions();
+        _session = new MpvSession();
+        _session.TrySetProperty("hwdec", options.HardwareDecoding ? "auto-safe" : "no");
+        if (options.SoftwareDecodeThreads > 0) _session.TrySetProperty("vd-lavc-threads", Text(options.SoftwareDecodeThreads));
+        _session.TrySetProperty("sub-scale", "1");
+
+        _panel.SizeChanged += (_, _) => ResizeOutput();
+        // 该事件可能在合成线程触发，回到 UI 线程再访问 mpv。
+        _panel.CompositionScaleChanged += (_, _) => _dispatcher.TryEnqueue(() =>
+        {
+            if (_stopped) return;
+            ResizeOutput();
+            if (_attachedSwapChain != 0) MpvSession.UpdateCompositionScale(_panel, _attachedSwapChain);
+        });
+        _timer = _dispatcher.CreateTimer();
+        _timer.Interval = PollInterval;
+        _timer.Tick += (_, _) => Poll();
+    }
+
+    public PlaybackEngineKind Kind => PlaybackEngineKind.Mpv;
+    public FrameworkElement Surface => _panel;
+    public bool PreciseSeeking { get; set; }
+
+    public PlaybackStatus Status { get; private set => SetProperty(ref field, value); } = PlaybackStatus.Idle;
+    public double CurrentTime { get; private set => SetProperty(ref field, value); }
+    public double Duration { get; private set => SetProperty(ref field, value); }
+    public double BufferedTime { get; private set => SetProperty(ref field, value); }
+    public double Rate { get; private set => SetProperty(ref field, value); } = 1;
+    public double? NetworkThroughput { get; private set => SetProperty(ref field, value); }
+    public bool IsMuted { get; private set => SetProperty(ref field, value); }
+    public double Volume { get; private set => SetProperty(ref field, value); } = 1;
+    public (int Width, int Height) VideoSize { get; private set => SetProperty(ref field, value); }
+    public string? VideoDecodeIssue { get; private set => SetProperty(ref field, value); }
+    public bool HasSubtitle { get; private set => SetProperty(ref field, value); }
+
+    public double PreciseCurrentTime => _stopped ? CurrentTime : _session.GetDouble("time-pos") ?? CurrentTime;
+
+    public double SubtitleDelay
+    {
+        get => _stopped ? 0 : _session.GetDouble("sub-delay") ?? 0;
+        set
+        {
+            if (!_stopped) _session.TrySetProperty("sub-delay", Text(value));
+        }
+    }
+
+    public double? CurrentFrameRate() =>
+        _stopped ? null : _session.GetDouble("estimated-vf-fps") ?? _session.GetDouble("container-fps");
+
+    public IReadOnlyList<(string Name, string Value)> Diagnostics()
+    {
+        if (_stopped) return [];
+        (string Name, string Property)[] items =
+        [
+            ("mpv", "mpv-version"), ("视频解码器", "video-codec"), ("硬件解码", "hwdec-current"), ("像素格式", "video-params/pixelformat"),
+            ("片源色域", "video-params/primaries"), ("片源传递函数", "video-params/gamma"),
+            ("输出色域", "video-target-params/primaries"), ("输出传递函数", "video-target-params/gamma"),
+            ("音轨", "current-tracks/audio/lang"), ("字幕轨", "current-tracks/sub/lang"), ("字幕格式", "current-tracks/sub/codec"),
+            ("音频解码器", "audio-codec-name"), ("音频输出格式", "audio-out-params/format"), ("音频输出声道", "audio-out-params/channels"),
+            ("丢帧（解码）", "decoder-frame-drop-count"), ("丢帧（输出）", "frame-drop-count"),
+            ("等待缓存", "paused-for-cache"), ("定位中", "seeking"), ("内核空闲", "core-idle"), ("视频输出就绪", "vo-configured")
+        ];
+        return [.. items.Select(item => (item.Name, Value: _session.TryGetText(item.Property))).Where(item => !string.IsNullOrEmpty(item.Value))!];
+    }
+
+    public void Load(PlaybackSource source)
+    {
+        if (_stopped) return;
+        _loading = true;
+        _loaded = false;
+        _failure = null;
+        VideoDecodeIssue = null;
+        CurrentTime = source.StartTime;
+        Duration = 0;
+        BufferedTime = 0;
+        try
+        {
+            // 起播位置与请求头是按文件生效的选项，须在 loadfile 之前设置。
+            _session.SetProperty("start", source.StartTime > 0 ? "+" + Text(source.StartTime) : "none");
+            _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
+            if (source.ForwardBufferSeconds > 0)
+            {
+                _session.TrySetProperty("cache", "yes");
+                _session.TrySetProperty("cache-secs", Text(source.ForwardBufferSeconds));
+                _session.TrySetProperty("demuxer-readahead-secs", Text(source.ForwardBufferSeconds));
+            }
+            // 轨道选择也按文件生效：不指定时 mpv 会按文件里的默认标记自动开启字幕，与界面状态不一致。
+            _session.SetProperty("aid", source.AudioOrdinal is { } audio ? Text(audio + 1) : "auto");
+            _session.SetProperty("sid", source.SubtitleOrdinal is { } subtitle ? Text(subtitle + 1) : source.UsesDefaultSubtitle ? "auto" : "no");
+            _session.SetProperty("pause", "no");
+            _session.Command("loadfile", source.Url.IsFile ? source.Url.LocalPath : source.Url.AbsoluteUri, "replace");
+        }
+        catch (MpvException error)
+        {
+            _loading = false;
+            _failure = Describe(error.ErrorCode);
+        }
+        Status = _failure is null ? PlaybackStatusKind.Loading : PlaybackStatus.Failed(_failure);
+        _timer.Start();
+    }
+
+    public void Play()
+    {
+        if (_stopped) return;
+        // keep-open 下播完后停在最后一帧：再次播放从头开始。
+        if (_session.GetFlag("eof-reached") == true) TryCommand("seek", "0", "absolute");
+        _session.TrySetProperty("pause", "no");
+        Poll();
+    }
+
+    public void Pause()
+    {
+        if (_stopped) return;
+        _session.TrySetProperty("pause", "yes");
+        Poll();
+    }
+
+    public void Seek(double seconds)
+    {
+        if (_stopped || !_loaded) return;
+        var target = Math.Max(0, Duration > 0 ? Math.Min(seconds, Duration) : seconds);
+        TryCommand("seek", Text(target), PreciseSeeking ? "absolute+exact" : "absolute+keyframes");
+        CurrentTime = target;
+    }
+
+    public void SetRate(double rate)
+    {
+        if (_stopped) return;
+        _session.TrySetProperty("speed", Text(rate));
+        Rate = rate;
+    }
+
+    public void SetMuted(bool muted)
+    {
+        if (_stopped) return;
+        _session.TrySetProperty("mute", muted ? "yes" : "no");
+        IsMuted = muted;
+    }
+
+    public void SetVolume(double volume)
+    {
+        if (_stopped) return;
+        volume = Math.Clamp(volume, 0, 1);
+        _session.TrySetProperty("volume", Text(volume * 100));
+        Volume = volume;
+    }
+
+    public void SetTransform(VideoTransform transform)
+    {
+        if (_stopped) return;
+        _session.TrySetProperty("keepaspect", transform.Gravity == VideoGravity.Stretch ? "no" : "yes");
+        _session.TrySetProperty("panscan", transform.Gravity == VideoGravity.Fill ? "1" : "0");
+        _session.TrySetProperty("video-rotate", Text(((transform.QuarterTurns % 4) + 4) % 4 * 90));
+        // video-zoom 以 2 为底：1 表示放大一倍。
+        _session.TrySetProperty("video-zoom", Text(Math.Log2(Math.Max(transform.Zoom, 0.01))));
+        _session.TrySetProperty("video-pan-x", Text(transform.PanX));
+        _session.TrySetProperty("video-pan-y", Text(transform.PanY));
+    }
+
+    public bool SelectAudioTrack(int ordinal)
+    {
+        if (_stopped || !_loaded || ordinal < 0 || ordinal >= CountTracks("audio", embeddedOnly: false)) return false;
+        // mpv 的轨道 id 在同类轨道内从 1 开始，按出现顺序编号。
+        return _session.TrySetProperty("aid", Text(ordinal + 1));
+    }
+
+    public bool SelectEmbeddedSubtitle(int? ordinal)
+    {
+        if (_stopped) return false;
+        if (ordinal is not { } index)
+        {
+            _session.TrySetProperty("sid", "no");
+            HasSubtitle = false;
+            return true;
+        }
+        // 内嵌轨先于后来 sub-add 的外挂轨编号，所以内嵌序号 + 1 即 sid。
+        if (!_loaded || index < 0 || index >= CountTracks("sub", embeddedOnly: true)) return false;
+        HasSubtitle = _session.TrySetProperty("sid", Text(index + 1)) && _session.TrySetProperty("sub-visibility", "yes");
+        return HasSubtitle;
+    }
+
+    public bool LoadExternalSubtitle(Uri url, string? title, string? language)
+    {
+        if (_stopped || !_loaded) return false;
+        var location = url.IsFile ? url.LocalPath : url.AbsoluteUri;
+        string[] arguments = string.IsNullOrEmpty(language)
+            ? ["sub-add", location, "select", title ?? ""]
+            : ["sub-add", location, "select", title ?? "", language];
+        HasSubtitle = TryCommand(arguments) && _session.TrySetProperty("sub-visibility", "yes");
+        return HasSubtitle;
+    }
+
+    public void SetSubtitleStyle(double scale, double bottomOffset)
+    {
+        if (_stopped) return;
+        _session.TrySetProperty("sub-scale", Text(scale));
+        // sub-pos：100 为画面底部，数值越小越靠上。
+        _session.TrySetProperty("sub-pos", Text(Math.Clamp(100 - bottomOffset, 0, 100)));
+    }
+
+    public Task<bool> CaptureFrameAsync(string path, double jpegQuality)
+    {
+        if (_stopped || !_loaded || VideoSize.Width == 0) return Task.FromResult(false);
+        _session.TrySetProperty("screenshot-jpeg-quality", Text(Math.Round(Math.Clamp(jpegQuality, 0.1, 1) * 100)));
+        // 「video」：不含字幕与 OSD 的原始画面。
+        return Task.FromResult(TryCommand("screenshot-to-file", path, "video") && File.Exists(path));
+    }
+
+    public void Stop()
+    {
+        if (_stopped) return;
+        _stopped = true;
+        _timer.Stop();
+        // 须先从面板解绑，再销毁 mpv：交换链归 mpv 所有。
+        if (_attachedSwapChain != 0)
+        {
+            MpvSession.Attach(_panel, 0);
+            _attachedSwapChain = 0;
+        }
+        _session.Dispose();
+        Status = PlaybackStatus.Idle;
+    }
+
+    /// <summary>消费事件、同步交换链并刷新观察属性。</summary>
+    private void Poll()
+    {
+        if (_stopped) return;
+        // 每轮最多处理有限个事件，避免事件风暴时占住 UI 线程。
+        for (var count = 0; count < 32 && _session.NextEvent() is { } received; count++)
+        {
+            switch (received.Id)
+            {
+                case MpvEvent.FileLoaded:
+                    _loading = false;
+                    _loaded = true;
+                    break;
+                // 被新的 loadfile 替换（原因 2）不是失败；加载中收到的出错事件才属于当前文件。
+                case MpvEvent.EndFile when received.EndFileReason == MpvEvent.ReasonError:
+                    _loading = false;
+                    _loaded = false;
+                    _failure = Describe(received.Error);
+                    break;
+            }
+        }
+        SyncSwapChain();
+
+        if (_failure is not null)
+        {
+            Status = PlaybackStatus.Failed(_failure);
+            return;
+        }
+        if (!_loaded)
+        {
+            Status = _loading ? PlaybackStatusKind.Loading : PlaybackStatusKind.Idle;
+            return;
+        }
+        var position = _session.GetDouble("time-pos");
+        if (position is { } time) CurrentTime = Math.Max(0, time);
+        Duration = _session.GetDouble("duration") ?? Duration;
+        BufferedTime = _session.GetDouble("demuxer-cache-time") ?? CurrentTime;
+        Rate = _session.GetDouble("speed") ?? Rate;
+        IsMuted = _session.GetFlag("mute") ?? IsMuted;
+        NetworkThroughput = _session.GetDouble("cache-speed") is { } bytesPerSecond ? bytesPerSecond * 8 : null;
+        VideoSize = ((int)(_session.GetDouble("dwidth") ?? 0), (int)(_session.GetDouble("dheight") ?? 0));
+        HasSubtitle = _session.TryGetText("sid") is { } sid && sid != "no" && _session.GetFlag("sub-visibility") != false;
+
+        var paused = _session.GetFlag("pause") == true;
+        if (_session.GetFlag("eof-reached") == true) Status = PlaybackStatusKind.Ended;
+        else if (paused) Status = PlaybackStatusKind.Paused;
+        else if (_session.GetFlag("paused-for-cache") == true || _session.GetFlag("seeking") == true) Status = PlaybackStatusKind.Buffering;
+        else Status = PlaybackStatusKind.Playing;
+
+        // 选中了视频轨、已播放一段时间却始终没有配置好视频输出：解码器打不开该视频流。
+        var hasVideoTrack = _session.TryGetText("current-tracks/video/id") is not null;
+        VideoDecodeIssue = hasVideoTrack && CurrentTime > DecodeIssueGrace && !paused && _session.GetFlag("vo-configured") == false
+            ? "视频解码失败，只有声音。可在「更多」中换用系统内核，或改为服务器转码"
+            : null;
+    }
+
+    private void SyncSwapChain()
+    {
+        nint current;
+        try { current = _session.GetSwapChain(); }
+        catch (MpvException) { return; }
+        if (current == _attachedSwapChain) return;
+        MpvSession.Attach(_panel, current);
+        _attachedSwapChain = current;
+        if (current != 0) ResizeOutput();
+    }
+
+    /// <summary>把合成尺寸设为面板的物理像素大小；面板尚未布局时跳过。</summary>
+    private void ResizeOutput()
+    {
+        if (_stopped) return;
+        var width = (int)Math.Round(_panel.ActualWidth * _panel.CompositionScaleX);
+        var height = (int)Math.Round(_panel.ActualHeight * _panel.CompositionScaleY);
+        if (width <= 0 || height <= 0) return;
+        try { _session.Resize(width, height); }
+        catch (MpvException) { /* 输出尚未就绪；下次尺寸变化或绑定交换链时会重设。 */ }
+    }
+
+    private int CountTracks(string type, bool embeddedOnly)
+    {
+        var total = (int)(_session.GetDouble("track-list/count") ?? 0);
+        var count = 0;
+        for (var index = 0; index < total; index++)
+        {
+            if (_session.TryGetText($"track-list/{index}/type") != type) continue;
+            if (embeddedOnly && _session.GetFlag($"track-list/{index}/external") == true) continue;
+            count++;
+        }
+        return count;
+    }
+
+    private bool TryCommand(params string[] arguments)
+    {
+        try
+        {
+            _session.Command(arguments);
+            return true;
+        }
+        catch (MpvException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>mpv 错误码（libmpv <c>client.h</c> 的 <c>mpv_error</c>）的用户可读说明。</summary>
+    private static string Describe(int code) => code switch
+    {
+        -13 => "无法打开媒体：网络不通或地址已失效",
+        -14 => "音频输出初始化失败",
+        -15 => "视频输出初始化失败",
+        -16 => "媒体中没有可播放的音视频流",
+        -17 => "无法识别的媒体格式",
+        _ => $"播放失败（mpv 错误 {code}）"
+    };
+
+    private static string Text(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+}

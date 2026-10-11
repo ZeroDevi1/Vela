@@ -10,6 +10,17 @@ internal sealed class MpvException(int errorCode, string operation) : InvalidOpe
     public int ErrorCode { get; } = errorCode;
 }
 
+/// <summary>mpv 事件的必要字段（编号见 libmpv <c>client.h</c> 的 <c>mpv_event_id</c>）。</summary>
+/// <param name="EndFileReason"><see cref="EndFile"/> 事件的结束原因：0 播完、2 被停止或替换、3 退出、4 出错、5 重定向。</param>
+/// <param name="Error"><see cref="EndFile"/> 且原因为出错时的 mpv 错误码（负数）。</param>
+internal readonly record struct MpvEvent(int Id, int EndFileReason, int Error)
+{
+    public const int EndFile = 7;
+    public const int FileLoaded = 8;
+    public const int PlaybackRestart = 21;
+    public const int ReasonError = 4;
+}
+
 /// <summary>客户端 libmpv 会话；调用方串行访问，并在销毁前从 XAML 面板解绑。</summary>
 internal sealed class MpvSession : IDisposable
 {
@@ -137,6 +148,59 @@ internal sealed class MpvSession : IDisposable
                 ?? throw new InvalidOperationException($"MPV 属性 {name} 返回空指针。");
         }
         finally { Native.Free(pointer); }
+    }
+
+    /// <summary>运行时设置属性或选项（mpv 的选项同时是可写属性）；失败抛 <see cref="MpvException"/>。</summary>
+    /// <param name="name">可信代码指定的属性名。</param>
+    /// <param name="value">mpv 文本格式的值，如 <c>yes</c>、<c>1.5</c>。</param>
+    public void SetProperty(string name, string value)
+    {
+        ObjectDisposedException.ThrowIf(_handle == 0, this);
+        Check(Native.SetProperty(_handle, name, value), $"设置 {name}");
+    }
+
+    /// <summary>设置属性但不因失败抛出：用于媒体未加载时可能不可用、且失败不影响播放的属性（如字幕样式）。</summary>
+    /// <returns>是否设置成功。</returns>
+    public bool TrySetProperty(string name, string value) =>
+        _handle != 0 && Native.SetProperty(_handle, name, value) >= 0;
+
+    /// <summary>读取数值属性；属性当前不可用（媒体未加载、无视频等）或读取失败时为 null。</summary>
+    public double? GetDouble(string name)
+    {
+        if (_handle == 0) return null;
+        return Native.GetDouble(_handle, name, 5, out var value) >= 0 && double.IsFinite(value) ? value : null;
+    }
+
+    /// <summary>读取开关属性；不可用时为 null。</summary>
+    public bool? GetFlag(string name)
+    {
+        if (_handle == 0 || Native.GetString(_handle, name, 1, out var pointer) < 0) return null;
+        try { return Marshal.PtrToStringUTF8(pointer) == "yes"; }
+        finally { Native.Free(pointer); }
+    }
+
+    /// <summary>读取文本属性；不可用或读取失败时为 null（不抛出，供轮询使用）。</summary>
+    public string? TryGetText(string name)
+    {
+        if (_handle == 0 || Native.GetString(_handle, name, 1, out var pointer) < 0) return null;
+        try { return Marshal.PtrToStringUTF8(pointer); }
+        finally { Native.Free(pointer); }
+    }
+
+    /// <summary>
+    /// 非阻塞取下一个事件，不把媒体错误转成异常（由调用方按 <see cref="MpvEvent.Error"/> 决定状态）。
+    /// </summary>
+    /// <returns>队列为空时为 null。</returns>
+    public MpvEvent? NextEvent()
+    {
+        if (_handle == 0) return null;
+        var pointer = Native.WaitEvent(_handle, 0);
+        var id = Marshal.ReadInt32(pointer);
+        if (id == 0) return null;
+        if (id != MpvEvent.EndFile) return new MpvEvent(id, 0, 0);
+        // x64 上 mpv_event.data 位于偏移 16；mpv_event_end_file 依次为 reason、error。
+        var data = Marshal.ReadIntPtr(pointer, 16);
+        return data == 0 ? new MpvEvent(id, 0, 0) : new MpvEvent(id, Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
     }
 
     /// <summary>记录编码、解码路径和引擎输出参数；不将其推断为显示器/音响实际输出。</summary>

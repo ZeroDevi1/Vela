@@ -29,6 +29,10 @@ public sealed class AppModel : IDisposable
     /// <summary>「媒体库配置」偏好。</summary>
     public LibraryPreferences LibraryPreferences { get; }
     public ImageCache Images { get; }
+    /// <summary>偏好设置的键值存储。</summary>
+    public PreferencesStore Preferences { get; }
+    /// <summary>播放偏好；播放器与设置页共用同一实例，修改即时生效。</summary>
+    public Vela.Player.PlayerPreferences PlayerPreferences { get; }
     public FederatedSearchService Search { get; } = new();
 
     /// <summary>主窗口内容区的版式分档，由主窗口随尺寸更新；变化时触发 <see cref="LayoutChanged"/>。</summary>
@@ -90,6 +94,8 @@ public sealed class AppModel : IDisposable
         Privacy = _host.Services.GetRequiredService<PrivacyGuard>();
         LibraryPreferences = _host.Services.GetRequiredService<LibraryPreferences>();
         Images = _host.Services.GetRequiredService<ImageCache>();
+        Preferences = _host.Services.GetRequiredService<PreferencesStore>();
+        PlayerPreferences = new Vela.Player.PlayerPreferences(Preferences);
 
         // 图片控件经磁盘缓存取图；海报角标与标题对齐跟随偏好。
         RemoteImage.Loader = Images.FileAsync;

@@ -21,6 +21,8 @@
     <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png" />
     <Content Include="Assets/vela-app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets/vela-app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- libmpv 由 scripts/Prepare-M1.ps1 下载并校验到 .tools/mpv；缺失时应用仍可构建，播放改用系统内核。 -->
+    <Content Include="../../.tools/mpv/libmpv-2.dll" Condition="Exists('../../.tools/mpv/libmpv-2.dll')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
     <PackageReference Include="CommunityToolkit.Mvvm" />

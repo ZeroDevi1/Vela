@@ -1,0 +1,753 @@
+using System.Globalization;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Vela.Core;
+using Vela.Data;
+using Vela.Network;
+using Vela.Player;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
+using VirtualKey = Windows.System.VirtualKey;
+
+namespace Vela.App.Player;
+
+/// <summary>
+/// 独立播放器窗口：画面、字幕、控制层、面板与键鼠输入。状态来自 <see cref="PlayerSession"/> / <see cref="PlayerController"/>，
+/// 界面每 100 ms 按它们的当前值刷新一次（字幕需要比内核 250 ms 的观察刷新更细的粒度）。
+/// 同一时刻只有一个播放器窗口；关闭窗口即结束会话。
+/// </summary>
+public sealed class PlayerWindow : Window
+{
+    /// <summary>长按方向键多久后从「快退 / 快进」变为临时倍速。与 macOS 版一致。</summary>
+    private static readonly TimeSpan HoldThreshold = TimeSpan.FromMilliseconds(350);
+    /// <summary>单击动作的等待时间：配置了双击动作时须先确认不是双击。</summary>
+    private static readonly TimeSpan ClickDelay = TimeSpan.FromMilliseconds(250);
+    /// <summary>方向键上下 / 滚轮调节音量的步长。</summary>
+    private const double VolumeStep = 0.05;
+
+    private static PlayerWindow? _current;
+
+    private readonly AppModel _model;
+    private readonly PlayerSession _session;
+    private readonly PlayerController _controller;
+    private readonly PlayerPreferences _preferences;
+    private readonly NowPlaying _nowPlaying;
+    private readonly DispatcherQueueTimer _refreshTimer;
+    private readonly DispatcherQueueTimer _clickTimer;
+    private readonly ScrollSeekAccumulator _scroll = new();
+
+    private readonly Border _surfaceHost = new();
+    private readonly Border _subtitleBox;
+    private readonly TextBlock _subtitleText;
+    private readonly Grid _controls = new();
+    private readonly TextBlock _titleText = new() { FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _subtitleLine = new() { FontSize = 12, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly Slider _progress = new() { IsThumbToolTipEnabled = false, IsTabStop = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly ProgressBar _buffered = new() { Opacity = 0.35, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+    private readonly TextBlock _positionText = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
+    private readonly TextBlock _durationText = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
+    private readonly Button _playButton;
+    private readonly Button _previousButton;
+    private readonly Button _nextButton;
+    private readonly Button _audioButton;
+    private readonly Button _subtitleButton;
+    private readonly Button _qualityButton;
+    private readonly Button _fullScreenButton;
+    private readonly Border _hudBox;
+    private readonly TextBlock _hudText;
+    private readonly Button _skipButton = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120), Visibility = Visibility.Collapsed };
+    private readonly Border _upNextCard;
+    private readonly TextBlock _upNextHeading = new() { FontSize = 12, Opacity = 0.75 };
+    private readonly TextBlock _upNextTitle = new() { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly ProgressRing _loading = new() { Width = 48, Height = 48, IsActive = false, IsHitTestVisible = false };
+    private readonly Border _errorCard;
+    private readonly TextBlock _errorText = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
+    private readonly TextBlock _scrubText;
+
+    /// <summary>用户正用指针拖动进度条。</summary>
+    private bool _draggingProgress;
+    /// <summary>代码正在同步进度条的值，忽略由此触发的 ValueChanged。</summary>
+    private bool _syncingProgress;
+    private IPlaybackEngine? _shownEngine;
+    /// <summary>方向键按下的时刻与方向（-1 左 / 1 右）；未按下时为 null。</summary>
+    private (DateTime At, int Direction)? _arrowDown;
+    private bool _arrowHolding;
+    private Action? _pendingClick;
+    private bool _closing;
+
+    /// <summary>打开播放器播放 <paramref name="request"/>；已有播放器窗口时先关闭它。</summary>
+    public static void Show(AppModel model, PlaybackRequest request)
+    {
+        _current?.Close();
+        _current = new PlayerWindow(model, request);
+        _current.Activate();
+    }
+
+    private PlayerWindow(AppModel model, PlaybackRequest request)
+    {
+        _model = model;
+        _session = new PlayerSession(model, request);
+        _controller = _session.Controller;
+        _preferences = model.PlayerPreferences;
+
+        Title = request.Title;
+        ExtendsContentIntoTitleBar = true;
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 760));
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            presenter.PreferredMinimumWidth = 480;
+            presenter.PreferredMinimumHeight = 300;
+        }
+
+        (_subtitleBox, _subtitleText) = CaptionBox(26, new Thickness(0, 0, 0, 48), VerticalAlignment.Bottom);
+        (_hudBox, _hudText) = CaptionBox(18, new Thickness(0), VerticalAlignment.Center);
+        var (scrubBox, scrubText) = CaptionBox(20, new Thickness(0, 64, 0, 0), VerticalAlignment.Top);
+        _scrubText = scrubText;
+
+        _playButton = IconButton("", "播放 / 暂停（空格）", () => _controller.TogglePlayPause(), isTabStop: true);
+        _previousButton = IconButton("", "上一集（Ctrl+←）", () => _ = _session.PlayPreviousAsync());
+        _nextButton = IconButton("", "下一集（Ctrl+→）", () => _ = _session.PlayNextAsync());
+        _audioButton = MenuButton("", "音轨", BuildAudioMenu);
+        _subtitleButton = MenuButton("", "字幕", BuildSubtitleMenu);
+        _qualityButton = MenuButton("", "串流画质", BuildQualityMenu);
+        _fullScreenButton = IconButton("", "全屏（F）", ToggleFullScreen);
+
+        _upNextCard = BuildUpNextCard();
+        _errorCard = BuildErrorCard();
+        _skipButton.Click += (_, _) =>
+        {
+            if (_controller.ActiveSkippableSegment is { } segment) _controller.Skip(segment);
+        };
+        BuildControls();
+
+        // 输入层盖在画面上方、控制层下方：画面元素（SwapChainPanel）自己不处理指针。
+        var input = new Grid { Background = new SolidColorBrush(Colors.Transparent) };
+        input.Tapped += OnTapped;
+        input.DoubleTapped += OnDoubleTapped;
+        input.RightTapped += (_, _) => PerformClick(_preferences.RightClickAction);
+
+        var root = new Grid { Background = new SolidColorBrush(Colors.Black), RequestedTheme = ElementTheme.Dark };
+        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, input, _controls, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
+        {
+            root.Children.Add(layer);
+        }
+        root.PointerMoved += (_, _) => _controller.TouchControls();
+        root.PointerWheelChanged += OnWheel;
+        root.PreviewKeyDown += OnKeyDown;
+        root.PreviewKeyUp += OnKeyUp;
+        root.Loaded += (_, _) => _playButton.Focus(FocusState.Programmatic);
+        Content = root;
+
+        _controller.OnRequestClose = Close;
+        _nowPlaying = new NowPlaying(_session, DispatcherQueue);
+        _clickTimer = DispatcherQueue.CreateTimer();
+        _clickTimer.Interval = ClickDelay;
+        _clickTimer.IsRepeating = false;
+        _clickTimer.Tick += (_, _) =>
+        {
+            var action = _pendingClick;
+            _pendingClick = null;
+            action?.Invoke();
+        };
+        _refreshTimer = DispatcherQueue.CreateTimer();
+        _refreshTimer.Interval = TimeSpan.FromMilliseconds(100);
+        _refreshTimer.Tick += (_, _) => Refresh();
+        _refreshTimer.Start();
+
+        Closed += (_, _) =>
+        {
+            _closing = true;
+            _refreshTimer.Stop();
+            _clickTimer.Stop();
+            _nowPlaying.Dispose();
+            // 先把画面元素移出可视树，再让会话停止内核。
+            _surfaceHost.Child = null;
+            if (ReferenceEquals(_current, this)) _current = null;
+            _ = _session.CloseAsync();
+        };
+        _ = _session.StartAsync();
+    }
+
+    // 界面搭建
+
+    private static (Border Box, TextBlock Text) CaptionBox(double fontSize, Thickness margin, VerticalAlignment vertical)
+    {
+        var text = new TextBlock
+        {
+            FontSize = fontSize, Foreground = new SolidColorBrush(Colors.White), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap
+        };
+        var box = new Border
+        {
+            Child = text, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(150, 0, 0, 0)), CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(12, 6, 12, 6), Margin = margin, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = vertical,
+            IsHitTestVisible = false, Visibility = Visibility.Collapsed, MaxWidth = 1100
+        };
+        return (box, text);
+    }
+
+    private static Button IconButton(string glyph, string tooltip, Action click, bool isTabStop = false)
+    {
+        var button = new Button
+        {
+            Content = new FontIcon { Glyph = glyph, FontSize = 16 }, Width = 40, Height = 36, Padding = new Thickness(0), IsTabStop = isTabStop,
+            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0)
+        };
+        ToolTipService.SetToolTip(button, tooltip);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    /// <summary>带菜单的按钮：菜单内容每次打开时重建；打开期间固定显示控制层。</summary>
+    private Button MenuButton(string glyph, string tooltip, Action<MenuFlyout> build)
+    {
+        var button = IconButton(glyph, tooltip, () => { });
+        var flyout = new MenuFlyout { Placement = FlyoutPlacementMode.Top };
+        flyout.Opening += (_, _) =>
+        {
+            flyout.Items.Clear();
+            build(flyout);
+            _controller.PinControls(true);
+        };
+        flyout.Closed += (_, _) => _controller.PinControls(false);
+        button.Flyout = flyout;
+        return button;
+    }
+
+    private void BuildControls()
+    {
+        var scrim = new LinearGradientBrush { StartPoint = new Windows.Foundation.Point(0, 0), EndPoint = new Windows.Foundation.Point(0, 1) };
+        scrim.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(170, 0, 0, 0), Offset = 0 });
+        scrim.GradientStops.Add(new GradientStop { Color = Colors.Transparent, Offset = 0.25 });
+        scrim.GradientStops.Add(new GradientStop { Color = Colors.Transparent, Offset = 0.7 });
+        scrim.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(200, 0, 0, 0), Offset = 1 });
+        _controls.Children.Add(new Border { Background = scrim, IsHitTestVisible = false });
+
+        // 顶部：关闭 + 标题。右侧留出系统标题栏按钮的位置。
+        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } };
+        var top = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 8, 160, 0),
+            Children = { IconButton("", "关闭播放器（Esc）", Close), titles }
+        };
+        _controls.Children.Add(top);
+
+        // 底部：进度行 + 按钮行。
+        var progressRow = new Grid { ColumnSpacing = 12 };
+        progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var bar = new Grid { Children = { _buffered, _progress } };
+        Grid.SetColumn(bar, 1);
+        Grid.SetColumn(_durationText, 2);
+        progressRow.Children.Add(_positionText);
+        progressRow.Children.Add(bar);
+        progressRow.Children.Add(_durationText);
+        _progress.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        {
+            _draggingProgress = true;
+            _controller.BeginScrub();
+        }), true);
+        PointerEventHandler release = (_, _) =>
+        {
+            if (!_draggingProgress) return;
+            _draggingProgress = false;
+            _controller.EndScrub();
+        };
+        _progress.AddHandler(UIElement.PointerReleasedEvent, release, true);
+        _progress.AddHandler(UIElement.PointerCaptureLostEvent, release, true);
+        _progress.ValueChanged += (_, change) =>
+        {
+            if (_syncingProgress) return;
+            _controller.UpdateScrub(change.NewValue);
+            // 点击轨道 / 键盘调整没有拖动过程，立即跳转。
+            if (!_draggingProgress) _controller.EndScrub();
+        };
+
+        var left = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 2,
+            Children =
+            {
+                _previousButton,
+                IconButton("", "快退（←）", () => _controller.SkipBackward()),
+                _playButton,
+                IconButton("", "快进（→）", () => _controller.SkipForward()),
+                _nextButton,
+                IconButton("", "静音（M）", () => _controller.ToggleMute())
+            }
+        };
+        var right = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right,
+            Children =
+            {
+                MenuButton("", "播放信息", BuildInfoMenu), _audioButton, _subtitleButton, _qualityButton,
+                MenuButton("", "倍速", BuildSpeedMenu), MenuButton("", "更多", BuildMoreMenu), _fullScreenButton
+            }
+        };
+        var buttons = new Grid { Children = { left, right } };
+        _controls.Children.Add(new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(20, 0, 20, 12), Spacing = 4, Children = { progressRow, buttons }
+        });
+    }
+
+    private Border BuildUpNextCard()
+    {
+        var play = new Button { Content = "立即播放" };
+        play.Click += (_, _) => _controller.PlayNextNow();
+        var dismiss = new Button { Content = "取消" };
+        dismiss.Click += (_, _) => _controller.DismissUpNext();
+        return new Border
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 32, 32, 32)), CornerRadius = new CornerRadius(8), Padding = new Thickness(16),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120),
+            Width = 300, Visibility = Visibility.Collapsed,
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                Children = { _upNextHeading, _upNextTitle, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { play, dismiss } } }
+            }
+        };
+    }
+
+    private Border BuildErrorCard()
+    {
+        var retry = new Button { Content = "从当前位置重试" };
+        retry.Click += (_, _) => _ = _session.RestartAsync();
+        var otherEngine = new Button { Content = "换用另一内核重试" };
+        otherEngine.Click += (_, _) => _ = _session.RestartAsync(
+            _controller.Engine.Kind == PlaybackEngineKind.Mpv ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv);
+        var downscale = new Button { Content = "服务器转码为 4K" };
+        downscale.Click += (_, _) => _ = _session.RetryDownscaledAsync();
+        var close = new Button { Content = "关闭" };
+        close.Click += (_, _) => Close();
+        return new Border
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(235, 32, 32, 32)), CornerRadius = new CornerRadius(8), Padding = new Thickness(20),
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+            Child = new StackPanel
+            {
+                Spacing = 12,
+                Children =
+                {
+                    new TextBlock { Text = "无法播放", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, _errorText,
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { retry, otherEngine, downscale, close } }
+                }
+            }
+        };
+    }
+
+    // 菜单
+
+    private void BuildAudioMenu(MenuFlyout menu)
+    {
+        if (_session.Stream is not { } stream) return;
+        foreach (var audio in stream.MediaSource.AudioStreams)
+        {
+            var index = audio.Index;
+            menu.Items.Add(Choice(TrackTitle(audio), "audio", index == _session.AudioIndex, () => _ = _session.SelectAudioAsync(index)));
+        }
+    }
+
+    private void BuildSubtitleMenu(MenuFlyout menu)
+    {
+        if (_session.Stream is not { } stream) return;
+        menu.Items.Add(Choice("关闭", "subtitle", _session.SubtitleIndex is null, () => _ = _session.SelectSubtitleAsync(null)));
+        foreach (var subtitle in stream.MediaSource.SubtitleStreams)
+        {
+            var index = subtitle.Index;
+            menu.Items.Add(Choice(TrackTitle(subtitle), "subtitle", index == _session.SubtitleIndex, () => _ = _session.SelectSubtitleAsync(index)));
+        }
+        if (_controller.Engine is ISubtitleRendering renderer)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(Item($"字幕延迟 +0.5 秒（当前 {renderer.SubtitleDelay:+0.0;-0.0;0} 秒）", () => renderer.SubtitleDelay += 0.5));
+            menu.Items.Add(Item("字幕延迟 −0.5 秒", () => renderer.SubtitleDelay -= 0.5));
+        }
+        else if (_controller.SubtitleTrack is { } track)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(Item($"字幕延迟 +0.5 秒（当前 {track.Delay:+0.0;-0.0;0} 秒）", () => track.Delay += 0.5));
+            menu.Items.Add(Item("字幕延迟 −0.5 秒", () => track.Delay -= 0.5));
+        }
+    }
+
+    private void BuildQualityMenu(MenuFlyout menu)
+    {
+        foreach (var quality in QualityOption.All)
+        {
+            menu.Items.Add(Choice(quality.Label, "quality", quality == _session.Quality, () => _ = _session.SelectQualityAsync(quality)));
+        }
+    }
+
+    private void BuildSpeedMenu(MenuFlyout menu)
+    {
+        foreach (var rate in (double[])[0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4])
+        {
+            menu.Items.Add(Choice($"{rate:0.##}×", "speed", Math.Abs(_controller.Engine.Rate - rate) < 0.001, () => _controller.SetRate(rate)));
+        }
+    }
+
+    private void BuildMoreMenu(MenuFlyout menu)
+    {
+        menu.Items.Add(Item("截图（Ctrl+Shift+S）", () => _ = CaptureAsync()));
+        menu.Items.Add(Item($"画面比例：{_controller.Gravity.Title()}", () => _controller.CycleGravity()));
+        menu.Items.Add(Item("旋转 90°", () => _controller.RotateClockwise()));
+        if (_controller.ZoomScale > 1) menu.Items.Add(Item("重置画面缩放", () => _controller.ResetZoom()));
+        if (_session.HasServerItem && _session.MpvAvailable)
+        {
+            var engines = new MenuFlyoutSubItem { Text = "切换内核" };
+            foreach (var kind in (PlaybackEngineKind[])[PlaybackEngineKind.Mpv, PlaybackEngineKind.System])
+            {
+                engines.Items.Add(Choice(
+                    kind == PlaybackEngineKind.Mpv ? "mpv" : "系统", "engine", _controller.Engine.Kind == kind, () => _ = _session.RestartAsync(kind)));
+            }
+            menu.Items.Add(engines);
+        }
+    }
+
+    /// <summary>播放信息：播放方式、原因、片源参数与内核诊断。只读条目，点击不做任何事。</summary>
+    private void BuildInfoMenu(MenuFlyout menu)
+    {
+        var engine = _controller.Engine;
+        var lines = new List<(string Name, string Value)>
+        {
+            ("内核", engine.Kind == PlaybackEngineKind.Mpv ? "mpv" : "系统"),
+            ("状态", engine.Status.Kind switch
+            {
+                PlaybackStatusKind.Playing => "播放中",
+                PlaybackStatusKind.Paused => "已暂停",
+                PlaybackStatusKind.Buffering => "缓冲中",
+                PlaybackStatusKind.Loading => "加载中",
+                PlaybackStatusKind.Ended => "已结束",
+                PlaybackStatusKind.Failed => "失败",
+                _ => "空闲"
+            })
+        };
+        if (_session.Stream is { } stream)
+        {
+            var reencodes = PlaybackEngineChoice.ReencodesVideo(stream.TranscodeReasons);
+            lines.Add(("播放方式", stream.Method == StreamMethod.DirectPlay ? "直接播放" : reencodes ? "转码" : "转封装"));
+            if (stream.TranscodeReasons.Count > 0) lines.Add(("原因", string.Join("、", stream.TranscodeReasons)));
+            lines.Add(("版本", MediaFormat.SourceTitle(stream.MediaSource)));
+            if (stream.MediaSource.Bitrate is { } bitrate) lines.Add(("片源码率", $"{bitrate / 1_000_000.0:0.0} Mbps"));
+            if (stream.BurnedSubtitleIndex is not null) lines.Add(("字幕", "服务器烧录"));
+            else if (_session.SubtitleIndex is not null) lines.Add(("字幕", engine is ISubtitleRendering ? "内核渲染" : "应用绘制"));
+        }
+        if (engine.VideoSize.Width > 0) lines.Add(("画面", $"{engine.VideoSize.Width}×{engine.VideoSize.Height}"));
+        if (engine.CurrentFrameRate() is { } fps) lines.Add(("帧率", $"{fps:0.###} fps"));
+        if (engine.NetworkThroughput is { } speed) lines.Add(("网速", $"{speed / 1_000_000:0.0} Mbps"));
+        lines.Add(("已缓冲", $"{Math.Max(0, engine.BufferedTime - engine.CurrentTime):0} 秒"));
+        lines.AddRange(engine.Diagnostics());
+        foreach (var (name, value) in lines) menu.Items.Add(new MenuFlyoutItem { Text = $"{name}：{value}" });
+    }
+
+    private static MenuFlyoutItem Item(string text, Action click)
+    {
+        var item = new MenuFlyoutItem { Text = text };
+        item.Click += (_, _) => click();
+        return item;
+    }
+
+    private static RadioMenuFlyoutItem Choice(string text, string group, bool isChecked, Action click)
+    {
+        var item = new RadioMenuFlyoutItem { Text = text, GroupName = group, IsChecked = isChecked };
+        item.Click += (_, _) => click();
+        return item;
+    }
+
+    private static string TrackTitle(MediaStreamInfo stream) =>
+        stream.DisplayTitle ?? stream.Title ?? stream.Language ?? $"轨道 {stream.Index}";
+
+    // 刷新
+
+    private void Refresh()
+    {
+        if (_closing) return;
+        var engine = _controller.Engine;
+        if (!ReferenceEquals(engine, _shownEngine))
+        {
+            _shownEngine = engine;
+            _surfaceHost.Child = engine.Surface;
+        }
+        var status = engine.Status.Kind;
+
+        _titleText.Text = _session.Title;
+        _subtitleLine.Text = _session.Subtitle ?? "";
+        _subtitleLine.Visibility = string.IsNullOrEmpty(_session.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
+        if (Title != _session.Title) Title = _session.Title;
+
+        var showControls = _controller.ControlsVisible && !_controller.IsLocked;
+        _controls.Opacity = showControls ? 1 : 0;
+        _controls.IsHitTestVisible = showControls;
+
+        var position = _controller.ScrubTime ?? engine.CurrentTime;
+        _syncingProgress = true;
+        _progress.Maximum = Math.Max(engine.Duration, 1);
+        _progress.IsEnabled = engine.Duration > 0;
+        if (!_draggingProgress) _progress.Value = Math.Min(position, _progress.Maximum);
+        _buffered.Maximum = _progress.Maximum;
+        _buffered.Value = Math.Min(engine.BufferedTime, _buffered.Maximum);
+        _syncingProgress = false;
+        _positionText.Text = Clock(position);
+        _durationText.Text = _preferences.ProgressTimeMode == ProgressTimeMode.Remaining && engine.Duration > 0
+            ? "-" + Clock(engine.Duration - position)
+            : Clock(engine.Duration);
+
+        ((FontIcon)_playButton.Content).Glyph = _controller.IsPlaying ? "" : "";
+        _previousButton.IsEnabled = _session.PreviousItem is not null;
+        _nextButton.IsEnabled = _session.NextItem is not null;
+        var hasStream = _session.Stream is not null;
+        _audioButton.IsEnabled = hasStream && _session.Stream!.MediaSource.AudioStreams.Count > 1;
+        _subtitleButton.IsEnabled = hasStream && _session.Stream!.MediaSource.SubtitleStreams.Count > 0;
+        _qualityButton.IsEnabled = hasStream;
+
+        Show(_subtitleBox, _subtitleText, _controller.CurrentSubtitleText());
+        _subtitleText.FontSize = 26 * _preferences.SubtitleScale;
+        _subtitleBox.Margin = new Thickness(0, 0, 0, 48 + _preferences.SubtitleBottomOffset);
+        Show(_hudBox, _hudText, HudText(_controller.Hud));
+        Show((Border)_scrubText.Parent, _scrubText, _controller.ScrubTime is { } scrub
+            ? $"{Clock(scrub)}  {(scrub >= _controller.ScrubOrigin ? "+" : "−")}{Clock(Math.Abs(scrub - _controller.ScrubOrigin))}"
+            : null);
+
+        var segment = _controller.ActiveSkippableSegment;
+        _skipButton.Visibility = segment?.End is not null && _controller.UpNext is null ? Visibility.Visible : Visibility.Collapsed;
+        if (segment is not null) _skipButton.Content = segment.Kind == PlaybackSegmentKind.Intro ? "跳过片头" : "跳过";
+
+        if (_controller.UpNext is { } upNext)
+        {
+            _upNextHeading.Text = upNext.Countdown is { } seconds ? $"{upNext.Heading} · {seconds} 秒后播放" : upNext.Heading;
+            _upNextTitle.Text = string.Join(" · ", new[] { upNext.Subtitle, upNext.Title }.Where(text => !string.IsNullOrEmpty(text)));
+            _upNextCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _upNextCard.Visibility = Visibility.Collapsed;
+        }
+
+        var error = _session.Error;
+        _errorCard.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
+        if (error is not null) _errorText.Text = error;
+        _loading.IsActive = error is null && (_session.IsPreparing || status is PlaybackStatusKind.Loading or PlaybackStatusKind.Buffering);
+
+        _nowPlaying.Update();
+    }
+
+    private static void Show(Border box, TextBlock label, string? text)
+    {
+        box.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        if (!string.IsNullOrEmpty(text) && label.Text != text) label.Text = text;
+    }
+
+    private static string? HudText(PlayerHud? hud) => hud switch
+    {
+        PlayerHud.Volume { Muted: true } => "静音",
+        PlayerHud.Volume volume => $"音量 {volume.Level * 100:0}%",
+        PlayerHud.Brightness brightness => $"亮度 {brightness.Level * 100:0}%",
+        PlayerHud.Speed speed => $"{speed.Rate:0.##}×",
+        PlayerHud.Skip skip => $"{(skip.Seconds >= 0 ? "+" : "−")}{Math.Abs(skip.Seconds):0} 秒",
+        PlayerHud.Message message => message.Text,
+        _ => null
+    };
+
+    private static string Clock(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0) seconds = 0;
+        var time = TimeSpan.FromSeconds(seconds);
+        return time.TotalHours >= 1
+            ? time.ToString(@"h\:mm\:ss", CultureInfo.InvariantCulture)
+            : time.ToString(@"m\:ss", CultureInfo.InvariantCulture);
+    }
+
+    // 输入
+
+    private void OnTapped(object sender, TappedRoutedEventArgs args)
+    {
+        if (_controller.IsLocked) return;
+        Action single;
+        bool hasDouble;
+        if (args.PointerDeviceType == PointerDeviceType.Touch && _preferences.TouchGestures)
+        {
+            var zone = Zone(args.GetPosition((UIElement)sender).X, ((FrameworkElement)sender).ActualWidth);
+            var action = zone == TapZone.Center ? _preferences.SingleTapCenter : _preferences.SingleTapSides;
+            single = () => _controller.Perform(action, zone);
+            hasDouble = (zone == TapZone.Center ? _preferences.DoubleTapCenter : _preferences.DoubleTapSides) != PlayerTapAction.None;
+        }
+        else if (args.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            single = _controller.ToggleControls;
+            hasDouble = false;
+        }
+        else
+        {
+            single = () => PerformClick(_preferences.LeftClickAction);
+            hasDouble = _preferences.LeftDoubleClickAction != MouseClickAction.None;
+        }
+        if (!hasDouble)
+        {
+            single();
+            return;
+        }
+        // 可能是双击的第一下：稍等再执行，双击到来时取消。
+        _pendingClick = single;
+        _clickTimer.Stop();
+        _clickTimer.Start();
+    }
+
+    private void OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs args)
+    {
+        if (_controller.IsLocked) return;
+        _clickTimer.Stop();
+        _pendingClick = null;
+        if (args.PointerDeviceType == PointerDeviceType.Touch)
+        {
+            if (!_preferences.TouchGestures) return;
+            var zone = Zone(args.GetPosition((UIElement)sender).X, ((FrameworkElement)sender).ActualWidth);
+            _controller.Perform(zone == TapZone.Center ? _preferences.DoubleTapCenter : _preferences.DoubleTapSides, zone);
+            return;
+        }
+        PerformClick(_preferences.LeftDoubleClickAction);
+    }
+
+    private static TapZone Zone(double x, double width) => PlayerGestureModel.TapZone(x, width, isLandscape: true);
+
+    private void PerformClick(MouseClickAction action)
+    {
+        switch (action)
+        {
+            case MouseClickAction.PlayPause:
+                _controller.TogglePlayPause();
+                break;
+            case MouseClickAction.FullScreen:
+                ToggleFullScreen();
+                break;
+            case MouseClickAction.ToggleControls:
+                _controller.ToggleControls();
+                break;
+        }
+    }
+
+    /// <summary>滚轮 / 触控板：每累计一步快进或快退一次（向上 / 向右为快进）。</summary>
+    private void OnWheel(object sender, PointerRoutedEventArgs args)
+    {
+        if (_controller.IsLocked) return;
+        var properties = args.GetCurrentPoint(null).Properties;
+        // 精确触控板的增量不是 120 的整数倍，按位移累计；鼠标滚轮每格一步。
+        var isWheelNotch = properties.MouseWheelDelta % (int)ScrollSeekAccumulator.WheelNotch == 0;
+        var steps = _scroll.Add(properties.MouseWheelDelta, isWheelNotch ? ScrollSeekAccumulator.WheelNotch : ScrollSeekAccumulator.TouchpadStep);
+        for (var count = Math.Abs(steps); count > 0; count--)
+        {
+            if (steps > 0) _controller.SkipForward();
+            else _controller.SkipBackward();
+        }
+        args.Handled = true;
+    }
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        var control = IsDown(VirtualKey.Control);
+        var shift = IsDown(VirtualKey.Shift);
+        var handled = true;
+        switch (args.Key)
+        {
+            case VirtualKey.Left or VirtualKey.Right when control:
+                if (!args.KeyStatus.WasKeyDown) _ = args.Key == VirtualKey.Left ? _session.PlayPreviousAsync() : _session.PlayNextAsync();
+                break;
+            case VirtualKey.Left or VirtualKey.Right:
+                var direction = args.Key == VirtualKey.Left ? -1 : 1;
+                if (_arrowDown is not { } down || down.Direction != direction)
+                {
+                    _arrowDown = (DateTime.UtcNow, direction);
+                }
+                else if (!_arrowHolding && DateTime.UtcNow - down.At >= HoldThreshold)
+                {
+                    _arrowHolding = true;
+                    _controller.BeginHoldSpeed(direction < 0 ? _preferences.KeyHoldLeftSpeed : _preferences.KeyHoldRightSpeed);
+                }
+                break;
+            case VirtualKey.Space when !args.KeyStatus.WasKeyDown:
+                _controller.TogglePlayPause();
+                break;
+            case VirtualKey.Up:
+                _controller.AdjustVolume(VolumeStep);
+                break;
+            case VirtualKey.Down:
+                _controller.AdjustVolume(-VolumeStep);
+                break;
+            case VirtualKey.M:
+                _controller.ToggleMute();
+                break;
+            case VirtualKey.F or VirtualKey.F11 when !args.KeyStatus.WasKeyDown:
+                ToggleFullScreen();
+                break;
+            case VirtualKey.Escape:
+                if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) ToggleFullScreen();
+                else Close();
+                break;
+            case VirtualKey.S when control && shift:
+                _ = CaptureAsync();
+                break;
+            // ] 加快、[ 减慢、\ 恢复正常速度。
+            case (VirtualKey)221:
+                _controller.StepRate(1);
+                break;
+            case (VirtualKey)219:
+                _controller.StepRate(-1);
+                break;
+            case (VirtualKey)220:
+                _controller.SetRate(1);
+                break;
+            case >= VirtualKey.Number0 and <= VirtualKey.Number9 when _preferences.DigitKeysSetSpeed && !control:
+                if (PlayerPreferences.DigitKeySpeed(args.Key - VirtualKey.Number0) is { } rate) _controller.SetRate(rate);
+                break;
+            default:
+                handled = false;
+                break;
+        }
+        args.Handled = handled;
+    }
+
+    private void OnKeyUp(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.Left or VirtualKey.Right) || _arrowDown is not { } down) return;
+        _arrowDown = null;
+        if (_arrowHolding)
+        {
+            _arrowHolding = false;
+            _controller.EndHoldSpeed();
+        }
+        else if (down.Direction < 0)
+        {
+            _controller.SkipBackward();
+        }
+        else
+        {
+            _controller.SkipForward();
+        }
+        args.Handled = true;
+    }
+
+    private static bool IsDown(VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    private void ToggleFullScreen()
+    {
+        var fullScreen = AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen;
+        AppWindow.SetPresenter(fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Overlapped);
+        ((FontIcon)_fullScreenButton.Content).Glyph = fullScreen ? "" : "";
+    }
+
+    private async Task CaptureAsync()
+    {
+        var path = await _session.CaptureScreenshotAsync();
+        _controller.ShowMessage(path is null ? "当前内核或画面无法截图" : $"截图已保存到 {path}", seconds: 2.5);
+    }
+}
