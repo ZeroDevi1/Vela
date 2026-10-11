@@ -57,6 +57,13 @@ public sealed class NavigationHistory(Frame frame)
         if (Frame.CanGoForward) Frame.GoForward();
     }
 
+    /// <summary>进入一个屏幕。屏幕实例随导航栈条目保留，返回时复用。</summary>
+    public void Push(Screen screen, PageContext context)
+    {
+        screen.Context = context;
+        Frame.Navigate(typeof(ScreenPage), screen, new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromRight });
+    }
+
     /// <summary>进入新页面。<paramref name="argument"/> 与 <see cref="PageContext"/> 一起交给页面。</summary>
     public void Push<TPage>(PageContext context, object? argument = null) where TPage : Page =>
         Frame.Navigate(typeof(TPage), context with { Argument = argument }, new SlideNavigationTransitionInfo { Effect = SlideNavigationTransitionEffect.FromRight });

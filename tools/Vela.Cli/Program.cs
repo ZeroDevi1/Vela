@@ -39,6 +39,9 @@ try
         case "login" when arguments.Count == 3:
             await LoginAsync(arguments[1], arguments[2]);
             return 0;
+        case "search" when arguments.Count == 2:
+            await SearchAsync(arguments[1]);
+            return 0;
         case "home":
             return await HomeAsync();
         default:
@@ -48,6 +51,7 @@ try
                   vela-cli probe <地址>                     探测地址并识别服务器类型（不登录）
                   vela-cli login <地址> <用户名>            登录并保存（密码从标准输入读取，不回显）
                   vela-cli home [--server <服务器 id>]      拉取首页数据（媒体库、继续观看、接下来、最近添加）
+                  vela-cli search <关键词>                  聚合搜索所有非私密服务器，按相关度分类列出
                   vela-cli migrate --legacy <旧数据目录>    从重做前的账号库迁移（只读取旧文件）
                 通用选项：
                   --data-dir <目录>                         数据目录，默认 %LOCALAPPDATA%\Vela
@@ -95,6 +99,34 @@ async Task ProbeAsync(string address)
     Console.WriteLine($"  实例 id：{result.Info.Id}");
     var line = await MediaServerProbe.ProbeLineAsync(result.BaseUrl, result.Info.Id!);
     Console.WriteLine(line is LineProbeResult.Reachable reachable ? $"  线路延迟：{reachable.Latency.TotalMilliseconds:F0} ms" : $"  线路探测：{line}");
+}
+
+async Task SearchAsync(string term)
+{
+    var store = lazyStore.Value;
+    var sources = new List<FederatedSearchSource>();
+    foreach (var server in store.Servers.Where(server => !server.IsPrivate))
+    {
+        try
+        {
+            sources.Add(new FederatedSearchSource(server.Id, server.DisplayName, store.Client(server)));
+        }
+        catch (ApiException)
+        {
+            Console.WriteLine($"跳过 {server.DisplayName}：需要重新登录");
+        }
+    }
+    var sections = await new FederatedSearchService().SearchAsync(term, sources);
+    foreach (var section in sections.Where(section => section.Error is not null)) Console.WriteLine($"{section.SourceName}：{section.Error}");
+    var ranked = SearchResults.Ranked(sections, term);
+    foreach (var kind in Enum.GetValues<SearchKind>())
+    {
+        var items = ranked.Where(item => kind.Matches(item)).ToList();
+        if (items.Count == 0) continue;
+        Console.WriteLine($"{kind.Title()}（{items.Count}）");
+        foreach (var item in items.Take(5)) Console.WriteLine($"  {MediaPresentation.SeriesOrName(item)}  {SearchResults.Subtitle(item, sections)}");
+    }
+    Console.WriteLine($"联想：{string.Join("、", SearchResults.Completions(ranked, term))}");
 }
 
 void Migrate(string legacy)

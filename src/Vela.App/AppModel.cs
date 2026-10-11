@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.UI.Dispatching;
 using Vela.Core;
 using Vela.Data;
+using Vela.DesignSystem;
 using Vela.Network;
 
 namespace Vela.App;
@@ -25,6 +26,24 @@ public sealed class AppModel : IDisposable
     public NetworkStatus Network { get; }
     public PrivacyGuard Privacy { get; }
     public ILoggerFactory LoggerFactory { get; }
+    /// <summary>「媒体库配置」偏好。</summary>
+    public LibraryPreferences LibraryPreferences { get; }
+    public ImageCache Images { get; }
+    public FederatedSearchService Search { get; } = new();
+
+    /// <summary>主窗口内容区的版式分档，由主窗口随尺寸更新；变化时触发 <see cref="LayoutChanged"/>。</summary>
+    public VelaLayout Layout
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            LayoutChanged?.Invoke();
+        }
+    } = VelaLayout.Regular;
+
+    public event Action? LayoutChanged;
 
     /// <summary>主窗口句柄，系统认证对话框挂在它上面；主窗口创建后由它设置，之前为 0。</summary>
     public nint WindowHandle { get; set; }
@@ -49,6 +68,10 @@ public sealed class AppModel : IDisposable
         builder.Services.AddSingleton(_ => new NetworkStatus(Dispatch));
         builder.Services.AddSingleton<IDeviceAuthenticator>(_ => new WindowsDeviceAuthenticator(() => WindowHandle));
         builder.Services.AddSingleton<PrivacyGuard>();
+        builder.Services.AddSingleton(_ => new PreferencesStore(Path.Combine(VelaPaths.Root, "preferences.json")));
+        builder.Services.AddSingleton<LibraryPreferences>();
+        builder.Services.AddSingleton(services => new ImageCache(
+            Path.Combine(VelaPaths.Root, "cache", "images"), services.GetRequiredService<PreferencesStore>()));
         _host = builder.Build();
 
         LoggerFactory = _host.Services.GetRequiredService<ILoggerFactory>();
@@ -57,6 +80,15 @@ public sealed class AppModel : IDisposable
         LineRouter = _host.Services.GetRequiredService<LineRouter>();
         Network = _host.Services.GetRequiredService<NetworkStatus>();
         Privacy = _host.Services.GetRequiredService<PrivacyGuard>();
+        LibraryPreferences = _host.Services.GetRequiredService<LibraryPreferences>();
+        Images = _host.Services.GetRequiredService<ImageCache>();
+
+        // 图片控件经磁盘缓存取图；海报角标与标题对齐跟随偏好。
+        RemoteImage.Loader = Images.FileAsync;
+        ApplyPosterOptions();
+        LibraryPreferences.PropertyChanged += (_, _) => ApplyPosterOptions();
+        // 统计图片磁盘缓存并按上限淘汰；之后写入时累计维护。
+        _ = Images.TrimAsync();
 
         // 须在创建任何 client 之前设置，失败回调才会进入路由器。
         Servers.TransportFailureHandler = LineRouter.ReportTransportFailure;
@@ -98,6 +130,26 @@ public sealed class AppModel : IDisposable
         Servers.ActiveServer is { } server && (!server.IsPrivate || Privacy.IsUnlocked(server.Id));
 
     public Uri? ImageUrl(MediaItem item, MediaImageKind kind, int maxWidth) => Client(item.ServerId)?.ImageUrl(item, kind, maxWidth);
+
+    /// <summary>
+    /// 跨服务器聚合（搜索、目录匹配、聚合继续观看）的数据源。私密服务器无论是否解锁都不参与聚合，
+    /// 只能切换为当前服务器后单独浏览，避免其内容混入公共结果。
+    /// </summary>
+    public IReadOnlyList<FederatedSearchSource> SearchableSources =>
+    [
+        .. Servers.Servers
+            .Where(server => !server.IsPrivate)
+            .Select(server => Client(server.Id) is { } client ? new FederatedSearchSource(server.Id, server.DisplayName, client) : null)
+            .OfType<FederatedSearchSource>()
+    ];
+
+    private void ApplyPosterOptions()
+    {
+        PosterDisplayOptions.TitleCentered = LibraryPreferences.TitleAlignment == TitleAlignment.Center;
+        PosterDisplayOptions.ShowRating = LibraryPreferences.ShowRating;
+        PosterDisplayOptions.ShowPlayedMark = LibraryPreferences.ShowPlayedMark;
+        PosterDisplayOptions.ShowUnplayedCount = LibraryPreferences.ShowUnplayedCount;
+    }
 
     /// <summary>迁移结果只写日志（不含 token）；迁移失败的账号需要用户重新登录。</summary>
     private void MigrateLegacyAccounts()

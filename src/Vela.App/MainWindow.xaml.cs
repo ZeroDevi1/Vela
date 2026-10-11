@@ -25,9 +25,6 @@ public sealed partial class MainWindow : Window
     /// <summary>上一次同步时的当前服务器 id，用于识别服务器切换。</summary>
     private string? _lastServerId;
 
-    /// <summary>内容区的版式分档，随内容区尺寸更新；W3 起页面按它取边距与卡片尺寸。</summary>
-    public VelaLayout Layout { get; private set; } = VelaLayout.Compact;
-
     public MainWindow(AppModel model)
     {
         _model = model;
@@ -91,8 +88,9 @@ public sealed partial class MainWindow : Window
         if (active) _model.LineRouter.AppDidBecomeActive();
     }
 
+    /// <summary>内容区尺寸变化时更新版式分档；页面按它取边距与卡片尺寸。</summary>
     private void OnContentSizeChanged(object sender, SizeChangedEventArgs e) =>
-        Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
+        _model.Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
 
     private void ShowNotice(LineNotice? notice)
     {
@@ -270,7 +268,17 @@ public sealed partial class MainWindow : Window
         frame.Navigated += (_, _) => UpdateNavigationCommands();
         _histories[tab] = new NavigationHistory(frame);
         TabHost.Children.Add(frame);
-        frame.Navigate(typeof(TabPlaceholderPage), Context(tab));
+        Screen? root = tab switch
+        {
+            AppTab.Home => new HomeScreen(),
+            AppTab.Media => new MyMediaScreen(),
+            AppTab.Favorites => new FavoritesScreen(),
+            AppTab.Search => new SearchScreen(),
+            // 发现与订阅在 W8 接入。
+            _ => null
+        };
+        if (root is null) frame.Navigate(typeof(TabPlaceholderPage), Context(tab));
+        else _histories[tab].Push(root, Context(tab));
     }
 
     private NavigationHistory? CurrentHistory =>
