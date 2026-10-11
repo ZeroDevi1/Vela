@@ -68,6 +68,8 @@ public sealed partial class PlayerSession : ObservableObject
     [ObservableProperty] public partial QualityOption Quality { get; private set; } = QualityOption.All[0];
     [ObservableProperty] public partial MediaItem? NextItem { get; private set; }
     [ObservableProperty] public partial MediaItem? PreviousItem { get; private set; }
+    /// <summary>当前条目所在剧集的全部单集（按播出顺序）；不是剧集或尚未取到时为空。</summary>
+    [ObservableProperty] public partial IReadOnlyList<MediaItem> Episodes { get; private set; } = [];
 
     public PlayerSession(AppModel model, PlaybackRequest request)
     {
@@ -336,11 +338,16 @@ public sealed partial class PlayerSession : ObservableObject
     {
         PreviousItem = null;
         NextItem = null;
-        if (item.Kind != MediaItemKind.Episode || item.SeriesId is null) return;
+        if (item.Kind != MediaItemKind.Episode || item.SeriesId is null)
+        {
+            Episodes = [];
+            return;
+        }
         try
         {
             var episodes = await _client!.EpisodesAsync(item.SeriesId);
             if (generation != _generation && Item?.Id != item.Id) return;
+            Episodes = episodes;
             var index = episodes.ToList().FindIndex(episode => episode.Id == item.Id);
             if (index < 0) return;
             PreviousItem = index > 0 ? episodes[index - 1] : null;
@@ -425,8 +432,19 @@ public sealed partial class PlayerSession : ObservableObject
     private async Task ApplyTracksAsync()
     {
         if (Stream is not { } stream) return;
-        if (Controller.Engine is ISubtitleRendering renderer) renderer.SetSubtitleStyle(_preferences.SubtitleScale, _preferences.SubtitleBottomOffset / 10);
+        ApplyDisplayPreferences();
         if (!await ApplySubtitleAsync(SubtitleIndex) && SubtitleIndex is not null) Controller.ShowMessage("字幕加载失败");
+    }
+
+    /// <summary>把字幕样式与独立亮度偏好应用到当前内核；偏好变化或换内核后调用。</summary>
+    public void ApplyDisplayPreferences()
+    {
+        // 偏好里的底部距离以 DIP 计（0...200），mpv 的字幕位置以画面高度的百分比计：按 1000 DIP 高的画面折算。
+        if (Controller.Engine is ISubtitleRendering renderer) renderer.SetSubtitleStyle(_preferences.SubtitleScale, _preferences.SubtitleBottomOffset / 10);
+        if (Controller.Engine is IBrightnessAdjustable adjustable)
+        {
+            adjustable.SetBrightness(_preferences.IndependentBrightness ? _preferences.PlayerBrightness : 0.5);
+        }
     }
 
     /// <summary>在当前码流上显示字幕（不重新选流）。</summary>

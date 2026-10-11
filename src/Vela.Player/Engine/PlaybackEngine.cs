@@ -143,6 +143,13 @@ public interface ISubtitleRendering : IPlaybackEngine
     void SetSubtitleStyle(double scale, double bottomOffset);
 }
 
+/// <summary>能对画面做亮度增益的内核（「播放器独立亮度」：只改画面，不改显示器亮度）。</summary>
+public interface IBrightnessAdjustable : IPlaybackEngine
+{
+    /// <param name="level">0...1，0.5 为不调整。</param>
+    void SetBrightness(double level);
+}
+
 /// <summary>能报告「有声无画」等视频解码问题的内核，播放页据此提示换内核或服务器转码。</summary>
 public interface IVideoDecodeDiagnosing : IPlaybackEngine
 {

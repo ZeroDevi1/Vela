@@ -17,7 +17,7 @@ public sealed record MpvEngineOptions(bool HardwareDecoding = true, int Software
 /// 生命周期：构造即创建 mpv 实例与画面面板；<see cref="Stop"/> 解绑交换链并销毁实例，之后不可再用。
 /// 只能在创建它的 UI 线程访问（mpv 调用均为同步的短调用，状态靠 250 ms 定时器轮询）。
 /// </summary>
-public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDecodeDiagnosing
+public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDecodeDiagnosing, IBrightnessAdjustable
 {
     /// <summary>状态轮询间隔。与 macOS 版的观察刷新间隔一致，进度条足够平滑且开销可忽略。</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
@@ -267,6 +267,12 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _session.TrySetProperty("sub-scale", Text(scale));
         // sub-pos：100 为画面底部，数值越小越靠上。
         _session.TrySetProperty("sub-pos", Text(Math.Clamp(100 - bottomOffset, 0, 100)));
+    }
+
+    public void SetBrightness(double level)
+    {
+        // mpv 的 brightness 为 -100...100；两端各留一半余量，避免画面全黑 / 全白。
+        if (!_stopped) _session.TrySetProperty("brightness", Text((Math.Clamp(level, 0, 1) - 0.5) * 100));
     }
 
     public Task<bool> CaptureFrameAsync(string path, double jpegQuality)
