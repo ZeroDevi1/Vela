@@ -511,3 +511,39 @@ VLC 相对 mpv 只多出蓝光菜单与 Chromecast 两项，前者本计划已�
 | `CONTEXT.md` | 术语增补：线路冷却、内核选择、目录身份（与 macOS 一致） |
 | `README.md` | 当前状态、阅读入口、运行方式改写 |
 | `src/Vela.App`、`prototypes/`、`tests/`、`tools/`、音乐 / 图书 / Cast / Discord 相关文件 | W0 单独提交删除 |
+
+---
+
+## 9. 执行记录
+
+每阶段收尾时补充：完成内容、验证证据、与本文的偏离及原因、未验证项。状态标记同 `ROADMAP.md`。
+
+### W0 基线整理（2026-10-11，✅）
+
+- 删除 `src/Vela.App`（旧 App 层）、`prototypes/`，以及音乐 / 图书相关的 `AudioQueue`、`MediaLyrics`、`PlaybackSleepTimer`、`MediaServerClient.{Books,Lyrics,Music,Queue}`、`ReadingProgressStore` 与 `BookFormat` 字段；`tests/`、`tools/` 只剩未受控的 bin / obj 残留，一并清除，`.gitignore` 中对应的忽略规则移除。
+- 新建空的 `Vela.App`（保留图标、隐私文本与 `app.manifest`）；`ROADMAP.md` 指向本文，旧路线图与对照表移入 `docs/archive/`；`README.md` 改写。
+- 验证：`dotnet build Vela.slnx -p:Platform=x64` 0 错误。
+
+### W1 工程骨架、Core 与 Network（2026-10-11，✅，Jellyfin 待补验）
+
+- **Core**：`VelaCore` 全部文件移植为 `Vela.Core`，9 个测试文件对应移植，83 个测试通过。
+- **Network**：`HttpApiClient`、鉴权头、服务器发现、`MediaServerClient`（浏览、播放、上报、片段、字幕、图片、详情、推荐、管理、元数据、在线字幕）、`DeviceProfile`（mpv / MediaPlayer）、`MediaSelection`、TMDB、Seerr、Trakt、MoviePilot、Bangumi、Wikidata、社区片段；6 个测试文件对应移植，60 个测试通过（`HttpMessageHandler` 桩）。
+- **Data**：`ProtectedDataStore`（DPAPI）、`DeviceIdentity`、`ServerStore`（JSON）、`ServerLoginService`、`LegacyAccountMigration`；10 个测试通过。
+- **App / 其他**：`AppModel`（`Microsoft.Extensions.Hosting` 组合根）、`Vela.Player` 与 `Vela.DesignSystem` 骨架、`tools/Vela.Cli` 联调工具。
+- 验证：`dotnet test --solution Vela.slnx -p:Platform=x64` 共 153 个测试通过；真实 Emby 4.10（8096）匿名探测、类型识别、线路延迟探测与「用户名或密码错误」路径通过；本机旧账号库迁移到临时数据目录成功（迁入 1 个账号，旧文件未改动）。
+- 退出条件补验（同日）：`vela-cli login` 登录真实 Emby 4.10（8096）成功，`vela-cli home` 取回 5 个媒体库、继续观看（共 78）、接下来（共 52）与电视 / 电影库的最近添加，图片地址与剧集标签正常；`servers.json` 中不含密码与 token。
+- **未验证**：Jellyfin（18096）验证时无响应（`curl` 报 Empty reply），登录后的接口只在 Emby 上验证过；`Vela.App.exe` 未实际启动。
+
+偏离与取舍：
+
+| 项 | 本文原定 | 实际 | 原因 |
+|---|---|---|---|
+| 旧 `Vela.Domain` / `Vela.Infrastructure` | W1 逐文件评估，通过移植后的测试才保留 | 全部删除，新模块按 macOS 源码重写 | 旧代码没有任何测试，无法满足保留条件；按 D5 / D8 不设 `legacy/`，后续阶段需要参考时从 git 历史（`b8b4410`）读取 |
+| `MpvSession`、`vr_flatten.glsl` | 复用 | 原样迁入 `Vela.Player`（`Mpv/`、`VR/Shaders/`），W5 / W6 在其上演进 | 已验证过的 composition 集成与着色器，不依赖旧模型 |
+| 测试项目 | Core / Network / Player 三个 | Core / Network / Data；Player 测试随 W5 的 Player 逻辑一起建 | Player 在 W1 没有可测逻辑；`ServerStore` 与旧账号迁移属于关键数据路径，需要回归测试 |
+| 内核选择规则 | 同名移植，条目按 Windows 实测重写 | 「自动」→ mpv；新增 `SwitchesToSystemForLimitation`；`MpvLimitation` 目前只有原盘与杜比视界 P7 两项 | 杜比视界 P5 / P8、全景声相关条目要等 W5 真机实测，先不写未经验证的条目 |
+| `OfflinePlayback.prefersSystemEngine` | 随 Core 移植 | 未移植 | Windows 的离线文件（含本地 HLS）默认交给 mpv，规则留到 W9 与下载格式一起定 |
+| 音轨 / 字幕语言名 | 表外语言交给系统本地化 | 只用内置语言表，表外语言不显示名称 | .NET 没有「按指定语言取语言显示名」的稳定 API，结果会随界面语言变化 |
+| 鉴权头设备名编码 | 同 macOS | 非 ASCII 字符一律百分号编码 | macOS 实现实际不编码非 ASCII 字母（与其注释不符）；.NET 的 HTTP 头只能可靠携带 ASCII |
+| mpv 的图形字幕 | — | `DeviceProfile.Mpv` 把 PGS / VobSub 声明为 Embed / External | 对应 §2.4：mpv 自己渲染图形字幕，不需要服务器烧录 |
+| `docs/DEVELOPMENT.md`、`docs/UI_UX.md`、`docs/SOURCE_BASELINE.md`、`CONTEXT.md`（§8） | W0 起改写 | 只修正了失效链接 | 与导航 / 播放架构相关的章节等 W2、W5 落地后按实际实现改写，避免先写后改 |

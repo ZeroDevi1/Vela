@@ -23,6 +23,11 @@
     <Content Include="Assets/vela-app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../Vela.Data/Vela.Data.csproj" />
+    <ProjectReference Include="../Vela.Player/Vela.Player.csproj" />
+    <ProjectReference Include="../Vela.DesignSystem/Vela.DesignSystem.csproj" />
   </ItemGroup>
   <!-- Unpackaged 发布必须携带编译后的 XAML 和应用 PRI；SDK 的默认发布清单未包含这些生成项。 -->
   <Target Name="IncludeWinUIResourcesInPublish" AfterTargets="ComputeFilesToPublish">
