@@ -547,3 +547,21 @@ VLC 相对 mpv 只多出蓝光菜单与 Chromecast 两项，前者本计划已�
 | 鉴权头设备名编码 | 同 macOS | 非 ASCII 字符一律百分号编码 | macOS 实现实际不编码非 ASCII 字母（与其注释不符）；.NET 的 HTTP 头只能可靠携带 ASCII |
 | mpv 的图形字幕 | — | `DeviceProfile.Mpv` 把 PGS / VobSub 声明为 Embed / External | 对应 §2.4：mpv 自己渲染图形字幕，不需要服务器烧录 |
 | `docs/DEVELOPMENT.md`、`docs/UI_UX.md`、`docs/SOURCE_BASELINE.md`、`CONTEXT.md`（§8） | W0 起改写 | 只修正了失效链接 | 与导航 / 播放架构相关的章节等 W2、W5 落地后按实际实现改写，避免先写后改 |
+
+### W2 导航外壳、服务器与线路（2026-10-11，🟡）
+
+- **Data**：`LineRouter`（网络变化去抖、回前台节流、连接失败冷却、手动检测、新线路核对）、`NetworkStatus`（`NetworkInformation`）、`PrivacyGuard` + `IDeviceAuthenticator`；`ServerLoginService` 增加 Quick Connect；`Vela.Network` 增加 `QuickConnect`。Data 测试增至 17 个。
+- **App**：主窗口外壳（`TitleBar` + 「前往」「服务器」菜单与快捷键、`NavigationView` 侧边栏、每标签 `Frame` 与 `NavigationHistory`、鼠标侧键、引导页、私密门控、失活遮挡、线路提示条）、`AddServerDialog`（含 Quick Connect）、`ServerEditPage`（备注 / 私密 / STRM / 自动路由 / 线路管理）、`WindowsDeviceAuthenticator`（Windows Hello → CredUI 账户密码）、`VelaLayout` 分档。
+- 验证：160 个测试通过；实际启动 `Vela.App.exe`，用 UI 自动化核对控件树并操作：旧账号库迁入（Jellyfin）、侧边栏服务器列表与切换、Emby 的数量角标（继续观看 78、媒体库 5）、切换标签、「服务器 → 编辑当前服务器」进入编辑页且返回按钮可用、线路延迟显示、添加线路（同一台服务器的 `/emby` 地址通过核对并显示延迟）。
+- **未验证**：界面外观（当前会话截不到桌面画面，只核对了控件树，没有截图）；Windows Hello / 账户密码解锁与私密门控的交互流程；Quick Connect（需要可用的 Jellyfin）；真实的线路故障自动切换（逻辑由 `LineRouterTests` 覆盖，未在真实网络上演示）；键盘快捷键与鼠标侧键的实际按键；失活遮挡。
+
+偏离与待办：
+
+| 项 | 本文原定 | 实际 | 原因 |
+|---|---|---|---|
+| 侧边栏服务器头像 | 头像 | 图标（私密为锁形），未取用户头像 | 头像加载依赖 W3 的 `ImagePipeline`，届时一并接入 |
+| 「播放」菜单 | W2 的 MenuBar 提供「前往」「播放」 | 只有「前往」与「服务器」 | 「播放」菜单的命令作用于播放器窗口，随 W5 加入 |
+| 服务器编辑入口 | 设置 → 通用 | 「服务器」菜单与侧边栏右键，页面压入当前标签的导航栈 | 设置窗口在 W7；`ServerEditPage` 届时直接复用 |
+| 私密开关 | 直接切换 | 开启 / 关闭都先通过设备认证 | 避免在无法认证的设备上把服务器锁死，也避免未认证就取消私密 |
+| 切换服务器 | 保留各标签导航栈 | 依赖服务器内容的标签回到根页面 | 旧服务器的页面不带到新服务器，私密服务器未解锁时不保留已建页面 |
+| 标签根页面 | — | 占位页 | 浏览页面在 W3 |

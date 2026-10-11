@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.UI.Dispatching;
+using Vela.Core;
 using Vela.Data;
 using Vela.Network;
 
@@ -13,15 +15,27 @@ namespace Vela.App;
 public sealed class AppModel : IDisposable
 {
     private readonly IHost _host;
+    /// <summary>服务器 id → (线路地址, client)。线路切换后地址变化，缓存随之失效。</summary>
+    private readonly Dictionary<string, (Uri BaseUrl, MediaServerClient Client)> _clientCache = [];
 
     public ServerStore Servers { get; }
     public ServerLoginService Login { get; }
+    /// <summary>多线路自动路由。</summary>
+    public LineRouter LineRouter { get; }
+    public NetworkStatus Network { get; }
+    public PrivacyGuard Privacy { get; }
     public ILoggerFactory LoggerFactory { get; }
+
+    /// <summary>主窗口句柄，系统认证对话框挂在它上面；主窗口创建后由它设置，之前为 0。</summary>
+    public nint WindowHandle { get; set; }
 
     /// <summary>构建服务并读取已保存的服务器；首次运行时迁入重做前的账号。不访问网络。</summary>
     /// <exception cref="IOException">设备 id 无法写入数据目录。</exception>
     public AppModel()
     {
+        var dispatcher = DispatcherQueue.GetForCurrentThread();
+        void Dispatch(Action action) => dispatcher.TryEnqueue(() => action());
+
         // 空宿主：不读 appsettings / 环境变量，也不启用默认的控制台与 Windows 事件日志提供程序。
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings());
         builder.Logging.AddDebug();
@@ -31,13 +45,59 @@ public sealed class AppModel : IDisposable
         builder.Services.AddSingleton(services => new ServerStore(
             services.GetRequiredService<ClientIdentity>(), services.GetRequiredService<ProtectedDataStore>(), VelaPaths.Root));
         builder.Services.AddSingleton(services => new ServerLoginService(services.GetRequiredService<ClientIdentity>()));
+        builder.Services.AddSingleton(services => new LineRouter(services.GetRequiredService<ServerStore>(), Dispatch));
+        builder.Services.AddSingleton(_ => new NetworkStatus(Dispatch));
+        builder.Services.AddSingleton<IDeviceAuthenticator>(_ => new WindowsDeviceAuthenticator(() => WindowHandle));
+        builder.Services.AddSingleton<PrivacyGuard>();
         _host = builder.Build();
 
         LoggerFactory = _host.Services.GetRequiredService<ILoggerFactory>();
         Servers = _host.Services.GetRequiredService<ServerStore>();
         Login = _host.Services.GetRequiredService<ServerLoginService>();
+        LineRouter = _host.Services.GetRequiredService<LineRouter>();
+        Network = _host.Services.GetRequiredService<NetworkStatus>();
+        Privacy = _host.Services.GetRequiredService<PrivacyGuard>();
+
+        // 须在创建任何 client 之前设置，失败回调才会进入路由器。
+        Servers.TransportFailureHandler = LineRouter.ReportTransportFailure;
         MigrateLegacyAccounts();
+
+        // 启动时按当前网络评估一次线路，之后随网络变化评估。
+        LineRouter.HandleAccessChange(Network.Access);
+        Network.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(NetworkStatus.Access)) LineRouter.HandleAccessChange(Network.Access);
+        };
     }
+
+    /// <summary>
+    /// 返回服务器对应的 client，并按「服务器 + 当前线路」缓存，避免每次取图片地址都解密 token。
+    /// 服务器不存在或 token 缺失时为 null。
+    /// </summary>
+    public MediaServerClient? Client(string serverId)
+    {
+        var server = Servers.Servers.FirstOrDefault(candidate => candidate.Id == serverId);
+        if (server is null) return null;
+        if (_clientCache.TryGetValue(serverId, out var cached) && cached.BaseUrl == server.BaseUrl) return cached.Client;
+        try
+        {
+            var client = Servers.Client(server);
+            _clientCache[serverId] = (server.BaseUrl, client);
+            return client;
+        }
+        catch (ApiException)
+        {
+            return null;
+        }
+    }
+
+    public MediaServerClient? ActiveClient => Servers.ActiveServer is { } server ? Client(server.Id) : null;
+
+    /// <summary>当前服务器是否可以展示内容：私密服务器必须在本进程内解锁过。没有服务器时为 false。</summary>
+    public bool IsActiveServerAccessible =>
+        Servers.ActiveServer is { } server && (!server.IsPrivate || Privacy.IsUnlocked(server.Id));
+
+    public Uri? ImageUrl(MediaItem item, MediaImageKind kind, int maxWidth) => Client(item.ServerId)?.ImageUrl(item, kind, maxWidth);
 
     /// <summary>迁移结果只写日志（不含 token）；迁移失败的账号需要用户重新登录。</summary>
     private void MigrateLegacyAccounts()
@@ -48,5 +108,9 @@ public sealed class AppModel : IDisposable
         foreach (var failure in result.Failures) logger.LogWarning("旧账号未迁入：{Reason}", failure);
     }
 
-    public void Dispose() => _host.Dispose();
+    public void Dispose()
+    {
+        Network.Dispose();
+        _host.Dispose();
+    }
 }

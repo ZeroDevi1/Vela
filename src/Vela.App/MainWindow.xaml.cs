@@ -1,17 +1,359 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Vela.Core;
+using Vela.Data;
+using Vela.DesignSystem;
 
 namespace Vela.App;
 
-/// <summary>主窗口外壳；导航与页面在 W2 接入，当前只承载空内容区。</summary>
+/// <summary>
+/// 主窗口外壳：标题栏与「前往」菜单、侧边栏（搜索、服务器、浏览标签）、每个标签各自的导航栈、
+/// 没有服务器时的引导页、私密服务器门控与线路切换提示。只做展示与命令，数据来自 <see cref="AppModel"/>。
+/// </summary>
 public sealed partial class MainWindow : Window
 {
-    /// <summary>应用级依赖，W2 起由导航外壳下发给各页面。</summary>
     private readonly AppModel _model;
+    /// <summary>已访问标签的导航记录；未访问的标签不创建页面，避免启动时加载所有页面。</summary>
+    private readonly Dictionary<AppTab, NavigationHistory> _histories = [];
+    private readonly Dictionary<AppTab, NavigationViewItem> _tabItems = [];
+    private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private AppTab _selectedTab = AppTab.Home;
+    /// <summary>侧边栏数量请求的取消源；切换服务器或标签时取消上一次。</summary>
+    private CancellationTokenSource? _countsSource;
+    /// <summary>上一次同步时的当前服务器 id，用于识别服务器切换。</summary>
+    private string? _lastServerId;
+
+    /// <summary>内容区的版式分档，随内容区尺寸更新；W3 起页面按它取边距与卡片尺寸。</summary>
+    public VelaLayout Layout { get; private set; } = VelaLayout.Compact;
 
     public MainWindow(AppModel model)
     {
         _model = model;
         InitializeComponent();
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "vela-app.ico"));
+        _model.WindowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+        // 鼠标侧键：已处理的事件也要收到（卡片等控件会先处理按下）。
+        Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnRootPointerPressed), handledEventsToo: true);
+        _noticeTimer.Tick += (_, _) => _model.LineRouter.DismissNotice();
+
+        _model.Servers.PropertyChanged += (_, _) => SyncShell();
+        _model.Privacy.PropertyChanged += (_, _) => SyncShell();
+        _model.LineRouter.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(LineRouter.Notice)) ShowNotice(_model.LineRouter.Notice);
+        };
+        Activated += OnActivated;
+        Closed += (_, _) => _countsSource?.Cancel();
+
+        BuildSidebar();
+        SyncShell();
+    }
+
+    // 外壳状态
+
+    /// <summary>服务器列表、当前服务器或解锁状态变化后，统一刷新引导页、侧边栏、门控与数量。</summary>
+    private void SyncShell()
+    {
+        var servers = _model.Servers;
+        var hasServers = servers.Servers.Count > 0;
+        Onboarding.Visibility = hasServers ? Visibility.Collapsed : Visibility.Visible;
+        Nav.Visibility = hasServers ? Visibility.Visible : Visibility.Collapsed;
+        EditServerMenuItem.IsEnabled = hasServers;
+        LockMenuItem.IsEnabled = _model.Privacy.UnlockedServerIds.Count > 0;
+        PersistenceErrorText.Text = servers.PersistenceError is { } error ? $"服务器列表读取或保存失败：{error}" : "";
+        PersistenceErrorText.Visibility = servers.PersistenceError is null ? Visibility.Collapsed : Visibility.Visible;
+
+        // 切换服务器后，依赖服务器内容的标签从根页面重新开始：旧服务器的页面与导航栈不带到新服务器。
+        if (_lastServerId != servers.ActiveServer?.Id)
+        {
+            _lastServerId = servers.ActiveServer?.Id;
+            foreach (var tab in _histories.Keys.Where(tab => tab.RequiresServerAccess()).ToList())
+            {
+                TabHost.Children.Remove(_histories[tab].Frame);
+                _histories.Remove(tab);
+            }
+        }
+
+        BuildSidebar();
+        if (hasServers) ShowTab(_selectedTab);
+        _ = RefreshCountsAsync();
+    }
+
+    private void OnActivated(object sender, WindowActivatedEventArgs args)
+    {
+        var active = args.WindowActivationState != WindowActivationState.Deactivated;
+        PrivacyShade.Visibility = !active && _model.Servers.ActiveServer?.IsPrivate == true ? Visibility.Visible : Visibility.Collapsed;
+        if (active) _model.LineRouter.AppDidBecomeActive();
+    }
+
+    private void OnContentSizeChanged(object sender, SizeChangedEventArgs e) =>
+        Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
+
+    private void ShowNotice(LineNotice? notice)
+    {
+        _noticeTimer.Stop();
+        if (notice is null)
+        {
+            NoticeBar.IsOpen = false;
+            return;
+        }
+        NoticeBar.Severity = notice.IsFailure ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+        NoticeBar.Title = notice.IsFailure ? $"{notice.ServerName} 的所有线路都无法连接" : $"{notice.ServerName} 已切换到「{notice.LineName}」";
+        NoticeBar.Message = notice.IsFailure ? $"将继续使用「{notice.LineName}」，网络恢复后自动重试" : notice.Reason.Text();
+        NoticeBar.IsOpen = true;
+        _noticeTimer.Start();
+    }
+
+    private void OnNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        // 用户手动关闭时同步清除路由器里的提示；程序关闭（Notice 已为 null）时无需处理。
+        if (args.Reason == InfoBarCloseReason.CloseButton) _model.LineRouter.DismissNotice();
+    }
+
+    // 侧边栏
+
+    private void BuildSidebar()
+    {
+        var servers = _model.Servers;
+        Nav.MenuItems.Clear();
+        _tabItems.Clear();
+        Nav.MenuItems.Add(TabItem(AppTab.Search));
+
+        Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "服务器" });
+        foreach (var server in servers.Servers)
+        {
+            Nav.MenuItems.Add(ServerItem(server, server.Id == servers.ActiveServer?.Id));
+        }
+        Nav.MenuItems.Add(new NavigationViewItem
+        {
+            Content = "添加服务器", Icon = new FontIcon { Glyph = "" }, SelectsOnInvoked = false, Tag = "add-server"
+        });
+
+        Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "浏览" });
+        foreach (var tab in (AppTab[])[AppTab.Home, AppTab.Media, AppTab.Favorites, AppTab.Discover, AppTab.Subscriptions])
+        {
+            Nav.MenuItems.Add(TabItem(tab));
+        }
+        Nav.SelectedItem = _tabItems[_selectedTab];
+    }
+
+    private NavigationViewItem TabItem(AppTab tab)
+    {
+        var item = new NavigationViewItem { Content = tab.Title(), Icon = new FontIcon { Glyph = tab.Glyph() }, Tag = tab };
+        _tabItems[tab] = item;
+        return item;
+    }
+
+    /// <summary>服务器行：点按切换为当前服务器（不改变所选标签），右键菜单进入编辑或删除。</summary>
+    private NavigationViewItem ServerItem(SavedServer server, bool isActive)
+    {
+        var text = new StackPanel
+        {
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = server.DisplayName, TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontWeight = isActive ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
+                },
+                new TextBlock
+                {
+                    Text = isActive ? "当前服务器" : server.Kind.DisplayName(),
+                    Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                }
+            }
+        };
+        var item = new NavigationViewItem
+        {
+            Content = text,
+            // 私密服务器用锁形图标，其余用服务器图标；当前服务器由副标题与加粗区分。
+            Icon = new FontIcon { Glyph = server.IsPrivate ? "" : "" },
+            SelectsOnInvoked = false,
+            Tag = server
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+            item, $"{server.DisplayName}，{(isActive ? "当前服务器" : "切换到该服务器")}{(server.IsPrivate ? "，私密" : "")}");
+
+        var edit = new MenuFlyoutItem { Text = "编辑服务器…", Icon = new FontIcon { Glyph = "" } };
+        edit.Click += (_, _) => OpenServerEditor(server.Id);
+        var remove = new MenuFlyoutItem { Text = "删除服务器…", Icon = new FontIcon { Glyph = "" } };
+        remove.Click += async (_, _) => await ServerEditPage.ConfirmRemoveAsync(_model, server, Root.XamlRoot);
+        item.ContextFlyout = new MenuFlyout { Items = { edit, remove } };
+        return item;
+    }
+
+    private void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        switch ((args.InvokedItemContainer as NavigationViewItem)?.Tag)
+        {
+            case AppTab tab:
+                SelectTab(tab);
+                break;
+            case SavedServer server:
+                _model.Servers.Activate(server.Id);
+                break;
+            case "add-server":
+                OnAddServer(sender, new RoutedEventArgs());
+                break;
+        }
+    }
+
+    /// <summary>刷新侧边栏数量。私密服务器未解锁时不在侧边栏透露内容数量。</summary>
+    private async Task RefreshCountsAsync()
+    {
+        _countsSource?.Cancel();
+        var source = _countsSource = new CancellationTokenSource();
+        var counts = new SidebarCounts();
+        if (_model.IsActiveServerAccessible && _model.ActiveClient is { } client)
+        {
+            try
+            {
+                counts = await SidebarCounts.LoadAsync(client, source.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+        if (source.IsCancellationRequested) return;
+        SetBadge(AppTab.Home, counts.Resume);
+        SetBadge(AppTab.Media, counts.Libraries);
+        SetBadge(AppTab.Favorites, counts.Favorites);
+    }
+
+    /// <summary>数量只在大于 0 时显示。</summary>
+    private void SetBadge(AppTab tab, int? count)
+    {
+        if (!_tabItems.TryGetValue(tab, out var item)) return;
+        item.InfoBadge = count is > 0 and var value
+            ? new InfoBadge { Value = value, Style = (Style)Application.Current.Resources["InformationalValueInfoBadgeStyle"] }
+            : null;
+    }
+
+    // 标签与导航栈
+
+    private PageContext Context(AppTab tab) => new(_model, _histories[tab], tab);
+
+    private void SelectTab(AppTab tab)
+    {
+        if (_model.Servers.Servers.Count == 0) return;
+        _selectedTab = tab;
+        if (_tabItems.TryGetValue(tab, out var item)) Nav.SelectedItem = item;
+        ShowTab(tab);
+        _ = RefreshCountsAsync();
+    }
+
+    /// <summary>显示指定标签：需要服务器内容的标签在私密服务器未解锁时只显示门控，不创建页面。</summary>
+    private void ShowTab(AppTab tab)
+    {
+        var gated = tab.RequiresServerAccess() && !_model.IsActiveServerAccessible;
+        PrivacyGate.Visibility = gated ? Visibility.Visible : Visibility.Collapsed;
+        if (gated) UpdatePrivacyGate();
+        else if (!_histories.ContainsKey(tab)) CreateTab(tab);
+
+        foreach (var (key, history) in _histories)
+        {
+            history.Frame.Visibility = key == tab && !gated ? Visibility.Visible : Visibility.Collapsed;
+        }
+        UpdateNavigationCommands();
+    }
+
+    private void CreateTab(AppTab tab)
+    {
+        var frame = new Frame();
+        frame.Navigated += (_, _) => UpdateNavigationCommands();
+        _histories[tab] = new NavigationHistory(frame);
+        TabHost.Children.Add(frame);
+        frame.Navigate(typeof(TabPlaceholderPage), Context(tab));
+    }
+
+    private NavigationHistory? CurrentHistory =>
+        PrivacyGate.Visibility == Visibility.Collapsed && _histories.TryGetValue(_selectedTab, out var history) ? history : null;
+
+    private void UpdateNavigationCommands()
+    {
+        var history = CurrentHistory;
+        AppTitleBar.IsBackButtonEnabled = history?.CanGoBack == true;
+        BackMenuItem.IsEnabled = history?.CanGoBack == true;
+        ForwardMenuItem.IsEnabled = history?.CanGoForward == true;
+    }
+
+    private void OnBackRequested(TitleBar sender, object args) => CurrentHistory?.Back();
+    private void OnBackMenu(object sender, RoutedEventArgs e) => CurrentHistory?.Back();
+    private void OnForwardMenu(object sender, RoutedEventArgs e) => CurrentHistory?.Forward();
+
+    private void OnTabMenu(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string name } && Enum.TryParse<AppTab>(name, out var tab)) SelectTab(tab);
+    }
+
+    private void OnPaneToggleRequested(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
+    private void OnToggleSidebarMenu(object sender, RoutedEventArgs e) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
+
+    private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        var properties = e.GetCurrentPoint(Root).Properties;
+        if (properties.PointerUpdateKind == PointerUpdateKind.XButton1Pressed) CurrentHistory?.Back();
+        else if (properties.PointerUpdateKind == PointerUpdateKind.XButton2Pressed) CurrentHistory?.Forward();
+    }
+
+    // 服务器
+
+    private async void OnAddServer(object sender, RoutedEventArgs e) => await new AddServerDialog(_model) { XamlRoot = Root.XamlRoot }.ShowAsync();
+
+    private void OnEditActiveServer(object sender, RoutedEventArgs e)
+    {
+        if (_model.Servers.ActiveServer is { } server) OpenServerEditor(server.Id);
+    }
+
+    /// <summary>在当前标签的导航栈里打开服务器编辑页；当前标签被私密门控挡住时改用「发现」标签（它不受门控）。</summary>
+    private void OpenServerEditor(string serverId)
+    {
+        if (CurrentHistory is null) SelectTab(AppTab.Discover);
+        if (CurrentHistory is { } history) history.Push<ServerEditPage>(Context(_selectedTab), serverId);
+    }
+
+    private void OnLockPrivate(object sender, RoutedEventArgs e) => _model.Privacy.LockAll();
+
+    // 私密门控
+
+    private void UpdatePrivacyGate()
+    {
+        var server = _model.Servers.ActiveServer;
+        PrivacyGateDescription.Text = server is null ? "" : $"「{server.DisplayName}」需要验证身份后才能访问。解锁仅在本次运行期间有效。";
+        PrivacyGateError.Text = _model.Privacy.LastError ?? "";
+        PrivacyGateError.Visibility = _model.Privacy.LastError is null ? Visibility.Collapsed : Visibility.Visible;
+
+        var others = _model.Servers.Servers.Where(other => !other.IsPrivate).ToList();
+        SwitchServerButton.Visibility = others.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var flyout = new MenuFlyout();
+        foreach (var other in others)
+        {
+            var item = new MenuFlyoutItem { Text = other.DisplayName };
+            item.Click += (_, _) => _model.Servers.Activate(other.Id);
+            flyout.Items.Add(item);
+        }
+        SwitchServerButton.Flyout = flyout;
+    }
+
+    private async void OnUnlock(object sender, RoutedEventArgs e)
+    {
+        if (_model.Servers.ActiveServer is not { } server) return;
+        UnlockButton.IsEnabled = false;
+        try
+        {
+            // 成功时 PrivacyGuard 的属性变化会触发 SyncShell 创建页面；失败或取消时刷新错误说明。
+            if (!await _model.Privacy.UnlockAsync(server.Id)) UpdatePrivacyGate();
+        }
+        finally
+        {
+            UnlockButton.IsEnabled = true;
+        }
     }
 }
