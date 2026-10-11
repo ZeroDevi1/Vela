@@ -212,22 +212,3 @@ internal sealed class FeedScreen(DiscoverFeed feed) : LoadedScreen<IReadOnlyList
             shelf.Title, [.. shelf.Items.Select(item => Cards.SeriesPoster(item, MediaPresentation.LabelOrYear(item)))], PageMargin)));
     }
 }
-
-/// <summary>条目详情的占位：详情页在 W4 接入，这里只显示条目的基本信息，便于核对导航。</summary>
-internal sealed class ItemStubScreen(MediaItem item) : Screen
-{
-    public override string Title => item.Name;
-
-    protected override UIElement Build() => Page(
-        new TextBlock
-        {
-            Text = string.Join(" · ", new[] { item.Kind.ToString(), item.ProductionYear?.ToString(), item.EpisodeLabel }.Where(part => !string.IsNullOrEmpty(part))),
-            Margin = new Thickness(PageMargin, 0, PageMargin, 0), Opacity = 0.7
-        },
-        new TextBlock
-        {
-            Text = item.Overview ?? "", TextWrapping = TextWrapping.Wrap, MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(PageMargin, 0, PageMargin, 0)
-        },
-        Message("", "详情页尚未接入"));
-}

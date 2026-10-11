@@ -28,8 +28,13 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
         VersionCount = item.VersionCount,
         Width = Layout.PosterWidth(),
         Open = () => OpenItem(item),
+        Play = PlayAction(item),
         Menu = () => Menu(item)
     };
+
+    /// <summary>可播放条目的播放动作；条目不可播放或播放器尚未接入时为 null（卡片不显示播放按钮）。</summary>
+    private Action? PlayAction(MediaItem item) =>
+        app.CanPlay && item.Kind.IsPlayable() ? () => app.Play(PlaybackRequest.ForItem(item)) : null;
 
     /// <summary>搜索结果与发现分页用的海报卡：标题为剧名（单集）或名称，副标题由调用方给出。</summary>
     public MediaCardData SeriesPoster(MediaItem item, string? subtitle) =>
@@ -55,6 +60,7 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
             Width = width ?? LandscapeWidth,
             PlaceholderGlyph = "",
             Open = () => OpenItem(item),
+            Play = PlayAction(item),
             Menu = () => Menu(item)
         };
     }
@@ -87,19 +93,32 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
             case MediaItemKind.Folder:
                 open(new FolderScreen(item));
                 break;
+            case MediaItemKind.Person:
+                open(new PersonScreen(new ItemDetails.Person(item.Id, item.Name, null, null, item.ImageTags.GetValueOrDefault(MediaImageKind.Primary)), item.ServerId));
+                break;
             default:
-                open(new ItemStubScreen(item));
+                open(new ItemDetailScreen(item));
                 break;
         }
     }
 
     /// <summary>
-    /// 条目菜单：标记已看 / 未看、收藏、刷新元数据。改动只写服务器，不就地修改卡片（各列表下次加载时更新）。
-    /// 「播放」「从头播放」随播放器（W5）加入。
+    /// 条目菜单：播放、从头播放（可播放条目且播放器已接入时）、标记已看 / 未看、收藏、刷新元数据。
+    /// 改动只写服务器，不就地修改卡片（各列表下次加载时更新）。
     /// </summary>
     public MenuFlyout Menu(MediaItem item)
     {
         var menu = new MenuFlyout();
+        if (app.CanPlay && item.Kind.IsPlayable())
+        {
+            var play = new MenuFlyoutItem { Text = "播放", Icon = new FontIcon { Glyph = "" } };
+            play.Click += (_, _) => app.Play(PlaybackRequest.ForItem(item));
+            var restart = new MenuFlyoutItem { Text = "从头开始播放", Icon = new FontIcon { Glyph = "" } };
+            restart.Click += (_, _) => app.Play(PlaybackRequest.ForItem(item, new PlaybackOptions { StartFromBeginning = true }));
+            menu.Items.Add(play);
+            menu.Items.Add(restart);
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
         Add(menu, item.IsPlayed ? "标记为未看" : "标记为已看", item.IsPlayed ? "" : "",
             client => client.SetPlayedAsync(item.Id, !item.IsPlayed));
         Add(menu, item.IsFavorite ? "取消收藏" : "收藏", item.IsFavorite ? "" : "",

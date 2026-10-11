@@ -45,6 +45,14 @@ public sealed class AppModel : IDisposable
 
     public event Action? LayoutChanged;
 
+    /// <summary>打开播放器的处理函数，由播放器模块在启动时设置；未设置时界面不显示播放入口。</summary>
+    public Action<PlaybackRequest>? PlayHandler { get; set; }
+
+    public bool CanPlay => PlayHandler is not null;
+
+    /// <summary>发起播放；播放器尚未接入时不做任何事（界面此时不会显示播放入口）。</summary>
+    public void Play(PlaybackRequest request) => PlayHandler?.Invoke(request);
+
     /// <summary>主窗口句柄，系统认证对话框挂在它上面；主窗口创建后由它设置，之前为 0。</summary>
     public nint WindowHandle { get; set; }
 
