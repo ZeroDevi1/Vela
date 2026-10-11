@@ -1,0 +1,513 @@
+# Vela for Windows：按 macOS 版对齐的重做计划
+
+编写日期：2026-10-11，同日按用户答复更新决策点（§5.1）并补充 MPV / VLC 对比（§5.4）。基线：`C:\Projects\CursorProjects\Vela-iOS`（macOS / iOS 版，`main`，2026-10-09 第 19 轮）与本仓库 `main`（`b8b4410`，2026-09-13）。
+
+本文回答一个问题：如果放弃「以 Android 版为基线」的现有路线，改为**完整移植 macOS 版功能**并彻底重做 Windows 客户端，应该怎么拆、怎么排、哪些地方必须做平台决策。它取代 `ROADMAP.md` 与 `docs/FEATURE_PARITY.md` 作为后续范围清单；旧文档保留为 Android 基线的历史记录。
+
+---
+
+## 0. 结论先行
+
+- **基线切换**：功能、设置项、操作流程以 macOS 版为准（它自己的原则也是「两端 UI 各按平台规范，只对齐功能、设置与流程」，Windows 同样适用：界面遵循 Fluent / WinUI 3，不照搬 SwiftUI 外观）。
+- **重做而非重构**：现有 App 层是 code-behind 分部类堆叠（`MainWindow` 50 个分部文件、`PlayerWindow` 45 个），页面、业务、网络在同一类里；十几个功能各开独立窗口；测试项目已清空。用户已确认现有代码基本属于试验性质，**不符合 macOS 结构的直接删除重写，不保留 `legacy/` 目录**（git 历史即存档）。按 macOS 的分层（Core → Network → Data / Player / DesignSystem → Features）重新搭骨架，现有 `Vela.Domain` / `Vela.Infrastructure` 只作参考，逐文件评估后决定保留或重写。
+- **播放内核**：libmpv 作主内核（对应 macOS 的 KSPlayer：直放 MKV、内嵌字幕、取帧），新增 Windows `MediaPlayer`（Windows.Media.Playback）作第二内核（对应 AVPlayer：系统解码、HLS、SMTC、CompactOverlay）。**不引入 libVLC**，依据见 §5.4。内核抽象照搬 macOS 的 `PlaybackEngine` + 可选能力协议。
+- **范围外**：macOS 没有而 Windows 已有的音乐、图书阅读、Cast、Discord 不进入本计划，相关代码在 W0 删除。Quick Connect、媒体库显隐、多语言属于低成本的 Windows 增项，保留。
+- **工作量**：一名熟悉 .NET / WinUI 的开发者约 **22–28 周**，分 11 个阶段（W0–W10），每阶段有独立验收。
+
+---
+
+## 1. 两边现状
+
+### 1.1 macOS 版（移植来源）
+
+| 项 | 事实 |
+|---|---|
+| 技术栈 | Swift 6、SwiftUI、本地 SPM 包 `VelaKit`；`Sources` 共 29,545 行；KSPlayer（FFmpeg）为第二内核 |
+| 模块 | `VelaCore`（模型、线路路由、搜索排序、内核选择、VR 数学、下载估算，全部纯逻辑有单测）→ `VelaNetwork`（Jellyfin / Emby 客户端、DTO、DeviceProfile、TMDB、Seerr、Trakt、MoviePilot、Bangumi、Wikidata、管理与元数据 API、在线字幕）→ `VelaData`（服务器存储、登录、线路路由器、聚合搜索、隐私门、选流、上报、片段、目录、订阅、下载、网络状态）/ `VelaPlayer`（内核协议、两个内核、控制器、手势模型、WebVTT、拖动预览、VR、正在播放、偏好）/ `VelaDesignSystem`（主题、布局分档、卡片、横向翻页、三级图片缓存）→ `VelaFeatures`（页面与 `AppModel`） |
+| 状态 | M0–M9 代码完成；大量条目为「代码完成、待实机验收」（`docs/ROADMAP.md`）。移植时把 macOS 代码当作**规格**，Windows 端独立验收，不继承其「已验证」状态 |
+| Mac 专属 | `NavigationSplitView` 侧边栏（品牌、搜索、服务器列表、浏览项带数量）；「前往」菜单 ⌘1–5 / ⌘F / ⌘[ ⌘] / ⌃⌘S；卡片悬停「播放 / 更多」、右键菜单、键盘回车打开 / 空格播放；横向列表悬停翻页箭头；季页面网格；媒体库工具条进窗口工具栏；独立播放器窗口（隐藏标题栏、不恢复）；「播放」菜单全套快捷键；滚轮 / 触控板快进快退；面板为 popover；鼠标静止隐藏指针；置顶小窗（⌥⌘P，贴角吸附）与系统画中画（⇧⌥⌘P，码流字幕）；设置窗口 680×620、9 个图标标签；键鼠专用「手势」设置（长按方向键倍速、数字键倍速、左右键单双击动作） |
+
+### 1.2 Windows 版（现状）
+
+| 项 | 事实 |
+|---|---|
+| 技术栈 | C# / .NET 10（SDK 10.0.401 锁定）、WinUI 3（Windows App SDK 2.4.0）、libmpv（shinchiro 20260903，D3D11 composition → `SwapChainPanel`）、`Microsoft.Data.Sqlite`、DPAPI；`src` 共 21,633 行 |
+| 结构 | `Vela.Domain`（约 50 个模型 / 纯逻辑文件）、`Vela.Infrastructure`（`MediaServerClient` 20 个分部、TMDB / MoviePilot / Seerr / Trakt / Bangumi 客户端、各类 Store、下载队列）、`Vela.Playback`（`MpvSession` 283 行）、`Vela.App`（`MainWindow` + `PlayerWindow` + `CatalogWindow` / `MoviePilotWindow` / `SeerrWindow` / `TraktWindow` / `ServerAdminWindow` / `SubscriptionCalendarWindow` / `SubscriptionUpdatesWindow` / `BangumiCalendarWindow` / `DownloadWindow` / `ReaderWindow` / `OfflinePlayerWindow`） |
+| 基线 | Android JellyCine；`FEATURE_PARITY.md` 的 ID 体系（AUTH / LIB / PLAY / …）按 Android 功能编号 |
+| 可直接复用 | `Vela.Infrastructure` 的各外部服务客户端与 DPAPI 存储；`MpvSession` 的 composition 初始化、HDR / 色彩输出选项；`PlayerWindow.Vr*.cs` 用 mpv GLSL hook 做的 VR 转平面；`PlayerWindow.SystemMedia.cs` 的 SMTC；`MonitorBrightness*`（DDC/CI）；下载传输 / 断点 / 空间估算核心；`Vela.Domain` 中与 macOS `VelaCore` 语义重合的纯逻辑（线路、分段、轨道、目录身份、订阅日历、Trakt） |
+| 不再沿用 | App 层全部页面与窗口组织；Android 式「应用级首页 → 服务器首页」两层结构；按 Android 编号的对照表；已删空的 `tests/`、`tools/` |
+| 缺失（相对 macOS） | 统一导航外壳与每标签历史；卡片悬停 / 右键 / 键盘操作体系；首页分类胶囊、Logo 轮播、风格分区；媒体库页四分段与工具栏；搜索排序 / 联想 / 分类 / 随机推荐；沉浸式宽屏详情页（头图、季下拉、16:9 单集卡、50 集分段、章节缩略图、三列媒体信息、剧照、分类胶囊跳转）；人物页；第二内核与内核抽象；按内核的 DeviceProfile 与内核选择规则；拖动预览帧；播放器面板体系（信息 / 音轨 / 字幕 / 剧集 / 章节 / 字幕样式 / 延迟 / 画质）；跳过片头（MediaSegments + Emby 章节 + TheIntroDB / IntroDB）与下一集倒计时卡；错误卡恢复动作；OSD、自定义按钮；置顶小窗；9 页设置及其全部条目；下载选项页 / 整季批量 / 暂停继续 / 离线首页；目录详情「在服务器中」匹配；元数据管理；在线字幕搜索；获奖作品 / 为你推荐 / 已观看；私密服务器解锁；三级图片缓存 |
+| Windows 独有 | 音乐（队列、歌词、睡眠定时）、图书阅读器、Cast / Discord 原型、Quick Connect、媒体库显隐、加入歌单 / 合集、显示器硬件亮度、色彩输出 / 色调映射设置、中英双语 |
+
+---
+
+## 2. 目标架构
+
+### 2.1 解决方案布局
+
+```
+Vela.slnx
+src/
+  Vela.Core/            ← VelaCore：模型、LineRouting / LineCooldown、SearchRanking、MediaItemMerger、
+                           TrackLabelFormatter、Catalog（CatalogRequest / CatalogIdentity）、Subscription 日期规则、
+                           TraktScrobble、PlaybackEngineChoice、PlaybackSegment、PlaybackCapabilities、
+                           MediaVersionPreference / MediaSelection、VRLayoutParser / VRProjection、BackdropTone、
+                           DownloadEstimate。无 UI、无网络、无 Windows API。
+  Vela.Network/         ← VelaNetwork：HttpClient 封装与鉴权头、MediaServerClient（Jellyfin / Emby 分支）、
+                           DTO 与映射、DeviceProfile（按内核生成）、ItemQuery、Recommendations、Admin / Metadata API、
+                           RemoteSubtitles、CommunitySegments（TheIntroDB / IntroDB）、WikidataAwards、
+                           TMDBClient、SeerrClient、TraktClient、MoviePilot / Bangumi 客户端、ServerDiscovery。
+  Vela.Data/            ← VelaData：ServerStore（JSON + DPAPI）、ServerLoginService、DeviceIdentity、LineRouter、
+                           NetworkStatus、PrivacyGuard、FederatedSearchService、PlaybackResolver、PlaybackReporter、
+                           PlaybackSegmentProvider、CatalogService、SubscriptionService、SeerrService、TraktService、
+                           DownloadManager。
+  Vela.Player/          ← VelaPlayer：IPlaybackEngine + 可选能力接口、MpvEngine、MediaPlayerEngine、PlayerController、
+                           PlayerPreferences、PlayerGestureModel（触屏）+ 键鼠输入模型、WebVTT 解析与渲染、
+                           ScrubPreviewer、VR（GLSL hook 生成）、NowPlaying（SMTC）、截图。
+  Vela.DesignSystem/    ← VelaDesignSystem：主题令牌、VelaLayout 分档、MediaCards（海报 / 横卡 / 单集卡）、
+                           HorizontalPaging、ImagePipeline（内存 → 磁盘 → 网络）。
+  Vela.App/             ← VelaFeatures + App 入口：AppModel（DI 容器）、主窗口外壳、各标签页、详情、播放器窗口、
+                           设置窗口、小窗、菜单与快捷键。页面只做展示与命令，不拼 URL、不持 token。
+tests/
+  Vela.Core.Tests/      ← 逐一对应 Packages/VelaKit/Tests/VelaCoreTests（9 个文件）
+  Vela.Network.Tests/   ← 对应 VelaNetworkTests（6 个文件，用 HttpMessageHandler 桩代替 URLProtocol）
+  Vela.Player.Tests/    ← 对应 VelaPlayerTests（HDR 元数据、字幕烧录 / WebVTT、内核选择）
+```
+
+现有 `src/Vela.App`、`prototypes/`、`tests/`（空壳）、`tools/` 以及 `Vela.Domain` / `Vela.Infrastructure` 中与音乐、图书、Cast、Discord 相关的文件在 W0 删除。其余文件在 W1 逐个评估：语义与 macOS 一致且有测试覆盖的迁入新模块，否则重写。
+
+依赖方向只允许自上而下：`App → Data / Player / DesignSystem → Network → Core`。`Player` 不依赖 `Network`：服务器信息在 App 层换算为 `PlaybackSource` 后交给内核（与 macOS 相同）。
+
+### 2.2 并发与状态
+
+| macOS | Windows 对应 |
+|---|---|
+| `@MainActor @Observable` 状态对象（`ServerStore`、`PlayerController`、`AppModel`） | `CommunityToolkit.Mvvm` `ObservableObject`，只在 `DispatcherQueue` 线程改状态；后台任务用 `Task` + `CancellationToken` |
+| `Sendable` 值类型网络 client | 不可变 `record` + 无状态 client，可在任意线程使用 |
+| `.environment(app)` 下发 | 构造函数注入 `AppModel`，页面不创建单例 |
+| `.task(id:)` 按服务器触发刷新 | 页面 `Loaded` / 服务器切换事件触发，绑定 `CancellationTokenSource` 随页面销毁取消 |
+
+### 2.3 播放内核映射
+
+| 角色 | macOS | Windows | 说明 |
+|---|---|---|---|
+| 直放内核（格式全、内嵌字幕、取帧） | KSPlayer | **libmpv**（现有 `MpvSession` 演进） | D3D11VA 硬解；`gpu-next` 输出 HDR10 / HLG；杜比视界 P5 / P8 由 libplacebo 做色彩映射（不是原生 DV 信号）；E-AC-3 / AC-3 / DTS / TrueHD 可 `audio-spdif` 直通到 HDMI 接收器 |
+| 系统内核（系统解码、HLS、系统集成） | AVPlayer | **Windows.Media.Playback.MediaPlayer** + `MediaPlayerElement` | 依赖系统解码器（HEVC / AV1 扩展）；HLS fMP4 服务器转封装；SMTC 原生；CompactOverlay 原生；不支持 MKV、ASS 特效 |
+| 默认 | 「自动」始终系统内核（能效），失败时手动换 KSPlayer | 「自动」= **mpv 直放**；服务器要求转码（HLS）时交给系统内核；mpv 出错可「用系统内核重试」 | 与 macOS 相反，因为桌面无能效顾虑而 mpv 的格式覆盖、硬解与 HDR 输出都更稳。设置项仍为「自动 / 系统 / mpv」三选一，键名与 macOS 一致 |
+| 内核抽象 | `PlaybackEngine` + 8 个可选能力协议 | `IPlaybackEngine` + 同名接口（`IEmbeddedSubtitleProviding`、`IDecodedFrameProviding`、`IVideoDecodeDiagnosing`、`IHDRMetadataReporting`、`IManifestSubtitleSelecting`、`IVideoGravityAdjustable`、`IMultichannelSpatializationConfigurable`、画中画提供者） | 功能层按「能不能」判断，不按内核类型分支 |
+| 内核选择规则 | `PlaybackEngineChoice`（纯函数，单测） | 同名移植，`KSPlayerLimitation` 改为 `MpvLimitation`，条目按 Windows 实测重写（见 §5） | |
+
+### 2.4 字幕策略（有意偏离）
+
+macOS 让两个内核都用「服务器转 WebVTT → 客户端 SwiftUI 渲染」，为的是字幕与内核无关。Windows 上：
+
+- **mpv 内核**：直接用 libass 渲染（SRT / ASS / 内嵌 / 外挂），这是 mpv 相对 KSPlayer 的优势（ASS 特效）；字号 / 底部距离 / 延迟设置映射到 `sub-scale` / `sub-pos` / `sub-delay`。图形字幕（PGS）mpv 自己渲染，不需要服务器烧录。
+- **MediaPlayer 内核**：照搬 macOS 的 WebVTT 请求 + 客户端渲染（`Canvas` 叠层），图形字幕请服务器烧录。
+- 设置语义两内核一致；「播放信息」面板注明当前字幕渲染方式。GB18030 / Big5 回退解码、在线字幕搜索、字幕面板内调延迟 / 字号 / 位置按 macOS 实现。
+
+---
+
+## 3. 功能对照表（macOS → Windows）
+
+状态列：`复用` 现有 Windows 代码可作起点；`改造` 现有代码需按 macOS 语义改；`新建` Windows 没有。用户已说明现有代码基本为试验性质，`复用` / `改造` 只表示有可参考的实现，W1 逐文件评估后不符合的直接重写，不以保留旧代码为目标。阶段列对应 §4。
+
+### 3.1 服务器与账号
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 添加服务器：自动补全 `https/http` 与 Emby `/emby`，识别类型，用户名密码登录 | 主窗口内容区的引导页 + `ContentDialog` | 改造（`MainWindow.QuickConnect.cs` 等） | W2 |
+| `SavedServer`（id = 实例｜用户、备注、线路列表、活动线路、私密、自动路由、STRM 原始地址） | `Vela.Core.SavedServer`，JSON 存储不含敏感字段 | 改造（`AccountStore` SQLite → JSON，保留 DPAPI 凭据文件） | W1 |
+| token 存 Keychain（仅本机） | DPAPI `CurrentUser` 文件（已有） | 复用 | W1 |
+| 多线路：`NWPathMonitor` 识别网络 → 并发探测 `/System/Info/Public` 核对实例 id → 去抖 1.5 s / 回前台 30 s / 失败 10 s 节流 → 失败线路冷却 60 s | `NetworkInformation.NetworkStatusChanged` + 窗口激活事件；`LineRouting.decide` / `LineCooldown` 纯逻辑移植并补单测 | 改造（`AccountRouteService`、`MainWindow.RouteMonitoring.cs`） | W2 |
+| 线路管理：状态与延迟、手动切换、检测、新增（核对同一台）、重命名、删除（至少一条） | 服务器编辑页 | 改造 | W2 |
+| 切换提示条（3 s 自动收起） | 主窗口顶部 `InfoBar` 式浮层 | 新建 | W2 |
+| 私密服务器：启动后需系统认证解锁，仅内存；多任务切换时遮挡；不参与聚合 | `UserConsentVerifier`（Windows Hello 生物识别或 Hello PIN）；本机未配置 Hello 时回退 `CredUIPromptForWindowsCredentials` 验证当前 Windows 账户密码；两者都不可用（如本地账户无密码）时提示无法启用私密服务器；窗口失活时遮挡内容区 | 新建（现有只有「私密不聚合」） | W2 |
+| Quick Connect（Windows 独有） | 保留在添加服务器对话框 | 复用 | W2 |
+| 服务器管理（管理员）：系统信息、活动会话、计划任务、扫描全部媒体库、活动日志 | 设置 → 通用 → 服务器编辑 → 服务器管理页 | 改造（`ServerAdminWindow` 并入） | W8 |
+
+### 3.2 导航外壳
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 侧边栏：品牌、搜索、服务器列表（头像、当前高亮、点按切换、私密锁）、浏览（首页 / 我的媒体 / 收藏 / 发现 / 订阅，右侧数量）；不放设置 | `NavigationView`（PaneDisplayMode Left，可收起），自定义 `MenuItems` 模板；数量用 `InfoBadge` 数字样式 | 新建 | W2 |
+| 访问过的标签保留视图树、各自导航栈 | 每标签一个 `Frame`，`ZStack` 式切换可见性 | 新建 | W2 |
+| 「前往」菜单：⌘1–5、⌘F、⌘[ / ⌘]、⌃⌘S | `KeyboardAccelerator`：Ctrl+1–5、Ctrl+F、Alt+Left / Alt+Right（含鼠标侧键）、Ctrl+Shift+S；主窗口 `MenuBar` 提供「前往」「播放」菜单 | 新建 | W2 |
+| 每标签 `NavigationHistory`（前进栈快照，其他途径改路径时清空） | `Frame` 自带 BackStack / ForwardStack，封装为同名类 | 新建 | W2 |
+| 私密服务器未解锁时不建页面（`PrivacyGate`） | 标签页根部的门控容器 | 新建 | W2 |
+| 无服务器时引导页 | 同 | 改造 | W2 |
+| 无网络时只剩首页（已下载内容）与设置 | `NetworkStatus` 驱动侧栏项显隐 | 新建 | W9 |
+
+### 3.3 首页 / 我的媒体 / 收藏 / 搜索
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 首页顶部：分类分段控件（首页 / 电影 / 剧集）、线路菜单、服务器菜单（Mac 放工具栏） | 页面顶部 `CommandBar` + `SelectorBar` | 新建 | W3 |
+| 卡片式轮播：80% 宽露出相邻卡、Logo + ★评分 年份 类型 分级、8 s 自动翻页、条目三份首尾循环、拖动时停 | `FlipView` 不满足露边；用 `ScrollView` + snap points 自绘 | 改造（`FeaturedPanel` 重写） | W3 |
+| 宽屏「背景图」样式改沉浸式大头图 | 同一控件按 `heroStyle` 切换 | 新建 | W3 |
+| 轮播本地预告片自动播放（默认关） | 轮播卡内嵌 `MediaPlayerElement` 静音播放 | 新建 | W3 |
+| 媒体库横卡 → 继续观看（剩余 N 分钟、红色进度）→ 接下来 → 各库「最近添加 →」（剧集按最近新增单集排序） | 横向 `ItemsRepeater` + `HorizontalPaging`（悬停两侧箭头） | 改造 | W3 |
+| 电影 / 剧集分类：按风格分区（条目最多的 10 个，「→」进入） | 同 | 新建 | W3 |
+| 首页缓存（返回不重复请求） | `HomeModel` 按服务器缓存，切服务器或手动刷新失效 | 复用（`MainWindow.HomeCache.cs` 思路） | W3 |
+| 我的媒体：库大卡网格 + 顶部「为你推荐」「已观看」「获奖作品」 | `ItemsRepeater` 网格 | 新建 | W3 |
+| 媒体库页：副标题「已加载 / 总数」；分段 全部 / 推荐 / 类型 / 文件夹；工具栏：条目数、随机播放、海报 / 横版、观看状态筛选、排序（再选同项切方向，按库记住） | `SelectorBar` + `CommandBar`（放窗口标题栏右侧，对应 Mac 工具栏） | 改造 | W3 |
+| 「推荐」分段：本库继续观看、接下来、最近添加、评分最高、随机发现 | 同 | 新建 | W3 |
+| 收藏：电影 / 剧集 / 单集分区，「→」进入分页网格 | 同 | 改造 | W3 |
+| 聚合搜索：所有非私密服务器 + TMDB + 豆瓣（经 MoviePilot），限并发 4，单源失败局部提示 | `FederatedSearchService`（`SemaphoreSlim`） | 复用（`MultiSourceSearchService`） | W3 |
+| 搜索结果按电影 / 剧集 / 单集分类、类型筛选、`SearchRanking` 相关度排序、输入联想 | `AutoSuggestBox` + 分类横滑 | 新建 | W3 |
+| 未输入时沉浸式随机推荐（大海报横向翻页、模糊背景、Logo、红色页码点；私密服务器不显示） | 同 | 新建 | W3 |
+| 卡片右键菜单：播放、从头播放、标记已看 / 未看、收藏、刷新元数据 | `MenuFlyout`，Shift+F10 / 菜单键 | 新建 | W3 |
+| 卡片悬停显示「播放 / 更多」，键盘焦点回车打开、空格播放 | 卡片控件 `PointerEntered` + `KeyboardAccelerator` | 新建 | W3 |
+| 卡片角标：未看数（>99 显示 99+）、已看勾、评分（受「海报偏好」设置控制） | 卡片模板 | 改造 | W3 |
+| 多版本合并：服务器 `MediaSourceCount` + 本地按 TMDB / IMDb id 合并电影（`MediaItemMerger`） | Core 纯逻辑 + 单测 | 新建 | W3 |
+| 图片：三级缓存、并发合并、磁盘上限可选 256 MB–2 GB、按最近访问淘汰、4xx 10 分钟不重试、设置页显示占用并清除 | `ImagePipeline`（`%LOCALAPPDATA%/Vela/cache/images`） | 新建 | W3 |
+
+### 3.4 详情页与人物页
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 布局分档 compact / regular / expanded（<700 / 700–1100 / >1100）决定边距、卡宽、头图比例 | `VelaLayout` 按内容区宽度分档，`VisualStateManager` | 新建 | W3 |
+| 宽屏头图：剧照铺满首屏（72% / 86% 高）并向下渐隐；左下 Logo、「日期 · 类型 · 时长 · 连载状态」、两行简介；右侧白色大播放按钮（续播按进度填充、副标题「第 N 季 · N 集 位置」）+ 下载 / 已看 / 收藏 / 更多圆形按钮 + 评分 | 详情页 `Grid` 叠层；背景取海报平均色推出的低饱和渐变（`BackdropTone`） | 新建（现有详情页整体替换） | W4 |
+| 剧集：季标题即下拉菜单；当前季单集 16:9 大卡横滑（Mac 改网格一次列出）；下一集描边；>30 集按区间分段胶囊；「→|」跳到最新已播出 | 季 `DropDownButton`；单集 `ItemsRepeater` 网格；区间 `SelectorBar` | 改造（保留千集定位逻辑） | W4 |
+| 季页面按 50 集分段，默认定位第一个未看区间 | 同 | 改造 | W4 |
+| 播放资源：版本按清晰度分组胶囊 + 资源卡（动态范围、大小、码率、来源服务器、选中勾）+「线路」菜单 + 音轨 / 字幕菜单（中文语言名主标题、原始标题 / 采样率 / 码率副标题） | 同；`TrackLabelFormatter` 移植并单测 | 新建 | W4 |
+| 章节卡（缩略图叠章节名 / 时间 / 播放图标），点按从该章节起播 | 同，`PlaybackRequest.Options.startPosition` | 新建 | W4 |
+| 演职人员圆形头像（导演 / 编剧在前，无头像显示姓氏首字），点按进人物页 | 同 | 改造 | W4 |
+| 人物页：头像、生卒与年龄、出生地、简介；本服务器作品网格（按上映倒序，电影 / 剧集筛选） | 新页面 | 新建 | W4 |
+| 媒体信息三列（视频 / 音频 / 字幕）可折叠 + 文件路径 / 容器 / 大小 / 入库时间；动态范围推断兼容 Emby（`ExtendedVideoType` / `VideoRange` / `ColorTransfer`）；传递函数一行 | `Expander` | 改造 | W4 |
+| 剧照横滑（多张背景图）、类似作品、外部链接（豆瓣 / IMDb / TMDB / TheTVDB / Bangumi） | 同 | 改造 | W4 |
+| 预告片 / 花絮：本地预告片与 SpecialFeatures 直接播放；远程预告片显示 YouTube 封面并交系统打开；Jellyfin 10.9+ 旧路径 404 回退 | 同 | 新建 | W4 |
+| 类型 / 制片公司胶囊可点按进入同类条目网格（`GenreItems` / `Studios` 带 id） | 同 | 新建 | W4 |
+| CD1 / CD2 多段文件显示附加片段并可衔接播放 | 同 | 复用 | W4 |
+| 「更多」菜单：管理元数据（管理员）、刷新元数据 | `MenuFlyout` | 新建 | W8 |
+| 元数据管理：编辑基本信息（只替换编辑字段回写）、刷新、识别（远程搜索并应用）、图片（查看 / 删除 / 远程替换）、字幕（删除外挂、在线搜索下载） | 独立页面 | 新建 | W8 |
+| 详情页分区显隐受「媒体库配置」控制 | 同 | 新建 | W7 |
+
+### 3.5 播放器
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 独立播放器窗口：隐藏标题栏、最小尺寸、可与浏览窗口并排、不恢复上次窗口 | `Window` + `AppWindow` `OverlappedPresenter`，`ExtendsContentIntoTitleBar` | 改造（`PlayerWindow`） | W5 |
+| 选流：PlaybackInfo 携带按内核与实测能力生成的 DeviceProfile；能直放就直放；MKV 等由服务器转封装 HLS fMP4 视频复制；蓝光 / DVD 原盘强制服务器转封装；STRM 原始地址直连 | `DeviceProfile.mpv` / `.mediaPlayer`；`PlaybackCapabilities` 由 `PlaybackCapabilityProbe` 实测（见 §5） | 改造（`MediaServerClient.Playback.cs`） | W5 |
+| 内核选择规则：请求内核 → 字幕需要播放器读取时改直放内核 → 服务器转码则系统内核；`MpvLimitation` 提示 | `PlaybackEngineChoice` 移植 + 单测 | 新建 | W5 |
+| 起播 `play()` 而非立即播；预缓冲时长设置（自动 / 15 / 30 / 60 / 120 s） | mpv `cache-secs` / `demuxer-max-bytes`；MediaPlayer `BufferingProgress` | 改造 | W5 |
+| 上报：Start / 每 10 s Progress / 暂停继续 / Stopped 串行发送；结束立即 Stopped；转码结束清理服务器进程；失败只记日志 | `PlaybackReporter` | 改造 | W5 |
+| 控制层布局：顶部 标题｜关闭、画面比例｜画中画、章节、截图、倍速；次级行 播放信息｜音轨、字幕、更多；传输行 锁定｜上一集、播放、下一集｜剧集面板；自绘三段进度条（未播 / 已缓冲 / 已播）右侧总时长 | 自绘控制层（图标压在渐变遮罩上，按钮 28–32 DIP）；进度条自绘 | 改造（`PlayerWindow.xaml` 重写） | W5 |
+| 自定义按钮显隐、OSD（系统时间、帧率、网速、倍速、播放时间、CPU、电量；文字背景 / 大小 / 紧贴两侧） | 控制层读 `PlayerPreferences.buttons` / `.osd` | 新建 | W5 |
+| 面板为 popover：播放信息（直放 / 转封装 / 转码、原因、编码、码率、文件、网速、已缓冲、HDR 元数据、字幕渲染方式）、音轨（静音项、中文语言名）、字幕（关闭、内嵌 / 外挂、在线搜索、延迟 / 字号 / 位置）、剧集（当前季，可跨季）、章节、串流画质（原画 / 4K / 1080P / 720P / 480P）、更多（截图、旋转 90°、画面比例、VR 转平面、切换内核、管理元数据） | `Flyout` 锚在按钮，打开时控制层保持 | 改造 | W5 |
+| 拖动进度：顶部居中时间、迷你进度条与偏移、预览帧跟随滑块；本地取帧（直放）或低码率第二路流（HLS，独立 PlaySessionId，切集关闭时结束转码） | `ScrubPreviewer`：与 macOS 相同，直放用第二个 mpv 实例 `--vo=null` 按需 seek + `screenshot-raw`，HLS 走服务器低码率第二路流；两者都不可用（如外部地址不允许二次打开）且服务器有 trickplay 图时才回退 trickplay（用户确认服务端几乎没有 trickplay，只作兜底） | 改造（FB-02） | W5 |
+| 音轨切换：直放本地切换；转码按音轨重新选流从当前位置继续 | `IPlaybackEngine.SelectAudioTrack` 返回 false 时重新请求 | 改造 | W5 |
+| 字幕：见 §2.4；字幕紧贴画面下边缘（按 `videoSize` 计算） | 同 | 改造 | W5 |
+| 跳过片头 / 回顾：Jellyfin MediaSegments、Emby 章节标记、TheIntroDB（TMDB 剧集 id）/ IntroDB（IMDb id）补充；自动跳过 + 「即将跳过」提示 | `PlaybackSegmentProvider` | 改造（`PlayerWindow.Markers.cs`） | W5 |
+| 下一集：片尾标记或结束前 30 s 弹卡，10 s 倒计时（暂停冻结）；预加载下一集按进度百分比 | 同 | 改造 | W5 |
+| 错误卡：原因 + 从当前位置重试 / 用另一内核重试 / 服务器转码为 4K（`Width ≤ 3840`）；转码流起播失败自动重请求一次；「有声无画」诊断 | 同 | 改造（`PlayerWindow.Recovery.cs`） | W5 |
+| 截图（格式 HEIC → Windows 用 PNG / JPEG，质量，自动保存到图片库）、画面旋转 90°、适应 / 填充 / 拉伸、静音、倍速 0.25–4× 步进 0.25 | mpv `screenshot-raw` / `video-rotate` / `video-aspect-override`；MediaPlayer 用 `MediaPlayerElement.Stretch` 与 `RenderTargetBitmap` | 复用 | W5 |
+| 键盘（「播放」菜单）：空格、← / →（短按快退快进，长按 350 ms 起临时倍速）、⌘← / ⌘→ 上下集、] / [ / \ 倍速、M 静音、⌥⌘P 小窗、⇧⌥⌘P 系统画中画、⇧⌘S 截图、F 全屏、Esc 退全屏或关闭；数字键倍速（可选） | 见 §6 快捷键表；`KeyboardAccelerator` + 窗口级 `KeyDown` 处理长按 | 改造（`PlayerWindow.HoldSpeed.cs` / `Keyboard`） | W5 |
+| 鼠标：左 / 右键单击 / 双击动作可配置（播放暂停 / 全屏 / 显隐控制栏 / 无）；移动显示控制层、静止自动隐藏并隐藏指针；滚轮每格、触控板横扫每 60 pt 快进快退一次（惯性阶段忽略） | `PointerWheelChanged`（`IsHorizontalMouseWheel`）+ `ScrollSeekAccumulator` 移植 | 新建 | W5 |
+| 触屏手势（可选）：单击显隐、两侧双击快退快进 / 中间双击暂停、横滑进度、左亮度右音量、长按倍速、捏合切换比例、锁定 | `PlayerGestureModel` 移植（纯逻辑 + 单测），`ManipulationDelta` | 复用（SET-05 已有部分） | W5 |
+| 锁屏 / 控制中心正在播放与远程控制 | SMTC（`SystemMediaTransportControls`） | 复用 | W5 |
+| 防休眠 | `DisplayRequest` | 复用（`PlaybackDisplayRequest`） | W5 |
+| 记住音轨 / 字幕（跨集）、首选语言、首选版本（默认 / 最佳分辨率 / 最佳码率 / 最佳动态范围 / 4K / 1080P / 720P） | `MediaSelection` 移植 + 单测 | 改造（`TrackPreferencesStore`） | W5 |
+| 置顶小窗（Mac「画中画」）：原窗口原地变为置顶、无标题栏、锁定宽高比、贴角吸附、悬停控件、双击还原、本次运行记住尺寸位置 | `OverlappedPresenter.IsAlwaysOnTop` + `SetBorderAndTitleBar(false,false)` + `AppWindow.Changed` 吸附；宽高比在 `Resize` 时修正 | 新建 | W6 |
+| 系统画中画（码流字幕）：仅系统内核；HLS 地址加 `EnableSubtitlesInManifest=true` 选中字幕轨 | `CompactOverlayPresenter`；MediaPlayer 字幕轨 `TimedMetadataTracks` | 新建 | W6 |
+| VR 转平面：识别（`VRLayoutParser`）、反投影（`VRProjection`，两内核共用）、拖动视角 / 滚轮 FOV、预览帧 CPU 反投影、6 s 无画面诊断 | mpv：GLSL hook（现有）；MediaPlayer：`Win2D` 像素着色器或不支持并提示换 mpv | 复用 + 改造 | W6 |
+| HDR：HDR10 / HLG 输出、HDR10 静态元数据显示、杜比视界 P5 / P8、全景声直通；能力页显示 | mpv `gpu-next` + `target-colorspace-hint`；`DisplayInformation.GetAdvancedColorInfo`；`audio-spdif=ac3,eac3,dts,dts-hd,truehd` 可选 | 改造（`PlayerWindow.VideoOutput` / `AudioOutput`） | W6 |
+| 「串流画质」面板按码率上限请求服务器转码 | 同 | 复用（`PlayerWindow.Quality.cs`） | W5 |
+
+### 3.6 设置（macOS 9 个标签）
+
+Windows 做成独立设置窗口（Ctrl+,，默认 720×640，顶部图标标签），每页条目与 macOS 逐项一致，键名沿用 macOS（`player.*` / `library.*`），便于以后两端文档共用。
+
+| 标签 | 条目（全部来自 macOS `PlayerPreferences` / `LibraryPreferences` / `SettingsView`） | 阶段 |
+|---|---|---|
+| 通用 | 服务器列表（进入编辑：备注、私密、STRM 原始地址、自动切换线路、线路管理、服务器管理）；本机能力（播放内核、HDR10、杜比视界、AV1 硬解、HEVC、最大声道）；存储（下载数、图片缓存占用与上限、清除）；隐私（私密服务器说明）；关于；界面语言（Windows 增项） | W7 |
+| 媒体库 | 显示我的媒体、显示轮播、轮播高度、轮播自动播放预告片、隐藏已观看；继续观看 / 接下来 / 使用集图片 / 显示播放按钮；列表显示合集、混合内容优先视图、视频首选版本；轮播图展示（海报 / 背景）、详情页展示；海报名称对齐、显示评分 / 已看标记 / 剩余数量；详情页显示演职人员 / 选集指示器 / 媒体信息 / 豆瓣链接 / 类似作品 | W7 |
+| 播放 | 播放内核；从上次进度播放；精准定位；快退 / 快进秒数；进度条预览（小窗 / 全屏 / 关闭）；预缓冲时长；预加载下一集；自动跳过片头；自动播放下一集。（切后台继续音频 / 回前台自动播放 / 暂停后锁屏 / 后台自动画中画为 iOS 专属，Windows 不显示，文档注明） | W7 |
+| 界面 | 播放器独立亮度（画面增益，非显示器）；进度条时间模式；自动隐藏秒数；即将跳过提示；OSD 各项；自定义按钮各项（屏幕方向组为 iOS 专属，不显示） | W7 |
+| 手势（键鼠） | 长按左 / 右方向键倍速；数字键切换倍速；左 / 右键单击 / 双击动作；触屏手势分组（总开关、横滑进度、亮度 / 音量滑动、中间滑动切集、长按倍速、双击动作、捏合缩放） | W7 |
+| 视频 | 首选解码模式（硬解 / 软解）、软解线程；截图格式（PNG / JPEG）、质量、自动保存到图片库；mpv 专属：色调映射、色彩输出范围、HDR 输出模式（Windows 保留项，只在 mpv 内核显示） | W7 |
+| 音频 | 记住所选音轨、音频首选语言；杜比全景声（E-AC-3 直通）、原生音频（多声道不混音）；Windows 保留：音频输出设备、独占 / 直通 | W7 |
+| 字幕 | 记住所选字幕、字幕首选语言、字号、底部距离；在线字幕搜索记录（最近 5 个语言） | W7 |
+| 连接 | TMDB（v3 key 或 v4 token，DPAPI）；MoviePilot（地址 + 账号密码 + 两步验证，允许取消订阅开关）；Seerr（每服务器单独连接）；Trakt（Client ID / Secret、设备码授权、播放时同步观看记录） | W8 |
+
+### 3.7 下载与离线
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 下载选项页：画质（原画 / 1080p 8 Mbps / 720p 4 Mbps / 480p 1.5 Mbps）、音轨（转码时）、预计大小与可用空间（超出不能开始） | `ContentDialog` | 改造（`DownloadWindow`、`DownloadSpace`） | W9 |
+| 原画可直放 → 下载原文件；否则下载服务器转码 HLS，完成后结束转码会话 | 原文件：现有 `DownloadFileTransfer`（Range / ETag）；HLS：新建分片下载器，本地写 `.m3u8` + 分片，mpv 播放 | 改造 | W9 |
+| 整季 / 全剧批量（选集、按语言选音轨、逐集解析入队）；暂停 / 继续（单条与全部）；失败原因与重试 | `DownloadManager` + 队列 | 改造（`DownloadQueue`） | W9 |
+| 下载列表：进度、失败原因、离线播放（MKV 交 mpv）、删除；离线不上报 | 标签「下载」页（服务器菜单入口） | 改造 | W9 |
+| 应用终止后任务续跑 / 无任务的「下载中」标记失败可重试 | 启动时核对 | 改造 | W9 |
+| 无网络时首页回退到已下载内容 | `NetworkStatus` | 新建 | W9 |
+| 系统通知 | `AppNotificationManager` | 复用 | W9 |
+
+### 3.8 发现 / 订阅 / Seerr / Trakt
+
+| macOS 功能 | Windows 落点 | 现有 | 阶段 |
+|---|---|---|---|
+| 发现页：推荐 / 电影 / 剧集 / 动画四类、16 个分区（`CatalogRequest` 纯逻辑）；查看全部分页筛选；区块显隐与顺序 | 侧栏「发现」标签（不再独立窗口） | 改造（`CatalogWindow.*` 并入） | W8 |
+| 跨服务器继续观看（已解锁非私密服务器合并，注明服务器） | 发现页推荐分区 | 复用 | W8 |
+| 目录详情：TMDB 资料 + 「在服务器中」（`AnyProviderIdEquals` 查询后按类型与 id 逐条核对 `CatalogIdentity`）；活动服务器优先；未入库明确提示；失败服务器单独列出 | 同 | 改造 | W8 |
+| 聚合搜索接入 TMDB 与豆瓣（经 MoviePilot，只按返回的 TMDB / IMDb id 换算） | 同 | 复用 | W3 |
+| Bangumi 公开放送日历（未连接 MoviePilot 的默认视图） | 「订阅」标签 | 复用 | W8 |
+| MoviePilot：连接（自动去掉 `/api/v1`、两步验证、读取一次订阅确认）；我的订阅（每次拉取，类型 / 季 / 状态 / 缺集，取消需确认）；订阅日历（过去 7 天至未来 30 天，并发 3，失败回退 Bangumi）；目录详情订阅（电影一键，剧集按季；唯一匹配才删除） | 「订阅」标签 + 目录详情 | 改造（`MoviePilotWindow`、`SubscriptionCalendarWindow` 并入） | W8 |
+| Seerr：每台媒体服务器单独连接（媒体账号或 Seerr 邮箱）；设置入口；我的请求；目录详情显示状态并请求（选季） | 设置 → 连接 + 目录详情 | 改造（`SeerrWindow` 并入） | W8 |
+| Trakt：Client ID / Secret → 设备码 → start / pause / stop scrobble；只同步带 TMDB / IMDb / TVDB id 的电影与单集（`TraktScrobble` 纯逻辑）；令牌自动刷新 | 设置 → 连接 | 复用（`TraktConnectionService`） | W8 |
+| 获奖作品（Wikidata SPARQL 11 个奖项，TMDB 补海报） | 我的媒体 | 复用（Android 版已有同源） | W3 |
+
+### 3.9 Windows 独有功能的处置
+
+| 功能 | 处置 | 理由 |
+|---|---|---|
+| Quick Connect、媒体库显隐、中英双语、显示器硬件亮度、mpv 色彩 / 色调映射设置、音频输出设备 | **保留**，作为对应页面 / 设置页的增项，文档标「Windows 增项」 | 实现成本低，依附于已对齐的流程 |
+| 加入歌单 / 合集 | **保留**在右键菜单与详情「更多」 | 纯服务端写操作，已完成且不影响结构 |
+| 音乐（队列、歌词、睡眠定时）、图书阅读器、Cast、Discord | **W0 删除**；本计划不移植 | macOS 版没有；留在主干会把播放器与详情页拖回 Android 结构。用户已确认现有代码可直接删除重做；git 历史保留，将来若要恢复以 macOS 版为准另行规划 |
+
+---
+
+## 4. 分阶段计划
+
+每阶段收尾：单元测试通过、x64 Debug / Release 构建通过、真实 Jellyfin 与 Emby 各一台联调、关键页面截图、更新本文与 `docs/ROADMAP.md`、单独提交（提交需用户授权）。工作量按一名熟悉 .NET / WinUI 的开发者估算。
+
+### W0 决策与基线整理（0.5 周）
+
+- §5.1 决策点已于 2026-10-11 确认，W0 只需复核 D1 的内核默认值（见 §5.4 结论）。
+- 删除 `src/Vela.App`、`prototypes/`、`tests/`（空壳）、`tools/`，以及 `Vela.Domain` / `Vela.Infrastructure` / `Vela.Playback` 中音乐、图书、Cast、Discord 相关文件；`Vela.slnx` 只保留新工程。删除在单独提交中完成，便于回溯。
+- 本文替代 `ROADMAP.md`；`docs/FEATURE_PARITY.md` 改名为 `docs/archive/FEATURE_PARITY-android.md`；`README.md` 改写「当前状态」。
+- 退出条件：新解决方案可构建空 App；文档入口更新。
+
+### W1 工程骨架、Core 与 Network（2 周）
+
+- 建 `Vela.Core` / `Vela.Network` / `Vela.Data` / `Vela.Player` / `Vela.DesignSystem` / `Vela.App` 与三个测试项目；引入 `CommunityToolkit.Mvvm`、`Microsoft.Extensions.Hosting`（DI / 日志）；中央包管理与 lock file 沿用。
+- Core：按 macOS `VelaCore` 文件逐个移植；`Vela.Domain` 中语义重合的类（`ServerLine`、`PlaybackMarkers`、`PlaybackTracks`、`CatalogIdentity`、`SubscriptionCalendar`、`TraktActivity`、`VrProjection` 等）只在通过移植后的测试时保留，否则重写。**先移植 macOS 的 9 个 Core 测试文件再移植实现**，用测试锁定语义。
+- Network：以 macOS `MediaServerClient` / `ItemDetails` / `ItemQuery` / `Recommendations` / `AdminAPI` / `MetadataAPI` / `RemoteSubtitles` 的公开方法为清单重写客户端，现有 `MediaServerClient.*.cs` 只作请求参数与 Emby 差异的参考；DTO 映射对照 `BaseItemDTO+Mapping.swift`；`DeviceProfile` 按内核生成（本阶段先写结构，能力值 W5 实测后填）；TMDB / Seerr / Trakt / MoviePilot / Bangumi / Wikidata / CommunitySegments 客户端逐个评估，接口与 macOS 一致的迁入；`HttpMessageHandler` 桩测试对应 `VelaNetworkTests`。
+- Data：`ServerStore`（JSON + DPAPI）、`ServerLoginService`、`DeviceIdentity`、`KeychainStore` → `ProtectedDataStore`；从 SQLite `accounts.db` 一次性迁移并保留旧文件。
+- 退出条件：`dotnet test` 全绿；用命令行小工具能登录真实服务器并拉取首页数据（不含 UI）。
+
+### W2 导航外壳、服务器与线路（2 周）
+
+- 主窗口：`TitleBar` + `NavigationView` 侧边栏（§3.2）+ 每标签 `Frame`；`NavigationHistory`；`MenuBar`「前往」「播放」；Ctrl+1–5 / Ctrl+F / Alt+← → / Ctrl+Shift+S；`VelaLayout` 分档随内容区宽度更新。
+- 引导页、添加服务器（含 Quick Connect）、服务器编辑（备注 / 私密 / STRM / 自动路由）、线路管理、`LineRouter`（网络变化、窗口激活、请求失败三种触发 + 冷却）、切换提示条。
+- `PrivacyGuard` + `PrivacyGate`：Windows Hello 解锁，失活遮挡；私密服务器不参与聚合（`FederatedSearchService` 过滤）。
+- 侧栏数量（继续观看 / 媒体库 / 收藏）按服务器与标签刷新；私密未解锁时不显示。
+- 退出条件：真实 Jellyfin + Emby 登录、切换、线路故障切换、私密解锁流程可演示；键盘可完成全部导航。
+
+### W3 设计系统与浏览页面（3 周）
+
+- DesignSystem：主题令牌（强调色跟随系统，深色默认）、`MediaCards`（海报 / 横卡 / 单集卡 / 库卡；角标；悬停放大与「播放 / 更多」；右键菜单；焦点回车 / 空格）、`HorizontalPaging`（悬停箭头、按可见张数翻页）、`ImagePipeline`。
+- 首页、我的媒体、媒体库页（四分段 + 工具栏）、收藏、搜索（聚合、排序、联想、分类、随机推荐）、为你推荐 / 已观看 / 获奖作品、风格分区、多版本合并、首页缓存。
+- 退出条件：五个浏览页面在 800–1920 DIP 宽度下截图核对；大库（>5000 条）分页滚动流畅；聚合搜索单源失败局部提示。
+
+### W4 详情页与人物页（2 周）
+
+- 按 §3.4 全部条目实现宽屏沉浸式详情页（compact 档沿用竖排版式，窄窗口可用）；季 / 单集 / 分段；播放资源卡与预选；章节；演职人员；媒体信息；剧照；预告片 / 花絮；分类胶囊路由；多段文件；人物页。
+- 退出条件：电影、剧集、季、单集、人物五种详情在真实数据上截图核对；预选的版本 / 音轨 / 字幕随后在 W5 播放请求中生效。
+
+### W5 播放器核心（4 周）
+
+- `IPlaybackEngine` 与能力接口；`MpvEngine`（在 `MpvSession` 上实现：进度 / 缓冲 / 网速 4 Hz 轮询、音轨、内嵌字幕、取帧、解码诊断、HDR 元数据属性）；`MediaPlayerEngine`（`MediaPlayer` + `MediaPlayerElement`、HLS、`TimedMetadataTracks`）；`PlayerController`；`PlaybackResolver`（DeviceProfile、`PlaybackEngineChoice`、STRM、原盘强制转封装、串流画质）；`PlaybackReporter`；`PlaybackSegmentProvider`。
+- `PlaybackCapabilityProbe`：用 `MediaCapabilities` / `CodecQuery` 查询 HEVC / AV1 / HDR 解码能力，`DisplayInformation.AdvancedColorInfo` 查 HDR 输出，WASAPI 查声道数与直通支持；结果写入设置「本机能力」。
+- 播放器窗口与控制层（§3.5 全部行，小窗 / VR / HDR 除外）；面板 popover；拖动预览；字幕（两内核两套）；跳过片头；下一集倒计时；错误卡；OSD；自定义按钮；键鼠与触屏输入；SMTC；防休眠；记忆与首选规则。
+- 退出条件：§5.2 的功能矩阵对两个内核各走一遍（直放 MP4 / MKV、转封装 HLS、转码、带内嵌字幕、带外挂字幕、PGS、多音轨、剧集切集）；服务器端进度与已看正确；连续 20 次开关播放器无泄漏。
+
+### W6 小窗、系统画中画、VR、HDR 与直通（2 周）
+
+- 置顶小窗（Ctrl+Alt+P）；`CompactOverlay` 系统画中画（Ctrl+Alt+Shift+P，仅系统内核，码流字幕）；VR 转平面（mpv GLSL hook 复用，`VRProjection` 单测保证与 CPU 预览一致；MediaPlayer 内核提示换 mpv）；HDR10 / HLG 输出与元数据显示、DV P5 / P8 映射、E-AC-3 / TrueHD / DTS 直通开关；能力矩阵写入 §5。
+- 退出条件：在 HDR 显示器与 SDR 显示器各验证一次；小窗在多显示器与 DPI 切换下吸附正确；VR180 SBS 样本转平面正确。
+
+### W7 设置窗口（1.5 周）
+
+- 独立设置窗口，9 个标签，§3.6 全部条目；`PlayerPreferences` / `LibraryPreferences` 持久化为 JSON（键名同 macOS）；从现有 `ui-preferences.json` / `PlaybackPreferencesStore` / `TrackPreferencesStore` 迁移。
+- 退出条件：每个条目在播放器或页面中有可观察效果（抽查 100%）；重启保持。
+
+### W8 发现、订阅、Seerr、Trakt、管理、元数据（3 周）
+
+- 把 `CatalogWindow` / `MoviePilotWindow` / `SeerrWindow` / `TraktWindow` / `ServerAdminWindow` / 两个订阅窗口 / `BangumiCalendarWindow` 的业务迁入新模块，并入主窗口的「发现」「订阅」标签与设置「连接」；目录详情「在服务器中」匹配按 `CatalogIdentity` 重写；服务器管理与活动日志；元数据管理页；在线字幕搜索接入字幕面板。
+- 退出条件：TMDB 凭据配置后 16 个分区可用；真实 MoviePilot 订阅读写回读；Seerr 请求回读；Trakt 设备码授权与 scrobble；管理员操作需确认。
+
+### W9 下载与离线（2 周）
+
+- §3.7 全部条目；HLS 分片下载器；离线播放走同一播放器窗口（不再单独 `OfflinePlayerWindow`）；无网络回退。
+- 退出条件：原文件与 HLS 两种下载各完成一次并离线播放；暂停 / 继续 / 重启恢复；磁盘不足中断可恢复。
+
+### W10 收尾与发行（1.5 周）
+
+- 中英 RESW 覆盖全部新页面；浅色 / 深色 / 高对比；100 / 150 / 200% DPI；Narrator 抽查；键盘全流程走查；`dotnet publish` x64 Release 自包含包；许可材料（GPLv3、mpv 依赖清单）更新；`README.md` 与 `docs/` 收口；按 §3 对照表逐行填验收记录。
+- 退出条件：对照表每行有「实现位置 + 验证记录」；无已知跨账号数据错误、凭据泄漏或关键导航不可用。
+
+| 阶段 | 工作量 | 累计 |
+|---|---|---|
+| W0 | 0.5 周 | 0.5 |
+| W1 | 2 周 | 2.5 |
+| W2 | 2 周 | 4.5 |
+| W3 | 3 周 | 7.5 |
+| W4 | 2 周 | 9.5 |
+| W5 | 4 周 | 13.5 |
+| W6 | 2 周 | 15.5 |
+| W7 | 1.5 周 | 17 |
+| W8 | 3 周 | 20 |
+| W9 | 2 周 | 22 |
+| W10 | 1.5 周 | 23.5 |
+
+区间 22–28 周：下限按现有 Infrastructure 代码迁移顺利计，上限计入 W5 / W6 的硬件验证返工。不含外部服务不可用造成的等待。
+
+---
+
+## 5. 关键决策与风险
+
+### 5.1 决策点（2026-10-11 用户已确认）
+
+| # | 决策 | 结论 | 影响 |
+|---|---|---|---|
+| D1 | 主内核与第二内核选型 | **mpv 主内核，MediaPlayer 第二内核，不引入 libVLC**；「自动」默认 mpv 直放。分析见 §5.4，W5 末按 §5.4 的测量项复核 | `PlaybackEngineChoice` 规则表与 DeviceProfile 默认值 |
+| D2 | 字幕渲染按内核分两套（mpv libass / MediaPlayer WebVTT） | **已确认分两套**（§2.4） | ASS 特效只在 mpv 下有；设置语义两边一致 |
+| D3 | 私密服务器解锁 | **Windows Hello（生物识别或 Hello PIN）→ 回退 Windows 账户密码（CredUI）** | 无 Hello 的设备也能用私密服务器；两者皆不可用时不允许启用私密 |
+| D4 | 拖动预览来源 | **与 macOS 相同：本地取帧 / 低码率第二路流为主；trickplay 只在两者不可用且服务器有图时兜底**（用户说明服务端几乎没有 trickplay） | `ScrubPreviewer` 三级回退顺序 |
+| D5 | 音乐 / 图书 / Cast / Discord | **W0 删除，不保留 `legacy/`**（用户确认现有代码基本为试验性质，可直接删除重做） | 播放器与详情页可完全按 macOS 结构重写 |
+| D6 | 设置独立窗口（对应 Mac ⌘,） | **独立窗口**（未提出异议，按建议执行） | WinUI 多窗口已在现有代码验证可行 |
+| D7 | 旧 SQLite 账号库迁移后是否删除 | **保留旧文件不删**（未提出异议，按建议执行） | 可回退 |
+| D8 | 现有代码的处置原则 | **逐文件评估，不符合 macOS 结构直接删除重写** | §3 表中「复用 / 改造」仅为参考标记 |
+
+### 5.2 Windows 内核能力矩阵（移植时填实测结果）
+
+| 能力 | mpv | MediaPlayer | 备注 |
+|---|---|---|---|
+| 直放 MKV 等容器 | ✅ | ❌（服务器转封装 HLS） | |
+| 蓝光 / DVD 原盘 | ❌（强制服务器转封装） | 服务器转封装 | 与 macOS 一致 |
+| 硬解 H.264 / HEVC / AV1 | ✅ D3D11VA | 依赖系统解码器扩展 | 探测后写入能力页 |
+| 内嵌文本字幕 | ✅ libass | 服务器提取 | |
+| 外挂 / 服务器字幕 | ✅ libass | ✅ WebVTT 客户端渲染 | |
+| 图形字幕（PGS） | ✅ 内核渲染 | 服务器烧录 | |
+| 音轨切换 | ✅ | ✅ | |
+| 置顶小窗 | ✅ | ✅ | 窗口级，与内核无关 |
+| 系统画中画（CompactOverlay） | ⚠️ 可用但无字幕轨 | ✅ 码流字幕 | 与 macOS 规则相同 |
+| VR 转平面 | ✅ GLSL hook | ❌（提示换 mpv） | |
+| 截图 / 画面比例 / 旋转 | ✅ | ⚠️ 旋转需自绘 | |
+| 任意 HTTP 请求头 | ✅ | ⚠️ | |
+| HDR10 / HLG 输出 | ✅ gpu-next（需系统 HDR 开启） | ⚠️ 依赖系统 | |
+| 杜比视界 | P5 / P8 libplacebo 映射，P7 基础层 | ❌ | 都不是原生 DV 信号 |
+| 全景声 | E-AC-3 / TrueHD 直通到接收器 | ❌ | 需 HDMI 直通链路验证 |
+| SMTC | ✅ 手动 | ✅ 原生 | |
+
+### 5.3 风险
+
+- **MediaPlayer 内核的实际覆盖面**取决于系统解码器安装情况（HEVC / AV1 扩展），能力探测必须在真机做；若覆盖面太窄，W5 末评估是否把它降级为「仅 HLS 转码兜底」。
+- **HDR 输出与直通**只能在对应硬件上验证；没有设备时相关行按「未验证」记录，不写成支持。
+- **mpv composition 与 WinUI 叠层**已在 M1 原型验证过尺寸 / DPI / 全屏；小窗的宽高比锁定与 `AppWindow` 尺寸修正需要重新验证。
+- **macOS 的 🟡 项**（代码完成未实机验收）可能本身有缺陷；移植时遇到与文档不符的行为，以 macOS 源码为准并在本文记录。
+- 现有 `Vela.Infrastructure` 代码迁入时要按 macOS 语义复核（例如 Emby 登录只发 `Pw`、ATS 式问题在 Windows 不存在但 TLS 校验不能放松）。
+
+### 5.4 MPV 与 VLC 在 Windows 上的对比（2026-10-11）
+
+结论：**主内核用 libmpv，不引入 libVLC**。理由按版本状态、渲染效果、功能覆盖、工程集成、性能五方面列出；本节为资料核实与现有代码事实，不是本机实测，实测项列在末尾。
+
+**版本与维护状态（2026-10 核实）**
+
+| | libmpv | libVLC |
+|---|---|---|
+| 可用稳定版 | 跟随 master 的 shinchiro 构建，本仓库锁定 20260903（`native-dependencies.json`） | 3.0.24 为稳定版；VLC 4.0 / libVLC 4 到 2026-10-09 仍只有 nightly（4.0.0.20261009），VideoLAN 明示「不稳定、无支持」 |
+| .NET 绑定 | 无官方绑定，本仓库已有自写 P/Invoke（`MpvSession`，D3D11 composition 已验证 20 次开关生命周期、200% DPI、全屏 / 小窗） | LibVLCSharp 3.10.0（2026-06-17），`LibVLCSharp.WinUI` 支持 WinUI 3 打包 / 非打包，但要求 libvlc ≥ 3.0.18，并有 3.0.19 / 3.0.20 下 WinUI 3 崩溃的记录（issue #632，是否已修未确认） |
+| Apple 端经验 | macOS 版以 KSPlayer（FFmpeg）为第二内核 | macOS 版曾接入 VLCKit 4.0.0a19，因切换内核断言崩溃、起播位置错位、OpenGL 输出死锁、画中画无字幕而移除（`ROADMAP.md` M7） |
+
+**渲染效果**
+
+| 能力 | mpv（`vo=gpu-next` + `gpu-api=d3d11`） | libVLC 3.x（D3D11 vout） |
+|---|---|---|
+| HDR10 / HLG 输出 | `target-colorspace-hint` 自动把交换链标为 HDR，D3D11 路径已支持（mpv issue #10158 后） | `--d3d11-hdr-mode` 直通；WinRT 交换链模式（LibVLCSharp.WinUI 所用）下是否生效**未核实** |
+| HDR → SDR 色调映射 | libplacebo 动态色调映射（场景直方图、峰值检测、色域映射） | 3.x 为静态 / 基础映射；动态映射要等 VLC 4 的 libplacebo 集成 |
+| 杜比视界 | P5 经 libplacebo RPU 重整形输出 PQ；P8 按 HDR10；P7 基础层（FEL / MEL 处理在 0.42+ 开发版） | 3.x 只读基础层，P5 颜色异常；4.x 才有 libplacebo |
+| HDR10+ | libplacebo 读逐帧元数据 | 无 |
+| 缩放 / 去色带 / 插帧 | 可选 ewa_lanczos 等高质量缩放器、deband、interpolation | 基础 |
+| 字幕 | libass | libass |
+| 音频直通 | `audio-spdif=ac3,eac3,dts,dts-hd,truehd` + `ao=wasapi` 独占 | `--spdif` |
+
+两者都没有真正的杜比视界信号输出（Windows 平台限制，只有官方 Dolby Vision 扩展能做动态元数据），差别在 mpv 能把 P5 正确重整形为 HDR10，VLC 3 不能。
+
+**功能覆盖（对本项目）**
+
+| 需求 | mpv | libVLC 3 |
+|---|---|---|
+| 直放 MKV / 内嵌字幕 / 多音轨 | ✅ | ✅ |
+| 取解码帧（VR 转平面、截图） | ✅ `screenshot-raw`；VR 用 GLSL hook 已在本仓库实现 | ✅ `libvlc_video_take_snapshot`；VR 需用其 360 投影或自建滤镜 |
+| 拖动预览第二实例 | ✅ `--vo=null` 实例 | ✅ 第二 MediaPlayer |
+| 网速 / 缓冲 / 帧率 / 丢帧统计 | ✅ 属性齐全（`cache-speed`、`demuxer-cache-duration`、`frame-drop-count`、`estimated-vf-fps`） | ⚠️ 统计项较少 |
+| 任意 HTTP 头 | ✅ | ✅ |
+| 蓝光 / DVD 菜单 | ❌（原盘走服务器转封装，与 macOS 一致） | ✅ libbluray / libdvdnav |
+| Chromecast | ❌ | ✅ 内置 chromecast 输出 |
+| 画中画字幕 | 应用叠加 | 应用叠加 |
+
+VLC 相对 mpv 只多出蓝光菜单与 Chromecast 两项，前者本计划已决定走服务器转封装，后者 Cast 已出范围。这与 macOS 版第 19 轮的判断一致：libVLC 只在需要 Chromecast 或本地 SMB / NFS 时才有价值。
+
+**工程集成**
+
+- 两者都是 FFmpeg 栈，同时引入会带两套 FFmpeg（各约 40–60 MB），且能力高度重叠；macOS 版正是因为「两套 FFmpeg 不能同时链接、维护成本高于收益」只保留一个 FFmpeg 内核。
+- mpv 在本仓库已有验证过的 composition 集成；VLC 需从零做 WinUI 集成并承担 3.0.19+ 的兼容性未知项。
+- 第二内核的价值在于**与 FFmpeg 栈不同**的能力（系统解码器、原生 CompactOverlay 字幕轨、SMTC），这是 MediaPlayer 能提供而 VLC 不能的。
+
+**性能**
+
+两者解码都走 D3D11VA 硬解，解码开销相当。差别在输出阶段：mpv `gpu-next` 的着色器阶段按配置可从极轻（`scale=bilinear`、关 deband）到较重（`ewa_lanczos` + 动态色调映射），GPU 占用随之变化，可由「视频设置」暴露；VLC 3 D3D11 vout 固定为轻量路径。没有本机实测数据，不下「谁更快」的结论。
+
+**W5 末复核 D1 的测量项**（只测 mpv 两种配置，不为对比而引入 VLC）
+
+| 样本 | 指标 | 配置 A（轻：bilinear、无 deband、静态色调映射） | 配置 B（默认：spline36、deband、动态色调映射） |
+|---|---|---|---|
+| 1080p H.264 8 Mbps | CPU %、GPU %、`frame-drop-count` / 10 min | | |
+| 4K HEVC HDR10 60 Mbps | 同上 + 起播到首帧 ms + seek 到出帧 ms | | |
+| 4K DV P5 | 同上 + 目视颜色是否正常 | | |
+| 4K HEVC 8K 宽 VR180 | 同上（GLSL hook 开启） | | |
+
+若配置 B 在目标机器（用户 MacBook 以外的 Windows 机型，待定）上 4K HDR 丢帧超过 0.1%，默认改为配置 A 并在「视频设置」提供切换。
+
+资料来源：VideoLAN 下载页与 nightlies（3.0.24 稳定、4.0 nightly 状态）；LibVLCSharp NuGet 3.10.0 与 mfkl「Introducing LibVLCSharp for WinUI」；LibVLCSharp GitLab issue #632；VLC 3.0 Vetinari 发布说明（D3D11 HDR10）；libplacebo README（DV P5 重整形、动态色调映射、D3D11 后端）；mpv issue #10158（gpu-next D3D11 HDR 交换链）；fliks PR #1497（gpu-next 下 DV P5 输出 HDR10 的实例）；macOS 版 `docs/ROADMAP.md` M7 与 `docs/PLAN.md` 第 19 轮（VLCKit 移除原因、libVLC 价值判断）。
+
+---
+
+## 6. 快捷键映射
+
+| macOS | Windows | 范围 |
+|---|---|---|
+| ⌘1–⌘5 首页 / 我的媒体 / 收藏 / 发现 / 订阅 | Ctrl+1–5 | 主窗口 |
+| ⌘F 搜索 | Ctrl+F | 主窗口 |
+| ⌘[ / ⌘] 返回 / 前进 | Alt+← / Alt+→、鼠标侧键 | 主窗口当前标签 |
+| ⌃⌘S 显示 / 隐藏边栏 | Ctrl+Shift+S | 主窗口 |
+| ⌘, 设置 | Ctrl+, | 全局 |
+| 回车打开、空格播放焦点卡片 | 同 | 卡片焦点 |
+| 空格 播放 / 暂停 | 空格 | 播放器 |
+| ← / → 快退 / 快进；长按临时倍速 | 同 | 播放器 |
+| ⌘← / ⌘→ 上一集 / 下一集 | Ctrl+← / Ctrl+→ | 播放器 |
+| ] / [ / \ 加快 / 减慢 / 正常速度 | 同 | 播放器 |
+| M 静音 | 同 | 播放器 |
+| ⌥⌘P 置顶小窗 | Ctrl+Alt+P | 播放器 |
+| ⇧⌥⌘P 系统画中画 | Ctrl+Alt+Shift+P | 播放器 |
+| ⇧⌘S 截图 | Ctrl+Shift+S | 播放器 |
+| F 切换全屏 | F、F11 | 播放器 |
+| Esc 退出全屏或关闭 | Esc | 播放器 |
+| 数字键 0–4 倍速（可选） | 同 | 播放器 |
+| 滚轮 / 触控板横扫快进快退 | 同（横向滚轮事件） | 播放器 |
+
+---
+
+## 7. 验证方式
+
+- **单元测试**：`tests/` 三个项目与 macOS 的 18 个测试文件一一对应，先移植测试再移植实现；每阶段 `dotnet test`。
+- **构建**：`dotnet build -p:Platform=x64` Debug 与 Release；W10 做 `dotnet publish` 自包含包。
+- **真实服务**：`docs/UI_UX.md` 记录的 Emby 4.10（8096）与 Jellyfin 12.0（18096）两台；每阶段退出条件里的联调项在这两台上做。
+- **界面**：每个页面在 800 / 1200 / 1920 DIP 宽度、深浅主题、150% DPI 各截一张；键盘全流程走一遍。
+- **硬件**：HDR 显示器、HDMI 接收器（直通）、触屏设备各至少一次；没有设备的项标「未验证」。
+- **记录**：§3 对照表每行在完成时补「实现文件 + 验证记录链接」，与 macOS `ROADMAP.md` 的 ✅ / 🟡 / ⬜ 状态标记一致。
+
+---
+
+## 8. 文档与仓库变更清单
+
+| 文件 | 处理 |
+|---|---|
+| `ROADMAP.md` | 内容替换为指向本文；旧内容移至 `docs/archive/ROADMAP-android.md` |
+| `docs/FEATURE_PARITY.md` | 移至 `docs/archive/FEATURE_PARITY-android.md` |
+| `docs/DEVELOPMENT.md` | §3 工程组织、§6 播放架构按本文 §2 改写 |
+| `docs/UI_UX.md` | 保留 Fluent 规范；§2 信息架构改为 macOS 侧栏结构；§5 快捷键改为本文 §6 |
+| `docs/SOURCE_BASELINE.md` | 新增 macOS 基线段落（仓库路径、提交、文档入口） |
+| `CONTEXT.md` | 术语增补：线路冷却、内核选择、目录身份（与 macOS 一致） |
+| `README.md` | 当前状态、阅读入口、运行方式改写 |
+| `src/Vela.App`、`prototypes/`、`tests/`、`tools/`、音乐 / 图书 / Cast / Discord 相关文件 | W0 单独提交删除 |
