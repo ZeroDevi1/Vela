@@ -1,0 +1,185 @@
+# Vela for Windows：界面视觉计划（Windows 11 规范）
+
+编写日期：2026-10-11。状态：**仅计划，未实施**。基线：`feat/macos-parity` 分支 `c9ed1c4`（W5 进行中）。
+
+本文是 [MACOS_PARITY_PLAN.md](MACOS_PARITY_PLAN.md) 中各阶段「外观留到界面验收」条目的统一落点，依据用户 2026-10-11 给出的三条方向：
+
+1. Vela 的开发规范不是多端统一，而是各端提供独特内容的同时遵循各自系统的开发规范。
+2. 强调色来自系统。
+3. 标题栏按 Windows 11 的开发规范设计。
+
+功能、设置项与流程仍以 macOS 版为准（对齐计划 §0）；本文只约束「同一功能在 Windows 上长什么样」。与 [UI_UX.md](UI_UX.md) 冲突处以本文为准，实施阶段 V0 负责把 UI_UX.md 改到一致。
+
+---
+
+## 1. 视觉方向
+
+### 1.1 原则
+
+- **对齐的是功能，不是外观。** macOS 版源码是功能规格；其中的 SwiftUI 版式、胶囊按钮、白色大按钮、红色进度、菜单栏结构都不是 Windows 的规格。
+- **框架用系统的，氛围交给内容。** 窗口材质、标题栏、导航、控件、字体、圆角、动效、强调色全部取自 WinUI 3 / Windows 11 的系统资源；电影感只来自海报、剧照和头图。
+- **判定方法**：一处界面如果能用系统控件及其默认样式表达，就不自绘；必须自绘的（轮播、媒体卡片、播放器控制层）取用系统主题资源，不写死色值、字号、圆角。
+- **Windows 的独特内容**指平台能力而不是换皮：Snap 布局、CompactOverlay、SMTC、Windows Hello、显示器硬件亮度、HDR / 直通输出等已在对齐计划 §3.9 列为「Windows 增项」，本文不新增功能。
+
+### 1.2 现状中属于「照搬 Mac」或写死的部分
+
+| 位置 | 现状 | 改为 |
+|---|---|---|
+| [MainWindow.xaml:22](../src/Vela.App/MainWindow.xaml:22) | 标题栏内放「前往」「服务器」`MenuBar`（对应 Mac 菜单栏） | 移除，见 §3.2 |
+| 对齐计划 D6 / §3.6 | 设置为独立窗口（对应 Mac ⌘,），顶部图标标签 | `NavigationView` 页脚的「设置」项，应用内页面，`SettingsCard` 式分组。**推翻已确认的 D6，需用户确认**，见 §6 |
+| [MediaCard.cs:69](../src/Vela.DesignSystem/Components/MediaCard.cs:69) | 进度条写死红色 `#E53935` | 系统强调色，见 §2 |
+| [MediaCard.cs:228](../src/Vela.DesignSystem/Components/MediaCard.cs:228) 等 | 圆角 14 的胶囊按钮；各处 `CornerRadius(n)` 写死 | `ControlCornerRadius`（4）用于控件，`OverlayCornerRadius`（8）用于卡片、浮层 |
+| 对齐计划 §3.4 | 详情页「白色大播放按钮」 | `AccentButtonStyle` 主按钮；次要操作用标准 `Button` / `ToggleButton` 图标按钮 |
+| 对齐计划 §3.3 | 卡片悬停放大 | 悬停不改变布局尺寸：系统卡片的填充 / 描边变化 + 叠加操作按钮 |
+| 对齐计划 §3.3 | 搜索推荐「红色页码点」、分类「胶囊」 | `PipsPager`、`SelectorBar` |
+| `Screens/*.cs`、`PlayerWindow.cs` | 约 50 处写死 `FontSize`、`Color.FromArgb`、`Colors.White` | WinUI 字体阶梯（Caption 12 / Body 14 / Subtitle 20 / Title 28）与主题画刷；图片上方的文字例外，见 §2.3 |
+| W3 记录 | 「深色默认」主题令牌（未做，当前跟随系统） | 默认跟随系统主题；设置提供 系统 / 浅色 / 深色 |
+
+### 1.3 材质与层次
+
+| 层 | 资源 |
+|---|---|
+| 窗口基础 | `MicaBackdrop`（已用）；标题栏与导航窗格透出 Mica |
+| 内容区 | `NavigationView` 默认内容层（`LayerFillColorDefaultBrush`，左上圆角 8，描边 `CardStrokeColorDefaultBrush`），不自绘背景 |
+| 卡片 / 分组 | `CardBackgroundFillColorDefaultBrush` + `CardStrokeColorDefaultBrush` |
+| 菜单、Flyout、对话框 | 控件默认（Acrylic），不覆盖 |
+| 播放器窗口 | 纯黑底，控制层固定深色主题；浮层用半透明遮罩，不用 Mica（视频上方不适用） |
+| 高对比 | 所有自绘元素在 `HighContrast` 主题字典中改用系统颜色（`SystemColorWindowColor`、`SystemColorHighlightColor` 等），遮罩与渐变关闭 |
+
+动效：页面切换用 `NavigationThemeTransition`，列表进入用系统默认过渡；系统关闭动画效果（`UISettings.AnimationsEnabled`）时轮播自动翻页与自绘过渡一并停止。
+
+---
+
+## 2. 强调色
+
+### 2.1 结论
+
+采用系统强调色，不设品牌强调色，也不提供应用内自选颜色。
+
+- 与方向 1 一致：Windows 11 应用的选中、主操作、进度默认都跟随用户在系统「个性化 → 颜色」里的选择。
+- 系统资源已按浅色 / 深色分别给出对比度合格的变体（深色用 `SystemAccentColorLight2`，浅色用 `SystemAccentColorDark1`），自定义色需要自己维护这两套并处理高对比。
+- 代价：失去固定的品牌色。品牌识别改由应用图标承担（标题栏图标、引导页、关于页）。
+
+### 2.2 使用范围
+
+| 用途 | 资源 |
+|---|---|
+| 主操作按钮（播放、添加服务器、解锁） | `AccentButtonStyle` |
+| 导航选中指示、`SelectorBar` 选中、`ToggleSwitch`、`Slider`、`ProgressBar` / `ProgressRing` | 控件默认，不覆盖 |
+| 卡片观看进度、播放器进度条已播段、轮播页码当前点 | `AccentFillColorDefaultBrush` |
+| 「下一集」「当前」描边与标记、资源卡选中勾 | `AccentFillColorDefaultBrush` / `AccentTextFillColorPrimaryBrush` |
+| 链接文字 | `HyperlinkButton` 默认 |
+| 错误、警告、成功 | `SystemFillColorCritical/Caution/SuccessBrush`，不用强调色 |
+
+不用强调色的地方：大面积背景、角标底色（未看数、评分沿用深色遮罩 + 白字）、类型卡片的底色（[LibraryScreens.cs:268](../src/Vela.App/Screens/LibraryScreens.cs:268) 的按名称取色属于内容色，保留）。
+
+### 2.3 图片上方的元素
+
+头图、轮播、卡片角标、播放器控制层压在图片或视频上，底色与应用主题无关、恒为深色遮罩：
+
+- 这些子树设 `RequestedTheme="Dark"`，文字与图标用主题资源解析出的深色主题值（即白色系），强调色自动取深色变体，保证在遮罩上的对比度。
+- 因此 `Colors.White` 的写死可以去掉，但遮罩本身（黑色半透明渐变）保留为常量，集中到设计系统。
+
+### 2.4 实现约束
+
+- 新增 `Vela.DesignSystem/Theme/VelaResources.xaml`（含 `ThemeDictionaries`：Default / Light / HighContrast），在 [App.xaml](../src/Vela.App/App.xaml) 合并；间距、圆角、遮罩、卡片尺寸等令牌从 `VelaTheme` 静态类迁入或与之对应。
+- 目前页面多为 C# 代码构建，`{ThemeResource}` 不可用。自绘控件（`MediaCard`、`MediaShelf`、轮播、播放器控制层）改为带 XAML 模板的控件或在 `ActualThemeChanged` 时重新取画刷；不允许在静态字段里缓存主题画刷（现状 `MediaCard` 的 `static readonly Brush` 即此问题）。
+- 系统强调色在运行中变化时（`UISettings.ColorValuesChanged`）无需重启即生效；用 XAML 主题资源的部分自动更新，代码取色的部分须订阅并刷新。
+
+---
+
+## 3. 标题栏
+
+### 3.1 规范要点（Windows 11）
+
+依据微软 [Title bar 设计指南](https://learn.microsoft.com/windows/apps/design/basics/titlebar-design) 与 [TitleBar 控件](https://learn.microsoft.com/windows/apps/develop/title-bar)；数值在实施时对照当前文档与 Windows App SDK 2.4.0 实际行为复核。
+
+- 高度：标准 32 DIP；含搜索框等交互内容时用高标题栏 48 DIP。
+- 从左到右：返回按钮 → 窗格开关 → 应用图标（16×16）→ 标题（Caption 字体）→ 居中内容（搜索）→ 右侧内容（账号）→ 系统标题按钮（最小化 / 最大化 / 关闭，由系统绘制）。
+- 系统行为必须保留：空白处拖动、双击最大化 / 还原、右键与 Alt+Space 系统菜单、最大化按钮悬停的 Snap 布局、窗口失活时标题与图标变淡。
+- 交互控件不参与拖动命中；标题栏内始终留有可拖动的空白区域。
+- 标题按钮的前景色随标题栏实际主题变化；应用主题与系统主题不一致时需显式同步。
+- 背景透出 Mica，不画实色条。
+
+### 3.2 主窗口
+
+```text
+[←][≡]  ▣ Vela                [ 🔍 搜索电影、剧集…            ]            (●)   ─  □  ✕
+ 返回 窗格  图标 标题              TitleBar.Content：AutoSuggestBox       RightHeader  系统按钮
+```
+
+| 项 | 设计 |
+|---|---|
+| 控件 | 继续用 WinUI `TitleBar`（[MainWindow.xaml:14](../src/Vela.App/MainWindow.xaml:14)）+ `ExtendsContentIntoTitleBar` + `SetTitleBar`，由控件处理拖动区与标题按钮留白；不手绘窗口按钮 |
+| 高度 | 48 DIP（因含搜索框）；`AppWindow.TitleBar.PreferredHeightOption = Tall` 使系统按钮同高 |
+| 返回 | 标题栏自带返回按钮，始终可见，无历史时禁用（现状已如此）；「前进」不放标题栏，保留 Alt+→ 与鼠标侧键 |
+| 窗格开关 | 标题栏自带（现状已如此），`NavigationView` 自身的开关与返回按钮保持隐藏 |
+| 图标与标题 | Vela 图标 16×16 + 「Vela」；不加副标题。当前页面名称由页面内的标题呈现，不重复进标题栏 |
+| 搜索 | `AutoSuggestBox` 放 `TitleBar.Content`，居中，最大宽度约 580 DIP；Ctrl+F / Ctrl+E 聚焦；提交后进入搜索页，联想沿用现有逻辑。没有服务器（引导页）时禁用。窗口宽度不足时收为搜索图标按钮（控件是否自动处理，实施时实测） |
+| 右侧 | 当前服务器头像按钮（无头像时为首字 / 图标，私密为锁形），点开 `MenuFlyout`：编辑当前服务器、添加服务器、立即锁定私密服务器、设置。承接被移除的「服务器」菜单 |
+| MenuBar | 移除。「前往」各项的快捷键（Ctrl+1–5、Alt+← / →、Ctrl+Shift+S）改挂到窗口根元素的 `KeyboardAccelerators`，行为不变；快捷键可发现性由导航项与按钮的 ToolTip 提供 |
+| 主题同步 | 用户在设置中选了与系统不同的主题时，同步标题按钮主题（`AppWindow.TitleBar.PreferredTheme`，实施时确认 2.4.0 可用；不可用则设 `ButtonForegroundColor` 等） |
+| 全宽覆盖层 | 引导页、私密遮挡、提示条仍在标题栏下方（第 1 行），不遮标题栏；私密遮挡时搜索框与头像菜单禁用 |
+
+### 3.3 播放器窗口
+
+现状（[PlayerWindow.cs:100](../src/Vela.App/Player/PlayerWindow.cs:100)）只设了 `ExtendsContentIntoTitleBar`，没有指定标题栏元素：顶部默认 32 DIP 全宽都是拖动区，与控制层顶行按钮重叠。
+
+| 项 | 设计 |
+|---|---|
+| 形态 | 内容铺满整个窗口，视频延伸到标题栏下；系统标题按钮保留在右上角（保证 Snap 与关闭行为） |
+| 标题按钮 | 固定深色主题（白色字形），高度 48 |
+| 顶行控制 | 左：返回（关闭播放器）+ 标题 / 季集；右侧按钮整体避开系统按钮区，留白取 `AppWindow.TitleBar.RightInset`，不写死 138 |
+| 拖动区 | 顶行空白处可拖动；顶行按钮用 `InputNonClientPointerSource` 设为穿透区域，窗口尺寸、DPI、控制层显隐变化时重算 |
+| 自动隐藏 | 控制层隐藏时顶行内容淡出，系统按钮不强行隐藏（鼠标移到顶部仍可用）；全屏（`FullScreen` presenter）时系统按钮由系统隐藏，控制层顶行提供退出全屏与关闭 |
+| 小窗 / CompactOverlay | W6 实现时按各自 presenter 的规则，无自绘标题栏 |
+
+### 3.4 对话框与次级窗口
+
+`ContentDialog`、`Flyout` 无标题栏问题。若 §6 确认设置改为应用内页面，则主窗口与播放器窗口之外不再有带标题栏的窗口。
+
+---
+
+## 4. 其余界面的落点（摘要）
+
+只列与对齐计划原描述不同的部分；未列出的按原计划。
+
+| 界面 | 调整 |
+|---|---|
+| 侧边栏 | `NavigationView` 标准外观：分组用 `NavigationViewItemHeader`（服务器 / 浏览），数量用 `InfoBadge`，「设置」「添加服务器」在页脚；窄窗口按 640 / 1008 断点自动收为图标栏与最小化 |
+| 页面头部 | 页面标题（Title 字体）+ 右侧 `CommandBar`；媒体库的排序、筛选、样式切换留在页面头部的 `CommandBar`，不进标题栏（推翻对齐计划 §3.3「放窗口标题栏右侧」） |
+| 首页分类、媒体库分段、集数区间 | `SelectorBar` |
+| 轮播 | 保留自绘；页码用 `PipsPager`，翻页按钮用系统图标按钮样式 |
+| 媒体卡片 | 圆角 8；悬停显示操作按钮与轻微描边，不缩放；焦点用系统焦点框（`UseSystemFocusVisuals`） |
+| 详情页 | 头图保留；主操作一行：`AccentButtonStyle` 播放 + 图标按钮（下载 / 已看 / 收藏 / 更多）；季选择 `ComboBox` 或 `DropDownButton`；媒体信息 `Expander` |
+| 播放器控制层 | 图标按钮 40 DIP 点击区、Segoe Fluent Icons；进度条已播段用强调色；面板用 `Flyout` / `MenuFlyout` 默认样式 |
+| 设置 | 见 §6 |
+
+---
+
+## 5. 实施阶段
+
+每阶段单独提交；外观验收需实际截图，构建通过或控件树核对不算。
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| V0 文档 | UI_UX.md 清理互相冲突的段落（「深色默认」等 2026-09 的三轮追加记录移入 `docs/archive/`）；对齐计划 §3 / D6 按本文修订 | 文档间无冲突描述 |
+| V1 主题资源与强调色 | `VelaResources.xaml`；去掉写死色值 / 字号 / 圆角；主题切换设置（系统 / 浅色 / 深色）；高对比字典 | 浅色、深色、高对比各截首页与详情页；运行中改系统强调色与主题，界面即时跟随 |
+| V2 主窗口标题栏 | §3.2 全部条目 | 100% / 150% / 200% DPI 下：拖动、双击最大化、右键系统菜单、Snap 布局浮层、失活变淡、搜索框与头像菜单可点、窄窗口（480 DIP）不重叠 |
+| V3 导航外壳 | §4 侧边栏；快捷键迁移 | Ctrl+1–5、Alt+← / →、Ctrl+Shift+S、Ctrl+F 实际按键；三档宽度截图 |
+| V4 页面与卡片 | §4 其余条目；对齐计划 W3 / W4 记录里「留到界面验收」的版式项（轮播循环、搜索推荐版式、compact 竖排、`BackdropTone`）逐条决定做或不做 | 800 / 1200 / 1920 DIP × 浅色 / 深色截图；键盘焦点走查 |
+| V5 播放器窗口 | §3.3；控制层取用主题资源 | 窗口 / 最大化 / 全屏三种状态下拖动与系统按钮；顶行按钮不被拖动区吞掉 |
+
+顺序上 V1 → V2 → V3 先行，V4、V5 可并行；V5 依赖 W5 剩余的播放器面板完成，避免返工。
+
+---
+
+## 6. 待确认
+
+| # | 问题 | 建议 |
+|---|---|---|
+| Q1 | 设置由「独立窗口」（已确认的 D6）改为 `NavigationView` 页脚进入的应用内页面 | 改。独立设置窗口 + 顶部图标标签是 macOS 惯例；Windows 11 自带应用的设置均在应用内页面。9 个标签变为设置页内的分组或二级页，条目与键名不变 |
+| Q2 | 移除标题栏 `MenuBar` 后，是否还需要一处集中列出快捷键 | 设置 → 关于 下放一张快捷键表即可，不恢复菜单栏 |
+| Q3 | 播放器是否也提供浅色控制层 | 不提供，播放器恒为深色 |
+
+未确认前，V0–V3 中不依赖 Q1 的部分可先做；Q1 影响标题栏头像菜单里的「设置」入口与 W7 的结构。
