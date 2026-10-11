@@ -39,6 +39,8 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
     private int _completedDownloads;
     /// <summary>媒体打开后要跳到的起播位置（秒）；0 为从头。</summary>
     private double _pendingStart;
+    /// <summary>当前媒体时间轴 0 点对应的影片位置（秒），见 <see cref="PlaybackSource.TimeOffset"/>。</summary>
+    private double _offset;
     private bool _ended;
     private bool _stopped;
     private VideoTransform _transform = new();
@@ -101,7 +103,7 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
     public double Volume { get; private set => SetProperty(ref field, value); } = 1;
     public (int Width, int Height) VideoSize { get; private set => SetProperty(ref field, value); }
 
-    public double PreciseCurrentTime => _stopped ? CurrentTime : _player.PlaybackSession.Position.TotalSeconds;
+    public double PreciseCurrentTime => _stopped ? CurrentTime : _player.PlaybackSession.Position.TotalSeconds + _offset;
 
     public double? CurrentFrameRate()
     {
@@ -113,7 +115,7 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
     public IReadOnlyList<(string Name, string Value)> Diagnostics()
     {
         if (_stopped || _item is null) return [];
-        var items = new List<(string, string)> { ("播放器状态", _player.PlaybackSession.PlaybackState.ToString()) };
+        var items = new List<(string, string)>();
         if (_item.VideoTracks.Count > 0)
         {
             var video = _item.VideoTracks[0].GetEncodingProperties();
@@ -138,6 +140,7 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
         var generation = ++_generation;
         _failure = null;
         _ended = false;
+        _offset = source.TimeOffset;
         _lastDownloadFailure = null;
         _completedDownloads = 0;
         CurrentTime = source.StartTime;
@@ -155,11 +158,23 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
         AdaptiveMediaSource? adaptive = null;
         try
         {
-            if (source.Url.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+            if (source.HlsPlaylist is not null || source.Url.AbsolutePath.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
             {
                 var client = new Windows.Web.Http.HttpClient();
                 foreach (var header in source.HttpHeaders) client.DefaultRequestHeaders.TryAppendWithoutValidation(header.Key, header.Value);
-                var created = await AdaptiveMediaSource.CreateFromUriAsync(source.Url, client);
+                AdaptiveMediaSourceCreationResult created;
+                if (source.HlsPlaylist is { } playlist)
+                {
+                    // 裁剪后的列表直接从内存给出；列表里的地址都是绝对地址，Url 只作基地址。
+                    var content = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+                    await content.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(System.Text.Encoding.UTF8.GetBytes(playlist)));
+                    content.Seek(0);
+                    created = await AdaptiveMediaSource.CreateFromStreamAsync(content, source.Url, "application/vnd.apple.mpegurl", client);
+                }
+                else
+                {
+                    created = await AdaptiveMediaSource.CreateFromUriAsync(source.Url, client);
+                }
                 if (created.Status == AdaptiveMediaSourceCreationStatus.Success) adaptive = created.MediaSource;
                 if (adaptive is not null)
                 {
@@ -191,7 +206,7 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
         _adaptive = adaptive;
         // 不用带起始时间的 MediaPlaybackItem 构造：那样位置与时长都会变成相对起点的值，与服务器时间轴不一致。
         _item = new MediaPlaybackItem(media);
-        _pendingStart = source.StartTime;
+        _pendingStart = Math.Max(0, source.StartTime - _offset);
         _player.Source = _item;
         _player.Play();
         previous?.Source.Dispose();
@@ -219,9 +234,9 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
     public void Seek(double seconds)
     {
         if (_stopped || _item is null) return;
-        var target = Math.Max(0, Duration > 0 ? Math.Min(seconds, Duration) : seconds);
+        var target = Math.Max(_offset, Duration > 0 ? Math.Min(seconds, Duration) : seconds);
         _ended = false;
-        _player.PlaybackSession.Position = TimeSpan.FromSeconds(target);
+        _player.PlaybackSession.Position = TimeSpan.FromSeconds(target - _offset);
         CurrentTime = target;
     }
 
@@ -310,16 +325,16 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
             return;
         }
         var position = session.Position.TotalSeconds;
-        CurrentTime = position;
+        CurrentTime = position + _offset;
         // 直播等未知时长报告为极大值。
         var duration = session.NaturalDuration.TotalSeconds;
-        Duration = duration is > 0 and < 1e7 ? duration : 0;
+        Duration = duration is > 0 and < 1e7 ? duration + _offset : 0;
         var buffered = position;
         foreach (var range in session.GetBufferedRanges())
         {
             if (range.Start.TotalSeconds <= position + 1 && range.End.TotalSeconds > buffered) buffered = range.End.TotalSeconds;
         }
-        BufferedTime = buffered;
+        BufferedTime = buffered + _offset;
         Rate = session.PlaybackRate;
         VideoSize = ((int)session.NaturalVideoWidth, (int)session.NaturalVideoHeight);
         NetworkThroughput = _adaptive is { InboundBitsPerSecond: > 0 } adaptive ? adaptive.InboundBitsPerSecond : null;

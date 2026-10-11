@@ -36,6 +36,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private bool _loaded;
     private string? _failure;
     private bool _stopped;
+    /// <summary>当前媒体使用的临时播放列表文件；没有时为 null。</summary>
+    private string? _playlistFile;
+    private readonly List<string> _stalePlaylistFiles = [];
+    /// <summary>当前媒体时间轴 0 点对应的影片位置（秒），见 <see cref="PlaybackSource.TimeOffset"/>。</summary>
+    private double _offset;
 
     /// <summary>应用目录下是否带有 libmpv；缺失时调用方改用系统内核并提示。</summary>
     public static bool IsAvailable => File.Exists(Path.Combine(AppContext.BaseDirectory, "libmpv-2.dll"));
@@ -79,14 +84,15 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public string? VideoDecodeIssue { get; private set => SetProperty(ref field, value); }
     public bool HasSubtitle { get; private set => SetProperty(ref field, value); }
 
-    public double PreciseCurrentTime => _stopped ? CurrentTime : _session.GetDouble("time-pos") ?? CurrentTime;
+    public double PreciseCurrentTime => _stopped ? CurrentTime : _session.GetDouble("time-pos") + _offset ?? CurrentTime;
 
     public double SubtitleDelay
     {
-        get => _stopped ? 0 : _session.GetDouble("sub-delay") ?? 0;
+        // 字幕文件按影片位置计时，媒体时间轴有偏移时要让字幕提前同样的量；对外只暴露用户设定的部分。
+        get => _stopped ? 0 : (_session.GetDouble("sub-delay") ?? -_offset) + _offset;
         set
         {
-            if (!_stopped) _session.TrySetProperty("sub-delay", Text(value));
+            if (!_stopped) _session.TrySetProperty("sub-delay", Text(value - _offset));
         }
     }
 
@@ -103,8 +109,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             ("输出色域", "video-target-params/primaries"), ("输出传递函数", "video-target-params/gamma"),
             ("音轨", "current-tracks/audio/lang"), ("字幕轨", "current-tracks/sub/lang"), ("字幕格式", "current-tracks/sub/codec"),
             ("音频解码器", "audio-codec-name"), ("音频输出格式", "audio-out-params/format"), ("音频输出声道", "audio-out-params/channels"),
-            ("丢帧（解码）", "decoder-frame-drop-count"), ("丢帧（输出）", "frame-drop-count"),
-            ("等待缓存", "paused-for-cache"), ("定位中", "seeking"), ("内核空闲", "core-idle"), ("视频输出就绪", "vo-configured")
+            ("丢帧（解码）", "decoder-frame-drop-count"), ("丢帧（输出）", "frame-drop-count")
         ];
         return [.. items.Select(item => (item.Name, Value: _session.TryGetText(item.Property))).Where(item => !string.IsNullOrEmpty(item.Value))!];
     }
@@ -115,6 +120,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _loading = true;
         _loaded = false;
         _failure = null;
+        _offset = source.TimeOffset;
         VideoDecodeIssue = null;
         CurrentTime = source.StartTime;
         Duration = 0;
@@ -122,7 +128,9 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         try
         {
             // 起播位置与请求头是按文件生效的选项，须在 loadfile 之前设置。
-            _session.SetProperty("start", source.StartTime > 0 ? "+" + Text(source.StartTime) : "none");
+            var start = source.StartTime - _offset;
+            _session.SetProperty("start", start > 0 ? "+" + Text(start) : "none");
+            _session.TrySetProperty("sub-delay", Text(-_offset));
             _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
             if (source.ForwardBufferSeconds > 0)
             {
@@ -134,12 +142,29 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _session.SetProperty("aid", source.AudioOrdinal is { } audio ? Text(audio + 1) : "auto");
             _session.SetProperty("sid", source.SubtitleOrdinal is { } subtitle ? Text(subtitle + 1) : source.UsesDefaultSubtitle ? "auto" : "no");
             _session.SetProperty("pause", "no");
-            _session.Command("loadfile", source.Url.IsFile ? source.Url.LocalPath : source.Url.AbsoluteUri, "replace");
+            DeletePlaylistFile();
+            var location = source.Url.IsFile ? source.Url.LocalPath : source.Url.AbsoluteUri;
+            if (source.HlsPlaylist is { } playlist)
+            {
+                // FFmpeg 只按 .m3u8 扩展名识别 HLS，所以落成临时文件；本地列表引用网络分片还须放开协议白名单。
+                location = _playlistFile = WritePlaylistFile(playlist);
+                _session.SetProperty("demuxer-lavf-o", "protocol_whitelist=[file,crypto,data,http,https,tcp,tls]");
+            }
+            else
+            {
+                _session.SetProperty("demuxer-lavf-o", "");
+            }
+            _session.Command("loadfile", location, "replace");
         }
         catch (MpvException error)
         {
             _loading = false;
             _failure = Describe(error.ErrorCode);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            _loading = false;
+            _failure = "无法写入临时播放列表：" + error.Message;
         }
         Status = _failure is null ? PlaybackStatusKind.Loading : PlaybackStatus.Failed(_failure);
         _timer.Start();
@@ -164,8 +189,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public void Seek(double seconds)
     {
         if (_stopped || !_loaded) return;
-        var target = Math.Max(0, Duration > 0 ? Math.Min(seconds, Duration) : seconds);
-        TryCommand("seek", Text(target), PreciseSeeking ? "absolute+exact" : "absolute+keyframes");
+        var target = Math.Max(_offset, Duration > 0 ? Math.Min(seconds, Duration) : seconds);
+        TryCommand("seek", Text(target - _offset), PreciseSeeking ? "absolute+exact" : "absolute+keyframes");
         CurrentTime = target;
     }
 
@@ -264,7 +289,38 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _attachedSwapChain = 0;
         }
         _session.Dispose();
+        DeletePlaylistFile();
         Status = PlaybackStatus.Idle;
+    }
+
+    /// <summary>把裁剪后的播放列表写到临时目录；文件里的分片地址带 token，换片与停止时即删除。</summary>
+    /// <exception cref="IOException">临时目录不可写。</exception>
+    private static string WritePlaylistFile(string playlist)
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "Vela");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, $"hls-{Guid.NewGuid():N}.m3u8");
+        File.WriteAllText(path, playlist);
+        return path;
+    }
+
+    /// <summary>删除不再使用的临时播放列表。mpv 换片前仍占用旧文件，删不掉的留到下次（换片或停止后）再试。</summary>
+    private void DeletePlaylistFile()
+    {
+        if (_playlistFile is { } current) _stalePlaylistFiles.Add(current);
+        _playlistFile = null;
+        _stalePlaylistFiles.RemoveAll(path =>
+        {
+            try
+            {
+                File.Delete(path);
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        });
     }
 
     /// <summary>消费事件、同步交换链并刷新观察属性。</summary>
@@ -301,9 +357,9 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             return;
         }
         var position = _session.GetDouble("time-pos");
-        if (position is { } time) CurrentTime = Math.Max(0, time);
-        Duration = _session.GetDouble("duration") ?? Duration;
-        BufferedTime = _session.GetDouble("demuxer-cache-time") ?? CurrentTime;
+        if (position is { } time) CurrentTime = Math.Max(0, time) + _offset;
+        Duration = _session.GetDouble("duration") + _offset ?? Duration;
+        BufferedTime = _session.GetDouble("demuxer-cache-time") + _offset ?? CurrentTime;
         Rate = _session.GetDouble("speed") ?? Rate;
         IsMuted = _session.GetFlag("mute") ?? IsMuted;
         NetworkThroughput = _session.GetDouble("cache-speed") is { } bytesPerSecond ? bytesPerSecond * 8 : null;
@@ -318,7 +374,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
 
         // 选中了视频轨、已播放一段时间却始终没有配置好视频输出：解码器打不开该视频流。
         var hasVideoTrack = _session.TryGetText("current-tracks/video/id") is not null;
-        VideoDecodeIssue = hasVideoTrack && CurrentTime > DecodeIssueGrace && !paused && _session.GetFlag("vo-configured") == false
+        VideoDecodeIssue = hasVideoTrack && CurrentTime - _offset > DecodeIssueGrace && !paused && _session.GetFlag("vo-configured") == false
             ? "视频解码失败，只有声音。可在「更多」中换用系统内核，或改为服务器转码"
             : null;
     }

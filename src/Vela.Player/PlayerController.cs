@@ -67,6 +67,10 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     public Action? OnRequestClose { get; set; }
     /// <summary>拖动进度时请求某一时刻的预览帧（秒）；由会话按播放方式提供。</summary>
     public Action<double>? OnScrubPreview { get; set; }
+    /// <summary>
+    /// 定位拦截：返回 true 表示会话已自行处理（如转码流定位到尚未转码的位置时重新选流），控制器不再让内核定位。
+    /// </summary>
+    public Func<double, bool>? SeekInterceptor { get; set; }
 
     /// <summary>用户关闭过的「下一集」提示不再自动弹出，直到切换条目。</summary>
     private bool _upNextDismissed;
@@ -121,7 +125,15 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         OnPlayPrevious = null;
         OnRequestClose = null;
         OnScrubPreview = null;
+        SeekInterceptor = null;
         Engine.Stop();
+    }
+
+    /// <summary>跳到影片的某一位置（秒）；界面上所有定位都经过这里。</summary>
+    public void Seek(double seconds)
+    {
+        if (SeekInterceptor?.Invoke(seconds) == true) return;
+        Engine.Seek(seconds);
     }
 
     // 片段
@@ -133,7 +145,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     /// <summary>跳到区段末尾；没有结束位置的区段不处理。</summary>
     public void Skip(PlaybackSegment segment)
     {
-        if (segment.End is { } end) Engine.Seek(end);
+        if (segment.End is { } end) Seek(end);
     }
 
     // 下一集
@@ -237,7 +249,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
 
     public void SkipBy(double seconds)
     {
-        Engine.Seek(Engine.CurrentTime + seconds);
+        Seek(Engine.CurrentTime + seconds);
         Flash(new PlayerHud.Skip(seconds));
     }
 
@@ -387,7 +399,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         var target = ScrubTime;
         ScrubTime = null;
         ScheduleAutoHide();
-        if (commit && target is { } time) Engine.Seek(time);
+        if (commit && target is { } time) Seek(time);
     }
 
     // 长按倍速

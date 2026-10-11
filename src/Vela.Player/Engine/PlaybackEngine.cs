@@ -42,12 +42,22 @@ public sealed record PlaybackSource
     public required Uri Url { get; init; }
     public required string Title { get; init; }
     public string? Subtitle { get; init; }
-    /// <summary>起播位置（秒）；断点续播时使用。</summary>
+    /// <summary>起播位置（影片位置，秒）；断点续播时使用。</summary>
     public double StartTime { get; init; }
     /// <summary>部分直链需要的额外请求头。系统内核只对 HLS 生效，优先使用 URL 鉴权。</summary>
     public IReadOnlyDictionary<string, string> HttpHeaders { get; init; } = new Dictionary<string, string>();
     /// <summary>前向缓冲时长（秒）；0 表示交给内核决定。</summary>
     public int ForwardBufferSeconds { get; init; }
+    /// <summary>
+    /// 裁剪后的 HLS 媒体列表文本（地址均为绝对地址）；非 null 时内核播放它而不是 <see cref="Url"/> 指向的列表。
+    /// 与 <see cref="TimeOffset"/> 配套：列表只含影片某一位置之后的分片。
+    /// </summary>
+    public string? HlsPlaylist { get; init; }
+    /// <summary>
+    /// 媒体自身时间轴的 0 点在影片中的位置（秒）。内核对外报告的位置 / 时长 / 缓冲与接受的定位目标都是影片位置，内部换算。
+    /// 定位到早于它的位置做不到，调用方应重新选流。
+    /// </summary>
+    public double TimeOffset { get; init; }
     /// <summary>起播时选中的内嵌音轨（同类轨道内的序号，从 0 开始）；null 用媒体自身的默认音轨。只有直放原文件的内核使用。</summary>
     public int? AudioOrdinal { get; init; }
     /// <summary>起播时选中的内嵌字幕轨序号；null 为不显示（除非 <see cref="UsesDefaultSubtitle"/>）。只有自己渲染字幕的内核使用。</summary>

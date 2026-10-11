@@ -18,6 +18,10 @@ public sealed partial class PlayerSession : ObservableObject
 {
     /// <summary>关闭时等待「停止」上报送达的上限；超过后不再等待，避免服务器不可达时窗口关不掉。</summary>
     private static readonly TimeSpan StopReportTimeout = TimeSpan.FromSeconds(3);
+    /// <summary>转码流里，定位目标超出已缓冲位置多少秒就改为重新选流（服务器不响应远处分片的请求，见 <see cref="HlsPlaylist"/>）。</summary>
+    private const double TranscodeSeekReach = 15;
+    /// <summary>取转码播放列表用。地址带 token，不得写入日志。</summary>
+    private static readonly HttpClient PlaylistHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
 
     private readonly AppModel _model;
     private readonly PlayerPreferences _preferences;
@@ -76,7 +80,8 @@ public sealed partial class PlayerSession : ObservableObject
         Controller = new PlayerController(CreateEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv), _preferences)
         {
             OnPlayNext = () => _ = PlayNextAsync(),
-            OnPlayPrevious = () => _ = PlayPreviousAsync()
+            OnPlayPrevious = () => _ = PlayPreviousAsync(),
+            SeekInterceptor = InterceptSeek
         };
         _ticker = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _ticker.Interval = TimeSpan.FromSeconds(1);
@@ -210,9 +215,19 @@ public sealed partial class PlayerSession : ObservableObject
         var actual = requested;
         var directPlay = stream.Method == StreamMethod.DirectPlay;
 
-        // 4. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
-        var previousReporter = _reporter;
-        var previousPosition = Controller.Engine.CurrentTime;
+        // 4. 先结束旧码流的上报（服务器随之结束旧转码进程）：若晚于新码流起播才送达，服务器可能把新转码一并结束。
+        if (_reporter is { } previousReporter)
+        {
+            _reporter = null;
+            await Task.WhenAny(previousReporter.StopAsync(Controller.Engine.CurrentTime), Task.Delay(StopReportTimeout));
+            if (generation != _generation) return;
+        }
+
+        // 5. 转码流：把播放列表裁到起播点，播放器要的第一片就是服务器正在转码的那一片。
+        var playlist = stream.Method == StreamMethod.Transcode ? await TrimmedPlaylistAsync(stream.Url, start) : null;
+        if (generation != _generation) return;
+
+        // 6. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
         UseEngine(actual);
         Stream = stream;
         AudioIndex = audio;
@@ -224,6 +239,7 @@ public sealed partial class PlayerSession : ObservableObject
             new PlaybackSource
             {
                 Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                HlsPlaylist = playlist?.Text, TimeOffset = playlist?.Offset ?? 0,
                 // 服务器的默认音轨（Emby 会记住上次选择）不一定是文件里标记的默认轨，直放时须明确告诉内核。
                 // 转码流里只有服务器选好的一条音轨，且不带字幕轨：序号只对直放有意义。
                 AudioOrdinal = directPlay && audio is { } audioIndex ? PlaybackRules.EmbeddedOrdinal(source.AudioStreams, audioIndex) : null,
@@ -234,13 +250,47 @@ public sealed partial class PlayerSession : ObservableObject
             resetMetadata);
         if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
 
-        // 旧码流的「停止」上报会结束服务器上的旧转码进程；与新会话的上报各自串行，互不影响。
-        if (previousReporter is not null) _ = previousReporter.StopAsync(previousPosition);
         _reporter = new PlaybackReporter(
             client,
             new PlaybackReportState(item.Id, source.Id, stream.PlaySessionId, start, false, stream.ReportPlayMethod, audio, subtitle),
             stream.Method == StreamMethod.Transcode,
             onFailure: (name, reason) => _logger.LogWarning("播放上报 {Event} 失败：{Reason}", name, reason));
+    }
+
+    /// <summary>
+    /// 取转码流的媒体列表并裁到 <paramref name="start"/>。取不到或不是点播列表时为 null：照常播放原列表（从头或近处起播不受影响）。
+    /// </summary>
+    private async Task<TrimmedPlaylist?> TrimmedPlaylistAsync(Uri url, double start)
+    {
+        try
+        {
+            var text = await PlaylistHttp.GetStringAsync(url);
+            var mediaUrl = url;
+            if (HlsPlaylist.FirstVariant(text, url) is { } variant)
+            {
+                mediaUrl = variant;
+                text = await PlaylistHttp.GetStringAsync(variant);
+            }
+            return HlsPlaylist.Trim(text, mediaUrl, start);
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or UriFormatException)
+        {
+            _logger.LogWarning("转码播放列表读取失败，按原列表播放：{Reason}", error.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 转码流的定位：目标早于当前列表起点，或远在已缓冲位置之后（服务器还没转码到），都改为从目标位置重新选流。
+    /// </summary>
+    private bool InterceptSeek(double target)
+    {
+        if (Stream?.Method != StreamMethod.Transcode || Item is null) return false;
+        var engine = Controller.Engine;
+        var offset = Controller.Source?.TimeOffset ?? 0;
+        if (target >= offset && target <= Math.Max(engine.BufferedTime, engine.CurrentTime) + TranscodeSeekReach) return false;
+        _ = RestartAsync(position: Math.Max(0, engine.Duration > 0 ? Math.Min(target, engine.Duration - 1) : target));
+        return true;
     }
 
     /// <summary>确保当前内核是 <paramref name="kind"/>；mpv 创建失败时改用系统内核并提示。</summary>
@@ -477,16 +527,17 @@ public sealed partial class PlayerSession : ObservableObject
 
     /// <summary>从当前位置重新选流（重试、切换内核、切换画质等）。失败不抛出，原因写入 <see cref="Error"/>。</summary>
     /// <param name="engine">指定内核；null 按偏好。</param>
-    public async Task RestartAsync(PlaybackEngineKind? engine = null)
+    /// <param name="position">从哪里继续（影片位置，秒）；null 为当前位置。</param>
+    public async Task RestartAsync(PlaybackEngineKind? engine = null, double? position = null)
     {
         if (Item is not { } item || _closed) return;
         var generation = ++_generation;
-        var position = Controller.Engine.CurrentTime;
+        position ??= Controller.Engine.CurrentTime;
         IsPreparing = true;
         Error = null;
         try
         {
-            await ResolveAndLoadAsync(item, position, resetMetadata: false, generation, engine);
+            await ResolveAndLoadAsync(item, position.Value, resetMetadata: false, generation, engine);
         }
         catch (Exception error) when (error is ApiException or PlaybackResolveException or InvalidOperationException or HttpRequestException or TaskCanceledException)
         {
