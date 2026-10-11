@@ -9,6 +9,7 @@
   <ItemGroup>
     <ProjectReference Include="../Vela.Core/Vela.Core.csproj" />
     <PackageReference Include="CommunityToolkit.Mvvm" />
+    <InternalsVisibleTo Include="Vela.Player.Tests" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
   </ItemGroup>

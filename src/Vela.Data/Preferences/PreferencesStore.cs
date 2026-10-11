@@ -7,7 +7,7 @@ namespace Vela.Data;
 /// 偏好设置的键值存储（对应 macOS 的 UserDefaults）：扁平的「键 → JSON 值」，落盘为一个 JSON 文件，键名与 macOS 版一致。
 /// 修改即时写盘。线程安全（内部加锁）；写盘失败不抛出，原因记录在 <see cref="LastError"/>，内存中的值仍然生效。
 /// </summary>
-public sealed class PreferencesStore
+public sealed class PreferencesStore : Vela.Core.IPreferenceStore
 {
     private readonly string? _filePath;
     private readonly Lock _gate = new();
