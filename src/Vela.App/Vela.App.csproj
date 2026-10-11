@@ -17,25 +17,13 @@
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="Assets/PrivacyWindows.txt" LogicalName="Vela.App.Privacy.Windows.zh-CN.txt" WithCulture="false" />
-    <EmbeddedResource Include="../../licenses/vela-source-46ebde8bff42/LICENSE" LogicalName="Vela.App.UpstreamLicense.txt" WithCulture="false" />
     <!-- WinUI 与 .NET 默认项均可能收集图标；先去重，再统一声明发布复制规则。 -->
-    <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png;Assets/tmdb-logo.svg" />
+    <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png" />
     <Content Include="Assets/vela-app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets/vela-app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="Assets/tmdb-logo.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Remove="Assets/seerr-logos/*.svg" />
-    <Content Include="Assets/seerr-logos/*.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Compile Include="../Vela.Playback/MpvSession.cs" Link="Playback/MpvSession.cs" />
-    <Content Include="../../.tools/mpv/libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
-    <ProjectReference Include="../Vela.Infrastructure/Vela.Infrastructure.csproj" />
-    <ProjectReference Include="../../prototypes/Vela.ContentProbe.Core/Vela.ContentProbe.Core.csproj" />
   </ItemGroup>
-  <Target Name="ValidateMpvBinary" BeforeTargets="BeforeBuild">
-    <Error Condition="!Exists('../../.tools/mpv/libmpv-2.dll')" Text="请先运行 pwsh -File scripts/Prepare-M1.ps1 准备锁定的 MPV 播放组件。" />
-  </Target>
   <!-- Unpackaged 发布必须携带编译后的 XAML 和应用 PRI；SDK 的默认发布清单未包含这些生成项。 -->
   <Target Name="IncludeWinUIResourcesInPublish" AfterTargets="ComputeFilesToPublish">
     <Error Condition="!Exists('$(TargetDir)$(TargetName).pri')" Text="缺少 WinUI 应用资源索引，请先完成 XAML 构建。" />

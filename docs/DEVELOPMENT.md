@@ -4,7 +4,7 @@
 
 ## 1. 目标与约束
 
-构建原生 WinUI 3 Windows 客户端，功能范围以 [功能对照表](FEATURE_PARITY.md) 为准。来源是本地 Vela 分支，而非仅上游 JellyCine。保留多账号、Jellyfin/Emby、聚合与目录、播放、下载、音乐、阅读、订阅、连接、管理及设置的业务语义。
+构建原生 WinUI 3 Windows 客户端，功能范围以 [macOS 对齐重做计划](MACOS_PARITY_PLAN.md)（旧对照表见 [archive](archive/FEATURE_PARITY-android.md)） 为准。来源是本地 Vela 分支，而非仅上游 JellyCine。保留多账号、Jellyfin/Emby、聚合与目录、播放、下载、音乐、阅读、订阅、连接、管理及设置的业务语义。
 
 UI 使用 `Microsoft.UI.Xaml` 与 Windows Fluent 控件。业务 UI 不使用 Electron、网页套壳、WPF、MAUI 或 Compose Desktop；书籍正文或特定预告片来源可使用隔离 WebView2 内容区域，其导航和操作仍由 WinUI 承载。
 
@@ -226,7 +226,7 @@ EPUB 正文可使用隔离 WebView2，原生 UI 提供目录、字号、主题�
 
 ## 9. 交付与后续工作
 
-M1 已建立工具链和媒体原型；根据用户明确要求，当前进入 M2，优先建立 Jellyfin/Emby 客户端工程与账号、浏览、详情、播放业务闭环。复用已验证的播放组件，未完成的硬件/外部服务验证保留，但不阻挡客户端主体。详细次序和退出条件见 [Roadmap](../ROADMAP.md)。
+M1 已建立工具链和媒体原型；根据用户明确要求，当前进入 M2，优先建立 Jellyfin/Emby 客户端工程与账号、浏览、详情、播放业务闭环。复用已验证的播放组件，未完成的硬件/外部服务验证保留，但不阻挡客户端主体。详细次序和退出条件见 [旧 Roadmap](archive/ROADMAP-android.md)。
 
 发布阶段保留源项目及复用材料的署名、许可证和依赖清单，核实原生库可分发包与源码来源。Windows 独立签名证书/发布者身份/更新源需要明确配置；不复制源 Android 签名文件。签名与包校验失败不能发布半成品，正式部署/发布只在用户授权的阶段执行。Windows 隐私说明须反映实际外部数据流：目录查询、可选 Trakt/Discord 播放信息和 Cast 接收端访问，不能直接复制与新增连接能力不一致的旧隐私文案。
 

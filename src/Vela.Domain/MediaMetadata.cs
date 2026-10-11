@@ -78,8 +78,6 @@ public sealed record MediaMetadata
 {
     /// <summary>按媒体版本与分辨率区分的预览网格；未生成预览时为空。</summary>
     public IReadOnlyList<TrickplayInfo> Trickplay { get; init; } = [];
-    /// <summary>书籍格式扩展名，不含点和路径；非书籍或服务端未提供时为空。</summary>
-    public string BookFormat { get; init; } = "";
     /// <summary>原始标题，缺失为空。</summary>
     public string OriginalTitle { get; init; } = "";
     /// <summary>服务端宣传语，可为空集合。</summary>

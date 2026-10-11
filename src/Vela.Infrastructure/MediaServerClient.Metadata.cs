@@ -34,7 +34,7 @@ public sealed partial class MediaServerClient
         SeriesName = Text(item, "SeriesName"), SeasonId = OptionalText(item, "SeasonId"), SeasonName = Text(item, "SeasonName"),
         CollectionType = Text(item, "CollectionType"), ChildCount = Integer(item, "ChildCount"), Status = Text(item, "Status"),
         Album = Text(item, "Album"), AlbumId = OptionalText(item, "AlbumId"), Artists = Strings(item, "Artists"),
-        BookFormat = Text(item, "Type") == "Book" ? ReadBookFormat(item) : "", Trickplay = ReadTrickplay(item)
+        Trickplay = ReadTrickplay(item)
     };
 
     /// <summary>解析版本 ID 到分辨率网格的嵌套字典，保留来源边界。</summary>
@@ -55,16 +55,6 @@ public sealed partial class MediaServerClient
             result.Add(info);
         }
         return result;
-    }
-
-    /// <summary>只提取书籍格式，不保留服务端文件路径；容器字段优先于路径后缀。</summary>
-    /// <param name="item">书籍详情或列表 DTO。</param>
-    /// <returns>规范化扩展名；未知格式仍保留供阅读器明确拒绝。</returns>
-    private static string ReadBookFormat(JsonElement item)
-    {
-        var container = Text(item, "Container").Trim();
-        var format = container.Length > 0 ? container : System.IO.Path.GetExtension(Text(item, "Path"));
-        return format.TrimStart('.').ToLowerInvariant();
     }
 
     /// <summary>解析一个明确归属当前条目的版本，仅保留可显示的技术字段。</summary>

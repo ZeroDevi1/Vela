@@ -1,72 +1,32 @@
 # Vela for Windows
 
-基于本地 `C:\Projects\CursorProjects\JellyCine` 中的 **Vela 分支**，规划使用 **C# / .NET 10 / WinUI 3 / Windows App SDK** 构建原生 Windows 客户端。目标是功能 1:1 移植，页面与交互遵循 Windows Fluent / WinUI 3 范式。
+Vela 的原生 Windows 客户端，使用 **C# / .NET 10 / WinUI 3 / Windows App SDK**。功能、设置项与操作流程以 macOS 版（本地 `C:\Projects\CursorProjects\Vela-iOS`）为基线，界面遵循 Windows Fluent / WinUI 3 规范。
 
-**当前状态：2026-09-12 按用户新目标恢复开发，以 Vela Android（本地 JellyCine）为功能基线推进 Windows 平台。完整 1:1 移植尚未完成；当前进度和剩余工作见 [开发交接记录](docs/implementation/2026-09-11-paused-handoff.md)。**
+**当前状态：2026-10-11 起按 [macOS 对齐重做计划](docs/MACOS_PARITY_PLAN.md) 重做。W0（基线整理）已完成：旧 App 层、原型、音乐 / 图书 / Cast / Discord 相关代码已删除，解决方案当前只构建一个空的主窗口；`src/Vela.Domain`、`src/Vela.Infrastructure`、`src/Vela.Playback` 为待 W1 逐文件评估的旧代码。各阶段状态见 [Roadmap](ROADMAP.md)。**
 
 ## 阅读入口
 
 | 文档 | 用途 |
 | --- | --- |
-| [开发文档](docs/DEVELOPMENT.md) | 技术基线、架构、数据与会话边界、播放器和平台适配方案 |
-| [Roadmap](ROADMAP.md) | 分阶段交付、依赖、技术验证门槛与完成定义 |
-| [功能对照表](docs/FEATURE_PARITY.md) | 源功能、Windows 映射、阶段与验收要求；功能范围的唯一清单 |
-| [WinUI 3 UI/UX 规范](docs/UI_UX.md) | 导航、页面布局、控件、键鼠/触摸、主题和可访问性 |
+| [macOS 对齐重做计划](docs/MACOS_PARITY_PLAN.md) | 目标架构、功能对照表、阶段计划、决策与风险；功能范围的唯一清单 |
+| [Roadmap](ROADMAP.md) | 阶段状态 |
+| [开发文档](docs/DEVELOPMENT.md) | 技术基线、数据与会话边界、平台适配方案（工程组织与播放架构待按计划 §2 改写） |
+| [WinUI 3 UI/UX 规范](docs/UI_UX.md) | Fluent 规范、控件、键鼠 / 触摸、主题和可访问性（信息架构与快捷键待按计划改写） |
 | [验证计划](docs/VALIDATION.md) | 自动化、真实服务、媒体硬件和发布验收 |
 | [源项目基线](docs/SOURCE_BASELINE.md) | 源提交、证据索引、未完成功能与已知不确定性 |
 | [领域词汇](CONTEXT.md) | 服务器账号、线路、目录作品、库内资源与订阅的含义 |
+| [历史记录](docs/archive/) | 以 Android 版为基线的旧路线图与功能对照表 |
 
-## 范围约定
-
-- 以 2026-09-10 盘点的本地 Vela 源码为基准，包括其手机端扩展及电视端共有业务，不仅参考上游 JellyCine README。
-- 1:1 指用户能力、数据语义和业务流程等价。Android 系统接口转为 Windows 对应能力，Material 3 布局转为原生 WinUI 3 控件与桌面交互。
-- 源码中已有但尚未实机验证的功能仍在移植范围内，Windows 端需要独立验收。
-- 源项目尚未实现的计划项单独记录，不计入已存在功能；平台难点保留在范围内，不能通过隐藏入口宣称完成。
-- 文档中的版本、时间和性能目标是当前开发基线或规划值，不是构建、联调或性能验证结果。
-
-## 运行客户端
+## 构建与运行
 
 要求 Windows 11 x64 和 .NET SDK `10.0.401`。
 
 ```powershell
-pwsh -NoProfile -File scripts/Prepare-M1.ps1
-dotnet restore src/Vela.App/Vela.App.csproj -p:Platform=x64 --locked-mode
-dotnet build src/Vela.App/Vela.App.csproj -p:Platform=x64 --no-restore
+dotnet restore Vela.slnx -p:Platform=x64 --locked-mode
+dotnet build Vela.slnx -p:Platform=x64 --no-restore
 & './src/Vela.App/bin/x64/Debug/net10.0-windows10.0.26100.0/win-x64/Vela.App.exe'
 ```
 
-在原生窗口输入完整服务器 URL、类型和账号。账号元数据保存于 `%LOCALAPPDATA%/Vela/client/accounts.db`，令牌保存在独立 DPAPI CurrentUser 加密文件中，密码不保存。详情页已有选源播放、续播、暂停、前后跳转、全屏及进度上报代码；复用原型和正式客户端共用的 MPV 会话。真实音视频取流已取得部分验证证据；最新源码与既有运行包存在差异。Quick Connect、多线路、完整聚合和播放器能力仍有未完成项，详见暂停交接记录。
+播放内核接入（W5）后还需先运行 `pwsh -NoProfile -File scripts/Prepare-M1.ps1` 准备锁定版本的 libmpv。
 
-测试项目、诊断源码及测试脚本已按要求移除。历史验证结果见 [移植执行记录](docs/implementation/2026-09-11-full-parity.md)，不再提供已删除工具的运行入口。
-
-媒体详情的“加入歌单…”和“加入合集…”支持搜索、分页选择已有目标，或输入名称新建并添加。操作固定在当前服务器账号，保留歌单条目顺序和重复项；服务器接受后重新打开目标。权限失败或结果未确认时保留提示，不自动重试写入；请检查目标内容后再决定是否重复操作。
-
-电影详情提供“影片分段 / 多 CD”列表和刷新入口，按服务器返回的分段顺序显示各段时长与续播位置，可续播或从头播放指定分段。选段前重新核对关联和条目身份，沿用版本、画质和输出选择；进度上报绑定实际分段，不使用主影片的位置。未返回分段与读取失败分别提示。
-
-右键服务器账号 →“服务器信息、会话与日志”可打开该账号的只读管理窗口。系统信息、活动会话和分页日志独立加载；会话每 3 秒、日志首页每 5 秒刷新，可关闭自动刷新。网络失败标记旧快照，权限失效清空对应数据并停止该区自动请求；关闭窗口或移除该本地账号会停止读取。
-
-右键服务器账号 →“管理媒体库显隐”可隐藏或恢复该服务端用户的媒体库；全部隐藏后仍可从此入口恢复。首页和侧栏按服务端 `OrderedViews` 排序并应用 `MyMediaExcludes`，与 Android 共用配置。保存前读取完整配置、保留其他字段，保存后读回确认；关闭管理页后刷新当前同一账号。原生交互和真实配置写入仍待验收。
-
-右键服务器账号 →“Seerr 连接”可使用媒体账号或 Seerr 本地邮箱登录，验证会话后按媒体账号加密保存。会话过期或用户变化需要重新登录；移除媒体账号同时清除此账号的本地 Seerr 会话。已接入趋势、热门电影/剧集、即将上映/播出、分页搜索、作品详情和推荐/相似列表，以及 Android 同源的 11 家制作公司、22 个电视网分类。两个分类显示开关默认开启，本机所有 Seerr 账号共用并保留至重启；未验证会话时隐藏入口。评分与普通/4K 状态来自 Seerr，缺失保持未知；可用标记不充当播放资源。作品详情可按类型与 TMDB ID 查找当前绑定媒体账号的资源，保留多个版本，选择后在主窗口核验并打开详情；查找失败可重试。“我的 Seerr 请求与额度”按电影/剧集分页查看当前用户请求，独立刷新额度；作品补全失败保留请求记录。作品详情可选择普通/4K、剧集季号和普通版高级目标后确认提交，写前重读权限/额度/状态，写后按请求 ID 核对；结果未确认时不自动重发。真实服务和原生交互待验收。
-
-侧栏“发现”可在未添加媒体服务器时打开独立目录窗口。首次使用在“配置 TMDB”中填写自己的 API Read Access Token 或 v3 API Key；验证后以 DPAPI 保存至 `%LOCALAPPDATA%/Vela/client/tmdb.bin`。目前支持四类、16 个分区、分页/筛选、TMDB 搜索、目录详情及合集/相似作品导航。关联作品可逐层返回。详情中的“查找片库资源”按 TMDB / IMDb 标识查询非私密账号，分服务器显示匹配与失败；选择资源后在主窗口打开详情并使用已有选版本、选集和播放入口。大型 Jellyfin 片库需要分页读取，取消或失败不会被显示为未入库。分类概览支持按需展开、多分区显示、单区刷新和更新时间；“管理分区”可保存显隐与顺序或恢复默认，重启后保留。推荐概览还展示非私密账号的跨服继续观看和最近入库，每服每区最多 30 项，保留账号来源及失败状态，且不需要 TMDB 凭据。豆瓣搜索入口通过 MoviePilot 提供，详情保留独立评分来源；自动关联仅使用明确的类型与 TMDB/IMDb 身份，缺身份可手动选择核对。TMDB 数据与图片归属说明及官方标识位于窗口的“关于数据来源”。
-
-侧栏“聚合搜索”同时支持已保存的非私密服务器、TMDB 和豆瓣，默认选择所有非私密服务器与 TMDB。来源与筛选可全选、取消全选；未选择来源时不联网查询。各来源保留自己的结果、分页与错误，目录结果进入发现详情后再查找资源，不能直接播放。媒体类型同时作用于片库与目录；其他排序、流派、标签、年份和观看筛选仅作用于服务器。
-
-设置 → 连接服务 → Trakt 连接：使用自己的 Client ID、Client Secret 和匹配的 Redirect URI 进行设备码授权，按来源间隔/期限轮询并处理限流；应用与用户凭据以 DPAPI 保存。连接验证按需续期，单次刷新令牌出现未确认结果时要求重新授权；退出取消本机操作并清除凭据。连接窗口支持已看历史、未看完和正在观看的只读记录与分页；目录详情可按精确作品身份读取 Trakt 社区评分。未知字段不填零，不写回片库状态或位置。播放上报默认关闭，显式启用后从下次视频播放或切集开始发送 start/pause/stop；只使用电影/单集自身编号和实际时长，停止可能写入 Trakt 已看历史。关闭或重新授权使旧播放会话失效；网络结果不明确不自动重放，失败在界面及脱敏日志中可见。
-
-设置 → 连接服务 → MoviePilot 连接：支持密码/OTP 登录、连接验证、停用和本地退出。地址与令牌用独立 DPAPI 文件 `moviepilot.bin` 保存，密码和验证码不持久化；侧栏“我的订阅”显示完整订阅快照，支持搜索、类型/状态筛选和排序，保留缺标识、未定档及多季记录。刷新失败会标记旧快照。目录详情可按季新增订阅，“我的订阅”可逐条移除；确认界面说明 MoviePilot 搜索/下载影响，写前防重复、写后回读，移除可通过连接设置禁止。“订阅日历”提供日历和议程、今日/未来 7/30 天/过去一周及星期筛选，缺日期与读取失败会单独列出。“待看更新”按订阅精确匹配非私密片库，支持多集文件与跨服集号去重、任一服已看合并、待看/未知筛选和原账号资源详情；缺字段、离线来源及自定义剧集组明确标为不完整，观看后手动刷新。发现 → 公开番剧日历可独立读取 Bangumi 未来一周的星期安排，无需 MoviePilot 登录；条目支持 TMDB 分页搜索、按类型和编号核对并保存/更改/解除本机关联，打开关联作品后沿用目录详情的资源查找与订阅入口。公共星期来源不提供历史、季集或入库进度。发现 → 豆瓣搜索提供 MoviePilot 聚合搜索、分页和详情补全；缺少连接时显示配置说明，不抓取豆瓣网页。
-
-## Windows Release 构建
-
-2026-09-13 已按「先 UI 后功能集成」恢复开发，新测试包位于 `artifacts/Vela-win-x64-20260913-ui-integration`。从该目录启动 `Vela.App.exe` 并保留全部依赖文件。详情 UI、首页缓存、播放缓存/预览及媒体信息/倍速的实现与验证边界见 [本轮记录](docs/implementation/2026-09-13-ui-integration.md)；完整待办仍见 [Release 测试交接](docs/implementation/2026-09-12-release-test-handoff.md)。旧测试包未覆盖。
-
-Vela 图标来自 JellyCine 的 `branding/vela/vela-app-icon.png`，已复制到 `src/Vela.App/Assets`。EXE、主窗口和播放器窗口共用多尺寸 ICO，标题栏使用 PNG；生成方法见该目录的 README。
-
-```powershell
-dotnet publish src/Vela.App/Vela.App.csproj -c Release -p:Platform=x64 --no-restore -o artifacts/Vela-win-x64
-```
-
-在已按前文还原依赖的工作区执行。发布目录包含 .NET、Windows App SDK、MPV、XAML 与 PRI 资源。运行 `artifacts/Vela-win-x64/Vela.App.exe`，分发时保留整个目录，不能只复制 EXE。此输出为未签名的 unpackaged Windows x64 应用，不是 MSIX 安装包。
-
-当前界面按用户提供的截图调整为常驻服务器侧栏、顶部搜索、真实背景精选、横向续播卡片、添加服务器弹窗和分组设置。主题与精选开关保存于 `%LOCALAPPDATA%/Vela/client/ui-preferences.json`。原生交互仅部分验证，最新未验收项以暂停交接记录为准。
+Vela 图标来自 JellyCine 的 `branding/vela/vela-app-icon.png`，已复制到 `src/Vela.App/Assets`；生成方法见该目录的 README。

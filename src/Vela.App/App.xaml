@@ -6,29 +6,6 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
-            <!-- 根窗口引用的主题资源必须先于窗口实例化注册，不能定义在使用它的根元素内部。 -->
-            <ResourceDictionary.ThemeDictionaries>
-                <ResourceDictionary x:Key="Dark">
-                    <Color x:Key="AppSurfaceColor">#111111</Color>
-                    <SolidColorBrush x:Key="AppSurfaceBrush" Color="{StaticResource AppSurfaceColor}" />
-                    <SolidColorBrush x:Key="AppPaneBrush" Color="#202020" />
-                    <SolidColorBrush x:Key="AppCardBrush" Color="#202020" />
-                </ResourceDictionary>
-                <ResourceDictionary x:Key="Light">
-                    <Color x:Key="AppSurfaceColor">#F5F5F5</Color>
-                    <SolidColorBrush x:Key="AppSurfaceBrush" Color="{StaticResource AppSurfaceColor}" />
-                    <SolidColorBrush x:Key="AppPaneBrush" Color="#EBEBEF" />
-                    <SolidColorBrush x:Key="AppCardBrush" Color="#FFFFFF" />
-                </ResourceDictionary>
-                <ResourceDictionary x:Key="HighContrast">
-                    <Color x:Key="AppSurfaceColor">#000000</Color>
-                    <SolidColorBrush x:Key="AppSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
-                    <SolidColorBrush x:Key="AppPaneBrush" Color="{ThemeResource SystemColorWindowColor}" />
-                    <SolidColorBrush x:Key="AppCardBrush" Color="{ThemeResource SystemColorWindowColor}" />
-                </ResourceDictionary>
-            </ResourceDictionary.ThemeDictionaries>
-            <CornerRadius x:Key="ControlCornerRadius">10</CornerRadius>
-            <CornerRadius x:Key="OverlayCornerRadius">16</CornerRadius>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

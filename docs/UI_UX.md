@@ -1,6 +1,6 @@
 ﻿# WinUI 3 UI/UX 规范
 
-状态：Windows 原生界面设计约束，M2 已实现部分页面，当前范围见文末。功能以 [FEATURE_PARITY.md](FEATURE_PARITY.md) 为准；本规范定义同等能力在桌面端的呈现方式。
+状态：Windows 原生界面设计约束，M2 已实现部分页面，当前范围见文末。功能以 [MACOS_PARITY_PLAN.md](MACOS_PARITY_PLAN.md) 为准；本规范定义同等能力在桌面端的呈现方式。
 
 ## 1. 设计原则
 
