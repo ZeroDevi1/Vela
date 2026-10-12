@@ -228,12 +228,12 @@ internal sealed class PagedGrid
         {
             var retry = new Button { Content = "重试", HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
             retry.Click += (_, _) => _ = _list.LoadMoreAsync();
-            _footer.Children.Add(new TextBlock { Text = error, TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.7 });
+            _footer.Children.Add(new TextBlock { Text = error, Style = VelaStyles.BodySecondary, HorizontalAlignment = HorizontalAlignment.Center });
             _footer.Children.Add(retry);
         }
         else if (_list.LoadedOnce && _list.Items.Count == 0)
         {
-            _footer.Children.Add(new TextBlock { Text = _emptyText, HorizontalAlignment = HorizontalAlignment.Center, Opacity = 0.7, Margin = new Thickness(0, 40, 0, 0) });
+            _footer.Children.Add(new TextBlock { Text = _emptyText, Style = VelaStyles.BodySecondary, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 40, 0, 0) });
         }
     }
 }

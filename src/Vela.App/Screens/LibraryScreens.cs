@@ -1,5 +1,4 @@
 using Microsoft.UI;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -138,7 +137,7 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
     /// <summary>「60 / 64 项 · 样式 · 筛选 · 排序」。随机播放随播放器（W5）加入。</summary>
     private Grid AllToolbar()
     {
-        _countText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 };
+        _countText = new TextBlock { Style = VelaStyles.BodySecondary, VerticalAlignment = VerticalAlignment.Center };
         UpdateCount();
 
         var landscape = Preferences.ImageStyle == LibraryImageStyle.Landscape;
@@ -233,11 +232,12 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
             background.Children.Add(new RemoteImage("") { Source = image, DecodePixelWidth = 400, Background = new SolidColorBrush(Colors.Transparent) });
             background.Children.Add(new Border { Background = new SolidColorBrush(Color.FromArgb(0x66, 0, 0, 0)) });
         }
-        background.Children.Add(new TextBlock
-        {
-            Text = genre.Name, Foreground = new SolidColorBrush(Colors.White), FontSize = 16, FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(12), VerticalAlignment = VerticalAlignment.Bottom, TextTrimming = TextTrimming.CharacterEllipsis
-        });
+        // 名称压在渐变或图片遮罩上，固定取深色主题的前景色。
+        var name = VelaStyles.SingleLine(genre.Name, VelaStyles.BodyStrong);
+        name.Margin = new Thickness(VelaTheme.SpacingM);
+        name.VerticalAlignment = VerticalAlignment.Bottom;
+        name.RequestedTheme = ElementTheme.Dark;
+        background.Children.Add(name);
         var tile = new Button
         {
             Content = background, Padding = new Thickness(0), BorderThickness = new Thickness(0), Height = 100,

@@ -5,83 +5,70 @@
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
-    <Grid x:Name="Root">
+    <!-- 快捷键挂在根元素上，焦点在窗口内任意位置都生效；Hidden 避免根元素出现快捷键提示。 -->
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Modifiers="Menu" Key="Left" Invoked="OnBackAccelerator" />
+            <KeyboardAccelerator Modifiers="Menu" Key="Right" Invoked="OnForwardAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="Number1" Invoked="OnTabAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="Number2" Invoked="OnTabAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="Number3" Invoked="OnTabAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="Number4" Invoked="OnTabAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="Number5" Invoked="OnTabAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="F" Invoked="OnSearchAccelerator" />
+            <KeyboardAccelerator Modifiers="Control" Key="E" Invoked="OnSearchAccelerator" />
+            <KeyboardAccelerator Modifiers="Control,Shift" Key="S" Invoked="OnSidebarAccelerator" />
+        </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
+        <!-- 标题栏：返回、窗格开关、图标与标题由控件提供；中间为搜索，右侧为当前服务器菜单。背景透出 Mica。 -->
         <TitleBar x:Name="AppTitleBar" Title="Vela"
                   IsBackButtonVisible="True" IsPaneToggleButtonVisible="True"
                   BackRequested="OnBackRequested" PaneToggleRequested="OnPaneToggleRequested">
             <TitleBar.IconSource>
                 <ImageIconSource ImageSource="ms-appx:///Assets/vela-app-icon.png" />
             </TitleBar.IconSource>
-            <TitleBar.LeftHeader>
-                <!-- 「前往」菜单同时承载主导航快捷键；没有服务器（引导页）时切换标签的命令不生效。 -->
-                <MenuBar x:Name="MainMenu" VerticalAlignment="Center">
-                    <MenuBarItem Title="前往">
-                        <MenuFlyoutItem x:Name="BackMenuItem" Text="返回" Click="OnBackMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Menu" Key="Left" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem x:Name="ForwardMenuItem" Text="前进" Click="OnForwardMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Menu" Key="Right" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Text="首页" Tag="Home" Click="OnTabMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control" Key="Number1" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Text="我的媒体" Tag="Media" Click="OnTabMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control" Key="Number2" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Text="收藏" Tag="Favorites" Click="OnTabMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control" Key="Number3" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Text="发现" Tag="Discover" Click="OnTabMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control" Key="Number4" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutItem Text="订阅" Tag="Subscriptions" Click="OnTabMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control" Key="Number5" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Text="搜索" Tag="Search" Click="OnTabMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control" Key="F" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                        <MenuFlyoutSeparator />
-                        <MenuFlyoutItem Text="显示或隐藏边栏" Click="OnToggleSidebarMenu">
-                            <MenuFlyoutItem.KeyboardAccelerators>
-                                <KeyboardAccelerator Modifiers="Control,Shift" Key="S" />
-                            </MenuFlyoutItem.KeyboardAccelerators>
-                        </MenuFlyoutItem>
-                    </MenuBarItem>
-                    <MenuBarItem Title="服务器">
-                        <MenuFlyoutItem Text="添加服务器…" Click="OnAddServer" />
-                        <MenuFlyoutItem x:Name="EditServerMenuItem" Text="编辑当前服务器…" Click="OnEditActiveServer" />
-                        <MenuFlyoutItem x:Name="LockMenuItem" Text="立即锁定私密服务器" Click="OnLockPrivate" />
-                    </MenuBarItem>
-                </MenuBar>
-            </TitleBar.LeftHeader>
+            <TitleBar.Content>
+                <!-- 输入即搜索（进入搜索页）；没有服务器时禁用。 -->
+                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索电影、剧集、单集" QueryIcon="Find"
+                                MinWidth="240" MaxWidth="580" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                AutomationProperties.Name="搜索" ToolTipService.ToolTip="搜索（Ctrl+F）"
+                                TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted" />
+            </TitleBar.Content>
+            <TitleBar.RightHeader>
+                <Button x:Name="ServerButton" Style="{StaticResource VelaIconButtonStyle}" VerticalAlignment="Center" Margin="0,0,8,0"
+                        AutomationProperties.Name="服务器" ToolTipService.ToolTip="服务器">
+                    <FontIcon x:Name="ServerButtonIcon" Glyph="&#xE977;" FontSize="16" />
+                    <Button.Flyout>
+                        <MenuFlyout Placement="BottomEdgeAlignedRight">
+                            <MenuFlyoutItem x:Name="EditServerMenuItem" Text="编辑当前服务器…" Click="OnEditActiveServer">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE70F;" /></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutItem Text="添加服务器…" Click="OnAddServer">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE710;" /></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="LockMenuItem" Text="立即锁定私密服务器" Click="OnLockPrivate">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" /></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </TitleBar.RightHeader>
         </TitleBar>
 
         <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" OpenPaneLength="260"
                         IsSettingsVisible="False" IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
                         ItemInvoked="OnNavItemInvoked">
+            <!-- 服务器与浏览项由代码生成；页脚固定放「添加服务器」。 -->
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem Content="添加服务器" Tag="add-server" SelectsOnInvoked="False">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.FooterMenuItems>
             <Grid x:Name="ContentHost" SizeChanged="OnContentSizeChanged">
                 <!-- 各标签的 Frame 由代码按需创建并叠放在这里，只显示当前标签。 -->
                 <Grid x:Name="TabHost" />
@@ -89,7 +76,8 @@
                 <!-- 私密服务器未解锁：不创建内容页面，只显示解锁入口。 -->
                 <StackPanel x:Name="PrivacyGate" Visibility="Collapsed" MaxWidth="420" Spacing="12"
                             HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <FontIcon Glyph="&#xE72E;" FontSize="40" HorizontalAlignment="Center" />
+                    <FontIcon Glyph="&#xE72E;" FontSize="40" HorizontalAlignment="Center"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="私密服务器" Style="{StaticResource TitleTextBlockStyle}" HorizontalAlignment="Center" />
                     <TextBlock x:Name="PrivacyGateDescription" TextWrapping="Wrap" TextAlignment="Center"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
@@ -121,7 +109,7 @@
         <!-- 窗口失活时遮挡私密服务器内容，防止任务切换缩略图泄露。 -->
         <Grid x:Name="PrivacyShade" Grid.Row="1" Visibility="Collapsed"
               Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
-            <FontIcon Glyph="&#xE72E;" FontSize="48" Opacity="0.5" />
+            <FontIcon Glyph="&#xE72E;" FontSize="48" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
         </Grid>
     </Grid>
 </Window>

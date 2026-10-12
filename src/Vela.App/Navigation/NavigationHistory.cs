@@ -57,6 +57,12 @@ public sealed class NavigationHistory(Frame frame)
         if (Frame.CanGoForward) Frame.GoForward();
     }
 
+    /// <summary>逐级返回到标签的根页面；已在根页面时不做任何事。</summary>
+    public void BackToRoot()
+    {
+        while (Frame.CanGoBack) Frame.GoBack();
+    }
+
     /// <summary>进入一个屏幕。屏幕实例随导航栈条目保留，返回时复用。</summary>
     public void Push(Screen screen, PageContext context)
     {

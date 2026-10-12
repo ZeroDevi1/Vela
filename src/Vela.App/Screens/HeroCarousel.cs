@@ -1,5 +1,4 @@
 using Microsoft.UI;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -8,14 +7,14 @@ using Microsoft.UI.Xaml.Media;
 using Vela.Core;
 using Vela.Data;
 using Vela.DesignSystem;
-using Windows.UI;
 
 namespace Vela.App;
 
 /// <summary>
 /// 首页轮播：卡片式（每张占 80% 宽，露出相邻卡）或沉浸式大头图（「背景图」样式，铺满宽度）。
 /// 每张显示背景图、Logo（没有时为标题）与「★ 评分 · 年份 · 类型 · 分级」。8 秒自动翻到下一张，
-/// 到末尾回到第一张；指针悬停或用户拖动时暂停。离开界面树后停止计时。
+/// 到末尾回到第一张；指针悬停或用户拖动时暂停。离开界面树后停止计时；系统关闭动画效果时不自动翻页。
+/// 下方的页码点（<see cref="PipsPager"/>）与滚动位置双向同步。
 /// </summary>
 internal sealed partial class HeroCarousel : Grid
 {
@@ -30,6 +29,11 @@ internal sealed partial class HeroCarousel : Grid
     };
     private readonly StackPanel _track = new() { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM };
     private readonly DispatcherTimer _timer = new() { Interval = AutoAdvance };
+    private readonly PipsPager _pips = new() { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, VelaTheme.SpacingXS, 0, 0) };
+    /// <summary>系统「动画效果」是否开启；关闭时不自动翻页，翻页不带过渡。创建时读取一次。</summary>
+    private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    /// <summary>代码正在按滚动位置更新页码点，忽略由此触发的 SelectedIndexChanged。</summary>
+    private bool _syncingPips;
     private readonly bool _immersive;
     private readonly double _heightScale;
     private bool _pointerOver;
@@ -40,13 +44,29 @@ internal sealed partial class HeroCarousel : Grid
         _heightScale = app.LibraryPreferences.HeroSize.Scale();
         foreach (var item in items) _track.Children.Add(Card(app, item, open));
         _scroller.Content = _track;
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Children.Add(_scroller);
+        if (items.Count > 1)
+        {
+            _pips.NumberOfPages = items.Count;
+            Grid.SetRow(_pips, 1);
+            Children.Add(_pips);
+            _pips.SelectedIndexChanged += (sender, _) =>
+            {
+                if (!_syncingPips) ScrollTo(sender.SelectedPageIndex);
+            };
+            _scroller.ViewChanged += (_, _) => SyncPips();
+        }
 
         SizeChanged += (_, e) => Arrange(e.NewSize.Width);
         PointerEntered += (_, _) => _pointerOver = true;
         PointerExited += (_, _) => _pointerOver = false;
         _timer.Tick += (_, _) => Advance();
-        Loaded += (_, _) => _timer.Start();
+        Loaded += (_, _) =>
+        {
+            if (_animationsEnabled) _timer.Start();
+        };
         Unloaded += (_, _) => _timer.Stop();
     }
 
@@ -66,32 +86,43 @@ internal sealed partial class HeroCarousel : Grid
         }
     }
 
+    /// <summary>相邻两张卡片的滚动距离；尚未布局时为 0。</summary>
+    private double Step => _track.Children.Count > 0 && ((FrameworkElement)_track.Children[0]).Width is > 0 and var width ? width + _track.Spacing : 0;
+
+    /// <summary>当前居中的卡片序号。</summary>
+    private int CurrentIndex => Step > 0 ? Math.Clamp((int)Math.Round(_scroller.HorizontalOffset / Step), 0, _track.Children.Count - 1) : 0;
+
+    private void ScrollTo(int index)
+    {
+        if (Step > 0) _scroller.ChangeView(index * Step, null, null, disableAnimation: !_animationsEnabled);
+    }
+
+    private void SyncPips()
+    {
+        var index = CurrentIndex;
+        if (_pips.SelectedPageIndex == index) return;
+        _syncingPips = true;
+        _pips.SelectedPageIndex = index;
+        _syncingPips = false;
+    }
+
     private void Advance()
     {
         if (_pointerOver || _track.Children.Count <= 1 || _scroller.ViewportWidth <= 0) return;
-        var step = ((FrameworkElement)_track.Children[0]).Width + _track.Spacing;
-        var next = _scroller.HorizontalOffset + step;
-        _scroller.ChangeView(next > _scroller.ScrollableWidth + 1 ? 0 : next, null, null);
+        ScrollTo((CurrentIndex + 1) % _track.Children.Count);
     }
 
     private static Button Card(AppModel app, MediaItem item, Action<MediaItem> open)
     {
         var client = app.Client(item.ServerId);
         var backdrop = new RemoteImage("") { Source = client?.ImageUrl(item, MediaImageKind.Backdrop, 1600), DecodePixelWidth = 1600 };
-        var scrim = new Border
+        var scrim = new Border { Background = VelaStyles.BottomScrim(0.35, 0xCC) };
+        // 文字压在遮罩上，固定取深色主题的前景色。
+        var info = new StackPanel
         {
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0.35), EndPoint = new Windows.Foundation.Point(0, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0xCC, 0, 0, 0), Offset = 1 }
-                }
-            }
+            Spacing = 6, Margin = new Thickness(VelaTheme.SpacingXL), VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Left, RequestedTheme = ElementTheme.Dark
         };
-        var white = new SolidColorBrush(Colors.White);
-        var info = new StackPanel { Spacing = 6, Margin = new Thickness(24), VerticalAlignment = VerticalAlignment.Bottom, HorizontalAlignment = HorizontalAlignment.Left };
         if (client?.LogoUrl(item, 480) is { } logoUrl)
         {
             info.Children.Add(new RemoteImage("")
@@ -102,15 +133,15 @@ internal sealed partial class HeroCarousel : Grid
         }
         else
         {
-            info.Children.Add(new TextBlock { Text = item.Name, FontSize = 28, FontWeight = FontWeights.Bold, Foreground = white, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(VelaStyles.SingleLine(item.Name, VelaStyles.Title));
         }
-        info.Children.Add(new TextBlock { Text = Meta(item), Foreground = white, Opacity = 0.85, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(VelaStyles.SingleLine(Meta(item), VelaStyles.BodySecondary));
 
         var card = new Button
         {
-            Padding = new Thickness(0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(VelaTheme.CardRadius),
             HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
-            Content = new Grid { CornerRadius = new CornerRadius(12), Children = { backdrop, scrim, info } }
+            Content = new Grid { CornerRadius = new CornerRadius(VelaTheme.CardRadius), Children = { backdrop, scrim, info } }
         };
         AutomationProperties.SetName(card, $"{item.Name}，{Meta(item)}");
         card.Click += (_, _) => open(item);

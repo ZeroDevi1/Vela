@@ -1,5 +1,4 @@
 using Microsoft.UI;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -9,7 +8,6 @@ using Vela.Core;
 using Vela.Data;
 using Vela.DesignSystem;
 using Vela.Network;
-using Windows.UI;
 
 namespace Vela.App;
 
@@ -149,23 +147,16 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Source = client is null ? null : (usePoster ? null : client.ImageUrl(item, MediaImageKind.Backdrop, 1920)) ?? client.ImageUrl(item, MediaImageKind.Primary, 800),
             DecodePixelWidth = 1920
         };
-        var scrim = new Border
+        var scrim = new Border { Background = VelaStyles.BottomScrim(0.3, 0xE0) };
+        // 文字压在遮罩上，固定取深色主题的前景色。
+        var info = new StackPanel
         {
-            Background = new LinearGradientBrush
-            {
-                StartPoint = new Windows.Foundation.Point(0, 0.3), EndPoint = new Windows.Foundation.Point(0, 1),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(0, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0xE0, 0, 0, 0), Offset = 1 }
-                }
-            }
+            Spacing = VelaTheme.SpacingS, VerticalAlignment = VerticalAlignment.Bottom, RequestedTheme = ElementTheme.Dark,
+            Margin = new Thickness(PageMargin, 0, PageMargin, VelaTheme.SpacingL)
         };
-        var white = new SolidColorBrush(Colors.White);
-        var info = new StackPanel { Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(PageMargin, 0, PageMargin, VelaTheme.SpacingL) };
         if (item.Kind is MediaItemKind.Episode or MediaItemKind.Season && item.SeriesName is { } seriesName)
         {
-            info.Children.Add(new TextBlock { Text = seriesName, Foreground = white, Opacity = 0.85 });
+            info.Children.Add(VelaStyles.SingleLine(seriesName, VelaStyles.BodySecondary));
         }
         if (client?.LogoUrl(item, 600) is { } logo)
         {
@@ -175,18 +166,19 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
                 Background = new SolidColorBrush(Colors.Transparent)
             });
         }
+        // 有 Logo 时 Logo 充当标题，文字标题降为副标题字号。
         var title = new TextBlock
         {
-            Text = item.EpisodeLabel is { } label ? $"{label} - {item.Name}" : item.Name, Foreground = white, FontWeight = FontWeights.Bold,
-            FontSize = client?.LogoUrl(item, 600) is null ? 32 : 18, TextWrapping = TextWrapping.Wrap
+            Text = item.EpisodeLabel is { } label ? $"{label} - {item.Name}" : item.Name,
+            Style = client?.LogoUrl(item, 600) is null ? VelaStyles.Title : VelaStyles.Subtitle
         };
         AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
         info.Children.Add(title);
         var meta = MediaFormat.MetadataLine(content.Details);
-        if (meta.Length > 0) info.Children.Add(new TextBlock { Text = meta, Foreground = white, Opacity = 0.85, TextWrapping = TextWrapping.Wrap });
+        if (meta.Length > 0) info.Children.Add(new TextBlock { Text = meta, Style = VelaStyles.BodySecondary });
         if (content.Details.Taglines.FirstOrDefault() is { Length: > 0 } tagline)
         {
-            info.Children.Add(new TextBlock { Text = tagline, Foreground = white, Opacity = 0.7, FontStyle = Windows.UI.Text.FontStyle.Italic });
+            info.Children.Add(new TextBlock { Text = tagline, Style = VelaStyles.BodySecondary, FontStyle = Windows.UI.Text.FontStyle.Italic });
         }
         return new Grid { Height = height, Children = { image, scrim, info } };
     }
@@ -196,7 +188,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS, Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
         if (App.CanPlay && PlayTarget(content) is { } target)
         {
-            var play = new Button { Style = (Style)Application.Current.Resources["AccentButtonStyle"], Content = PlayLabel(target) };
+            var play = new Button { Style = VelaStyles.AccentButton, Content = PlayLabel(target) };
             play.Click += (_, _) => Play(content, null, target);
             row.Children.Add(play);
         }
@@ -222,27 +214,22 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }));
         if (item.CommunityRating is > 0 and var rating)
         {
-            row.Children.Add(new TextBlock { Text = $"★ {rating:F1}", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), FontWeight = FontWeights.SemiBold });
+            row.Children.Add(new TextBlock { Text = $"★ {rating:F1}", Style = VelaStyles.BodyStrong, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });
         }
         if (!string.IsNullOrEmpty(item.OfficialRating))
         {
-            row.Children.Add(new TextBlock { Text = item.OfficialRating, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 });
+            row.Children.Add(new TextBlock { Text = item.OfficialRating, Style = VelaStyles.BodySecondary, VerticalAlignment = VerticalAlignment.Center });
         }
         return row;
     }
 
-    /// <summary>先请求服务器，成功后再更新界面；失败时显示原因，状态不变。</summary>
+    /// <summary>次要操作的图标按钮（名称在提示与无障碍名称里）。先请求服务器，成功后再更新界面；失败时显示原因，状态不变。</summary>
     private Button ActionButton(string glyph, string text, Func<MediaServerClient, Task<string?>> action)
     {
-        var button = new Button
-        {
-            Content = new StackPanel
-            {
-                Orientation = Orientation.Horizontal, Spacing = 8,
-                Children = { new FontIcon { Glyph = glyph, FontSize = 14 }, new TextBlock { Text = text } }
-            }
-        };
+        // 系统默认按钮样式，高度与旁边的主按钮一致；只收窄左右留白使其接近方形。
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 16 }, Padding = new Thickness(9, 5, 9, 6), VerticalAlignment = VerticalAlignment.Stretch };
         AutomationProperties.SetName(button, text);
+        ToolTipService.SetToolTip(button, text);
         button.Click += async (_, _) =>
         {
             if (Client is not { } client) return;
@@ -330,7 +317,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         var picker = new DropDownButton
         {
-            Content = new TextBlock { Text = selected.Name, FontSize = 20, FontWeight = FontWeights.SemiBold }, Flyout = menu,
+            Content = VelaStyles.SingleLine(selected.Name, VelaStyles.BodyStrong), Flyout = menu,
             Margin = new Thickness(PageMargin, 0, PageMargin, 0), HorizontalAlignment = HorizontalAlignment.Left
         };
         AutomationProperties.SetName(picker, $"季：{selected.Name}");
@@ -456,12 +443,13 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Spacing = 4, Width = 260,
             Children =
             {
-                new TextBlock { Text = MediaFormat.SourceTitle(option.Source), FontSize = 18, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis },
-                new TextBlock { Text = facts, Opacity = 0.8 }
+                VelaStyles.SingleLine(MediaFormat.SourceTitle(option.Source), VelaStyles.BodyStrong),
+                VelaStyles.SingleLine(facts, VelaStyles.Caption)
             }
         };
-        if (!string.IsNullOrEmpty(option.Source.Name)) text.Children.Add(new TextBlock { Text = option.Source.Name, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis });
-        if (serverName is not null) text.Children.Add(new TextBlock { Text = serverName, Opacity = 0.6 });
+        // 选中态的 ToggleButton 底色为强调色，前景由按钮决定；这里只用透明度区分主次，不指定次要色画刷。
+        if (!string.IsNullOrEmpty(option.Source.Name)) text.Children.Add(Faded(VelaStyles.SingleLine(option.Source.Name, VelaStyles.Caption)));
+        if (serverName is not null) text.Children.Add(Faded(VelaStyles.SingleLine(serverName, VelaStyles.Caption)));
         var card = new ToggleButton { Content = text, IsChecked = isSelected, Padding = new Thickness(16), HorizontalContentAlignment = HorizontalAlignment.Left };
         AutomationProperties.SetName(card, $"{MediaFormat.SourceTitle(option.Source)}，{facts}{(isSelected ? "，已选中" : "")}");
         card.Click += (_, _) =>
@@ -471,6 +459,12 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Refresh();
         };
         return card;
+    }
+
+    private static TextBlock Faded(TextBlock text)
+    {
+        text.Opacity = 0.7;
+        return text;
     }
 
     /// <summary>下拉选择：按钮显示「名称：当前值」，菜单项为主标题 + 副标题。选择后重建页面。</summary>
@@ -496,7 +490,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
 
     private TextBlock SectionTitle(string text)
     {
-        var title = new TextBlock { Text = text, FontSize = 20, FontWeight = FontWeights.SemiBold, Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
+        var title = VelaStyles.SingleLine(text, VelaStyles.Subtitle);
+        title.Margin = new Thickness(PageMargin, 0, PageMargin, 0);
         AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         return title;
     }
@@ -518,15 +513,15 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             if (Client?.PersonImageUrl(person, 200) is { } url) _ = LoadPortraitAsync(picture, url);
             var card = new Button
             {
-                Padding = new Thickness(4), BorderThickness = new Thickness(0), Background = new SolidColorBrush(Colors.Transparent), Width = 112,
+                Style = VelaStyles.SubtleButton, Padding = new Thickness(VelaTheme.SpacingXS, VelaTheme.SpacingS, VelaTheme.SpacingXS, VelaTheme.SpacingS), Width = 112,
                 Content = new StackPanel
                 {
                     Spacing = 4,
                     Children =
                     {
                         picture,
-                        new TextBlock { Text = person.Name, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 13, FontWeight = FontWeights.SemiBold },
-                        new TextBlock { Text = role, TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12, Opacity = 0.65 }
+                        Centered(VelaStyles.SingleLine(person.Name, VelaStyles.BodyStrong)),
+                        Centered(VelaStyles.SingleLine(role, VelaStyles.CaptionSecondary))
                     }
                 }
             };
@@ -549,6 +544,12 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         };
     }
 
+    private static TextBlock Centered(TextBlock text)
+    {
+        text.TextAlignment = TextAlignment.Center;
+        return text;
+    }
+
     /// <summary>头像经磁盘缓存加载；失败时保留姓名首字。</summary>
     internal static async Task LoadPortraitAsync(PersonPicture picture, Uri url)
     {
@@ -567,13 +568,13 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             if (wide) columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             else columns.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var column = new StackPanel { Spacing = VelaTheme.SpacingM };
-            column.Children.Add(new TextBlock { Text = kinds[index].Title, FontWeight = FontWeights.SemiBold });
+            column.Children.Add(new TextBlock { Text = kinds[index].Title, Style = VelaStyles.BodyStrong });
             foreach (var stream in source.MediaStreams.Where(stream => stream.Type == kinds[index].Type))
             {
                 var rows = new StackPanel { Spacing = 2 };
                 foreach (var (name, value) in MediaFormat.StreamRows(stream))
                 {
-                    rows.Children.Add(new TextBlock { Text = $"{name}：{value}", TextWrapping = TextWrapping.Wrap, FontSize = 13, IsTextSelectionEnabled = true });
+                    rows.Children.Add(new TextBlock { Text = $"{name}：{value}", Style = VelaStyles.Caption, IsTextSelectionEnabled = true });
                 }
                 column.Children.Add(rows);
             }
@@ -589,7 +590,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             details.DateCreated is { } created ? $"入库时间：{created.LocalDateTime:yyyy-MM-dd HH:mm}" : null
         }.OfType<string>());
         var body = new StackPanel { Spacing = VelaTheme.SpacingL, Children = { columns } };
-        if (file.Length > 0) body.Children.Add(new TextBlock { Text = file, TextWrapping = TextWrapping.Wrap, FontSize = 13, Opacity = 0.8, IsTextSelectionEnabled = true });
+        if (file.Length > 0) body.Children.Add(new TextBlock { Text = file, Style = VelaStyles.CaptionSecondary, IsTextSelectionEnabled = true });
         return new Expander
         {
             Header = "媒体信息", Content = body, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -623,10 +624,10 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         {
             if (values.Count == 0) return;
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS };
-            row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7, Width = 72 });
+            row.Children.Add(new TextBlock { Text = title, Style = VelaStyles.BodySecondary, VerticalAlignment = VerticalAlignment.Center, Width = 72 });
             foreach (var value in values)
             {
-                var chip = new Button { Content = value.Name, CornerRadius = new CornerRadius(14), Padding = new Thickness(12, 4, 12, 4), IsEnabled = value.Id is not null };
+                var chip = new Button { Content = value.Name, IsEnabled = value.Id is not null };
                 if (value.Id is { } id)
                 {
                     chip.Click += (_, _) => Open(new QueryGridScreen(value.Name, seed.ServerId, query(id), new LibrarySort(ItemSortField.PremiereDate, true)));
@@ -676,9 +677,11 @@ internal sealed class PersonScreen(ItemDetails.Person person, string serverId) :
             _ = ItemDetailScreen.LoadPortraitAsync(picture, url);
         }
         var facts = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        facts.Children.Add(new TextBlock { Text = person.Name, FontSize = 28, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
-        if (content.LifeText(DateOnly.FromDateTime(DateTime.Today)) is { } life) facts.Children.Add(new TextBlock { Text = life, Opacity = 0.8 });
-        if (content.Details.ProductionLocations.FirstOrDefault() is { Length: > 0 } place) facts.Children.Add(new TextBlock { Text = place, Opacity = 0.8 });
+        var name = new TextBlock { Text = person.Name, Style = VelaStyles.Title };
+        AutomationProperties.SetHeadingLevel(name, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+        facts.Children.Add(name);
+        if (content.LifeText(DateOnly.FromDateTime(DateTime.Today)) is { } life) facts.Children.Add(new TextBlock { Text = life, Style = VelaStyles.BodySecondary });
+        if (content.Details.ProductionLocations.FirstOrDefault() is { Length: > 0 } place) facts.Children.Add(new TextBlock { Text = place, Style = VelaStyles.BodySecondary });
         var header = new StackPanel
         {
             Orientation = Layout == VelaLayout.Compact ? Orientation.Vertical : Orientation.Horizontal, Spacing = VelaTheme.SpacingXL,

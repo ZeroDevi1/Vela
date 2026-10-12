@@ -13,8 +13,10 @@ public static class VelaTheme
     public const double SpacingM = 12;
     public const double SpacingL = 16;
     public const double SpacingXL = 24;
-    /// <summary>卡片画面的圆角。</summary>
+    /// <summary>卡片画面与浮层的圆角，与系统 OverlayCornerRadius 同值。</summary>
     public const double CardRadius = 8;
+    /// <summary>控件与图片上小角标的圆角，与系统 ControlCornerRadius 同值。</summary>
+    public const double ControlRadius = 4;
 }
 
 /// <summary>
@@ -38,7 +40,8 @@ public sealed partial class RemoteImage : Grid
     /// <param name="placeholderGlyph">占位图标（Segoe Fluent Icons 字形）；空字符串只显示灰底。</param>
     public RemoteImage(string placeholderGlyph = "")
     {
-        Background = (Brush)Application.Current.Resources["ControlFillColorSecondaryBrush"];
+        // 占位底色用样式而不是取出的画刷，才能跟随主题切换；调用方可用本地 Background 覆盖（如透明的 Logo）。
+        Style = VelaStyles.ImagePlaceholder;
         _placeholder.Glyph = placeholderGlyph;
         Children.Add(_placeholder);
         Children.Add(_image);

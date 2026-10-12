@@ -1,6 +1,6 @@
 # Vela for Windows：界面视觉计划（Windows 11 规范）
 
-编写日期：2026-10-11。状态：**仅计划，未实施**。基线：`feat/macos-parity` 分支 `c9ed1c4`（W5 进行中）。
+编写日期：2026-10-11。状态：**V1–V5 的代码已于 2026-10-12 写入，未构建、未运行、未截图验收**（在 macOS 上编写，见 §7）。基线：`feat/macos-parity` 分支 `c9ed1c4`（W5 进行中）。
 
 本文是 [MACOS_PARITY_PLAN.md](MACOS_PARITY_PLAN.md) 中各阶段「外观留到界面验收」条目的统一落点，依据用户 2026-10-11 给出的三条方向：
 
@@ -183,3 +183,45 @@
 | Q3 | 播放器是否也提供浅色控制层 | 不提供，播放器恒为深色 |
 
 未确认前，V0–V3 中不依赖 Q1 的部分可先做；Q1 影响标题栏头像菜单里的「设置」入口与 W7 的结构。
+
+---
+
+## 7. 实施记录（2026-10-12）
+
+本轮在 macOS 上完成，无法构建 WinUI 工程：以下全部为**已写入、未编译、未运行**。只做过 XML 合法性与括号配平的静态检查。§5 各阶段的验收项一项都没有执行，须在 Windows 上先构建，再按 §5 截图验收。
+
+### 7.1 已写入
+
+| 阶段 | 内容 | 位置 |
+|---|---|---|
+| V1 | Vela 主题资源：图片遮罩 / 描边 / 浮层画刷（Default / Light / HighContrast）、次要文字、进度条、角标、浮层卡片、无边框按钮模板与图标按钮样式 | [App.xaml](../src/Vela.App/App.xaml) |
+| V1 | 代码按键名取样式的入口，以及集中的底部渐隐遮罩 | [VelaStyles.cs](../src/Vela.DesignSystem/Theme/VelaStyles.cs) |
+| V1 | 卡片进度改系统强调色；去掉静态画刷、写死的白色与悬停放大；悬停 / 焦点改为描边 + 操作按钮；角标圆角 4 | [MediaCard.cs](../src/Vela.DesignSystem/Components/MediaCard.cs) |
+| V1 | 占位底色、分区标题、翻页箭头、「查看全部」改用样式 | [RemoteImage.cs](../src/Vela.DesignSystem/Components/RemoteImage.cs)、[MediaShelf.cs](../src/Vela.DesignSystem/Components/MediaShelf.cs) |
+| V2 | 移除 `MenuBar`；标题栏放搜索框（`TitleBar.Content`）与服务器菜单（`TitleBar.RightHeader`）；高标题栏 | [MainWindow.xaml](../src/Vela.App/MainWindow.xaml)、[MainWindow.xaml.cs](../src/Vela.App/MainWindow.xaml.cs) |
+| V3 | 快捷键改挂根元素 `KeyboardAccelerators`（新增 Ctrl+E）；「添加服务器」移到导航页脚；搜索不再占侧边栏项 | 同上、[SearchScreen.cs](../src/Vela.App/Screens/SearchScreen.cs) |
+| V4 | 轮播圆角 8、`PipsPager` 页码、系统关闭动画时不自动翻页；页面标题 / 空状态 / 详情页 / 人物页 / 媒体库页改用字体阶梯与主题色；详情页次要操作改图标按钮；分类按钮去掉胶囊圆角 | `src/Vela.App/Screens/` |
+| V5 | 播放器：标题区域作为拖动区（`SetTitleBar`），顶行右边距取 `RightInset`；系统按钮固定浅色字形；控制层按钮 40 DIP；已缓冲段中性色；下一集 / 错误卡片用浮层样式，主操作用 `AccentButtonStyle` | [PlayerWindow.cs](../src/Vela.App/Player/PlayerWindow.cs) |
+
+### 7.2 与本文的偏离
+
+- **主题资源放在 `App.xaml`，没有新建 `Vela.DesignSystem/Theme/VelaResources.xaml`（§2.4）。** 类库此前没有任何 XAML，新增后要经过类库的 XAML 编译与 PRI 合并，失败表现是应用启动即崩溃，而本轮无法构建验证。可在 Windows 上验证后再迁入类库；迁移不影响 `VelaStyles` 的调用方。
+- **拖动区用 `SetTitleBar(标题区域)` 实现，没有用 `InputNonClientPointerSource` 穿透区域（§3.3）。** 顶行按钮放在拖动区之外即可点到，不需要随布局重算矩形。
+- **搜索框输入即搜索并切到搜索页**（沿用原搜索页的去抖逻辑），不是只在提交后进入。
+
+### 7.3 未做
+
+- 主题切换设置（系统 / 浅色 / 深色）与标题按钮主题同步：依赖 W7 的设置页与 Q1。
+- 标题栏服务器菜单里的「设置」入口：依赖 Q1。
+- 窄窗口下搜索框收为图标按钮（§3.2）：未处理，待实测 `TitleBar` 控件的行为。
+- 媒体库 / 首页工具条仍是 `CommandBar` + `AppBarButton`（现状已符合 §4），未改动。
+- V0 的文档清理（UI_UX.md、对齐计划 §3 / D6）未做。
+
+### 7.4 首次构建时优先确认
+
+1. `App.xaml` 中 `VelaFlatButtonTemplate` 的视觉状态与 `TemplateBinding` 是否按预期工作（所有图标按钮、播放器按钮都依赖它）。
+2. `TitleBar.Content` / `RightHeader` 中的控件能否正常点按，标题栏高度是否为 48。
+3. 根元素 `KeyboardAccelerators` 在焦点位于文本框、卡片、导航项时是否都触发。
+4. 标题栏搜索框输入时切到搜索页，焦点是否留在搜索框。
+5. 播放器顶行：关闭按钮可点、标题区域可拖动、右侧不与系统按钮重叠（窗口 / 最大化 / 全屏）。
+6. 浅色主题下，卡片角标、轮播与头图文字是否仍为浅色（依赖子树 `RequestedTheme = Dark`）。

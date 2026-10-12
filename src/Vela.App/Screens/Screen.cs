@@ -1,4 +1,3 @@
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -84,7 +83,8 @@ public abstract class Screen
 
     protected TextBlock Heading(string text)
     {
-        var heading = new TextBlock { Text = text, FontSize = 28, FontWeight = FontWeights.SemiBold, Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
+        var heading = VelaStyles.SingleLine(text, VelaStyles.Title);
+        heading.Margin = new Thickness(PageMargin, 0, PageMargin, 0);
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
         return heading;
     }
@@ -96,13 +96,10 @@ public abstract class Screen
     {
         var panel = new StackPanel { Spacing = 8, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(16, 60, 16, 0) };
         panel.Children.Add(new FontIcon { Glyph = glyph, FontSize = 36, Opacity = 0.6 });
-        panel.Children.Add(new TextBlock { Text = title, FontSize = 18, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center });
+        panel.Children.Add(new TextBlock { Text = title, Style = VelaStyles.Subtitle, TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center });
         if (description is not null)
         {
-            panel.Children.Add(new TextBlock
-            {
-                Text = description, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, Opacity = 0.7
-            });
+            panel.Children.Add(new TextBlock { Text = description, Style = VelaStyles.BodySecondary, TextAlignment = TextAlignment.Center });
         }
         return panel;
     }

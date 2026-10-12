@@ -210,8 +210,7 @@ public sealed partial class ServerEditPage : Page
         var row = new Button
         {
             Content = grid, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(12, 8, 12, 8), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            BorderThickness = new Thickness(0)
+            Style = Vela.DesignSystem.VelaStyles.SubtleButton, Padding = new Thickness(12, 8, 12, 8)
         };
         AutomationProperties.SetName(row, $"{name}，{line.Url}{(statusText.Length > 0 ? "，" + statusText : "")}{(isActive ? "，当前线路" : "")}");
         row.Click += (_, _) => _model?.LineRouter.SwitchManually(server.Id, line.Id);

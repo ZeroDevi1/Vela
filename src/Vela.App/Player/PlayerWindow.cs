@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Vela.Core;
 using Vela.Data;
+using Vela.DesignSystem;
 using Vela.Network;
 using Vela.Player;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
@@ -21,6 +22,7 @@ namespace Vela.App.Player;
 /// 独立播放器窗口：画面、字幕、控制层、面板与键鼠输入。状态来自 <see cref="PlayerSession"/> / <see cref="PlayerController"/>，
 /// 界面每 100 ms 按它们的当前值刷新一次（字幕需要比内核 250 ms 的观察刷新更细的粒度）。
 /// 同一时刻只有一个播放器窗口；关闭窗口即结束会话。
+/// 窗口内容恒为深色主题（压在视频上），与应用主题无关；画面延伸到标题栏下，系统标题按钮保留在右上角。
 /// </summary>
 public sealed class PlayerWindow : Window
 {
@@ -30,6 +32,10 @@ public sealed class PlayerWindow : Window
     private static readonly TimeSpan ClickDelay = TimeSpan.FromMilliseconds(250);
     /// <summary>方向键上下 / 滚轮调节音量的步长。</summary>
     private const double VolumeStep = 0.05;
+    /// <summary>顶行高度（DIP），与高标题栏的系统按钮同高。</summary>
+    private const double TopRowHeight = 48;
+    /// <summary>取得系统按钮实际宽度之前，顶行右侧的留白（DIP）。经验值：三个标题按钮在 100% 缩放下约 138。</summary>
+    private const double CaptionInsetFallback = 138;
 
     private static PlayerWindow? _current;
 
@@ -46,12 +52,17 @@ public sealed class PlayerWindow : Window
     private readonly Border _subtitleBox;
     private readonly TextBlock _subtitleText;
     private readonly Grid _controls = new();
-    private readonly TextBlock _titleText = new() { FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly TextBlock _subtitleLine = new() { FontSize = 12, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis };
+    /// <summary>顶行：关闭按钮 + 拖动区。右边距随系统标题按钮的宽度更新。</summary>
+    private readonly Grid _topRow = new() { Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, ColumnSpacing = 4 };
+    /// <summary>窗口的拖动区（交给 <c>SetTitleBar</c>），里面只放不可交互的标题文字；按钮必须在它之外才能点到。</summary>
+    private readonly Grid _dragRegion = new() { Background = new SolidColorBrush(Colors.Transparent) };
+    private readonly TextBlock _titleText = VelaStyles.SingleLine("", VelaStyles.BodyStrong);
+    private readonly TextBlock _subtitleLine = VelaStyles.SingleLine("", VelaStyles.CaptionSecondary);
     private readonly Slider _progress = new() { IsThumbToolTipEnabled = false, IsTabStop = false, VerticalAlignment = VerticalAlignment.Center };
-    private readonly ProgressBar _buffered = new() { Opacity = 0.35, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-    private readonly TextBlock _positionText = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
-    private readonly TextBlock _durationText = new() { VerticalAlignment = VerticalAlignment.Center, FontSize = 12 };
+    /// <summary>已缓冲段：中性色，叠在进度条轨道上；已播段由 <see cref="Slider"/> 自身以系统强调色绘制。</summary>
+    private readonly ProgressBar _buffered = new() { Style = VelaStyles.BufferBar, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+    private readonly TextBlock _positionText = new() { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _durationText = new() { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _playButton;
     private readonly Button _previousButton;
     private readonly Button _nextButton;
@@ -61,13 +72,17 @@ public sealed class PlayerWindow : Window
     private readonly Button _fullScreenButton;
     private readonly Border _hudBox;
     private readonly TextBlock _hudText;
-    private readonly Button _skipButton = new() { HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120), Visibility = Visibility.Collapsed };
+    private readonly Button _skipButton = new()
+    {
+        Style = VelaStyles.OverlayButton, Padding = new Thickness(16, 8, 16, 8), HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120), Visibility = Visibility.Collapsed
+    };
     private readonly Border _upNextCard;
-    private readonly TextBlock _upNextHeading = new() { FontSize = 12, Opacity = 0.75 };
-    private readonly TextBlock _upNextTitle = new() { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _upNextHeading = VelaStyles.SingleLine("", VelaStyles.CaptionSecondary);
+    private readonly TextBlock _upNextTitle = VelaStyles.SingleLine("", VelaStyles.BodyStrong);
     private readonly ProgressRing _loading = new() { Width = 48, Height = 48, IsActive = false, IsHitTestVisible = false };
     private readonly Border _errorCard;
-    private readonly TextBlock _errorText = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 420 };
+    private readonly TextBlock _errorText = new() { Style = VelaStyles.Body, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock _scrubText;
 
     /// <summary>用户正用指针拖动进度条。</summary>
@@ -98,6 +113,7 @@ public sealed class PlayerWindow : Window
 
         Title = request.Title;
         ExtendsContentIntoTitleBar = true;
+        ConfigureCaptionButtons();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1280, 760));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
@@ -141,8 +157,16 @@ public sealed class PlayerWindow : Window
         root.PointerWheelChanged += OnWheel;
         root.PreviewKeyDown += OnKeyDown;
         root.PreviewKeyUp += OnKeyUp;
-        root.Loaded += (_, _) => _playButton.Focus(FocusState.Programmatic);
+        root.Loaded += (_, _) =>
+        {
+            UpdateCaptionInset();
+            _playButton.Focus(FocusState.Programmatic);
+        };
+        // 窗口尺寸、全屏切换与 DPI 变化都会经过这里。
+        root.SizeChanged += (_, _) => UpdateCaptionInset();
         Content = root;
+        // 只有顶行的标题区域可拖动窗口；不指定时系统把顶部整条都当拖动区，顶行按钮会点不到。
+        SetTitleBar(_dragRegion);
 
         _controller.OnRequestClose = Close;
         _nowPlaying = new NowPlaying(_session, DispatcherQueue);
@@ -178,13 +202,11 @@ public sealed class PlayerWindow : Window
 
     private static (Border Box, TextBlock Text) CaptionBox(double fontSize, Thickness margin, VerticalAlignment vertical)
     {
-        var text = new TextBlock
-        {
-            FontSize = fontSize, Foreground = new SolidColorBrush(Colors.White), TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap
-        };
+        // 字号随用途（字幕按用户设置缩放）由调用方给出；前景取窗口深色主题的主文字色。
+        var text = new TextBlock { FontSize = fontSize, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
         var box = new Border
         {
-            Child = text, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(150, 0, 0, 0)), CornerRadius = new CornerRadius(6),
+            Child = text, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(150, 0, 0, 0)), CornerRadius = new CornerRadius(VelaTheme.ControlRadius),
             Padding = new Thickness(12, 6, 12, 6), Margin = margin, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = vertical,
             IsHitTestVisible = false, Visibility = Visibility.Collapsed, MaxWidth = 1100
         };
@@ -193,11 +215,7 @@ public sealed class PlayerWindow : Window
 
     private static Button IconButton(string glyph, string tooltip, Action click, bool isTabStop = false)
     {
-        var button = new Button
-        {
-            Content = new FontIcon { Glyph = glyph, FontSize = 16 }, Width = 40, Height = 36, Padding = new Thickness(0), IsTabStop = isTabStop,
-            Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0)
-        };
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 16 }, Style = VelaStyles.PlayerIconButton, IsTabStop = isTabStop };
         ToolTipService.SetToolTip(button, tooltip);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
         button.Click += (_, _) => click();
@@ -229,14 +247,17 @@ public sealed class PlayerWindow : Window
         scrim.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(200, 0, 0, 0), Offset = 1 });
         _controls.Children.Add(new Border { Background = scrim, IsHitTestVisible = false });
 
-        // 顶部：关闭 + 标题。右侧留出系统标题栏按钮的位置。
-        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } };
-        var top = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 8, 160, 0),
-            Children = { IconButton("", "关闭播放器（Esc）", Close), titles }
-        };
-        _controls.Children.Add(top);
+        // 顶部：关闭 + 标题。标题区域即窗口拖动区；右侧留出系统标题按钮的位置（见 UpdateCaptionInset）。
+        _dragRegion.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } });
+        var close = IconButton("\uE72B", "关闭播放器（Esc）", Close);
+        close.VerticalAlignment = VerticalAlignment.Center;
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(_dragRegion, 1);
+        _topRow.Children.Add(close);
+        _topRow.Children.Add(_dragRegion);
+        _topRow.Margin = new Thickness(4, 0, CaptionInsetFallback, 0);
+        _controls.Children.Add(_topRow);
 
         // 底部：进度行 + 按钮行。
         var progressRow = new Grid { ColumnSpacing = 12 };
@@ -299,15 +320,38 @@ public sealed class PlayerWindow : Window
         });
     }
 
+    /// <summary>系统标题按钮固定为深色主题的外观（浅色字形、透明底），高度与顶行一致。</summary>
+    private void ConfigureCaptionButtons()
+    {
+        var titleBar = AppWindow.TitleBar;
+        titleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        titleBar.ButtonBackgroundColor = Colors.Transparent;
+        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+        titleBar.ButtonForegroundColor = Colors.White;
+        titleBar.ButtonHoverForegroundColor = Colors.White;
+        titleBar.ButtonPressedForegroundColor = Colors.White;
+        titleBar.ButtonInactiveForegroundColor = Colors.Gray;
+        // 悬停 / 按下底色不支持半透明，取深色主题下标题按钮的近似实色。
+        titleBar.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 48, 48, 48);
+        titleBar.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 64, 64, 64);
+    }
+
+    /// <summary>按系统标题按钮的实际宽度更新顶行右边距。<c>RightInset</c> 为物理像素，换算为 DIP；全屏时系统按钮隐藏，值为 0。</summary>
+    private void UpdateCaptionInset()
+    {
+        var scale = (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
+        _topRow.Margin = new Thickness(4, 0, AppWindow.TitleBar.RightInset / scale, 0);
+    }
+
     private Border BuildUpNextCard()
     {
-        var play = new Button { Content = "立即播放" };
+        var play = new Button { Content = "立即播放", Style = VelaStyles.AccentButton };
         play.Click += (_, _) => _controller.PlayNextNow();
         var dismiss = new Button { Content = "取消" };
         dismiss.Click += (_, _) => _controller.DismissUpNext();
         return new Border
         {
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(220, 32, 32, 32)), CornerRadius = new CornerRadius(8), Padding = new Thickness(16),
+            Style = VelaStyles.OverlayCard, Padding = new Thickness(16),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120),
             Width = 300, Visibility = Visibility.Collapsed,
             Child = new StackPanel
@@ -320,7 +364,7 @@ public sealed class PlayerWindow : Window
 
     private Border BuildErrorCard()
     {
-        var retry = new Button { Content = "从当前位置重试" };
+        var retry = new Button { Content = "从当前位置重试", Style = VelaStyles.AccentButton };
         retry.Click += (_, _) => _ = _session.RestartAsync();
         var otherEngine = new Button { Content = "换用另一内核重试" };
         otherEngine.Click += (_, _) => _ = _session.RestartAsync(
@@ -331,14 +375,14 @@ public sealed class PlayerWindow : Window
         close.Click += (_, _) => Close();
         return new Border
         {
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(235, 32, 32, 32)), CornerRadius = new CornerRadius(8), Padding = new Thickness(20),
+            Style = VelaStyles.OverlayCard, Padding = new Thickness(20),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
             Child = new StackPanel
             {
                 Spacing = 12,
                 Children =
                 {
-                    new TextBlock { Text = "无法播放", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold }, _errorText,
+                    new TextBlock { Text = "无法播放", Style = VelaStyles.Subtitle }, _errorText,
                     new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { retry, otherEngine, downscale, close } }
                 }
             }

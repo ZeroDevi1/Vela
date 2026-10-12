@@ -9,7 +9,7 @@ using Vela.Network;
 namespace Vela.App;
 
 /// <summary>
-/// 聚合搜索：同时搜索所有非私密服务器，结果按电影 / 剧集 / 单集分类、按标题与关键词的匹配程度排序；单个源失败单独提示。
+/// 聚合搜索（输入框在主窗口标题栏，经 <see cref="Search"/> 传入关键词）：同时搜索所有非私密服务器，结果按电影 / 剧集 / 单集分类、按标题与关键词的匹配程度排序；单个源失败单独提示。
 /// 未输入时显示当前服务器的随机推荐（私密服务器不显示：搜索页是跨服务器入口）。
 /// TMDB 与豆瓣来源随 W8 的连接设置接入。
 /// </summary>
@@ -20,7 +20,6 @@ internal sealed class SearchScreen : Screen
     /// <summary>未输入时推荐的条目数。</summary>
     private const int SuggestionLimit = 10;
 
-    private readonly AutoSuggestBox _box = new() { PlaceholderText = "电影、剧集、单集", QueryIcon = new SymbolIcon(Symbol.Find) };
     private readonly StackPanel _results = new() { Spacing = VelaTheme.SpacingXL };
     private readonly HashSet<SearchKind> _kinds = [.. Enum.GetValues<SearchKind>()];
     private IReadOnlyList<FederatedSearchSection> _sections = [];
@@ -32,19 +31,15 @@ internal sealed class SearchScreen : Screen
 
     public override string Title => "搜索";
 
-    public SearchScreen()
-    {
-        _box.TextChanged += (sender, args) =>
-        {
-            // 选中联想项引起的文字变化由 QuerySubmitted 处理。
-            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) _ = SearchAsync(_box.Text, Debounce);
-        };
-        _box.QuerySubmitted += (sender, args) => _ = SearchAsync(args.ChosenSuggestion as string ?? args.QueryText, TimeSpan.Zero);
-    }
+    /// <summary>联想词变化时通知输入框所在的外壳；null 表示清空。</summary>
+    public Action<IReadOnlyList<string>?>? CompletionsChanged { get; init; }
+
+    /// <summary>按关键词搜索。</summary>
+    /// <param name="immediate">false 时等输入停顿 <see cref="Debounce"/> 后再搜索；true（回车提交）立即搜索。</param>
+    public void Search(string text, bool immediate) => _ = SearchAsync(text, immediate ? TimeSpan.Zero : Debounce);
 
     public override void Appeared()
     {
-        _box.Focus(FocusState.Programmatic);
         // 切换服务器后推荐随之更换。
         if (_suggestionsServerId != App.Servers.ActiveServer?.Id) _ = LoadSuggestionsAsync();
     }
@@ -81,7 +76,7 @@ internal sealed class SearchScreen : Screen
         {
             _sections = [];
             _searching = false;
-            _box.ItemsSource = null;
+            CompletionsChanged?.Invoke(null);
             UpdateResults();
             return;
         }
@@ -95,7 +90,7 @@ internal sealed class SearchScreen : Screen
             if (source.IsCancellationRequested) return;
             _sections = sections;
             _searching = false;
-            _box.ItemsSource = SearchResults.Completions(SearchResults.Ranked(sections, text), text);
+            CompletionsChanged?.Invoke(SearchResults.Completions(SearchResults.Ranked(sections, text), text));
             UpdateResults();
         }
         catch (OperationCanceledException)
@@ -106,22 +101,16 @@ internal sealed class SearchScreen : Screen
 
     protected override UIElement Build()
     {
-        _box.Margin = new Thickness(PageMargin, 0, PageMargin, 0);
-        _box.MaxWidth = 640;
-        _box.HorizontalAlignment = HorizontalAlignment.Left;
-        _box.Width = 480;
         var stack = new StackPanel { Spacing = VelaTheme.SpacingL, Padding = new Thickness(0, VelaTheme.SpacingL, 0, VelaTheme.SpacingXL) };
-        // 输入框与结果容器在重建时复用，先从旧的父级摘下。
-        (_box.Parent as Panel)?.Children.Remove(_box);
+        // 结果容器在重建时复用，先从旧的父级摘下。
         (_results.Parent as Panel)?.Children.Remove(_results);
         stack.Children.Add(Heading(Title));
-        stack.Children.Add(_box);
         stack.Children.Add(_results);
         UpdateResults();
         return new ScrollViewer { Content = stack };
     }
 
-    /// <summary>只重建结果区，输入框保持焦点与光标。</summary>
+    /// <summary>只重建结果区，不重建整页。</summary>
     private void UpdateResults()
     {
         _results.Children.Clear();

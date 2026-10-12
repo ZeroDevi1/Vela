@@ -54,7 +54,11 @@ internal abstract class LoadedScreen<T> : Screen where T : class
     /// <summary>页面右上角的刷新按钮所在的标题行。</summary>
     protected Grid HeadingWithRefresh()
     {
-        var refresh = new Button { Content = new FontIcon { Glyph = "", FontSize = 14 }, Margin = new Thickness(0, 0, PageMargin, 0) };
+        var refresh = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE72C", FontSize = 16 }, Style = VelaStyles.IconButton, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, PageMargin, 0)
+        };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh, "刷新");
         ToolTipService.SetToolTip(refresh, "刷新");
         refresh.Click += (_, _) => _ = ReloadAsync();

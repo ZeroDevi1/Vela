@@ -1,4 +1,3 @@
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -46,7 +45,8 @@ public sealed partial class MediaShelf : StackPanel
         var header = new Grid { Margin = new Thickness(margin, 0, margin, 0) };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var heading = new TextBlock { Text = title, FontSize = 20, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var heading = VelaStyles.SingleLine(title, VelaStyles.Subtitle);
+        heading.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         header.Children.Add(heading);
         if (accessory is FrameworkElement element)
@@ -94,10 +94,11 @@ public sealed partial class MediaShelf : StackPanel
 
     private static Button PagingButton(string glyph, string name, HorizontalAlignment alignment)
     {
+        // 箭头压在卡片画面上，用实色底的浮层按钮保证在任意海报上可见。
         var button = new Button
         {
-            Content = new FontIcon { Glyph = glyph, FontSize = 14 }, Width = 36, Height = 36, Padding = new Thickness(0),
-            CornerRadius = new CornerRadius(18), HorizontalAlignment = alignment, VerticalAlignment = VerticalAlignment.Center,
+            Content = new FontIcon { Glyph = glyph, FontSize = 12 }, Style = VelaStyles.OverlayButton, Width = 32, Height = 32, Padding = new Thickness(0),
+            HorizontalAlignment = alignment, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(8, 0, 8, 28), Visibility = Visibility.Collapsed, IsTabStop = false
         };
         AutomationProperties.SetName(button, name);
@@ -109,13 +110,9 @@ public sealed partial class MediaShelf : StackPanel
     public static Button ViewAllButton(int? count, Action open)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-        if (count is { } value) content.Children.Add(new TextBlock { Text = value.ToString("N0"), Opacity = 0.7 });
+        if (count is { } value) content.Children.Add(VelaStyles.SingleLine(value.ToString("N0"), VelaStyles.BodySecondary));
         content.Children.Add(new FontIcon { Glyph = count is null ? "" : "", FontSize = 12, Opacity = 0.7 });
-        var button = new Button
-        {
-            Content = content, Padding = new Thickness(8, 4, 8, 4), BorderThickness = new Thickness(0),
-            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent)
-        };
+        var button = new Button { Content = content, Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4) };
         AutomationProperties.SetName(button, count is { } total ? $"查看全部 {total} 项" : "查看全部");
         button.Click += (_, _) => open();
         return button;

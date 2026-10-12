@@ -9,8 +9,8 @@ using Vela.DesignSystem;
 namespace Vela.App;
 
 /// <summary>
-/// 主窗口外壳：标题栏与「前往」菜单、侧边栏（搜索、服务器、浏览标签）、每个标签各自的导航栈、
-/// 没有服务器时的引导页、私密服务器门控与线路切换提示。只做展示与命令，数据来自 <see cref="AppModel"/>。
+/// 主窗口外壳：标题栏（返回、窗格开关、搜索、服务器菜单）、侧边栏（服务器、浏览标签）、每个标签各自的导航栈、
+/// 没有服务器时的引导页、私密服务器门控与线路切换提示。导航快捷键挂在根元素上。只做展示与命令，数据来自 <see cref="AppModel"/>。
 /// </summary>
 public sealed partial class MainWindow : Window
 {
@@ -24,6 +24,8 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _countsSource;
     /// <summary>上一次同步时的当前服务器 id，用于识别服务器切换。</summary>
     private string? _lastServerId;
+    /// <summary>搜索标签的根页面；首次搜索时创建。标题栏搜索框的输入转交给它。</summary>
+    private SearchScreen? _searchScreen;
 
     public MainWindow(AppModel model)
     {
@@ -31,6 +33,8 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        // 标题栏含搜索框，用 48 DIP 的高标题栏，系统按钮随之同高。
+        AppWindow.TitleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "vela-app.ico"));
         _model.WindowHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
 
@@ -61,6 +65,9 @@ public sealed partial class MainWindow : Window
         Onboarding.Visibility = hasServers ? Visibility.Collapsed : Visibility.Visible;
         Nav.Visibility = hasServers ? Visibility.Visible : Visibility.Collapsed;
         EditServerMenuItem.IsEnabled = hasServers;
+        SearchBox.IsEnabled = hasServers;
+        // 当前服务器为私密时，标题栏的服务器按钮显示锁形。
+        ServerButtonIcon.Glyph = servers.ActiveServer?.IsPrivate == true ? "\uE72E" : "\uE977";
         LockMenuItem.IsEnabled = _model.Privacy.UnlockedServerIds.Count > 0;
         PersistenceErrorText.Text = servers.PersistenceError is { } error ? $"服务器列表读取或保存失败：{error}" : "";
         PersistenceErrorText.Visibility = servers.PersistenceError is null ? Visibility.Collapsed : Visibility.Visible;
@@ -120,24 +127,19 @@ public sealed partial class MainWindow : Window
         var servers = _model.Servers;
         Nav.MenuItems.Clear();
         _tabItems.Clear();
-        Nav.MenuItems.Add(TabItem(AppTab.Search));
-
         Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "服务器" });
         foreach (var server in servers.Servers)
         {
             Nav.MenuItems.Add(ServerItem(server, server.Id == servers.ActiveServer?.Id));
         }
-        Nav.MenuItems.Add(new NavigationViewItem
-        {
-            Content = "添加服务器", Icon = new FontIcon { Glyph = "" }, SelectsOnInvoked = false, Tag = "add-server"
-        });
 
         Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "浏览" });
         foreach (var tab in (AppTab[])[AppTab.Home, AppTab.Media, AppTab.Favorites, AppTab.Discover, AppTab.Subscriptions])
         {
             Nav.MenuItems.Add(TabItem(tab));
         }
-        Nav.SelectedItem = _tabItems[_selectedTab];
+        // 搜索标签没有侧边栏项（入口在标题栏），此时不选中任何项。
+        Nav.SelectedItem = _tabItems.GetValueOrDefault(_selectedTab);
     }
 
     private NavigationViewItem TabItem(AppTab tab)
@@ -242,7 +244,7 @@ public sealed partial class MainWindow : Window
     {
         if (_model.Servers.Servers.Count == 0) return;
         _selectedTab = tab;
-        if (_tabItems.TryGetValue(tab, out var item)) Nav.SelectedItem = item;
+        Nav.SelectedItem = _tabItems.GetValueOrDefault(tab);
         ShowTab(tab);
         _ = RefreshCountsAsync();
     }
@@ -273,7 +275,7 @@ public sealed partial class MainWindow : Window
             AppTab.Home => new HomeScreen(),
             AppTab.Media => new MyMediaScreen(),
             AppTab.Favorites => new FavoritesScreen(),
-            AppTab.Search => new SearchScreen(),
+            AppTab.Search => _searchScreen = new SearchScreen { CompletionsChanged = completions => SearchBox.ItemsSource = completions },
             // 发现与订阅在 W8 接入。
             _ => null
         };
@@ -288,21 +290,78 @@ public sealed partial class MainWindow : Window
     {
         var history = CurrentHistory;
         AppTitleBar.IsBackButtonEnabled = history?.CanGoBack == true;
-        BackMenuItem.IsEnabled = history?.CanGoBack == true;
-        ForwardMenuItem.IsEnabled = history?.CanGoForward == true;
     }
 
     private void OnBackRequested(TitleBar sender, object args) => CurrentHistory?.Back();
-    private void OnBackMenu(object sender, RoutedEventArgs e) => CurrentHistory?.Back();
-    private void OnForwardMenu(object sender, RoutedEventArgs e) => CurrentHistory?.Forward();
+    private void OnPaneToggleRequested(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
 
-    private void OnTabMenu(object sender, RoutedEventArgs e)
+    // 快捷键：Alt+← / → 返回前进，Ctrl+1–5 切换标签，Ctrl+F / Ctrl+E 聚焦搜索，Ctrl+Shift+S 显示或隐藏边栏。
+
+    private void OnBackAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (sender is FrameworkElement { Tag: string name } && Enum.TryParse<AppTab>(name, out var tab)) SelectTab(tab);
+        CurrentHistory?.Back();
+        args.Handled = true;
     }
 
-    private void OnPaneToggleRequested(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
-    private void OnToggleSidebarMenu(object sender, RoutedEventArgs e) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
+    private void OnForwardAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        CurrentHistory?.Forward();
+        args.Handled = true;
+    }
+
+    private void OnTabAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        AppTab? tab = sender.Key switch
+        {
+            Windows.System.VirtualKey.Number1 => AppTab.Home,
+            Windows.System.VirtualKey.Number2 => AppTab.Media,
+            Windows.System.VirtualKey.Number3 => AppTab.Favorites,
+            Windows.System.VirtualKey.Number4 => AppTab.Discover,
+            Windows.System.VirtualKey.Number5 => AppTab.Subscriptions,
+            _ => null
+        };
+        // 没有服务器（引导页）时 SelectTab 不生效。
+        if (tab is { } target) SelectTab(target);
+        args.Handled = true;
+    }
+
+    private void OnSearchAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (SearchBox.IsEnabled) SearchBox.Focus(FocusState.Keyboard);
+        args.Handled = true;
+    }
+
+    private void OnSidebarAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        Nav.IsPaneOpen = !Nav.IsPaneOpen;
+        args.Handled = true;
+    }
+
+    // 搜索
+
+    private void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        // 选中联想项引起的文字变化由 QuerySubmitted 处理。
+        if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) RunSearch(sender.Text, immediate: false);
+    }
+
+    private void OnSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
+        RunSearch(args.ChosenSuggestion as string ?? args.QueryText, immediate: true);
+
+    /// <summary>把标题栏的输入交给搜索页：输入时去抖搜索，回车立即搜索。不在搜索标签时先切换过去。</summary>
+    /// <param name="immediate">回车提交为 true；此时即使关键词为空也进入搜索页（显示随机推荐）。</param>
+    private void RunSearch(string text, bool immediate)
+    {
+        if (_selectedTab != AppTab.Search)
+        {
+            // 在别的页面清空搜索框不应把用户带离当前页面。
+            if (!immediate && string.IsNullOrWhiteSpace(text)) return;
+            SelectTab(AppTab.Search);
+        }
+        // 结果显示在搜索标签的根页面；此前从结果进入了详情等页面时先退回去。
+        _histories.GetValueOrDefault(AppTab.Search)?.BackToRoot();
+        _searchScreen?.Search(text, immediate);
+    }
 
     private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
     {
