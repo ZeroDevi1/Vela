@@ -389,11 +389,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             {
                 foreach (var option in options) cards.Children.Add(SourceCard(content, option, groupTitle, option.Source.Id == selected?.Id));
             }
-            panel.Children.Add(new ScrollViewer
-            {
-                Content = cards, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                VerticalScrollMode = ScrollMode.Disabled, Padding = new Thickness(PageMargin, 0, PageMargin, 8)
-            });
+            panel.Children.Add(HorizontalScroll.Create(cards, ScrollBarVisibility.Auto, new Thickness(PageMargin, 0, PageMargin, 8)));
         }
         else if (selected is not null)
         {
@@ -535,11 +531,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Children =
             {
                 SectionTitle("演职人员"),
-                new ScrollViewer
-                {
-                    Content = row, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    VerticalScrollMode = ScrollMode.Disabled
-                }
+                HorizontalScroll.Create(row, ScrollBarVisibility.Auto)
             }
         };
     }
@@ -634,11 +626,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
                 }
                 row.Children.Add(chip);
             }
-            panel.Children.Add(new ScrollViewer
-            {
-                Content = row, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
-                VerticalScrollMode = ScrollMode.Disabled
-            });
+            panel.Children.Add(HorizontalScroll.Create(row, ScrollBarVisibility.Hidden));
         }
         // Emby 不返回 GenreItems 时退回只有名称的类型列表。
         var genres = details.GenreItems.Count > 0 ? details.GenreItems : [.. details.Item.Genres.Select(genre => new ItemDetails.NamedId(null, genre))];
