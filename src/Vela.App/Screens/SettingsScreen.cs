@@ -1,15 +1,17 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Vela.Core;
 using Vela.Data;
 using Vela.DesignSystem;
+using Vela.Player;
 
 namespace Vela.App;
 
 /// <summary>
-/// 设置页（应用内页面，从侧边栏页脚或 Ctrl+, 进入）：外观、首页与详情页、海报、关于。
-/// 每项修改即时写入偏好；界面偏好在相关页面下次建立时生效，主题立即生效。
-/// 播放、字幕、下载等其余分组随设置功能（对齐计划 W7）加入。
+/// 设置页（应用内页面，从侧边栏页脚或 Ctrl+, 进入）：外观、首页与详情页、海报、播放、播放器界面、键盘与鼠标、音频与字幕、关于。
+/// 每项修改即时写入偏好；主题立即生效，界面偏好在相关页面下次建立时生效，播放偏好的生效时机见 <see cref="PlayerPreferences"/>。
+/// 只列出已被界面或播放器读取的偏好；下载、连接、本机能力等分组随对应功能加入。
 /// </summary>
 internal sealed class SettingsScreen : Screen
 {
@@ -18,6 +20,7 @@ internal sealed class SettingsScreen : Screen
     protected override UIElement Build()
     {
         var library = App.LibraryPreferences;
+        var player = App.PlayerPreferences;
         return Page(
             Group("外观",
                 Card("", "应用主题", "播放器窗口始终为深色。", Choice(
@@ -25,24 +28,97 @@ internal sealed class SettingsScreen : Screen
                     App.Theme, value => App.Theme = value, "应用主题"))),
             Group("首页与详情页",
                 Card("", "首页轮播", "在首页顶部展示精选内容。", Toggle(library.ShowHero, value => library.ShowHero = value, "首页轮播")),
-                Card("", "轮播样式", null, Choice(
-                    Enum.GetValues<ArtworkStyle>().Select(value => (value, value.Title())), library.HeroStyle, value => library.HeroStyle = value, "轮播样式")),
-                Card("", "轮播大小", null, Choice(
-                    Enum.GetValues<HeroSize>().Select(value => (value, value.Title())), library.HeroSize, value => library.HeroSize = value, "轮播大小")),
+                Card("", "轮播样式", null, Choice(Titled<ArtworkStyle>(value => value.Title()), library.HeroStyle, value => library.HeroStyle = value, "轮播样式")),
+                Card("", "轮播大小", null, Choice(Titled<HeroSize>(value => value.Title()), library.HeroSize, value => library.HeroSize = value, "轮播大小")),
                 Card("", "详情页头图", null, Choice(
-                    Enum.GetValues<ArtworkStyle>().Select(value => (value, value.Title())), library.DetailHeaderStyle,
-                    value => library.DetailHeaderStyle = value, "详情页头图"))),
+                    Titled<ArtworkStyle>(value => value.Title()), library.DetailHeaderStyle, value => library.DetailHeaderStyle = value, "详情页头图"))),
             Group("海报",
                 Card("", "标题对齐", null, Choice(
-                    Enum.GetValues<TitleAlignment>().Select(value => (value, value.Title())), library.TitleAlignment,
-                    value => library.TitleAlignment = value, "标题对齐")),
+                    Titled<TitleAlignment>(value => value.Title()), library.TitleAlignment, value => library.TitleAlignment = value, "标题对齐")),
                 Card("", "显示评分", null, Toggle(library.ShowRating, value => library.ShowRating = value, "显示评分")),
                 Card("", "显示已看标记", null, Toggle(library.ShowPlayedMark, value => library.ShowPlayedMark = value, "显示已看标记")),
                 Card("", "显示未看集数", null, Toggle(library.ShowUnplayedCount, value => library.ShowUnplayedCount = value, "显示未看集数"))),
+            Group("播放",
+                Card("", "播放内核", "下次起播时生效。", Choice(
+                    Titled<PlaybackEngineMode>(value => value.Title()), player.EngineMode, value => player.EngineMode = value, "播放内核")),
+                Card("", "mpv 解码方式", "下次起播时生效；系统内核由系统决定。", Choice(
+                    Titled<DecodeMode>(value => value.Title()), player.DecodeMode, value => player.DecodeMode = value, "mpv 解码方式")),
+                Card("", "从上次进度继续", "关闭后总是从头播放。", Toggle(player.ResumePlayback, value => player.ResumePlayback = value, "从上次进度继续")),
+                Card("", "自动播放下一集", "一集结束后倒计时播放下一集。", Toggle(player.AutoPlayNext, value => player.AutoPlayNext = value, "自动播放下一集")),
+                Card("", "自动跳过片头", "关闭时只显示「跳过片头」按钮。", Toggle(player.AutoSkipIntro, value => player.AutoSkipIntro = value, "自动跳过片头")),
+                Card("", "跳过前先提示", "提示期间可以取消。", Toggle(player.HintBeforeSkip, value => player.HintBeforeSkip = value, "跳过前先提示")),
+                Card("", "快退", null, Choice(
+                    PlayerPreferences.SeekIntervals.Select(seconds => (seconds, $"{seconds} 秒")), player.SeekBackwardSeconds,
+                    value => player.SeekBackwardSeconds = value, "快退")),
+                Card("", "快进", null, Choice(
+                    PlayerPreferences.SeekIntervals.Select(seconds => (seconds, $"{seconds} 秒")), player.SeekForwardSeconds,
+                    value => player.SeekForwardSeconds = value, "快进")),
+                Card("", "精准定位", "跳转到确切的帧；关闭时跳到最近的关键帧，远程片源更快。", Toggle(
+                    player.PreciseSeek, value => player.PreciseSeek = value, "精准定位"))),
+            Group("播放器界面",
+                Card("", "控制栏自动隐藏", "指针移出播放器窗口时 1 秒后隐藏。", Choice(
+                    PlayerPreferences.AutoHideOptions.Select(seconds => (seconds, seconds == 0 ? "不自动隐藏" : $"{seconds} 秒")), player.AutoHideSeconds,
+                    value => player.AutoHideSeconds = value, "控制栏自动隐藏")),
+                Card("", "进度条右侧的时间", null, Choice(
+                    Titled<ProgressTimeMode>(value => value.Title()), player.ProgressTimeMode, value => player.ProgressTimeMode = value, "进度条右侧的时间")),
+                Section("", "OSD 信息显示", "播放时在画面左上角显示的信息。",
+                    Row(null, "系统时间", null, Toggle(player.OsdClock, value => player.OsdClock = value, "OSD 系统时间")),
+                    Row(null, "帧率", null, Toggle(player.OsdFrameRate, value => player.OsdFrameRate = value, "OSD 帧率")),
+                    Row(null, "网速", "整台设备的下行速率。", Toggle(player.OsdNetworkSpeed, value => player.OsdNetworkSpeed = value, "OSD 网速")),
+                    Row(null, "倍速", null, Toggle(player.OsdPlaybackSpeed, value => player.OsdPlaybackSpeed = value, "OSD 倍速")),
+                    Row(null, "播放时间", null, Toggle(player.OsdPlaybackTime, value => player.OsdPlaybackTime = value, "OSD 播放时间")),
+                    Row(null, "CPU 占用", "Vela 进程，多核下可超过 100%。", Toggle(player.OsdCpuUsage, value => player.OsdCpuUsage = value, "OSD CPU 占用")),
+                    Row(null, "电量", null, Toggle(player.OsdBattery, value => player.OsdBattery = value, "OSD 电量")),
+                    Row(null, "文字背景", null, Toggle(player.OsdTextBackground, value => player.OsdTextBackground = value, "OSD 文字背景")),
+                    Row(null, "文字大小", null, Choice(
+                        Titled<OsdTextSize>(value => value.Title()), player.OsdTextSize, value => player.OsdTextSize = value, "OSD 文字大小")),
+                    Row(null, "贴近窗口边缘", null, Toggle(player.OsdHugEdges, value => player.OsdHugEdges = value, "OSD 贴近窗口边缘"))),
+                Section("", "控制栏按钮", "选择播放器里显示哪些按钮与菜单项。",
+                    Row(null, "播放 / 暂停", null, Toggle(player.ButtonPlayPause, value => player.ButtonPlayPause = value, "按钮 播放 / 暂停")),
+                    Row(null, "快退 / 快进", null, Toggle(player.ButtonSeek, value => player.ButtonSeek = value, "按钮 快退 / 快进")),
+                    Row(null, "上一集 / 下一集", null, Toggle(player.ButtonSwitchMedia, value => player.ButtonSwitchMedia = value, "按钮 上一集 / 下一集")),
+                    Row(null, "倍速", null, Toggle(player.ButtonSpeed, value => player.ButtonSpeed = value, "按钮 倍速")),
+                    Row(null, "章节", "「更多」菜单。", Toggle(player.ButtonChapters, value => player.ButtonChapters = value, "按钮 章节")),
+                    Row(null, "截图", "「更多」菜单。", Toggle(player.ButtonScreenshot, value => player.ButtonScreenshot = value, "按钮 截图")),
+                    Row(null, "旋转", "「更多」菜单。", Toggle(player.ButtonRotate, value => player.ButtonRotate = value, "按钮 旋转")))),
+            Group("键盘与鼠标",
+                Card("", "左键单击", null, MouseAction(player.LeftClickAction, value => player.LeftClickAction = value, "左键单击")),
+                Card("", "左键双击", null, MouseAction(player.LeftDoubleClickAction, value => player.LeftDoubleClickAction = value, "左键双击")),
+                Card("", "右键单击", null, MouseAction(player.RightClickAction, value => player.RightClickAction = value, "右键单击")),
+                Card("", "右键双击", null, MouseAction(player.RightDoubleClickAction, value => player.RightDoubleClickAction = value, "右键双击")),
+                Card("", "长按 ← 的倍速", "松开恢复；短按仍为快退。", Choice(
+                    PlayerPreferences.KeyHoldSpeedOptions.Select(rate => (rate, $"{rate:0.##}×")), player.KeyHoldLeftSpeed,
+                    value => player.KeyHoldLeftSpeed = value, "长按 ← 的倍速")),
+                Card("", "长按 → 的倍速", "松开恢复；短按仍为快进。", Choice(
+                    PlayerPreferences.KeyHoldSpeedOptions.Select(rate => (rate, $"{rate:0.##}×")), player.KeyHoldRightSpeed,
+                    value => player.KeyHoldRightSpeed = value, "长按 → 的倍速")),
+                Card("", "数字键切换倍速", "0 为 0.5×，1–4 为对应倍速。", Toggle(
+                    player.DigitKeysSetSpeed, value => player.DigitKeysSetSpeed = value, "数字键切换倍速"))),
+            Group("音频与字幕",
+                Card("", "记住音轨", "记住在某部作品中手动选择的音轨语言。", Toggle(
+                    player.RememberAudioTrack, value => player.RememberAudioTrack = value, "记住音轨")),
+                Card("", "首选音轨语言", null, Language(player.PreferredAudioLanguage, value => player.PreferredAudioLanguage = value, "首选音轨语言")),
+                Card("", "杜比全景声直通", "关闭后服务器把 E-AC3 转为 AC3 / AAC。下次起播时生效。", Toggle(
+                    player.EnableAtmos, value => player.EnableAtmos = value, "杜比全景声直通")),
+                Card("", "多声道原样输出", "关闭后服务器下混为立体声。下次起播时生效。", Toggle(
+                    player.NativeAudio, value => player.NativeAudio = value, "多声道原样输出")),
+                Card("", "记住字幕", "记住在某部作品中手动选择的字幕语言或关闭状态。", Toggle(
+                    player.RememberSubtitle, value => player.RememberSubtitle = value, "记住字幕")),
+                Card("", "首选字幕语言", "字号与位置在播放器的字幕菜单里调整。", Language(
+                    player.PreferredSubtitleLanguage, value => player.PreferredSubtitleLanguage = value, "首选字幕语言"))),
             Group("关于",
                 Card("", "Vela", $"版本 {typeof(SettingsScreen).Assembly.GetName().Version?.ToString(3) ?? "未知"}", null),
                 Shortcuts()));
     }
+
+    private static IEnumerable<(T Value, string Title)> Titled<T>(Func<T, string> title) where T : struct, Enum =>
+        Enum.GetValues<T>().Select(value => (value, title(value)));
+
+    private static ComboBox MouseAction(MouseClickAction current, Action<MouseClickAction> set, string name) =>
+        Choice(Titled<MouseClickAction>(value => value.Title()), current, set, name);
+
+    private static ComboBox Language(string current, Action<string> set, string name) =>
+        Choice(PlayerPreferences.LanguageOptions.Select(option => (option.Code, option.Title)), current, set, name);
 
     /// <summary>一个分组：小标题 + 若干行。</summary>
     private StackPanel Group(string title, params UIElement[] rows)
@@ -60,30 +136,47 @@ internal sealed class SettingsScreen : Screen
     private static Border Card(string glyph, string title, string? description, FrameworkElement? control) =>
         new() { Style = VelaStyles.SettingsCard, Child = Row(glyph, title, description, control) };
 
-    private static Grid Row(string glyph, string title, string? description, FrameworkElement? control)
+    /// <summary>可折叠的一组设置：标题行与 <see cref="Card"/> 相同，展开后是若干不带图标的行。</summary>
+    private static Expander Section(string glyph, string title, string? description, params Grid[] rows)
+    {
+        var body = new StackPanel { Spacing = VelaTheme.SpacingM };
+        foreach (var row in rows) body.Children.Add(row);
+        var section = new Expander
+        {
+            Header = Row(glyph, title, description, null), Content = body, MinHeight = 68,
+            HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+        // 标题是一组元素，展开按钮本身没有可读名称，须另行给出。
+        AutomationProperties.SetName(section, title);
+        return section;
+    }
+
+    /// <param name="glyph">行首图标；null 为不带图标（折叠分组里的行）。</param>
+    private static Grid Row(string? glyph, string title, string? description, FrameworkElement? control)
     {
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = title, Style = VelaStyles.Body });
         if (description is not null) text.Children.Add(new TextBlock { Text = description, Style = VelaStyles.CaptionSecondary });
 
-        var row = new Grid { ColumnSpacing = VelaTheme.SpacingL };
+        var row = new Grid { ColumnSpacing = glyph is null ? 0 : VelaTheme.SpacingL };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 20, VerticalAlignment = VerticalAlignment.Center });
+        if (glyph is not null) row.Children.Add(new FontIcon { Glyph = glyph, FontSize = 20, VerticalAlignment = VerticalAlignment.Center });
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
         if (control is not null)
         {
             control.VerticalAlignment = VerticalAlignment.Center;
+            control.Margin = new Thickness(VelaTheme.SpacingL, 0, 0, 0);
             Grid.SetColumn(control, 2);
             row.Children.Add(control);
         }
         return row;
     }
 
-    /// <summary>下拉选择；选择后立即调用 <paramref name="set"/>。</summary>
-    private static ComboBox Choice<T>(IEnumerable<(T Value, string Title)> options, T current, Action<T> set, string name) where T : struct
+    /// <summary>下拉选择；选择后立即调用 <paramref name="set"/>。当前值不在选项里（旧版本写入的值）时不选中任何项。</summary>
+    private static ComboBox Choice<T>(IEnumerable<(T Value, string Title)> options, T current, Action<T> set, string name) where T : notnull
     {
         var items = options.ToList();
         var box = new ComboBox { MinWidth = 160, ItemsSource = items.Select(option => option.Title).ToList() };
@@ -150,10 +243,12 @@ internal sealed class SettingsScreen : Screen
             }
             body.Children.Add(new StackPanel { Spacing = VelaTheme.SpacingS, Children = { new TextBlock { Text = title, Style = VelaStyles.CaptionSecondary }, table } });
         }
-        return new Expander
+        var shortcuts = new Expander
         {
             Header = Row("", "键盘快捷键", null, null), Content = body, MinHeight = 68,
             HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
         };
+        AutomationProperties.SetName(shortcuts, "键盘快捷键");
+        return shortcuts;
     }
 }
