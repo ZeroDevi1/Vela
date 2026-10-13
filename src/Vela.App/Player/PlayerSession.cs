@@ -53,8 +53,17 @@ public sealed partial class PlayerSession : ObservableObject
     private IReadOnlyList<string> _partIds = [];
     /// <summary><see cref="_partIds"/> 第一段要播放的版本（见 <see cref="PlaybackOptions.PartsSourceId"/>）；与 <see cref="_partIds"/> 同时保留 / 清空。</summary>
     private string? _partsSourceId;
+    /// <summary>
+    /// 「预加载下一集」已取好的码流：所属条目、按哪个内核的能力选的流、选流时用的起播位置。
+    /// 切到该条目且三者都与实际起播一致时直接使用，否则丢弃（见 <see cref="DiscardPreloaded"/>）。
+    /// </summary>
+    private (string ItemId, PlaybackEngineKind Engine, double Start, ResolvedStream Stream)? _preloaded;
+    /// <summary>进行中的预加载；同一时刻至多一个。</summary>
+    private Task? _preloadTask;
 
     public PlayerController Controller { get; }
+    /// <summary>拖动进度时的预览帧；只在直放且 libmpv 可用时启用。随会话关闭释放。</summary>
+    public ScrubPreviewer Preview { get; }
 
     [ObservableProperty] public partial MediaItem? Item { get; private set; }
     /// <summary>当前码流；外部地址播放或尚未选流时为 null。</summary>
@@ -89,6 +98,8 @@ public sealed partial class PlayerSession : ObservableObject
             OnPlayPrevious = () => _ = PlayPreviousAsync(),
             SeekInterceptor = InterceptSeek
         };
+        var dispatcher = DispatcherQueue.GetForCurrentThread();
+        Preview = new ScrubPreviewer(action => dispatcher.TryEnqueue(() => action()));
         _ticker = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _ticker.Interval = TimeSpan.FromSeconds(1);
         _ticker.Tick += (_, _) => CrashLog.Guard(Tick);
@@ -185,7 +196,21 @@ public sealed partial class PlayerSession : ObservableObject
 
         // 1. 按请求内核的能力选流；片源有 mpv 处理不了的特性时改按系统内核。
         var requested = PlaybackEngineChoice.RequestedEngine(mode);
-        var stream = await Resolve(requested);
+        ResolvedStream stream;
+        var fromPreload = false;
+        // 预加载过的下一集：服务器已打开文件 / 开始转码，直接使用。只在默认选项、同一内核、同一起播位置、默认画质下才等价。
+        if (_preloaded is { } ready && ready.ItemId == item.Id && ready.Engine == requested && Math.Abs(ready.Start - start) < 1
+            && options == new PlaybackOptions() && forceEngine is null && !_downscaled && Quality == QualityOption.All[0])
+        {
+            stream = ready.Stream;
+            _preloaded = null;
+            fromPreload = true;
+        }
+        else
+        {
+            DiscardPreloaded();
+            stream = await Resolve(requested);
+        }
         if (generation != _generation) return;
         var source = stream.MediaSource;
         var limitation = PlaybackEngineChoice.MpvLimitationFor(
@@ -193,6 +218,8 @@ public sealed partial class PlayerSession : ObservableObject
         if (PlaybackEngineChoice.SwitchesToSystemForLimitation(mode, requested, limitation))
         {
             requested = PlaybackEngineKind.System;
+            if (fromPreload) StopEncoding(stream);
+            fromPreload = false;
             stream = await Resolve(requested);
             if (generation != _generation) return;
             source = stream.MediaSource;
@@ -226,6 +253,8 @@ public sealed partial class PlayerSession : ObservableObject
         var transcodeAudio = stream.Method == StreamMethod.Transcode && audio != source.DefaultAudioStreamIndex ? audio : null;
         if (burn is not null || transcodeAudio is not null)
         {
+            // 预加载的码流没带这些参数，要换一路：先结束它的转码。
+            if (fromPreload) StopEncoding(stream);
             stream = await Resolve(requested, transcodeAudio, burn);
             if (generation != _generation) return;
             source = stream.MediaSource;
@@ -266,6 +295,9 @@ public sealed partial class PlayerSession : ObservableObject
                     : null
             },
             resetMetadata);
+        // 预览帧另开一个 mpv 会话读同一个文件；转码流需要另一路低码率流，尚未提供。
+        Preview.Configure(directPlay && MpvEngine.IsAvailable ? stream.Url : null);
+        Controller.OnScrubPreview = Preview.Request;
         if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
 
         _reporter = new PlaybackReporter(
@@ -424,6 +456,8 @@ public sealed partial class PlayerSession : ObservableObject
         if (action == AutoSkipState.Action.ShowHint) Controller.ShowMessage("即将跳过片头", seconds: AutoSkipState.HintDuration.TotalSeconds);
         else if (action == AutoSkipState.Action.Skip && segment is not null) Controller.Skip(segment);
 
+        PreloadNextIfNeeded(engine.CurrentTime, engine.Duration);
+
         var ended = status.Kind == PlaybackStatusKind.Ended;
         if (NextItem is { } next)
         {
@@ -440,6 +474,80 @@ public sealed partial class PlayerSession : ObservableObject
             _endHandled = true;
             Controller.OnRequestClose?.Invoke();
         }
+    }
+
+    /// <summary>
+    /// 「预加载下一集」：进度超过偏好里的阈值后请求下一集的播放信息，并预先请求一次码流地址，
+    /// 让服务器提前打开文件 / 启动转码；切到下一集时直接使用。多段文件的段之间不预加载。
+    /// </summary>
+    private void PreloadNextIfNeeded(double position, double duration)
+    {
+        if (NextItem is not { } next || _partIds.Count > 1 || _preloadTask is not null || _preloaded?.ItemId == next.Id) return;
+        if (duration <= 0 || _client is not { } client || _server is not { } server) return;
+        var threshold = _preferences.PreloadNextPercent;
+        if (threshold <= 0 || position / duration * 100 < threshold) return;
+
+        var mode = _mpvUnavailable ? PlaybackEngineMode.System : _preferences.EngineMode;
+        var kind = PlaybackEngineChoice.RequestedEngine(mode);
+        var start = PlaybackRules.ResumePosition(next, _preferences.ResumePlayback);
+        var capabilities = PlaybackRules.EffectiveCapabilities(
+            PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos, null, QualityOption.All[0].Bitrate);
+        var generation = _generation;
+        _preloadTask = PreloadAsync();
+
+        async Task PreloadAsync()
+        {
+            try
+            {
+                var stream = await PlaybackResolver.ResolveAsync(
+                    next, server, client, capabilities, kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
+                    versionPreference: _model.LibraryPreferences.PreferredVersion, startTime: start);
+                // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件取前 1 KB 预热连接与服务器的文件句柄。
+                using var request = new HttpRequestMessage(HttpMethod.Get, stream.Url);
+                if (stream.Method == StreamMethod.DirectPlay) request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+                using var response = await PlaylistHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+                if (generation != _generation || _closed || NextItem?.Id != next.Id)
+                {
+                    // 期间已换了条目：这路码流不会被用到。
+                    StopEncoding(stream);
+                    return;
+                }
+                _preloaded = (next.Id, kind, start, stream);
+            }
+            catch (Exception error) when (error is ApiException or PlaybackResolveException or HttpRequestException or TaskCanceledException)
+            {
+                // 预加载只是提速：失败时下一集照常按需选流。
+                _logger.LogInformation("预加载下一集失败：{Reason}", error.GetType().Name);
+            }
+            finally
+            {
+                _preloadTask = null;
+            }
+        }
+    }
+
+    /// <summary>丢弃未使用的预加载码流，并通知服务器结束其转码。</summary>
+    private void DiscardPreloaded()
+    {
+        if (_preloaded is not { } preloaded) return;
+        _preloaded = null;
+        StopEncoding(preloaded.Stream);
+    }
+
+    private void StopEncoding(ResolvedStream stream)
+    {
+        if (stream.Method != StreamMethod.Transcode || stream.PlaySessionId is not { } session || _client is not { } client) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await client.StopActiveEncodingsAsync(session);
+            }
+            catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+            {
+                _logger.LogInformation("结束预加载的转码失败：{Reason}", error.GetType().Name);
+            }
+        });
     }
 
     /// <summary>首次失败自动重试一次：mpv 失败改用系统内核，转码流失败重新请求；再失败显示错误卡。</summary>
@@ -657,6 +765,8 @@ public sealed partial class PlayerSession : ObservableObject
         _ticker.Stop();
         var position = Controller.Engine.CurrentTime;
         Controller.Shutdown();
+        Preview.Dispose();
+        DiscardPreloaded();
         if (_reporter is { } reporter)
         {
             _reporter = null;

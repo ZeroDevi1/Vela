@@ -1,0 +1,295 @@
+namespace Vela.Player;
+
+/// <summary>
+/// 拖动进度条时的画面预览，完全在本地解码，不依赖服务器的 trickplay / BIF 预览图（做法与 macOS 版一致）。
+/// 用一个独立的、始终暂停且不出声的 mpv 会话：定位到最近的关键帧，把缩小后的画面存成 JPEG，界面按路径显示。
+/// 只支持可随机访问的直放地址；服务器转码的 HLS 需要另开一路低码率流，尚未提供（此时 <see cref="IsEnabled"/> 为 false）。
+///
+/// 请求按「最新优先」处理：拖动过程中只解码最后一次请求的位置，结果按时间桶缓存，来回拖动时直接命中。
+/// 公开成员只在界面线程调用；解码在线程池上进行，结果经构造时给出的 <c>dispatch</c> 回到界面线程。
+/// 预览会话在第一次请求时才创建，起播不因此多开一路连接。
+/// </summary>
+public sealed class ScrubPreviewer : IDisposable
+{
+    /// <summary>预览帧宽度（像素）。与 macOS 版相同；小窗显示宽度的两倍，够 200% 缩放下清晰。</summary>
+    private const int PixelWidth = 480;
+    /// <summary>缓存的帧数上限；超过后淘汰最早的。</summary>
+    private const int CacheLimit = 120;
+    /// <summary>时间桶（秒）：直放文件的关键帧间隔通常 2～5 秒，更细的粒度没有意义。</summary>
+    private const int BucketSeconds = 2;
+    /// <summary>等待片源打开的上限。远程大文件读取索引较慢。</summary>
+    private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(15);
+    /// <summary>等待一次定位完成的上限；超时则放弃这一帧。</summary>
+    private static readonly TimeSpan SeekTimeout = TimeSpan.FromSeconds(4);
+
+    private readonly Action<Action> _dispatch;
+    /// <summary>保护以下字段；解码线程与界面线程都会访问。</summary>
+    private readonly Lock _gate = new();
+    private Uri? _source;
+    /// <summary>每次 <see cref="Configure"/> 递增；解码线程据此丢弃旧片源的结果。</summary>
+    private int _generation;
+    private double? _pendingTime;
+    private bool _workerRunning;
+    private bool _disposed;
+    /// <summary>时间桶 → 帧文件路径。</summary>
+    private readonly Dictionary<int, string> _cache = [];
+    private readonly Queue<int> _cacheOrder = new();
+    /// <summary>当前片源的帧文件目录；配置片源时创建，换片源或释放时删除。</summary>
+    private string? _directory;
+
+    /// <summary>只由解码线程访问。</summary>
+    private MpvSession? _session;
+    private int _sessionGeneration = -1;
+
+    /// <summary>拖动进行中；结束后迟到的解码结果只进缓存，不再显示。只在界面线程访问。</summary>
+    private bool _active;
+
+    /// <summary>最近一次生成的预览帧（JPEG 文件路径）；没有时为 null。</summary>
+    public string? ImagePath { get; private set; }
+    /// <summary><see cref="ImagePath"/> 对应的请求时间（秒）。</summary>
+    public double? ImageTime { get; private set; }
+    /// <summary>是否配置了预览源；未配置或片源打开失败后为 false，界面不显示预览框。</summary>
+    public bool IsEnabled { get; private set; }
+
+    /// <summary><see cref="ImagePath"/> 变化时在界面线程触发。</summary>
+    public event Action? Changed;
+
+    /// <param name="dispatch">把回调送到界面线程执行。</param>
+    public ScrubPreviewer(Action<Action> dispatch) => _dispatch = dispatch;
+
+    /// <summary>设置预览源；切换条目或码流时须重新调用。</summary>
+    /// <param name="source">可随机访问的直放地址（地址可能带 token，不写入日志）；null 关闭预览。</param>
+    public void Configure(Uri? source)
+    {
+        lock (_gate)
+        {
+            _generation++;
+            _source = source;
+            _pendingTime = null;
+            ResetCache();
+            if (source is not null)
+            {
+                _directory = Path.Combine(Path.GetTempPath(), "Vela", $"preview-{Guid.NewGuid():N}");
+                Directory.CreateDirectory(_directory);
+            }
+        }
+        IsEnabled = source is not null;
+        Clear();
+    }
+
+    /// <summary>请求某个位置的预览。可高频调用，内部只处理最新一次。</summary>
+    public void Request(double time)
+    {
+        if (!IsEnabled) return;
+        time = Math.Max(0, time);
+        _active = true;
+        string? cached;
+        lock (_gate)
+        {
+            if (_disposed || _source is null) return;
+            if (!_cache.TryGetValue(Bucket(time), out cached))
+            {
+                _pendingTime = time;
+                if (_workerRunning) return;
+                _workerRunning = true;
+            }
+        }
+        // 事件在锁外触发，避免订阅方回调进来时仍持有锁。
+        if (cached is not null) Publish(cached, time);
+        else _ = Task.Run(Drain);
+    }
+
+    /// <summary>拖动结束：清掉当前帧（保留缓存）。</summary>
+    public void Clear()
+    {
+        _active = false;
+        lock (_gate) _pendingTime = null;
+        if (ImagePath is null) return;
+        ImagePath = null;
+        ImageTime = null;
+        Changed?.Invoke();
+    }
+
+    public void Dispose()
+    {
+        bool workerRunning;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _generation++;
+            _pendingTime = null;
+            workerRunning = _workerRunning;
+            ResetCache();
+        }
+        // 解码线程正在使用会话时由它在退出前释放；否则这里直接释放。
+        if (!workerRunning) ReleaseSession();
+    }
+
+    private static int Bucket(double time) => (int)time / BucketSeconds;
+
+    private void Publish(string path, double time)
+    {
+        if (!_active) return;
+        ImagePath = path;
+        ImageTime = time;
+        Changed?.Invoke();
+    }
+
+    /// <summary>调用方须持有 <see cref="_gate"/>。帧文件删除失败（仍被界面占用）时留给系统清理临时目录。</summary>
+    private void ResetCache()
+    {
+        _cache.Clear();
+        _cacheOrder.Clear();
+        if (_directory is null) return;
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        _directory = null;
+    }
+
+    // 解码线程
+
+    /// <summary>循环处理最新的请求，直到没有待处理的位置。</summary>
+    private void Drain()
+    {
+        while (true)
+        {
+            double time;
+            int generation;
+            Uri source;
+            string directory;
+            lock (_gate)
+            {
+                if (_disposed || _pendingTime is not { } pending || _source is null || _directory is null)
+                {
+                    _workerRunning = false;
+                    if (_disposed) ReleaseSession();
+                    return;
+                }
+                (time, generation, source, directory) = (pending, _generation, _source, _directory);
+                _pendingTime = null;
+            }
+
+            var path = Path.Combine(directory, $"{Bucket(time)}.jpg");
+            bool decoded;
+            try
+            {
+                decoded = Decode(source, generation, time, path);
+            }
+            catch (Exception error) when (error is InvalidOperationException or DllNotFoundException or IOException)
+            {
+                // 片源打不开或 mpv 不可用：本片源不再尝试，界面不显示预览框；不影响主播放。
+                ReleaseSession();
+                _dispatch(() =>
+                {
+                    lock (_gate)
+                    {
+                        if (generation != _generation) return;
+                    }
+                    IsEnabled = false;
+                    Clear();
+                });
+                lock (_gate)
+                {
+                    _pendingTime = null;
+                    _workerRunning = false;
+                    return;
+                }
+            }
+            if (!decoded) continue;
+
+            lock (_gate)
+            {
+                if (generation != _generation) continue;
+                var bucket = Bucket(time);
+                if (_cache.TryAdd(bucket, path)) _cacheOrder.Enqueue(bucket);
+                if (_cacheOrder.Count > CacheLimit && _cache.Remove(_cacheOrder.Dequeue(), out var evicted))
+                {
+                    try
+                    {
+                        File.Delete(evicted);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            // 解码期间用户可能已拖到别处：仍然展示这帧（比空白好），随后继续处理最新位置。
+            _dispatch(() =>
+            {
+                lock (_gate)
+                {
+                    if (generation != _generation) return;
+                }
+                Publish(path, time);
+            });
+        }
+    }
+
+    /// <summary>定位到 <paramref name="time"/> 附近的关键帧并存为 <paramref name="path"/>。</summary>
+    /// <returns>帧文件已写出为 true；定位超时或片源已更换为 false。</returns>
+    /// <exception cref="InvalidOperationException">片源打不开或 mpv 命令失败。</exception>
+    private bool Decode(Uri source, int generation, double time, string path)
+    {
+        if (_session is null || _sessionGeneration != generation)
+        {
+            ReleaseSession();
+            var session = new MpvSession();
+            _session = session;
+            _sessionGeneration = generation;
+            // 只为取关键帧：不出声、不要字幕、软解后缩小（硬解的帧在显存里，缩放滤镜用不了），定位只到关键帧。
+            foreach (var (name, value) in new (string, string)[]
+            {
+                ("pause", "yes"), ("aid", "no"), ("sid", "no"), ("sub-auto", "no"), ("hwdec", "no"), ("hr-seek", "no"),
+                ("vf", $"scale={PixelWidth}:-2"), ("screenshot-format", "jpg"), ("screenshot-jpeg-quality", "70"),
+                // 预览会话始终暂停，只需定位点附近的数据；默认的预读会持续下载，与主播放抢带宽。
+                ("demuxer-readahead-secs", "0"), ("demuxer-max-bytes", "16MiB"), ("demuxer-max-back-bytes", "0")
+            })
+            {
+                session.SetProperty(name, value);
+            }
+            session.Command("loadfile", source.IsFile ? source.LocalPath : source.AbsoluteUri);
+            if (!WaitFor(session, MpvEvent.FileLoaded, OpenTimeout, generation)) throw new InvalidOperationException("预览片源打开超时。");
+        }
+        // 清掉上一次定位遗留的事件，避免把旧的「定位完成」当成这一次的。
+        while (_session.NextEvent() is not null) { }
+        _session.Command("seek", time.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
+        if (!WaitFor(_session, MpvEvent.PlaybackRestart, SeekTimeout, generation)) return false;
+        // 「video」：不含字幕与 OSD 的画面。
+        _session.Command("screenshot-to-file", path, "video");
+        return File.Exists(path);
+    }
+
+    /// <summary>轮询事件直到出现 <paramref name="eventId"/>；片源出错时抛出，超时或片源已更换时返回 false。</summary>
+    private bool WaitFor(MpvSession session, int eventId, TimeSpan timeout, int generation)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            lock (_gate)
+            {
+                if (_disposed || generation != _generation) return false;
+            }
+            while (session.NextEvent() is { } received)
+            {
+                if (received.Id == eventId) return true;
+                if (received is { Id: MpvEvent.EndFile, EndFileReason: MpvEvent.ReasonError })
+                {
+                    throw new InvalidOperationException($"预览片源无法播放：{received.Error}。");
+                }
+            }
+            Thread.Sleep(15);
+        }
+        return false;
+    }
+
+    private void ReleaseSession()
+    {
+        _session?.Dispose();
+        _session = null;
+        _sessionGeneration = -1;
+    }
+}

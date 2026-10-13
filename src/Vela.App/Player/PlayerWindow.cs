@@ -103,6 +103,15 @@ public sealed class PlayerWindow : Window
     private readonly TextBlock _osdText = new() { FontFamily = new FontFamily("Cascadia Mono, Consolas"), LineHeight = 0 };
     private readonly PlayerOsd _osd = new();
     private DateTime _osdUpdatedAt;
+    /// <summary>拖动进度时的预览帧。小窗模式跟在进度条上方，全屏模式铺满画面（见 <see cref="UpdateScrubPreview"/>）。</summary>
+    private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
+    private readonly Border _previewBox = new()
+    {
+        Style = VelaStyles.OverlayCard, Padding = new Thickness(2), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom
+    };
+    /// <summary>已显示在 <see cref="_previewImage"/> 里的帧文件路径。</summary>
+    private string? _shownPreviewPath;
     /// <summary>快退 / 快进按钮与倍速按钮；可在设置中隐藏。<c>BuildControls</c> 中赋值。</summary>
     private Button[] _seekButtons = [];
     private Button? _speedButton;
@@ -172,7 +181,8 @@ public sealed class PlayerWindow : Window
 
         var root = new Grid { Background = new SolidColorBrush(Colors.Black), RequestedTheme = ElementTheme.Dark };
         _osdBox.Child = _osdText;
-        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _controls, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
+        _previewBox.Child = _previewImage;
+        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _previewBox, _controls, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
         {
             root.Children.Add(layer);
         }
@@ -553,6 +563,27 @@ public sealed class PlayerWindow : Window
         if (_preferences.ButtonScreenshot) menu.Items.Add(Item("截图（Ctrl+Shift+S）", () => _ = CaptureAsync()));
         menu.Items.Add(Item($"画面比例：{_controller.Gravity.Title()}", () => _controller.CycleGravity()));
         if (_preferences.ButtonRotate) menu.Items.Add(Item("旋转 90°", () => _controller.RotateClockwise()));
+        if (_controller.Engine is IBrightnessAdjustable)
+        {
+            // 播放器独立亮度：只对画面做增益，不改变显示器亮度。写入偏好并立即应用。
+            var brightness = new MenuFlyoutSubItem { Text = "画面亮度" };
+            brightness.Items.Add(Choice("跟随显示器（不调整）", "brightness", !_preferences.IndependentBrightness, () =>
+            {
+                _preferences.IndependentBrightness = false;
+                _session.ApplyDisplayPreferences();
+            }));
+            foreach (var (level, title) in ((double, string)[])[(0.3, "更暗"), (0.4, "稍暗"), (0.5, "标准"), (0.6, "稍亮"), (0.7, "更亮")])
+            {
+                var selected = _preferences.IndependentBrightness && Math.Abs(_preferences.PlayerBrightness - level) < 0.01;
+                brightness.Items.Add(Choice(title, "brightness", selected, () =>
+                {
+                    _preferences.IndependentBrightness = true;
+                    _preferences.PlayerBrightness = level;
+                    _session.ApplyDisplayPreferences();
+                }));
+            }
+            menu.Items.Add(brightness);
+        }
         if (_controller.ZoomScale > 1) menu.Items.Add(Item("重置画面缩放", () => _controller.ResetZoom()));
         if (_session.HasServerItem && _session.MpvAvailable)
         {
@@ -642,6 +673,7 @@ public sealed class PlayerWindow : Window
         _controls.IsHitTestVisible = showControls;
         UpdateCursor(showControls);
         UpdateOsd(showControls);
+        UpdateScrubPreview();
 
         static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in _seekButtons) button.Visibility = Shown(_preferences.ButtonSeek);
@@ -709,6 +741,53 @@ public sealed class PlayerWindow : Window
         if (hide == _cursorHidden) return;
         _cursorHidden = hide;
         ShowCursor(!hide);
+    }
+
+    /// <summary>
+    /// 拖动进度条期间显示预览帧。小窗模式：240 DIP 宽，水平跟随拖动位置、贴在进度条上方；
+    /// 全屏模式：铺满画面（在控制层之下）。拖动结束、没有预览源或偏好为关闭时隐藏。
+    /// </summary>
+    private void UpdateScrubPreview()
+    {
+        var preview = _session.Preview;
+        if (_controller.ScrubTime is not { } scrub || _preferences.ScrubPreview == ScrubPreviewMode.Off)
+        {
+            // 拖动结束：清掉当前帧（缓存保留，下次拖回同一位置直接命中）。
+            if (_previewBox.Visibility == Visibility.Visible || preview.ImagePath is not null) preview.Clear();
+            _previewBox.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (preview.ImagePath is not { } path || Content is not FrameworkElement root)
+        {
+            _previewBox.Visibility = Visibility.Collapsed;
+            return;
+        }
+        if (path != _shownPreviewPath)
+        {
+            _shownPreviewPath = path;
+            _previewImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path));
+        }
+
+        if (_preferences.ScrubPreview == ScrubPreviewMode.Fullscreen)
+        {
+            _previewBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _previewBox.VerticalAlignment = VerticalAlignment.Stretch;
+            _previewBox.Margin = new Thickness(0);
+            _previewImage.Width = double.NaN;
+        }
+        else
+        {
+            const double width = 240, gap = 12;
+            // 进度条在窗口内的位置：预览框的中线对准拖动位置，并留在窗口两侧 8 DIP 以内。
+            var bar = _progress.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, _progress.ActualWidth, _progress.ActualHeight));
+            var fraction = _progress.Maximum > 0 ? Math.Clamp(scrub / _progress.Maximum, 0, 1) : 0;
+            var left = Math.Clamp(bar.X + bar.Width * fraction - width / 2, 8, Math.Max(8, root.ActualWidth - width - 8));
+            _previewBox.HorizontalAlignment = HorizontalAlignment.Left;
+            _previewBox.VerticalAlignment = VerticalAlignment.Bottom;
+            _previewBox.Margin = new Thickness(left, 0, 0, Math.Max(0, root.ActualHeight - bar.Y) + gap);
+            _previewImage.Width = width;
+        }
+        _previewBox.Visibility = Visibility.Visible;
     }
 
     /// <summary>每秒更新一次 OSD 文字；位置在标题栏下方，控制层显示与否都不被标题栏遮住。</summary>
