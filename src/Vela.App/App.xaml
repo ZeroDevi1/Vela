@@ -19,18 +19,27 @@
                     <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="#66FFFFFF" />
                     <SolidColorBrush x:Key="VelaOverlaySurfaceBrush" Color="#F02C2C2C" />
                     <SolidColorBrush x:Key="VelaOverlayStrokeBrush" Color="#1FFFFFFF" />
+                    <LinearGradientBrush x:Key="VelaTitleBarScrimBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#B3000000" Offset="0" />
+                        <GradientStop Color="#00000000" Offset="1" />
+                    </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="VelaImageScrimBrush" Color="#99000000" />
                     <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="#66FFFFFF" />
                     <SolidColorBrush x:Key="VelaOverlaySurfaceBrush" Color="#F0F9F9F9" />
                     <SolidColorBrush x:Key="VelaOverlayStrokeBrush" Color="#1F000000" />
+                    <LinearGradientBrush x:Key="VelaTitleBarScrimBrush" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#D9F3F3F3" Offset="0" />
+                        <GradientStop Color="#00F3F3F3" Offset="1" />
+                    </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="VelaImageScrimBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="VelaOverlaySurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="VelaOverlayStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="VelaTitleBarScrimBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
@@ -72,6 +81,14 @@
                 <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="8" />
+            </Style>
+            <!-- 延伸到标题栏下方的头图顶部遮罩：深色主题压暗、浅色主题提亮，使标题栏上随主题的文字与按钮可读。 -->
+            <Style x:Key="VelaTitleBarScrimStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource VelaTitleBarScrimBrush}" />
+            </Style>
+            <!-- 头图滚出视口后垫在标题栏下面的实色底，避免正文与标题栏内容重叠。 -->
+            <Style x:Key="VelaTitleBarBackdropStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
             </Style>
             <!-- 播放器已缓冲段：中性色，与强调色的已播段区分。 -->
             <Style x:Key="VelaBufferBarStyle" TargetType="ProgressBar">

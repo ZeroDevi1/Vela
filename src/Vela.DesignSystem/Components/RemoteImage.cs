@@ -17,6 +17,8 @@ public static class VelaTheme
     public const double CardRadius = 8;
     /// <summary>控件与图片上小角标的圆角，与系统 ControlCornerRadius 同值。</summary>
     public const double ControlRadius = 4;
+    /// <summary>主窗口高标题栏的高度（含搜索框时的 Windows 11 规范值）。页面内容默认从它下方开始；沉浸式头图延伸到它下面。</summary>
+    public const double TitleBarHeight = 48;
 }
 
 /// <summary>

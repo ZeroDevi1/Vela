@@ -30,6 +30,9 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
 
     public override string Title => (_item ?? seed).Name;
 
+    /// <summary>加载完成后页面以头图开始，头图延伸到标题栏下方；加载中与失败状态没有头图，仍从标题栏下方开始。</summary>
+    public override bool ExtendsUnderTitleBar => Value is not null;
+
     protected override MediaServerClient? Client => App.Client(seed.ServerId);
 
     private LibraryPreferences Preferences => App.LibraryPreferences;
@@ -65,7 +68,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     {
         var item = _item ?? content.Item;
         var stack = new StackPanel { Spacing = VelaTheme.SpacingXL, Padding = new Thickness(0, 0, 0, VelaTheme.SpacingXL) };
-        stack.Children.Add(Hero(content, item));
+        var hero = Hero(content, item);
+        stack.Children.Add(hero);
         stack.Children.Add(Actions(content, item));
         if (_notice is { } notice)
         {
@@ -77,7 +81,16 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         if (!string.IsNullOrEmpty(item.Overview)) stack.Children.Add(Paragraph(item.Overview));
         foreach (var section in Sections(content, item)) stack.Children.Add(section);
-        return new ScrollViewer { Content = stack };
+
+        // 页面延伸到标题栏下方：头图滚走的过程中，标题栏下面逐渐垫上实色底，头图完全滚出后正文不会与标题栏内容重叠。
+        var scroller = new ScrollViewer { Content = stack };
+        var backdrop = new Border
+        {
+            Style = VelaStyles.TitleBarBackdrop, Height = VelaTheme.TitleBarHeight, VerticalAlignment = VerticalAlignment.Top,
+            Opacity = 0, IsHitTestVisible = false
+        };
+        scroller.ViewChanged += (_, _) => backdrop.Opacity = Math.Clamp(scroller.VerticalOffset / (hero.Height - VelaTheme.TitleBarHeight), 0, 1);
+        return new Grid { Children = { scroller, backdrop } };
     }
 
     private IEnumerable<UIElement> Sections(DetailContent content, MediaItem item)
@@ -140,7 +153,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     private Grid Hero(DetailContent content, MediaItem item)
     {
         var client = Client;
-        var height = Layout switch { VelaLayout.Compact => 260.0, VelaLayout.Regular => 380, _ => 480 };
+        // 头图延伸到标题栏下方，高度相应加上标题栏的高度，标题栏以下可见的画面不变。
+        var height = Layout switch { VelaLayout.Compact => 260.0, VelaLayout.Regular => 380, _ => 480 } + VelaTheme.TitleBarHeight;
         var usePoster = Preferences.DetailHeaderStyle == ArtworkStyle.Poster;
         var image = new RemoteImage("")
         {
@@ -180,7 +194,9 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         {
             info.Children.Add(new TextBlock { Text = tagline, Style = VelaStyles.BodySecondary, FontStyle = Windows.UI.Text.FontStyle.Italic });
         }
-        return new Grid { Height = height, Children = { image, scrim, info } };
+        // 标题栏压在头图顶部：遮罩覆盖标题栏并向下渐隐一段，高度为标题栏的两倍。
+        var titleBarScrim = new Border { Style = VelaStyles.TitleBarScrim, Height = VelaTheme.TitleBarHeight * 2, VerticalAlignment = VerticalAlignment.Top };
+        return new Grid { Height = height, Children = { image, scrim, titleBarScrim, info } };
     }
 
     private StackPanel Actions(DetailContent content, MediaItem item)

@@ -29,6 +29,12 @@ public abstract class Screen
 
     public abstract string Title { get; }
 
+    /// <summary>
+    /// 界面是否延伸到窗口标题栏下方（沉浸式头图）。为 false 时宿主页在顶部留出标题栏高度。
+    /// 取值可随状态变化（例如加载完成后才有头图），每次 <see cref="Refresh"/> 后宿主页重新读取。
+    /// </summary>
+    public virtual bool ExtendsUnderTitleBar => false;
+
     /// <summary>页面界面；首次访问或版式分档变化后重建。</summary>
     public UIElement View
     {
@@ -170,5 +176,6 @@ public sealed partial class ScreenPage : Page
         if (_screen is null) return;
         var view = _screen.View;
         if (!ReferenceEquals(Content, view)) Content = view;
+        Margin = new Thickness(0, _screen.ExtendsUnderTitleBar ? 0 : VelaTheme.TitleBarHeight, 0, 0);
     }
 }

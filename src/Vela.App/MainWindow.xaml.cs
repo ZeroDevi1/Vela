@@ -142,6 +142,26 @@ public sealed partial class MainWindow : Window
 
     // 侧边栏
 
+    /// <summary>
+    /// 导航区从窗口顶部开始，窗格里的项目须让出标题栏的高度。控件没有对应的属性或资源，
+    /// 这里直接给模板里承载窗格内容的 <c>PaneContentGrid</c> 加上边距；找不到（模板改名）时直接抛出，避免项目悄悄压到标题栏下面。
+    /// </summary>
+    private void OnNavLoaded(object sender, RoutedEventArgs e)
+    {
+        var pane = Descendants(Nav).OfType<Grid>().First(grid => grid.Name == "PaneContentGrid");
+        pane.Margin = new Thickness(pane.Margin.Left, VelaTheme.TitleBarHeight, pane.Margin.Right, pane.Margin.Bottom);
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
     private void BuildSidebar()
     {
         var servers = _model.Servers;
@@ -287,7 +307,12 @@ public sealed partial class MainWindow : Window
     private void CreateTab(AppTab tab)
     {
         var frame = new Frame();
-        frame.Navigated += (_, _) => UpdateNavigationCommands();
+        frame.Navigated += (_, _) =>
+        {
+            // 内容区延伸到标题栏下方；ScreenPage 自行决定是否留白，其余页面一律从标题栏下方开始。
+            if (frame.Content is FrameworkElement page and not ScreenPage) page.Margin = new Thickness(0, VelaTheme.TitleBarHeight, 0, 0);
+            UpdateNavigationCommands();
+        };
         _histories[tab] = new NavigationHistory(frame);
         TabHost.Children.Add(frame);
         Screen? root = tab switch

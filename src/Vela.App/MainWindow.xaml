@@ -25,7 +25,8 @@
         </Grid.RowDefinitions>
 
         <!-- 标题栏：返回、窗格开关、图标与标题由控件提供；中间为搜索，右侧为当前服务器菜单。背景透出 Mica。 -->
-        <TitleBar x:Name="AppTitleBar" Title="Vela"
+        <!-- 导航区从窗口顶部开始（见下），标题栏叠在它上面。 -->
+        <TitleBar x:Name="AppTitleBar" Title="Vela" Canvas.ZIndex="1"
                   IsBackButtonVisible="True" IsPaneToggleButtonVisible="True"
                   BackRequested="OnBackRequested" PaneToggleRequested="OnPaneToggleRequested">
             <TitleBar.IconSource>
@@ -60,9 +61,21 @@
             </TitleBar.RightHeader>
         </TitleBar>
 
-        <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" OpenPaneLength="260"
+        <!--
+            导航区占满两行：内容区延伸到标题栏下方，详情页的头图可以铺到窗口顶部。
+            普通页面由承载它的页面在顶部留出标题栏高度；窗格的顶部留白在代码里设置（OnNavLoaded）。
+        -->
+        <!-- 窗格按系统断点自适应：宽于 1008 展开，640–1008 收为图标栏，更窄时隐藏、由标题栏的窗格开关临时展开。 -->
+        <NavigationView x:Name="Nav" Grid.Row="0" Grid.RowSpan="2" PaneDisplayMode="Auto" OpenPaneLength="260"
+                        CompactModeThresholdWidth="640" ExpandedModeThresholdWidth="1008"
                         IsSettingsVisible="False" IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
-                        ItemInvoked="OnNavItemInvoked">
+                        ItemInvoked="OnNavItemInvoked" Loaded="OnNavLoaded">
+            <NavigationView.Resources>
+                <!-- 控件自带的内容层会从窗口顶部画起；改为透明，由下面的 ContentLayer 从标题栏下方画同样的底与描边。 -->
+                <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent" />
+                <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
+                <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
+            </NavigationView.Resources>
             <!-- 服务器与浏览项由代码生成；页脚固定放「添加服务器」。 -->
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem Content="添加服务器" Tag="add-server" SelectsOnInvoked="False">
@@ -70,6 +83,10 @@
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
             <Grid x:Name="ContentHost" SizeChanged="OnContentSizeChanged">
+                <!-- 系统内容层的外观（底色、左上圆角、描边），从标题栏下方开始；延伸到标题栏下的头图盖在它上面。 -->
+                <Border x:Name="ContentLayer" Margin="0,48,0,0" CornerRadius="8,0,0,0" BorderThickness="1,1,0,0"
+                        Background="{ThemeResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
                 <!-- 各标签的 Frame 由代码按需创建并叠放在这里，只显示当前标签。 -->
                 <Grid x:Name="TabHost" />
 
