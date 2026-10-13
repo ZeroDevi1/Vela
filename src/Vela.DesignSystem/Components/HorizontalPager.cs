@@ -37,8 +37,8 @@ public static class HorizontalScroll
 /// </summary>
 public sealed partial class HorizontalPager : Grid
 {
-    private readonly Button _previous = PagingButton("", "向前翻页", HorizontalAlignment.Left);
-    private readonly Button _next = PagingButton("", "向后翻页", HorizontalAlignment.Right);
+    private readonly Button _previous = PagingButton("","向前翻页", HorizontalAlignment.Left);
+    private readonly Button _next = PagingButton("","向后翻页", HorizontalAlignment.Right);
     private bool _pointerOver;
 
     /// <summary>承载内容的滚动区；调用方可读取位置、设置吸附点或调用 <see cref="ScrollViewer.ChangeView(double?, double?, float?)"/>。</summary>
@@ -56,7 +56,7 @@ public sealed partial class HorizontalPager : Grid
     {
         Scroller.Content = content;
         HorizontalScroll.PassWheelToPage(Scroller, content);
-        _previous.Margin = _next.Margin = new Thickness(8, 0, 8, arrowBottomInset);
+        _previous.Margin = _next.Margin = new Thickness(4, 0, 4, arrowBottomInset);
         Children.Add(Scroller);
         Children.Add(_previous);
         Children.Add(_next);
@@ -91,10 +91,10 @@ public sealed partial class HorizontalPager : Grid
 
     private static Button PagingButton(string glyph, string name, HorizontalAlignment alignment)
     {
-        // 箭头压在卡片画面上，用实色底的浮层按钮保证在任意海报上可见。
+        // 外形沿用系统 FlipView 的翻页按钮：贴边的窄长条 + 8 号实心三角（CaretSolid8）。压在卡片画面上，用实色底的浮层按钮保证在任意海报上可见。
         var button = new Button
         {
-            Content = new FontIcon { Glyph = glyph, FontSize = 12 }, Style = VelaStyles.OverlayButton, Width = 32, Height = 32, Padding = new Thickness(0),
+            Content = new FontIcon { Glyph = glyph, FontSize = 8 }, Style = VelaStyles.OverlayButton, Width = 20, Height = 40, Padding = new Thickness(0),
             HorizontalAlignment = alignment, VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed, IsTabStop = false
         };
