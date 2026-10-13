@@ -337,3 +337,7 @@
 | Q1 设置页 | `NavigationView` 自带的页脚「设置」项、标题栏服务器菜单里的「设置」、Ctrl+, 三个入口，进入应用内的 [SettingsScreen.cs](../src/Vela.App/Screens/SettingsScreen.cs)。目前的分组：外观（主题）、首页与详情页（轮播开关 / 样式 / 大小、详情页头图）、海报（标题对齐、评分、已看标记、未看集数）、关于（版本、快捷键表）。播放、字幕、下载等分组仍属 W7 | 同左 |
 | 主题 | `app.theme` = system / light / dark，`AppModel.Theme`；主窗口根元素 `RequestedTheme` + `AppWindow.TitleBar.PreferredTheme` 同步系统标题按钮；`ContentDialog` 在各创建处设置主题。播放器不受影响 | [AppModel.cs](../src/Vela.App/AppModel.cs)、`MainWindow.ApplyTheme` |
 
+
+### 8.7 启动与播放器的默认窗口状态（2026-10-13）
+
+按用户要求：主窗口启动时默认最大化；播放器默认以全屏打开，Esc 或全屏按钮回到窗口。已确认主窗口启动为最大化、播放器窗口尺寸等于整个屏幕。「启动默认全屏」对主窗口按最大化理解（保留标题栏与任务栏）；若指无边框全屏需另改。
