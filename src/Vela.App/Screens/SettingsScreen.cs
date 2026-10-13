@@ -54,13 +54,18 @@ internal sealed class SettingsScreen : Screen
                     PlayerPreferences.SeekIntervals.Select(seconds => (seconds, $"{seconds} 秒")), player.SeekForwardSeconds,
                     value => player.SeekForwardSeconds = value, "快进")),
                 Card("", "精准定位", "跳转到确切的帧；关闭时跳到最近的关键帧，远程片源更快。", Toggle(
-                    player.PreciseSeek, value => player.PreciseSeek = value, "精准定位"))),
+                    player.PreciseSeek, value => player.PreciseSeek = value, "精准定位")),
+                Card("", "预加载下一集", "进度超过该比例时让服务器提前准备下一集，切集更快。", Choice(
+                    PlayerPreferences.PreloadOptions.Select(percent => (percent, percent == 0 ? "禁用" : $"{percent}%")), player.PreloadNextPercent,
+                    value => player.PreloadNextPercent = value, "预加载下一集"))),
             Group("播放器界面",
                 Card("", "控制栏自动隐藏", "指针移出播放器窗口时 1 秒后隐藏。", Choice(
                     PlayerPreferences.AutoHideOptions.Select(seconds => (seconds, seconds == 0 ? "不自动隐藏" : $"{seconds} 秒")), player.AutoHideSeconds,
                     value => player.AutoHideSeconds = value, "控制栏自动隐藏")),
                 Card("", "进度条右侧的时间", null, Choice(
                     Titled<ProgressTimeMode>(value => value.Title()), player.ProgressTimeMode, value => player.ProgressTimeMode = value, "进度条右侧的时间")),
+                Card("", "拖动进度时的预览", "直接播放时在本地抽取画面；服务器转码的码流暂不支持。", Choice(
+                    Titled<ScrubPreviewMode>(value => value.Title()), player.ScrubPreview, value => player.ScrubPreview = value, "拖动进度时的预览")),
                 Section("", "OSD 信息显示", "播放时在画面左上角显示的信息。",
                     Row(null, "系统时间", null, Toggle(player.OsdClock, value => player.OsdClock = value, "OSD 系统时间")),
                     Row(null, "帧率", null, Toggle(player.OsdFrameRate, value => player.OsdFrameRate = value, "OSD 帧率")),
