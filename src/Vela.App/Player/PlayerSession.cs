@@ -91,7 +91,7 @@ public sealed partial class PlayerSession : ObservableObject
         };
         _ticker = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _ticker.Interval = TimeSpan.FromSeconds(1);
-        _ticker.Tick += (_, _) => Tick();
+        _ticker.Tick += (_, _) => CrashLog.Guard(Tick);
     }
 
     /// <summary>mpv 是否可用（「切换内核」菜单据此决定是否显示 mpv）。</summary>
