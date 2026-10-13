@@ -169,6 +169,8 @@ public sealed class PlayerWindow : Window
         Content = root;
         // 只有顶行的标题区域可拖动窗口；不指定时系统把顶部整条都当拖动区，顶行按钮会点不到。
         SetTitleBar(_dragRegion);
+        // 播放器默认以全屏打开；Esc 或全屏按钮回到窗口（窗口大小为上面设定的初始值）。
+        ToggleFullScreen();
 
         _controller.OnRequestClose = Close;
         _nowPlaying = new NowPlaying(_session, DispatcherQueue);

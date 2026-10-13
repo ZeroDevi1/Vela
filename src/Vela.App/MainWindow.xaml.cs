@@ -82,6 +82,8 @@ public sealed partial class MainWindow : Window
 
         BuildSidebar();
         SyncShell();
+        // 启动时默认最大化。
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter) presenter.Maximize();
     }
 
     // 外壳状态
