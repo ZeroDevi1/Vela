@@ -146,7 +146,7 @@ public sealed partial class ServerEditPage : Page
     {
         var dialog = new ContentDialog
         {
-            XamlRoot = xamlRoot,
+            XamlRoot = xamlRoot, RequestedTheme = model.Theme,
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
             Title = $"删除「{server.DisplayName}」？",
             Content = "将移除本机保存的登录信息，服务器上的数据不受影响。",
@@ -239,7 +239,7 @@ public sealed partial class ServerEditPage : Page
         var box = new TextBox { Text = line.Name, PlaceholderText = "名称（留空自动命名）", MaxLength = 40 };
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
+            XamlRoot = XamlRoot, RequestedTheme = _model?.Theme ?? ElementTheme.Default,
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
             Title = "重命名线路",
             Content = box,
@@ -260,7 +260,7 @@ public sealed partial class ServerEditPage : Page
         var error = new InfoBar { Severity = InfoBarSeverity.Error, IsClosable = false };
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot,
+            XamlRoot = XamlRoot, RequestedTheme = _model.Theme,
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
             Title = "添加线路",
             Content = new StackPanel

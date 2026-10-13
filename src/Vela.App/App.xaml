@@ -90,6 +90,15 @@
             <Style x:Key="VelaTitleBarBackdropStyle" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource SolidBackgroundFillColorBaseBrush}" />
             </Style>
+            <!-- 设置页的一行：系统卡片的底与描边（Windows 11 设置应用的 SettingsCard 外观）。 -->
+            <Style x:Key="VelaSettingsCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="4" />
+                <Setter Property="Padding" Value="16,12" />
+                <Setter Property="MinHeight" Value="68" />
+            </Style>
             <!-- 播放器已缓冲段：中性色，与强调色的已播段区分。 -->
             <Style x:Key="VelaBufferBarStyle" TargetType="ProgressBar">
                 <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}" />

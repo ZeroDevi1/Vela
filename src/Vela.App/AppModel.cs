@@ -49,6 +49,33 @@ public sealed class AppModel : IDisposable
 
     public event Action? LayoutChanged;
 
+    /// <summary>
+    /// 应用主题：<see cref="Microsoft.UI.Xaml.ElementTheme.Default"/> 为跟随系统。存为 <c>app.theme</c> = system / light / dark，
+    /// 修改即时持久化并触发 <see cref="ThemeChanged"/>。播放器窗口不受影响（恒为深色）。
+    /// </summary>
+    public Microsoft.UI.Xaml.ElementTheme Theme
+    {
+        get => Preferences.GetString("app.theme") switch
+        {
+            "light" => Microsoft.UI.Xaml.ElementTheme.Light,
+            "dark" => Microsoft.UI.Xaml.ElementTheme.Dark,
+            _ => Microsoft.UI.Xaml.ElementTheme.Default
+        };
+        set
+        {
+            if (Theme == value) return;
+            Preferences.Set("app.theme", value switch
+            {
+                Microsoft.UI.Xaml.ElementTheme.Light => "light",
+                Microsoft.UI.Xaml.ElementTheme.Dark => "dark",
+                _ => "system"
+            });
+            ThemeChanged?.Invoke();
+        }
+    }
+
+    public event Action? ThemeChanged;
+
     /// <summary>打开播放器的处理函数，由播放器模块在启动时设置；未设置时界面不显示播放入口。</summary>
     public Action<PlaybackRequest>? PlayHandler { get; set; }
 

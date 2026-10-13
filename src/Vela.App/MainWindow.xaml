@@ -55,6 +55,10 @@
                             <MenuFlyoutItem x:Name="LockMenuItem" Text="立即锁定私密服务器" Click="OnLockPrivate">
                                 <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72E;" /></MenuFlyoutItem.Icon>
                             </MenuFlyoutItem>
+                            <MenuFlyoutSeparator />
+                            <MenuFlyoutItem x:Name="SettingsMenuItem" Text="设置" KeyboardAcceleratorTextOverride="Ctrl+," Click="OnOpenSettings">
+                                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;" /></MenuFlyoutItem.Icon>
+                            </MenuFlyoutItem>
                         </MenuFlyout>
                     </Button.Flyout>
                 </Button>
@@ -68,7 +72,7 @@
         <!-- 窗格按系统断点自适应：宽于 1008 展开，640–1008 收为图标栏，更窄时隐藏、由标题栏的窗格开关临时展开。 -->
         <NavigationView x:Name="Nav" Grid.Row="0" Grid.RowSpan="2" PaneDisplayMode="Auto" OpenPaneLength="260"
                         CompactModeThresholdWidth="640" ExpandedModeThresholdWidth="1008"
-                        IsSettingsVisible="False" IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
+                        IsSettingsVisible="True" IsBackButtonVisible="Collapsed" IsPaneToggleButtonVisible="False"
                         ItemInvoked="OnNavItemInvoked" Loaded="OnNavLoaded">
             <NavigationView.Resources>
                 <!-- 控件自带的内容层会从窗口顶部画起；改为透明，由下面的 ContentLayer 从标题栏下方画同样的底与描边。 -->
@@ -76,7 +80,7 @@
                 <SolidColorBrush x:Key="NavigationViewContentGridBorderBrush" Color="Transparent" />
                 <CornerRadius x:Key="NavigationViewContentGridCornerRadius">0</CornerRadius>
             </NavigationView.Resources>
-            <!-- 服务器与浏览项由代码生成；页脚固定放「添加服务器」。 -->
+            <!-- 服务器与浏览项由代码生成；页脚放「添加服务器」，其下是控件自带的「设置」项。 -->
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem Content="添加服务器" Tag="add-server" SelectsOnInvoked="False">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE710;" /></NavigationViewItem.Icon>

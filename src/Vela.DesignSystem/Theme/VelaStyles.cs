@@ -40,6 +40,8 @@ public static class VelaStyles
     public static Style ImageHoverStroke => Get("VelaImageHoverStrokeStyle");
     public static Style OverlayCard => Get("VelaOverlayCardStyle");
     public static Style BufferBar => Get("VelaBufferBarStyle");
+    /// <summary>设置页的一行卡片。</summary>
+    public static Style SettingsCard => Get("VelaSettingsCardStyle");
     /// <summary>延伸到标题栏下方的头图顶部的渐隐遮罩，颜色随主题，保证标题栏文字与按钮可读。</summary>
     public static Style TitleBarScrim => Get("VelaTitleBarScrimStyle");
     /// <summary>垫在标题栏下面的实色底，用于内容会滚到标题栏下方的页面。</summary>

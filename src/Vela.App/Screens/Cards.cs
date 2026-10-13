@@ -156,7 +156,7 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
         if (failure is null || xamlRoot() is not { } root) return;
         await new ContentDialog
         {
-            XamlRoot = root, Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            XamlRoot = root, RequestedTheme = app.Theme, Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
             Title = "操作失败", Content = failure, CloseButtonText = "好"
         }.ShowAsync();
     }

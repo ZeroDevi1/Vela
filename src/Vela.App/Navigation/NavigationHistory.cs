@@ -5,7 +5,7 @@ using Vela.Network;
 namespace Vela.App;
 
 /// <summary>主导航标签。</summary>
-public enum AppTab { Home, Media, Favorites, Discover, Subscriptions, Search }
+public enum AppTab { Home, Media, Favorites, Discover, Subscriptions, Search, Settings }
 
 public static class AppTabExtensions
 {
@@ -17,6 +17,7 @@ public static class AppTabExtensions
         AppTab.Discover => "发现",
         AppTab.Subscriptions => "订阅",
         AppTab.Search => "搜索",
+        AppTab.Settings => "设置",
         _ => throw new ArgumentOutOfRangeException(nameof(tab))
     };
 
@@ -29,6 +30,7 @@ public static class AppTabExtensions
         AppTab.Discover => "",
         AppTab.Subscriptions => "",
         AppTab.Search => "",
+        AppTab.Settings => "",
         _ => throw new ArgumentOutOfRangeException(nameof(tab))
     };
 

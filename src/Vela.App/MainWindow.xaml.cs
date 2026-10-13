@@ -30,6 +30,8 @@ public sealed partial class MainWindow : Window
     private Windows.Graphics.RectInt32 _serverButtonRegion;
     /// <summary>服务器按钮可点区域的核对已排入调度队列、尚未执行。</summary>
     private bool _serverButtonCheckQueued;
+    /// <summary>侧边栏各服务器项的副标题；窗格收起时隐藏。随 <see cref="BuildSidebar"/> 重建。</summary>
+    private readonly List<TextBlock> _serverSubtitles = [];
 
     public MainWindow(AppModel model)
     {
@@ -53,6 +55,18 @@ public sealed partial class MainWindow : Window
             if (change.PropertyName == nameof(LineRouter.Notice)) ShowNotice(_model.LineRouter.Notice);
         };
         Activated += OnActivated;
+        // Ctrl+,（VK_OEM_COMMA = 188，没有对应的 VirtualKey 名称，无法写在 XAML 里）。
+        var settingsAccelerator = new KeyboardAccelerator { Modifiers = Windows.System.VirtualKeyModifiers.Control, Key = (Windows.System.VirtualKey)188 };
+        settingsAccelerator.Invoked += (_, args) =>
+        {
+            SelectTab(AppTab.Settings);
+            args.Handled = true;
+        };
+        Root.KeyboardAccelerators.Add(settingsAccelerator);
+        _model.ThemeChanged += ApplyTheme;
+        ApplyTheme();
+        // 窗格收起为图标栏时隐藏服务器项的副标题，使其与其他项同高。
+        Nav.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => UpdateServerSubtitles());
         Closed += (_, _) => _countsSource?.Cancel();
         // 任意布局变化后核对一次：TitleBar 控件重算可点区域时会丢掉这里追加的矩形。
         // 控件在同一轮布局事件里重设区域，先后顺序不定，所以排到本轮事件处理完之后再核对；已排队时不重复排。
@@ -80,6 +94,8 @@ public sealed partial class MainWindow : Window
         Onboarding.Visibility = hasServers ? Visibility.Collapsed : Visibility.Visible;
         Nav.Visibility = hasServers ? Visibility.Visible : Visibility.Collapsed;
         EditServerMenuItem.IsEnabled = hasServers;
+        // 设置页在导航区里，引导页（没有服务器）时不可达。
+        SettingsMenuItem.IsEnabled = hasServers;
         SearchBox.IsEnabled = hasServers;
         // 当前服务器为私密时，标题栏的服务器按钮显示锁形。
         ServerButtonIcon.Glyph = servers.ActiveServer?.IsPrivate == true ? "\uE72E" : "\uE977";
@@ -111,6 +127,21 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>内容区尺寸变化时更新版式分档；页面按它取边距与卡片尺寸。</summary>
+    /// <summary>
+    /// 把应用主题应用到窗口内容与系统标题按钮。菜单与浮出控件跟随触发它的元素；
+    /// <see cref="ContentDialog"/> 不在这棵树里，创建处须另行设置（见 <see cref="AppModel.Theme"/> 的各使用处）。
+    /// </summary>
+    private void ApplyTheme()
+    {
+        Root.RequestedTheme = _model.Theme;
+        AppWindow.TitleBar.PreferredTheme = _model.Theme switch
+        {
+            ElementTheme.Light => Microsoft.UI.Windowing.TitleBarTheme.Light,
+            ElementTheme.Dark => Microsoft.UI.Windowing.TitleBarTheme.Dark,
+            _ => Microsoft.UI.Windowing.TitleBarTheme.UseDefaultAppMode
+        };
+    }
+
     private void OnContentSizeChanged(object sender, SizeChangedEventArgs e)
     {
         _model.Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
@@ -167,6 +198,7 @@ public sealed partial class MainWindow : Window
         var servers = _model.Servers;
         Nav.MenuItems.Clear();
         _tabItems.Clear();
+        _serverSubtitles.Clear();
         Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "服务器" });
         foreach (var server in servers.Servers)
         {
@@ -178,8 +210,16 @@ public sealed partial class MainWindow : Window
         {
             Nav.MenuItems.Add(TabItem(tab));
         }
-        // 搜索标签没有侧边栏项（入口在标题栏），此时不选中任何项。
-        Nav.SelectedItem = _tabItems.GetValueOrDefault(_selectedTab);
+        Nav.SelectedItem = NavItem(_selectedTab);
+        UpdateServerSubtitles();
+    }
+
+    /// <summary>标签对应的侧边栏项：设置为控件自带的设置项；搜索没有侧边栏项（入口在标题栏），返回 null 即不选中任何项。</summary>
+    private object? NavItem(AppTab tab) => tab == AppTab.Settings ? Nav.SettingsItem : _tabItems.GetValueOrDefault(tab);
+
+    private void UpdateServerSubtitles()
+    {
+        foreach (var subtitle in _serverSubtitles) subtitle.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private NavigationViewItem TabItem(AppTab tab)
@@ -192,6 +232,8 @@ public sealed partial class MainWindow : Window
     /// <summary>服务器行：点按切换为当前服务器（不改变所选标签），右键菜单进入编辑或删除。</summary>
     private NavigationViewItem ServerItem(SavedServer server, bool isActive)
     {
+        var subtitle = new TextBlock { Text = isActive ? "当前服务器" : server.Kind.DisplayName(), Style = VelaStyles.CaptionSecondary };
+        _serverSubtitles.Add(subtitle);
         var text = new StackPanel
         {
             Children =
@@ -201,12 +243,7 @@ public sealed partial class MainWindow : Window
                     Text = server.DisplayName, TextTrimming = TextTrimming.CharacterEllipsis,
                     FontWeight = isActive ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal
                 },
-                new TextBlock
-                {
-                    Text = isActive ? "当前服务器" : server.Kind.DisplayName(),
-                    Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                    Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
-                }
+                subtitle
             }
         };
         var item = new NavigationViewItem
@@ -230,6 +267,11 @@ public sealed partial class MainWindow : Window
 
     private void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
     {
+        if (args.IsSettingsInvoked)
+        {
+            SelectTab(AppTab.Settings);
+            return;
+        }
         switch ((args.InvokedItemContainer as NavigationViewItem)?.Tag)
         {
             case AppTab tab:
@@ -284,7 +326,7 @@ public sealed partial class MainWindow : Window
     {
         if (_model.Servers.Servers.Count == 0) return;
         _selectedTab = tab;
-        Nav.SelectedItem = _tabItems.GetValueOrDefault(tab);
+        Nav.SelectedItem = NavItem(tab);
         ShowTab(tab);
         _ = RefreshCountsAsync();
     }
@@ -320,6 +362,7 @@ public sealed partial class MainWindow : Window
             AppTab.Home => new HomeScreen(),
             AppTab.Media => new MyMediaScreen(),
             AppTab.Favorites => new FavoritesScreen(),
+            AppTab.Settings => new SettingsScreen(),
             AppTab.Search => _searchScreen = new SearchScreen { CompletionsChanged = completions => SearchBox.ItemsSource = completions },
             // 发现与订阅在 W8 接入。
             _ => null
@@ -442,7 +485,10 @@ public sealed partial class MainWindow : Window
 
     // 服务器
 
-    private async void OnAddServer(object sender, RoutedEventArgs e) => await new AddServerDialog(_model) { XamlRoot = Root.XamlRoot }.ShowAsync();
+    private async void OnAddServer(object sender, RoutedEventArgs e) =>
+        await new AddServerDialog(_model) { XamlRoot = Root.XamlRoot, RequestedTheme = _model.Theme }.ShowAsync();
+
+    private void OnOpenSettings(object sender, RoutedEventArgs e) => SelectTab(AppTab.Settings);
 
     private void OnEditActiveServer(object sender, RoutedEventArgs e)
     {
