@@ -75,7 +75,8 @@ public class SubtitleParsingTests
     [Fact]
     public void ParsesCuesAndStripsMarkup()
     {
-        var cues = WebVttParser.Parse(Sample.Replace("\n", "\r\n"));
+        // 原始字符串的行尾跟随源文件（Windows 签出为 CRLF），不能直接把 \n 换成 \r\n，否则得到 \r\r\n。
+        var cues = WebVttParser.Parse(Sample.ReplaceLineEndings("\r\n"));
         Assert.Equal([new SubtitleCue(1, 3.5, "你好，世界"), new SubtitleCue(3, 5, "第二行 & 重叠")], cues);
     }
 
