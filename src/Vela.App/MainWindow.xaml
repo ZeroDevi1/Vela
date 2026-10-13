@@ -34,7 +34,7 @@
             <TitleBar.Content>
                 <!-- 输入即搜索（进入搜索页）；没有服务器时禁用。 -->
                 <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索电影、剧集、单集" QueryIcon="Find"
-                                MinWidth="240" MaxWidth="580" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                                Width="240" VerticalAlignment="Center"
                                 AutomationProperties.Name="搜索" ToolTipService.ToolTip="搜索（Ctrl+F）"
                                 TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted" />
             </TitleBar.Content>

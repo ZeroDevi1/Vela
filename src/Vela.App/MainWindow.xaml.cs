@@ -26,6 +26,10 @@ public sealed partial class MainWindow : Window
     private string? _lastServerId;
     /// <summary>搜索标签的根页面；首次搜索时创建。标题栏搜索框的输入转交给它。</summary>
     private SearchScreen? _searchScreen;
+    /// <summary>上一次为服务器按钮登记的可点区域（物理像素）；未登记时为默认值。</summary>
+    private Windows.Graphics.RectInt32 _serverButtonRegion;
+    /// <summary>服务器按钮可点区域的核对已排入调度队列、尚未执行。</summary>
+    private bool _serverButtonCheckQueued;
 
     public MainWindow(AppModel model)
     {
@@ -50,6 +54,17 @@ public sealed partial class MainWindow : Window
         };
         Activated += OnActivated;
         Closed += (_, _) => _countsSource?.Cancel();
+        // 任意布局变化后核对一次：TitleBar 控件重算可点区域时会丢掉这里追加的矩形。
+        // 控件在同一轮布局事件里重设区域，先后顺序不定，所以排到本轮事件处理完之后再核对；已排队时不重复排。
+        AppTitleBar.LayoutUpdated += (_, _) =>
+        {
+            if (_serverButtonCheckQueued) return;
+            _serverButtonCheckQueued = DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                _serverButtonCheckQueued = false;
+                KeepServerButtonClickable();
+            });
+        };
 
         BuildSidebar();
         SyncShell();
@@ -96,8 +111,13 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>内容区尺寸变化时更新版式分档；页面按它取边距与卡片尺寸。</summary>
-    private void OnContentSizeChanged(object sender, SizeChangedEventArgs e) =>
+    private void OnContentSizeChanged(object sender, SizeChangedEventArgs e)
+    {
         _model.Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
+        // TitleBar 的内容列按内容自身宽度居中，不会拉伸，搜索框宽度须显式给出。
+        // 460 为标题栏其余部分（返回、窗格开关、图标与标题、服务器按钮、系统按钮）的大致占用；窄窗口下收到 120，宽窗口封顶 580。
+        SearchBox.Width = Math.Clamp(Root.ActualWidth - 460, 120, 580);
+    }
 
     private void ShowNotice(LineNotice? notice)
     {
@@ -290,6 +310,31 @@ public sealed partial class MainWindow : Window
     {
         var history = CurrentHistory;
         AppTitleBar.IsBackButtonEnabled = history?.CanGoBack == true;
+    }
+
+    /// <summary>
+    /// 把服务器按钮的矩形加入标题栏的可点（Passthrough）区域。
+    /// TitleBar 控件只为 Content 里的控件登记可点区域，RightHeader 仍整体属于拖动区（Windows App SDK 2.4.0 实测：
+    /// 按钮无悬停态、点按不响应）；控件自行处理 RightHeader 后可移除。
+    /// </summary>
+    private void KeepServerButtonClickable()
+    {
+        if (ServerButton.XamlRoot is not { } root || ServerButton.ActualWidth <= 0) return;
+        var scale = root.RasterizationScale;
+        var bounds = ServerButton.TransformToVisual(null)
+            .TransformBounds(new Windows.Foundation.Rect(0, 0, ServerButton.ActualWidth, ServerButton.ActualHeight));
+        // 区域用物理像素表示。
+        var rect = new Windows.Graphics.RectInt32(
+            (int)Math.Round(bounds.X * scale), (int)Math.Round(bounds.Y * scale),
+            (int)Math.Round(bounds.Width * scale), (int)Math.Round(bounds.Height * scale));
+
+        var source = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
+        var current = source.GetRegionRects(NonClientRegionKind.Passthrough);
+        // 已登记且位置未变时不重复设置；LayoutUpdated 触发频繁，这里是唯一的开销。
+        if (current.Contains(rect)) return;
+        // 去掉上一次登记的旧位置（窗口尺寸或 DPI 变化后按钮已移走），保留控件自己登记的矩形。
+        source.SetRegionRects(NonClientRegionKind.Passthrough, [.. current.Where(other => other != _serverButtonRegion), rect]);
+        _serverButtonRegion = rect;
     }
 
     private void OnBackRequested(TitleBar sender, object args) => CurrentHistory?.Back();
