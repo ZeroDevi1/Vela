@@ -30,6 +30,9 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
 
     public override string Title => library.Name;
 
+    /// <summary>「库里没有可播放条目」的占位（<see cref="Screen.TryLoad"/> 的结果不能为 null），只用于引用比较。</summary>
+    private static readonly MediaItem NoShuffleItem = new() { Id = "", ServerId = "", Name = "", Kind = MediaItemKind.Folder };
+
     private MediaServerClient? Client => App.Client(library.ServerId);
     private LibraryPreferences Preferences => App.LibraryPreferences;
     private LibraryTab Tab => _tab ??= LibraryBrowse.InitialTab(library, Preferences.MixedContentView);
@@ -186,6 +189,29 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
         var sort = new AppBarButton { Icon = new FontIcon { Glyph = "" }, Label = Sort.Label(library.CollectionType), Flyout = sortMenu };
 
         var commands = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right, Background = null };
+        if (App.CanPlay && Client is { } client)
+        {
+            var shuffle = new AppBarButton { Icon = new FontIcon { Glyph = "\uE8B1" }, Label = "随机播放" };
+            shuffle.Click += async (_, _) =>
+            {
+                shuffle.IsEnabled = false;
+                var (item, error) = await TryLoad(async () => await LibraryBrowse.ShuffleAsync(client, library) ?? NoShuffleItem);
+                shuffle.IsEnabled = true;
+                if (item is not null && !ReferenceEquals(item, NoShuffleItem))
+                {
+                    App.Play(PlaybackRequest.ForItem(item, new PlaybackOptions { StartFromBeginning = true }));
+                }
+                else if (XamlRoot is { } root)
+                {
+                    await new ContentDialog
+                    {
+                        XamlRoot = root, RequestedTheme = App.Theme, Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+                        Title = "无法随机播放", Content = error ?? "这个媒体库里没有可播放的条目。", CloseButtonText = "好"
+                    }.ShowAsync();
+                }
+            };
+            commands.PrimaryCommands.Add(shuffle);
+        }
         commands.PrimaryCommands.Add(style);
         commands.PrimaryCommands.Add(filter);
         commands.PrimaryCommands.Add(sort);
