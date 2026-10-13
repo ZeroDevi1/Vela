@@ -223,10 +223,20 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         ScheduleAutoHide();
     }
 
-    private void ScheduleAutoHide()
+    /// <summary>指针离开播放器窗口后控制层保留的秒数。桌面上指针移走即表示不再操作，不必等完整的自动隐藏时间。</summary>
+    private const double PointerLeaveHideSeconds = 1;
+
+    /// <summary>
+    /// 指针离开播放器窗口时调用：<see cref="PointerLeaveHideSeconds"/> 秒后隐藏控制层（暂停、拖动或菜单打开时仍保持显示）。
+    /// 自动隐藏被关闭（<c>AutoHideSeconds</c> 不大于 0）时不隐藏。
+    /// </summary>
+    public void PointerLeftWindow() => ScheduleAutoHide(Math.Min(Preferences.AutoHideSeconds, PointerLeaveHideSeconds));
+
+    /// <param name="delay">隐藏前等待的秒数；null 用偏好里的自动隐藏时间，不大于 0 表示不隐藏。</param>
+    private void ScheduleAutoHide(double? delay = null)
     {
         _hideTimer?.Cancel();
-        var seconds = Preferences.AutoHideSeconds;
+        var seconds = delay ?? Preferences.AutoHideSeconds;
         if (seconds <= 0) return;
         _hideTimer = new CancellationTokenSource();
         _ = After(TimeSpan.FromSeconds(seconds), _hideTimer.Token, () =>

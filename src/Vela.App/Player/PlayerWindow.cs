@@ -154,6 +154,8 @@ public sealed class PlayerWindow : Window
             root.Children.Add(layer);
         }
         root.PointerMoved += (_, _) => _controller.TouchControls();
+        // 指针离开窗口内容（含移到系统标题按钮上）后尽快收起控制层。
+        root.PointerExited += (_, _) => _controller.PointerLeftWindow();
         root.PointerWheelChanged += OnWheel;
         root.PreviewKeyDown += OnKeyDown;
         root.PreviewKeyUp += OnKeyUp;
@@ -240,14 +242,14 @@ public sealed class PlayerWindow : Window
 
     private void BuildControls()
     {
-        var scrim = new LinearGradientBrush { StartPoint = new Windows.Foundation.Point(0, 0), EndPoint = new Windows.Foundation.Point(0, 1) };
-        scrim.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(170, 0, 0, 0), Offset = 0 });
-        scrim.GradientStops.Add(new GradientStop { Color = Colors.Transparent, Offset = 0.25 });
-        scrim.GradientStops.Add(new GradientStop { Color = Colors.Transparent, Offset = 0.7 });
-        scrim.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(200, 0, 0, 0), Offset = 1 });
-        _controls.Children.Add(new Border { Background = scrim, IsHitTestVisible = false });
+        // 画面上不铺渐变遮罩：顶部是一条实色标题栏（与系统标题按钮同高，按钮因此在任何画面上都清楚），
+        // 底部是悬浮的控制块，其余画面保持原样。两者随控制层一起显示与隐藏。
+        _controls.Children.Add(new Border
+        {
+            Style = VelaStyles.TitleBarBackdrop, Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false
+        });
 
-        // 顶部：关闭 + 标题。标题区域即窗口拖动区；右侧留出系统标题按钮的位置（见 UpdateCaptionInset）。
+        // 标题栏内容：关闭 + 标题。标题所在的整块区域即窗口拖动区；右侧留出系统标题按钮的位置（见 UpdateCaptionInset）。
         _dragRegion.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } });
         var close = IconButton("\uE72B", "关闭播放器（Esc）", Close);
         close.VerticalAlignment = VerticalAlignment.Center;
@@ -314,9 +316,12 @@ public sealed class PlayerWindow : Window
             }
         };
         var buttons = new Grid { Children = { left, right } };
-        _controls.Children.Add(new StackPanel
+        _controls.Children.Add(new Border
         {
-            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(20, 0, 20, 12), Spacing = 4, Children = { progressRow, buttons }
+            // 悬浮块：限宽并居中，宽窗口下不横贯整个画面。
+            Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 960, Margin = new Thickness(16),
+            Padding = new Thickness(16, 6, 12, 6),
+            Child = new StackPanel { Spacing = 2, Children = { progressRow, buttons } }
         });
     }
 
@@ -394,10 +399,17 @@ public sealed class PlayerWindow : Window
     private void BuildAudioMenu(MenuFlyout menu)
     {
         if (_session.Stream is not { } stream) return;
+        // 「关闭」即静音：音轨选择不变（进度上报与记忆的语言不受影响），重新选择任一音轨时取消静音。
+        var muted = _controller.Engine.IsMuted;
+        menu.Items.Add(Choice("关闭", "audio", muted, () => _controller.Engine.SetMuted(true)));
         foreach (var audio in stream.MediaSource.AudioStreams)
         {
             var index = audio.Index;
-            menu.Items.Add(Choice(TrackTitle(audio), "audio", index == _session.AudioIndex, () => _ = _session.SelectAudioAsync(index)));
+            menu.Items.Add(Choice(TrackTitle(audio), "audio", !muted && index == _session.AudioIndex, () =>
+            {
+                _controller.Engine.SetMuted(false);
+                _ = _session.SelectAudioAsync(index);
+            }));
         }
     }
 
@@ -410,18 +422,43 @@ public sealed class PlayerWindow : Window
             var index = subtitle.Index;
             menu.Items.Add(Choice(TrackTitle(subtitle), "subtitle", index == _session.SubtitleIndex, () => _ = _session.SelectSubtitleAsync(index)));
         }
-        if (_controller.Engine is ISubtitleRendering renderer)
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        // 字号与位置写入播放偏好（对之后的播放同样生效），并立即应用到当前内核；服务器烧录进画面的字幕不受影响。
+        var size = new MenuFlyoutSubItem { Text = "字号" };
+        foreach (var (scale, title) in ((double, string)[])[(0.8, "小"), (1.0, "标准"), (1.25, "大"), (1.5, "特大"), (2.0, "最大")])
         {
-            menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(Item($"字幕延迟 +0.5 秒（当前 {renderer.SubtitleDelay:+0.0;-0.0;0} 秒）", () => renderer.SubtitleDelay += 0.5));
-            menu.Items.Add(Item("字幕延迟 −0.5 秒", () => renderer.SubtitleDelay -= 0.5));
+            size.Items.Add(Choice(title, "subtitle-size", Math.Abs(_preferences.SubtitleScale - scale) < 0.01, () =>
+            {
+                _preferences.SubtitleScale = scale;
+                _session.ApplyDisplayPreferences();
+            }));
         }
-        else if (_controller.SubtitleTrack is { } track)
+        menu.Items.Add(size);
+        var position = new MenuFlyoutSubItem { Text = "位置" };
+        foreach (var (offset, title) in ((double, string)[])[(0, "底部（默认）"), (40, "稍高"), (80, "较高"), (140, "更高"), (200, "最高")])
         {
-            menu.Items.Add(new MenuFlyoutSeparator());
-            menu.Items.Add(Item($"字幕延迟 +0.5 秒（当前 {track.Delay:+0.0;-0.0;0} 秒）", () => track.Delay += 0.5));
-            menu.Items.Add(Item("字幕延迟 −0.5 秒", () => track.Delay -= 0.5));
+            position.Items.Add(Choice(title, "subtitle-position", Math.Abs(_preferences.SubtitleBottomOffset - offset) < 0.5, () =>
+            {
+                _preferences.SubtitleBottomOffset = offset;
+                _session.ApplyDisplayPreferences();
+            }));
         }
+        menu.Items.Add(position);
+
+        // 延迟只对本次播放有效。内核渲染的字幕由内核计时，应用绘制的字幕由字幕轨计时。
+        (double Current, Action<double> Set)? delay = _controller.Engine is ISubtitleRendering renderer
+            ? (renderer.SubtitleDelay, value => renderer.SubtitleDelay = value)
+            : _controller.SubtitleTrack is { } track ? (track.Delay, value => track.Delay = value) : null;
+        if (delay is not { } access) return;
+        var (current, set) = access;
+        var timing = new MenuFlyoutSubItem { Text = $"延迟（{current:+0.0;-0.0;0} 秒）" };
+        timing.Items.Add(Item("延后 0.5 秒", () => set(current + 0.5)));
+        timing.Items.Add(Item("提前 0.5 秒", () => set(current - 0.5)));
+        var reset = Item("重置", () => set(0));
+        reset.IsEnabled = Math.Abs(current) > 0.001;
+        timing.Items.Add(reset);
+        menu.Items.Add(timing);
     }
 
     private void BuildQualityMenu(MenuFlyout menu)
@@ -550,7 +587,8 @@ public sealed class PlayerWindow : Window
         _previousButton.IsEnabled = _session.PreviousItem is not null;
         _nextButton.IsEnabled = _session.NextItem is not null;
         var hasStream = _session.Stream is not null;
-        _audioButton.IsEnabled = hasStream && _session.Stream!.MediaSource.AudioStreams.Count > 1;
+        // 只有一条音轨时菜单里仍有「关闭」可选。
+        _audioButton.IsEnabled = hasStream && _session.Stream!.MediaSource.AudioStreams.Count > 0;
         _subtitleButton.IsEnabled = hasStream && _session.Stream!.MediaSource.SubtitleStreams.Count > 0;
         _qualityButton.IsEnabled = hasStream;
 
