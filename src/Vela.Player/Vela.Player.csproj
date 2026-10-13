@@ -13,4 +13,8 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- VR 转平面着色器模板：运行时填入参数后交给 mpv（见 VRShader）。 -->
+    <EmbeddedResource Include="VR/Shaders/vr_flatten.glsl" />
+  </ItemGroup>
 </Project>

@@ -1,16 +1,18 @@
 //!HOOK MAIN
 //!BIND HOOKED
 //!DESC VR flatten to rectilinear 2D
-//!WIDTH OUTPUT.w OUTPUT.h * 0 > OUTPUT.w HOOKED.w ?
-//!HEIGHT OUTPUT.w OUTPUT.h * 0 > OUTPUT.h HOOKED.h ?
+//!WIDTH OUTPUT.w
+//!HEIGHT OUTPUT.h
 
 // 源自 JellyCine vr_flatten.glsl，保留投影数学；以下参数由宿主校验后写入。
 // 水平朝向（度）。
 #define YAW __YAW__
 // 垂直朝向（度）。
 #define PITCH __PITCH__
-// 输出视场角（40–120 度）。
+// 输出视场角（50–150 度），沿画面长边计。
 #define D_FOV __D_FOV__
+// 输出画面宽高比（宽 / 高）。由宿主按显示区域给出：mpv 的 target_size 在部分输出配置下为 0，不能依赖。
+#define ASPECT __ASPECT__
 // 输入视场角（180/360 或鱼眼 190/200/220 度）。
 #define ID_FOV __ID_FOV__
 // 投影类型：0 半球、1 全球、2 鱼眼。
@@ -51,8 +53,9 @@ vec2 dirToFisheye(vec3 dir, float srcFov) {
 vec4 hook() {
     // 按输出宽高比和视场角构造当前像素对应的单位视线。
     vec2 ndc = HOOKED_pos * 2.0 - 1.0;
-    ndc.x *= target_size.x / max(target_size.y, 1.0);
-    float tanHalf = tan(radians(D_FOV) * 0.5);
+    ndc.x *= ASPECT;
+    // 视场角沿长边：宽屏按宽度计算，竖屏按高度计算（与 macOS 版一致）。
+    float tanHalf = tan(radians(D_FOV) * 0.5) / max(ASPECT, 1.0);
     vec3 dir = normalize(vec3(ndc.x * tanHalf, ndc.y * tanHalf, 1.0));
 
     // 先应用俯仰再应用水平旋转，保持与源端相同的视角顺序。

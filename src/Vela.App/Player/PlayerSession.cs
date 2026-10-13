@@ -130,7 +130,9 @@ public sealed partial class PlayerSession : ObservableObject
                 UseEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv);
                 Controller.Load(new PlaybackSource
                 {
-                    Url = url, Title = _request.Title, ForwardBufferSeconds = _preferences.ForwardBufferSeconds, UsesDefaultSubtitle = true
+                    Url = url, Title = _request.Title, ForwardBufferSeconds = _preferences.ForwardBufferSeconds, UsesDefaultSubtitle = true,
+                    // 外部地址没有服务器元数据，只按路径（文件名）识别 VR 排布。
+                    VrLayout = VRLayoutParser.Parse(mediaSourcePath: url.AbsolutePath)
                 });
                 return;
             }
@@ -286,6 +288,8 @@ public sealed partial class PlayerSession : ObservableObject
             new PlaybackSource
             {
                 Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                VrLayout = VRLayoutParser.Parse(
+                    source.Path, item.Path, item.Name, source.Name, item.Tags, item.Video3DFormat, source.VideoStream?.Width, source.VideoStream?.Height),
                 HlsPlaylist = playlist?.Text, TimeOffset = playlist?.Offset ?? 0,
                 // 服务器的默认音轨（Emby 会记住上次选择）不一定是文件里标记的默认轨，直放时须明确告诉内核。
                 // 转码流里只有服务器选好的一条音轨，且不带字幕轨：序号只对直放有意义。

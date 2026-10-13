@@ -115,6 +115,12 @@ public sealed class PlayerWindow : Window
     /// <summary>快退 / 快进按钮与倍速按钮；可在设置中隐藏。<c>BuildControls</c> 中赋值。</summary>
     private Button[] _seekButtons = [];
     private Button? _speedButton;
+    /// <summary>置顶小窗的尺寸（DIP，16:9）与距工作区边缘的距离。经验值：不遮挡主要工作区域，字幕仍可读。</summary>
+    private const int MiniWidth = 480, MiniHeight = 270, MiniMargin = 16;
+    /// <summary>进入置顶小窗前的窗口位置与大小（物理像素）；不在小窗状态时为 null。</summary>
+    private Windows.Graphics.RectInt32? _boundsBeforeMini;
+    /// <summary>VR 转平面时按住拖动转视角：上一次的指针位置（相对输入层）；未按下时为 null。</summary>
+    private Windows.Foundation.Point? _vrDragPoint;
     /// <summary>右键已点过一下、正在等待是否为双击。</summary>
     private bool _pendingRightClick;
     /// <summary>指针在窗口内容上方。</summary>
@@ -178,6 +184,28 @@ public sealed class PlayerWindow : Window
         input.Tapped += OnTapped;
         input.DoubleTapped += OnDoubleTapped;
         input.RightTapped += (_, _) => OnRightTapped();
+        // VR 转平面：按住左键（或触摸）拖动转视角。没有位移的按下抬起仍是单击，由上面的 Tapped 处理。
+        input.PointerPressed += (_, args) =>
+        {
+            if (!_controller.VrEnabled || args.GetCurrentPoint(input).Properties.IsRightButtonPressed) return;
+            _vrDragPoint = args.GetCurrentPoint(input).Position;
+            input.CapturePointer(args.Pointer);
+        };
+        input.PointerMoved += (_, args) =>
+        {
+            if (_vrDragPoint is not { } last) return;
+            var point = args.GetCurrentPoint(input).Position;
+            _controller.DragVr(point.X - last.X, point.Y - last.Y, input.ActualWidth, input.ActualHeight);
+            _vrDragPoint = point;
+        };
+        PointerEventHandler endVrDrag = (_, args) =>
+        {
+            if (_vrDragPoint is null) return;
+            _vrDragPoint = null;
+            input.ReleasePointerCapture(args.Pointer);
+        };
+        input.PointerReleased += endVrDrag;
+        input.PointerCaptureLost += (_, _) => _vrDragPoint = null;
 
         var root = new Grid { Background = new SolidColorBrush(Colors.Black), RequestedTheme = ElementTheme.Dark };
         _osdBox.Child = _osdText;
@@ -563,6 +591,27 @@ public sealed class PlayerWindow : Window
         if (_preferences.ButtonScreenshot) menu.Items.Add(Item("截图（Ctrl+Shift+S）", () => _ = CaptureAsync()));
         menu.Items.Add(Item($"画面比例：{_controller.Gravity.Title()}", () => _controller.CycleGravity()));
         if (_preferences.ButtonRotate) menu.Items.Add(Item("旋转 90°", () => _controller.RotateClockwise()));
+        if (_preferences.ButtonPictureInPicture)
+        {
+            menu.Items.Add(Item(_boundsBeforeMini is null ? "置顶小窗（Ctrl+Alt+P）" : "退出置顶小窗（Ctrl+Alt+P）", ToggleMiniWindow));
+            var inPictureInPicture = AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay;
+            menu.Items.Add(Item(inPictureInPicture ? "退出画中画（Ctrl+Alt+Shift+P）" : "画中画（Ctrl+Alt+Shift+P）", TogglePictureInPicture));
+        }
+        if (_controller.SupportsVr)
+        {
+            var vr = new MenuFlyoutSubItem { Text = "VR 转平面" };
+            if (_controller.EffectiveVrLayout is { } current)
+            {
+                vr.Items.Add(Item(_controller.VrEnabled ? $"关闭（当前：{current.DisplayName}）" : $"开启（{current.DisplayName}）", _controller.ToggleVr));
+                vr.Items.Add(new MenuFlyoutSeparator());
+            }
+            // 自动识别不出或识别有误时手动指定排布。
+            foreach (var layout in VRLayoutParser.ManualOptions)
+            {
+                vr.Items.Add(Choice(layout.DisplayName, "vr-layout", _controller.VrEnabled && _controller.EffectiveVrLayout == layout, () => _controller.SelectVrLayout(layout)));
+            }
+            menu.Items.Add(vr);
+        }
         if (_controller.Engine is IBrightnessAdjustable)
         {
             // 播放器独立亮度：只对画面做增益，不改变显示器亮度。写入偏好并立即应用。
@@ -674,6 +723,8 @@ public sealed class PlayerWindow : Window
         UpdateCursor(showControls);
         UpdateOsd(showControls);
         UpdateScrubPreview();
+        // 拖动 / 缩放累积的 VR 视角变化按刷新节拍（100 ms）交给内核：每次更新都要重新加载着色器，不宜逐事件应用。
+        _controller.FlushVr();
 
         static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in _seekButtons) button.Visibility = Shown(_preferences.ButtonSeek);
@@ -940,6 +991,13 @@ public sealed class PlayerWindow : Window
     {
         if (_controller.IsLocked) return;
         var properties = args.GetCurrentPoint(null).Properties;
+        if (_controller.VrEnabled && args.KeyModifiers.HasFlag(Windows.System.VirtualKeyModifiers.Control))
+        {
+            // VR 转平面：Ctrl + 滚轮缩放视场角，向上放大。每格 10%。
+            _controller.ZoomVr(properties.MouseWheelDelta > 0 ? 1.1 : 1 / 1.1);
+            args.Handled = true;
+            return;
+        }
         // 精确触控板的增量不是 120 的整数倍，按位移累计；鼠标滚轮每格一步。
         var isWheelNotch = properties.MouseWheelDelta % (int)ScrollSeekAccumulator.WheelNotch == 0;
         var steps = _scroll.Add(properties.MouseWheelDelta, isWheelNotch ? ScrollSeekAccumulator.WheelNotch : ScrollSeekAccumulator.TouchpadStep);
@@ -958,6 +1016,10 @@ public sealed class PlayerWindow : Window
         var handled = true;
         switch (args.Key)
         {
+            case VirtualKey.P when control && IsDown(VirtualKey.Menu) && !args.KeyStatus.WasKeyDown:
+                if (shift) TogglePictureInPicture();
+                else ToggleMiniWindow();
+                break;
             case VirtualKey.Left or VirtualKey.Right when control:
                 if (!args.KeyStatus.WasKeyDown) _ = args.Key == VirtualKey.Left ? _session.PlayPreviousAsync() : _session.PlayNextAsync();
                 break;
@@ -1037,6 +1099,51 @@ public sealed class PlayerWindow : Window
 
     private static bool IsDown(VirtualKey key) =>
         InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+
+    /// <summary>
+    /// 置顶小窗（Ctrl+Alt+P）：窗口缩到屏幕右下角并保持在其他窗口之上；再次调用恢复原来的位置与大小。
+    /// 小窗仍是普通窗口，可拖动、可调整大小。全屏或系统画中画状态下先回到窗口。
+    /// </summary>
+    private void ToggleMiniWindow()
+    {
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) ToggleFullScreen();
+        else if (AppWindow.Presenter.Kind != AppWindowPresenterKind.Overlapped) AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+        if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+
+        if (_boundsBeforeMini is { } previous)
+        {
+            _boundsBeforeMini = null;
+            presenter.IsAlwaysOnTop = false;
+            presenter.PreferredMinimumWidth = 480;
+            presenter.PreferredMinimumHeight = 300;
+            AppWindow.MoveAndResize(previous);
+            _controller.ShowMessage("已退出小窗", seconds: 1.5);
+            return;
+        }
+        if (presenter.State == OverlappedPresenterState.Maximized) presenter.Restore();
+        _boundsBeforeMini = new Windows.Graphics.RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+        var scale = (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
+        var (width, height, margin) = ((int)(MiniWidth * scale), (int)(MiniHeight * scale), (int)(MiniMargin * scale));
+        // 小窗小于平时的最小尺寸，先放宽限制。
+        presenter.PreferredMinimumWidth = MiniWidth / 2;
+        presenter.PreferredMinimumHeight = MiniHeight / 2;
+        presenter.IsAlwaysOnTop = true;
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(area.X + area.Width - width - margin, area.Y + area.Height - height - margin, width, height));
+        _controller.ShowMessage("置顶小窗：再按 Ctrl+Alt+P 恢复", seconds: 2);
+    }
+
+    /// <summary>系统画中画（Ctrl+Alt+Shift+P）：切到系统的紧凑置顶窗口（CompactOverlay），再次调用回到普通窗口。</summary>
+    private void TogglePictureInPicture()
+    {
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay)
+        {
+            AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
+            return;
+        }
+        if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) ToggleFullScreen();
+        AppWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
+    }
 
     private void ToggleFullScreen()
     {

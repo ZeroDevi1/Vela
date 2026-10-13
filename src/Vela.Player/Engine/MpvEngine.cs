@@ -17,7 +17,7 @@ public sealed record MpvEngineOptions(bool HardwareDecoding = true, int Software
 /// 生命周期：构造即创建 mpv 实例与画面面板；<see cref="Stop"/> 解绑交换链并销毁实例，之后不可再用。
 /// 只能在创建它的 UI 线程访问（mpv 调用均为同步的短调用，状态靠 250 ms 定时器轮询）。
 /// </summary>
-public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDecodeDiagnosing, IBrightnessAdjustable
+public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDecodeDiagnosing, IBrightnessAdjustable, IVrFlattening
 {
     /// <summary>状态轮询间隔。与 macOS 版的观察刷新间隔一致，进度条足够平滑且开销可忽略。</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
@@ -216,6 +216,48 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         Volume = volume;
     }
 
+    /// <summary>当前交给 mpv 的 VR 着色器文件；未开启转平面时为 null。停止时删除。</summary>
+    private string? _vrShaderPath;
+    /// <summary>着色器文件名的序号：每次更新换一个文件名，否则 mpv 认为着色器列表没变、不重新加载。</summary>
+    private int _vrShaderSerial;
+    /// <summary>当前的 VR 排布与视角；显示区域的宽高比变化时据此重建着色器。未开启时为 null。</summary>
+    private (VRLayout Layout, VRViewState View)? _vr;
+
+    public void SetVrFlatten(VRLayout? layout, VRViewState view)
+    {
+        if (_stopped) return;
+        var previous = _vrShaderPath;
+        _vr = layout is { } wanted ? (wanted, view) : null;
+        if (layout is not { } active)
+        {
+            if (previous is null) return;
+            TryCommand("change-list", "glsl-shaders", "clr", "");
+            _vrShaderPath = null;
+            DeleteVrShader(previous);
+            // 画面比例由调用方随后用 SetTransform 恢复。
+            return;
+        }
+        var directory = Path.Combine(Path.GetTempPath(), "Vela");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, $"vr-{Environment.ProcessId}-{_vrShaderSerial++ % 2}.glsl");
+        File.WriteAllText(path, VRShader.Build(active, view, _panel.ActualHeight > 0 ? _panel.ActualWidth / _panel.ActualHeight : 0));
+        // 着色器按输出尺寸生成整幅画面，源的宽高比（左右排布为 2:1）不再有意义：关闭保持比例，铺满输出区域。
+        _session.TrySetProperty("keepaspect", "no");
+        TryCommand("change-list", "glsl-shaders", "set", path);
+        _vrShaderPath = path;
+        if (previous is not null && previous != path) DeleteVrShader(previous);
+    }
+
+    private static void DeleteVrShader(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
     public void SetTransform(VideoTransform transform)
     {
         if (_stopped) return;
@@ -296,6 +338,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         }
         _session.Dispose();
         DeletePlaylistFile();
+        if (_vrShaderPath is { } shader) DeleteVrShader(shader);
+        _vrShaderPath = null;
         Status = PlaybackStatus.Idle;
     }
 
@@ -405,6 +449,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (width <= 0 || height <= 0) return;
         try { _session.Resize(width, height); }
         catch (MpvException) { /* 输出尚未就绪；下次尺寸变化或绑定交换链时会重设。 */ }
+        // VR 着色器里的宽高比来自显示区域，尺寸变了要重建。
+        if (_vr is var (layout, view)) SetVrFlatten(layout, view);
     }
 
     private int CountTracks(string type, bool embeddedOnly)

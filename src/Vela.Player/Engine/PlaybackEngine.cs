@@ -48,6 +48,8 @@ public sealed record PlaybackSource
     public IReadOnlyDictionary<string, string> HttpHeaders { get; init; } = new Dictionary<string, string>();
     /// <summary>前向缓冲时长（秒）；0 表示交给内核决定。</summary>
     public int ForwardBufferSeconds { get; init; }
+    /// <summary>识别出的 VR 排布；不是 VR 片源时为 null。非 null 且内核支持时，起播即开启「VR 转平面」。</summary>
+    public VRLayout? VrLayout { get; init; }
     /// <summary>
     /// 裁剪后的 HLS 媒体列表文本（地址均为绝对地址）；非 null 时内核播放它而不是 <see cref="Url"/> 指向的列表。
     /// 与 <see cref="TimeOffset"/> 配套：列表只含影片某一位置之后的分片。
@@ -141,6 +143,15 @@ public interface ISubtitleRendering : IPlaybackEngine
     /// <param name="scale">字号倍率。</param>
     /// <param name="bottomOffset">距画面底部的额外距离，以画面高度为 100 的比例。</param>
     void SetSubtitleStyle(double scale, double bottomOffset);
+}
+
+/// <summary>能把 VR 画面（180 / 360 / 鱼眼）按视角反投影成平面的内核。</summary>
+public interface IVrFlattening : IPlaybackEngine
+{
+    /// <summary>开启、更新或关闭「VR 转平面」。可在加载前调用，设置随后续加载保留。</summary>
+    /// <param name="layout">片源排布；null 关闭转平面，恢复原画面。</param>
+    /// <param name="view">视角；<paramref name="layout"/> 为 null 时忽略。</param>
+    void SetVrFlatten(VRLayout? layout, VRViewState view);
 }
 
 /// <summary>能对画面做亮度增益的内核（「播放器独立亮度」：只改画面，不改显示器亮度）。</summary>

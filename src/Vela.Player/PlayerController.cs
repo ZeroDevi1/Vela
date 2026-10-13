@@ -84,6 +84,88 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
 
     public VideoTransform Transform => new(Gravity, QuarterTurns, ZoomScale, ZoomOffset.X, ZoomOffset.Y);
 
+    // VR 转平面
+
+    /// <summary>「VR 转平面」开启中（仅当有排布且内核支持时可开启）。</summary>
+    [ObservableProperty] public partial bool VrEnabled { get; private set; }
+    /// <summary>VR 视角；拖动 / 缩放时更新。</summary>
+    public VRViewState VrView { get; private set; } = new();
+    /// <summary>用户手动指定的排布；null 表示用自动识别的结果。换条目时清除。</summary>
+    public VRLayout? VrLayoutOverride { get; private set; }
+    /// <summary>实际使用的 VR 排布：手动选择优先，其次自动识别；都没有时为 null。</summary>
+    public VRLayout? EffectiveVrLayout => VrLayoutOverride ?? Source?.VrLayout;
+    /// <summary>当前内核能否做 VR 转平面。</summary>
+    public bool SupportsVr => Engine is IVrFlattening;
+    /// <summary>视角已变、尚未交给内核。拖动时事件很密，由界面按刷新节拍调用 <see cref="FlushVr"/> 合并应用。</summary>
+    private bool _vrDirty;
+
+    /// <summary>开关「VR 转平面」；每次开启从正前方、默认视场角开始。没有排布或内核不支持时只提示。</summary>
+    public void ToggleVr()
+    {
+        if (EffectiveVrLayout is null) return;
+        if (!VrEnabled && !EnsureVrSupported()) return;
+        VrEnabled = !VrEnabled;
+        VrView = new VRViewState();
+        ApplyVr();
+        ShowMessage(VrEnabled ? "VR 转平面：拖动转视角，Ctrl + 滚轮缩放" : "已关闭 VR 转平面", seconds: 1.5);
+    }
+
+    /// <summary>手动指定 VR 排布并开启转平面。</summary>
+    public void SelectVrLayout(VRLayout layout)
+    {
+        if (!EnsureVrSupported()) return;
+        VrLayoutOverride = layout;
+        VrView = new VRViewState();
+        VrEnabled = true;
+        ApplyVr();
+        ShowMessage($"VR 转平面：{layout.DisplayName}", seconds: 1.5);
+    }
+
+    /// <summary>拖动转视角。</summary>
+    /// <param name="deltaX">指针位移（DIP，向右为正）。</param>
+    /// <param name="deltaY">指针位移（DIP，向下为正）。</param>
+    public void DragVr(double deltaX, double deltaY, double viewWidth, double viewHeight)
+    {
+        if (!VrEnabled || EffectiveVrLayout is not { } layout) return;
+        VrView = VrView.Drag(deltaX, deltaY, viewWidth, viewHeight, layout);
+        _vrDirty = true;
+    }
+
+    /// <summary>缩放视场角；<paramref name="scale"/> 大于 1 放大。</summary>
+    public void ZoomVr(double scale)
+    {
+        if (!VrEnabled) return;
+        VrView = VrView.Zoom(scale);
+        _vrDirty = true;
+    }
+
+    /// <summary>把拖动 / 缩放累积的视角变化交给内核；没有变化时不做任何事。</summary>
+    public void FlushVr()
+    {
+        if (_vrDirty) ApplyVr();
+    }
+
+    private bool EnsureVrSupported()
+    {
+        if (SupportsVr) return true;
+        ShowMessage("当前内核不支持 VR 转平面，可在「更多 → 切换内核」换用 mpv", seconds: 3.5);
+        return false;
+    }
+
+    /// <summary>把开关、排布与视角应用到内核；内核不支持时关闭。关闭后恢复原来的画面比例设置。</summary>
+    private void ApplyVr()
+    {
+        _vrDirty = false;
+        if (Engine is not IVrFlattening flattening)
+        {
+            VrEnabled = false;
+            return;
+        }
+        var layout = VrEnabled ? EffectiveVrLayout : null;
+        flattening.SetVrFlatten(layout, VrView);
+        if (layout is null) Engine.SetTransform(Transform);
+    }
+
     /// <summary>加载新条目。</summary>
     /// <param name="resetMetadata">false 时保留片段、字幕与画面变换（同一条目切换音轨 / 码流时使用）。</param>
     public void Load(PlaybackSource source, bool resetMetadata = true)
@@ -101,6 +183,15 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         Engine.PreciseSeeking = Preferences.PreciseSeek;
         Engine.SetTransform(Transform);
         Engine.Load(source);
+        if (resetMetadata)
+        {
+            // 新条目：识别为 VR 时默认转平面（与 macOS / Android 版一致），可在菜单中关闭或改选排布。
+            VrLayoutOverride = null;
+            VrView = new VRViewState();
+            VrEnabled = source.VrLayout is not null && SupportsVr;
+        }
+        // 同一条目重新选流或换了内核后也要重新应用（新内核不支持时在这里关闭）。
+        ApplyVr();
         ScheduleAutoHide();
     }
 
