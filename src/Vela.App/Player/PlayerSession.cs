@@ -49,6 +49,10 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>mpv 无法创建（缺少 libmpv 或初始化失败），本会话内只用系统内核。</summary>
     private bool _mpvUnavailable = !MpvEngine.IsAvailable;
     private bool _closed;
+    /// <summary>多段文件的全部段 id（按顺序）；在段之间切换时保留，换到其他条目时清空。</summary>
+    private IReadOnlyList<string> _partIds = [];
+    /// <summary><see cref="_partIds"/> 第一段要播放的版本（见 <see cref="PlaybackOptions.PartsSourceId"/>）；与 <see cref="_partIds"/> 同时保留 / 清空。</summary>
+    private string? _partsSourceId;
 
     public PlayerController Controller { get; }
 
@@ -129,6 +133,16 @@ public sealed partial class PlayerSession : ObservableObject
             Title = item.Kind == MediaItemKind.Episode ? item.SeriesName ?? item.Name : item.Name;
             Subtitle = item.Kind == MediaItemKind.Episode ? string.Join(" · ", new[] { item.EpisodeLabel, item.Name }.Where(text => !string.IsNullOrEmpty(text))) : null;
             var options = _request.Options;
+            if (options.PartIds is { } given && given.Contains(item.Id))
+            {
+                _partIds = given;
+                _partsSourceId = options.PartsSourceId;
+            }
+            else if (!_partIds.Contains(item.Id))
+            {
+                _partIds = [];
+                _partsSourceId = null;
+            }
             var start = options.StartPosition ?? PlaybackRules.ResumePosition(item, _preferences.ResumePlayback && !options.StartFromBeginning);
             await ResolveAndLoadAsync(item, start, resetMetadata: true, generation);
             if (generation != _generation) return;
@@ -165,7 +179,9 @@ public sealed partial class PlayerSession : ObservableObject
                 PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos,
                 _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate),
             kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
-            options.MediaSourceId, _model.LibraryPreferences.PreferredVersion, start, audio, burn);
+            // 从其他段回到第一段时沿用详情页选中的版本，否则会按「视频首选版本」换到别的版本（例如没有分段的平面版）。
+            options.MediaSourceId ?? (_partIds.Count > 0 && _partIds[0] == item.Id ? _partsSourceId : null),
+            _model.LibraryPreferences.PreferredVersion, start, audio, burn);
 
         // 1. 按请求内核的能力选流；片源有 mpv 处理不了的特性时改按系统内核。
         var requested = PlaybackEngineChoice.RequestedEngine(mode);
@@ -333,11 +349,34 @@ public sealed partial class PlayerSession : ObservableObject
         }
     }
 
-    /// <summary>剧集的上一集 / 下一集（按全剧播出顺序）。</summary>
+    /// <summary>上一个 / 下一个条目：多段文件为相邻的段，剧集为上一集 / 下一集（按全剧播出顺序）。</summary>
     private async Task LoadNeighboursAsync(MediaItem item, int generation)
     {
         PreviousItem = null;
         NextItem = null;
+        var partIndex = _partIds.ToList().IndexOf(item.Id);
+        if (partIndex >= 0 && _partIds.Count > 1)
+        {
+            Episodes = [];
+            // 段是独立条目，列表里只有 id：相邻的两段各取一次；取不到时不显示对应按钮，不影响当前段播放。
+            async Task<MediaItem?> PartAsync(int index)
+            {
+                if (index < 0 || index >= _partIds.Count) return null;
+                try
+                {
+                    return await _client!.ItemAsync(_partIds[index]);
+                }
+                catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+                {
+                    _logger.LogInformation("分段信息不可用：{Reason}", error.Message);
+                    return null;
+                }
+            }
+            var (previous, next) = (await PartAsync(partIndex - 1), await PartAsync(partIndex + 1));
+            if (generation != _generation && Item?.Id != item.Id) return;
+            (PreviousItem, NextItem) = (previous, next);
+            return;
+        }
         if (item.Kind != MediaItemKind.Episode || item.SeriesId is null)
         {
             Episodes = [];

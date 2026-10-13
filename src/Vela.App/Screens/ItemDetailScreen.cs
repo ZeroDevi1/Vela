@@ -27,6 +27,10 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     private (string Text, bool IsError)? _notice;
     /// <summary>已看 / 收藏在服务器确认后的本地状态（不做乐观更新）。</summary>
     private MediaItem? _item;
+    /// <summary>所选版本的全部分段（第一段为版本所属条目）；不是分段影片或尚未加载时为空。</summary>
+    private IReadOnlyList<MediaItem> _parts = [];
+    /// <summary><see cref="_parts"/> 所属的版本（媒体源 id）；与当前选择不一致说明分段还没按新版本加载。</summary>
+    private string? _partsSourceId;
 
     public override string Title => (_item ?? seed).Name;
 
@@ -42,6 +46,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         var content = await DetailLoader.LoadAsync(client, seed);
         _item = content.Item;
         _selection = DetailSelection.Initial(content.SourceOptions, Preferences.PreferredVersion);
+        _ = LoadPartsAsync(content);
         if (content.Item.Kind == MediaItemKind.Series)
         {
             _seasonId ??= content.DefaultSeasonId;
@@ -49,6 +54,28 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         return content;
     }
+
+    /// <summary>加载所选版本的分段：详情加载完选定默认版本、以及用户切换版本后各调用一次。返回前版本已被再次切换则丢弃结果。</summary>
+    private async Task LoadPartsAsync(DetailContent content)
+    {
+        if (Client is not { } client || content.SourceOptions.FirstOrDefault(candidate => candidate.Id == _selection.SourceId) is not { } option) return;
+        var sourceId = option.Id;
+        if (_partsSourceId != sourceId)
+        {
+            _parts = [];
+            _partsSourceId = sourceId;
+        }
+        var parts = await DetailLoader.LoadPartsAsync(client, option);
+        if (_partsSourceId != sourceId) return;
+        _parts = parts;
+        Refresh();
+    }
+
+    /// <summary>分段的播放选项：第一段用所选版本，其余段是独立条目、用各自的默认源；播放器据全部段的 id 衔接上一段 / 下一段。</summary>
+    private PlaybackOptions PartOptions(int index) => new()
+    {
+        MediaSourceId = index == 0 ? _partsSourceId : null, PartIds = [.. _parts.Select(part => part.Id)], PartsSourceId = _partsSourceId
+    };
 
     /// <summary>加载所选季的单集；返回前季已被再次切换则丢弃结果。</summary>
     private async Task LoadSeasonAsync(DetailContent content)
@@ -104,10 +131,14 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             foreach (var section in EpisodeSections("本季", content.SiblingEpisodes, item.Id)) yield return section;
         }
         if (item.Kind.IsPlayable() && content.SourceOptions.Count > 0) yield return Sources(content);
-        if (content.Parts.Count > 1)
+        if (_parts.Count > 1)
         {
-            yield return new MediaShelf(
-                "附加片段", [.. content.Parts.Select((part, index) => Cards.Resume(part) with { Subtitle = $"第 {index + 1} 段" })], PageMargin);
+            // 点任意一段从该段播放；播放器尚未接入时保持默认的「打开详情」。
+            yield return new MediaShelf($"分段（{_parts.Count}）", [.. _parts.Select((part, index) =>
+            {
+                var card = Cards.Resume(part) with { Subtitle = $"第 {index + 1} 段" };
+                return App.CanPlay ? card with { Open = () => App.Play(PlaybackRequest.ForItem(part, PartOptions(index))) } : card;
+            })], PageMargin);
         }
         if (item.Chapters.Count > 1 && Client is { } client)
         {
@@ -304,7 +335,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             MediaSourceId = target.Kind == (_item ?? content.Item).Kind ? _selection.SourceId : null,
             AudioStreamIndex = target.Kind == (_item ?? content.Item).Kind ? _selection.AudioIndex : null,
             SubtitleStreamIndex = target.Kind == (_item ?? content.Item).Kind ? _selection.SubtitleIndex : null,
-            PartIds = content.Parts.Count > 1 ? [.. content.Parts.Select(part => part.Id)] : null
+            PartIds = _parts.Count > 1 ? [.. _parts.Select(part => part.Id)] : null,
+            PartsSourceId = _parts.Count > 1 ? _partsSourceId : null
         };
         App.Play(PlaybackRequest.ForItem(target, options));
     }
@@ -469,7 +501,11 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         card.Click += (_, _) =>
         {
             // 换版本时音轨 / 字幕重置为该版本的服务器默认值。
-            if (_selection.SourceId != option.Id) _selection = DetailSelection.For(option.Source);
+            if (_selection.SourceId != option.Id)
+            {
+                _selection = DetailSelection.For(option.Source);
+                _ = LoadPartsAsync(content);
+            }
             Refresh();
         };
         return card;

@@ -137,6 +137,22 @@ public class DetailLogicTests
         Assert.Equal(new DetailSelection(null, null, null), DetailSelection.For(null));
     }
 
+    /// <summary>分段按版本查询：Jellyfin 的其他版本用版本条目 id；主版本与 Emby 的媒体源只在主条目标了多段时按条目查询。</summary>
+    [Fact]
+    public void PartsAreQueriedByVersion()
+    {
+        var movie = new MediaItem { Id = "0123456789abcdef0123456789abcdef", ServerId = "s", Name = "片", Kind = MediaItemKind.Movie };
+        const string otherVersion = "fedcba9876543210fedcba9876543210";
+        // 主版本：段数在条目上，没有分段时不查询。
+        Assert.Null(DetailLoader.PartsQueryItemId(movie, movie.Id));
+        Assert.Equal(movie.Id, DetailLoader.PartsQueryItemId(movie with { PartCount = 2 }, movie.Id));
+        // Jellyfin 的其他版本：段数未知，按版本条目查询。
+        Assert.Equal(otherVersion, DetailLoader.PartsQueryItemId(movie, otherVersion));
+        // Emby 的媒体源 id 不是条目 id。
+        Assert.Null(DetailLoader.PartsQueryItemId(movie, "mediasource_42"));
+        Assert.Equal(movie.Id, DetailLoader.PartsQueryItemId(movie with { PartCount = 3 }, "mediasource_42"));
+    }
+
     [Fact]
     public void PersonLifeText()
     {

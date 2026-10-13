@@ -13,6 +13,11 @@ public sealed record PlaybackOptions
     public bool StartFromBeginning { get; init; }
     /// <summary>多段文件（CD1 / CD2 …）全部段的条目 id（按顺序）；从任意一段起播时，播放器据此衔接上一段 / 下一段。</summary>
     public IReadOnlyList<string>? PartIds { get; init; }
+    /// <summary>
+    /// <see cref="PartIds"/> 第一段（主条目）要播放的版本（媒体源 id）。多版本条目的分段只属于其中一个版本，
+    /// 播放中从其他段回到第一段时继续用它；null 表示按「视频首选版本」选择。
+    /// </summary>
+    public string? PartsSourceId { get; init; }
     /// <summary>指定起播位置（秒），例如从详情页章节卡进入；优先于续播位置与 <see cref="StartFromBeginning"/>。</summary>
     public double? StartPosition { get; init; }
 }

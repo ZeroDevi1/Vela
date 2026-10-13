@@ -29,9 +29,6 @@ public sealed record DetailContent
     public IReadOnlyList<MediaItem> Trailers { get; init; } = [];
     /// <summary>花絮（幕后、删减片段等）。</summary>
     public IReadOnlyList<MediaItem> SpecialFeatures { get; init; } = [];
-    /// <summary>多段文件的全部段（第一段为本条目）；单文件为空。</summary>
-    public IReadOnlyList<MediaItem> Parts { get; init; } = [];
-
     public MediaItem Item => Details.Item;
 
     /// <summary>本条目的媒体源在前，合并条目的媒体源在后。</summary>
@@ -73,8 +70,8 @@ public sealed record DetailSelection(string? SourceId, int? AudioIndex, int? Sub
 public static class DetailLoader
 {
     /// <summary>
-    /// 加载条目详情及其分区。主信息失败时抛出；其余分区（季、下一集、同季单集、多段、预告片、花絮、类似作品、导演作品）
-    /// 并发加载，单个失败只缺对应分区。
+    /// 加载条目详情及其分区。主信息失败时抛出；其余分区（季、下一集、同季单集、预告片、花絮、类似作品、导演作品）
+    /// 并发加载，单个失败只缺对应分区。多段文件的分段属于具体版本，版本选定后由 <see cref="LoadPartsAsync"/> 另行加载。
     /// </summary>
     /// <param name="seed">进入详情页时手上的条目；其 <see cref="MediaItem.MergedItemIds"/> 决定是否加载合并条目的版本。</param>
     /// <exception cref="ApiException">主信息请求失败。</exception>
@@ -114,7 +111,6 @@ public static class DetailLoader
         var siblings = item is { Kind: MediaItemKind.Episode, SeriesId: { } seriesId }
             ? Items(() => client.EpisodesAsync(seriesId, item.SeasonId, cancellationToken))
             : Empty();
-        var parts = item.Kind.IsPlayable() && item.PartCount > 1 ? Items(() => client.AdditionalPartsAsync(item.Id, cancellationToken)) : Empty();
         var isWork = item.Kind is MediaItemKind.Movie or MediaItemKind.Series;
         var trailers = isWork && details.LocalTrailerCount > 0 ? Items(() => client.LocalTrailersAsync(item.Id, cancellationToken)) : Empty();
         var features = isWork ? Items(() => client.SpecialFeaturesAsync(item.Id, cancellationToken)) : Empty();
@@ -127,7 +123,6 @@ public static class DetailLoader
             new ItemQuery { IncludeItemTypes = ["Movie", "Series"], Recursive = true, Limit = 20, PersonIds = [director.Id] },
             cancellationToken).ConfigureAwait(false)).Items)));
 
-        var additionalParts = await parts.ConfigureAwait(false);
         var works = await directorWorks.ConfigureAwait(false);
         return new DetailContent
         {
@@ -144,9 +139,36 @@ public static class DetailLoader
                     .Where(entry => entry.Items.Count > 0)
             ],
             Trailers = await trailers.ConfigureAwait(false),
-            SpecialFeatures = await features.ConfigureAwait(false),
-            Parts = additionalParts.Count > 0 ? [item, .. additionalParts] : []
+            SpecialFeatures = await features.ConfigureAwait(false)
         };
+    }
+
+    /// <summary>
+    /// 查询某个版本的分段时应使用的条目 id；该版本不可能有分段时为 null（省一次请求）。
+    /// 多版本条目的分段挂在具体版本上（如平面版 + 分 CD 的 VR 版），按主条目 id 查询只能得到主版本的分段。
+    /// Jellyfin 的版本媒体源 id 就是该版本的条目 id（32 位十六进制）；Emby 的（<c>mediasource_N</c>）不是条目 id，只能按条目本身查询。
+    /// 主版本的段数在条目的 <see cref="MediaItem.PartCount"/> 上；其他版本的段数只能查询得到。
+    /// </summary>
+    public static string? PartsQueryItemId(MediaItem owner, string sourceId)
+    {
+        var isVersionItem = sourceId != owner.Id && sourceId.Length == 32 && sourceId.All(Uri.IsHexDigit);
+        if (isVersionItem) return sourceId;
+        return owner.PartCount > 1 ? owner.Id : null;
+    }
+
+    /// <summary>加载所选版本的全部分段（版本所属条目在前）；不是分段影片或请求失败时为空。</summary>
+    public static async Task<IReadOnlyList<MediaItem>> LoadPartsAsync(MediaServerClient client, SourceOption option, CancellationToken cancellationToken = default)
+    {
+        if (!option.Item.Kind.IsPlayable() || PartsQueryItemId(option.Item, option.Source.Id) is not { } itemId) return [];
+        try
+        {
+            var additional = await client.AdditionalPartsAsync(itemId, cancellationToken).ConfigureAwait(false);
+            return additional.Count == 0 ? [] : [option.Item, .. additional];
+        }
+        catch (ApiException)
+        {
+            return [];
+        }
     }
 
     /// <summary>人物页：人物资料与其在本服务器上的作品（电影 / 剧集，按上映倒序）。</summary>

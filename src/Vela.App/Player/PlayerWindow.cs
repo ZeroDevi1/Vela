@@ -481,6 +481,35 @@ public sealed class PlayerWindow : Window
 
     private void BuildMoreMenu(MenuFlyout menu)
     {
+        if (_session.Item is { Chapters.Count: > 1 } chaptered)
+        {
+            var chapters = new MenuFlyoutSubItem { Text = "章节" };
+            var position = _controller.Engine.CurrentTime;
+            for (var index = 0; index < chaptered.Chapters.Count; index++)
+            {
+                var chapter = chaptered.Chapters[index];
+                // 当前章节：起点不晚于当前位置的最后一章。
+                var isCurrent = chapter.Start <= position && (index + 1 == chaptered.Chapters.Count || chaptered.Chapters[index + 1].Start > position);
+                var name = string.IsNullOrEmpty(chapter.Name) ? $"章节 {index + 1}" : chapter.Name;
+                chapters.Items.Add(Choice($"{Clock(chapter.Start)}　{name}", "chapter", isCurrent, () => _controller.Seek(chapter.Start)));
+            }
+            menu.Items.Add(chapters);
+        }
+        if (_session.Item is { Kind: MediaItemKind.Episode } playing && _session.Episodes.Count > 1)
+        {
+            // 只列当前季，长篇剧集全列出来菜单过长；跨季用上一集 / 下一集或回详情页。
+            var episodes = new MenuFlyoutSubItem { Text = "选集" };
+            foreach (var episode in _session.Episodes.Where(candidate => candidate.SeasonId == playing.SeasonId))
+            {
+                var title = episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
+                episodes.Items.Add(Choice(title, "episode", episode.Id == playing.Id, () =>
+                {
+                    if (episode.Id != playing.Id) _ = _session.SwitchToAsync(episode);
+                }));
+            }
+            menu.Items.Add(episodes);
+        }
+        if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(Item("截图（Ctrl+Shift+S）", () => _ = CaptureAsync()));
         menu.Items.Add(Item($"画面比例：{_controller.Gravity.Title()}", () => _controller.CycleGravity()));
         menu.Items.Add(Item("旋转 90°", () => _controller.RotateClockwise()));
