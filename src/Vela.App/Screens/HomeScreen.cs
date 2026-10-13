@@ -76,8 +76,7 @@ internal sealed class HomeScreen : Screen
 
     protected override UIElement Build()
     {
-        var stack = new StackPanel { Spacing = VelaTheme.SpacingXL, Padding = new Thickness(0, VelaTheme.SpacingL, 0, VelaTheme.SpacingXL) };
-        stack.Children.Add(Toolbar());
+        var stack = new StackPanel { Spacing = VelaTheme.SpacingXL, Padding = new Thickness(0, VelaTheme.SpacingXS, 0, VelaTheme.SpacingXL) };
         if (_content is null)
         {
             stack.Children.Add(_error is { } error ? Failure(error, () => _ = LoadAsync()) : Loading());
@@ -90,13 +89,22 @@ internal sealed class HomeScreen : Screen
         {
             foreach (var section in GenreSections(_category)) stack.Children.Add(section);
         }
-        return new ScrollViewer { Content = stack };
+        // 工具条固定在内容区顶部，不随内容滚动；首屏高度留给轮播与分区。
+        var scroller = new ScrollViewer { Content = stack };
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(scroller, 1);
+        root.Children.Add(Toolbar());
+        root.Children.Add(scroller);
+        return root;
     }
 
     /// <summary>页面顶部：分类分段、线路菜单与刷新。</summary>
     private Grid Toolbar()
     {
-        var bar = new SelectorBar();
+        // SelectorBar 的项自带 12 的左内边距，向左收回使文字与页面边距对齐。
+        var bar = new SelectorBar { Margin = new Thickness(-12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         foreach (var category in Enum.GetValues<HomeCategory>())
         {
             bar.Items.Add(new SelectorBarItem { Text = category.Title(), Tag = category, IsSelected = category == _category });

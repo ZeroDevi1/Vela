@@ -117,11 +117,30 @@ internal sealed class MyMediaScreen : LoadedScreen<IReadOnlyList<MediaItem>>
                 MinItemWidth = width, MinColumnSpacing = VelaTheme.SpacingL, MinRowSpacing = VelaTheme.SpacingL,
                 ItemsJustification = UniformGridLayoutItemsJustification.Start
             },
-            ItemsSource = libraries
-                .Select(library => Cards.Landscape(library, width, subtitle: library.ChildCount is { } count ? $"{count} 项" : ""))
-                .ToList()
+            ItemsSource = libraries.Select(library => Cards.Landscape(library, width, subtitle: LibrarySubtitle(library))).ToList()
         };
+        CardSizing.FillGrid(grid, width);
         return RefreshablePage([entries, grid]);
+    }
+
+    /// <summary>媒体库卡片的副标题「类型 · N 项」；类型未知（混合内容等）或没有数量时省略对应部分。</summary>
+    private static string LibrarySubtitle(MediaItem library)
+    {
+        var type = library.CollectionType?.ToLowerInvariant() switch
+        {
+            "movies" => "电影",
+            "tvshows" => "剧集",
+            "music" => "音乐",
+            "musicvideos" => "音乐视频",
+            "homevideos" => "家庭视频与照片",
+            "boxsets" => "合集",
+            "playlists" => "播放列表",
+            "books" => "图书",
+            "livetv" => "电视直播",
+            _ => null
+        };
+        var count = library.ChildCount is { } value ? $"{value} 项" : null;
+        return string.Join(" · ", ((string?[])[type, count]).Where(part => part is not null));
     }
 }
 

@@ -132,19 +132,43 @@ public sealed partial class MediaCard : Button
         }
     }
 
+    /// <summary>
+    /// 由所在的行或网格按可用宽度算出的卡片宽度（DIP），优先于 <see cref="MediaCardData.Width"/>；null 时用数据里的宽度。
+    /// 卡片被虚拟化复用时保留上一次的值，容器须在元素就绪时重新设置（见 <see cref="CardSizing"/>）。
+    /// </summary>
+    public double? WidthOverride
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            if (_data is not null) ApplySize(_data);
+        }
+    }
+
+    /// <summary>按当前宽度设置卡片、画面与进度条的尺寸；画面高度由版式的宽高比决定。</summary>
+    private void ApplySize(MediaCardData data)
+    {
+        var width = WidthOverride ?? data.Width;
+        Width = width;
+        _artwork.Width = width;
+        _artwork.Height = data.Shape == MediaCardShape.Poster ? width * 1.5 : width * 9 / 16;
+        _progressFill.Width = width * Progress(data);
+    }
+
+    /// <summary>进度条显示的比例 0...1；没有进度时为 0。</summary>
+    private static double Progress(MediaCardData data) => data.Progress is > 0 and var value ? Math.Min(value, 1) : 0;
+
     private void Apply(MediaCardData data)
     {
-        var height = data.Shape == MediaCardShape.Poster ? data.Width * 1.5 : data.Width * 9 / 16;
-        Width = data.Width;
-        _artwork.Width = data.Width;
-        _artwork.Height = height;
-        _image.DecodePixelWidth = (int)(data.Width * 2);
+        ApplySize(data);
+        _image.DecodePixelWidth = (int)((WidthOverride ?? data.Width) * 2);
         _image.PlaceholderGlyph = data.PlaceholderGlyph;
         _image.Source = data.ImageUrl;
 
-        var progress = data.Progress is > 0 and var value ? Math.Min(value, 1) : 0;
+        var progress = Progress(data);
         _progressTrack.Visibility = progress > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _progressFill.Width = data.Width * progress;
 
         // 右上角：横版卡显示剩余时长；海报卡显示未看集数，否则已看勾。
         var unplayed = PosterDisplayOptions.ShowUnplayedCount ? data.UnplayedText : null;

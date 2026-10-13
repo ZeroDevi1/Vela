@@ -179,7 +179,7 @@ internal sealed class PagedGrid
 
     public ScrollViewer Element { get; }
 
-    /// <param name="cardWidth">卡片宽度，决定列数。</param>
+    /// <param name="cardWidth">卡片的目标宽度，决定列数；实际宽度按可用宽度均分（<see cref="CardSizing.FillWidth"/>）。</param>
     /// <param name="header">网格之上、随内容滚动的部分；null 为没有。</param>
     public PagedGrid(PagedItemList list, Func<MediaItem, MediaCardData> card, double cardWidth, double margin, UIElement? header = null, string emptyText = "没有内容")
     {
@@ -195,6 +195,7 @@ internal sealed class PagedGrid
                 ItemsJustification = UniformGridLayoutItemsJustification.Start
             }
         };
+        CardSizing.FillGrid(_repeater, cardWidth);
         var stack = new StackPanel { Spacing = VelaTheme.SpacingL, Padding = new Thickness(0, VelaTheme.SpacingL, 0, 0) };
         if (header is not null) stack.Children.Add(header);
         stack.Children.Add(_repeater);

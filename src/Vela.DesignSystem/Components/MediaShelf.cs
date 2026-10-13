@@ -46,14 +46,18 @@ public sealed partial class MediaShelf : StackPanel
         }
         Children.Add(header);
 
+        var repeater = new ItemsRepeater
+        {
+            ItemsSource = cards, ItemTemplate = new MediaCardFactory(), Margin = new Thickness(margin, 0, margin, 0),
+            Layout = new StackLayout { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM }
+        };
+        // 卡片宽度以数据里的宽度为目标，按分区自身的宽度调整到「整数张 + 半张」；同一分区的卡片等宽，取第一张的宽度。
+        if (cards.Count > 0)
+        {
+            CardSizing.Track(repeater, this, viewport => CardSizing.PeekWidth(viewport, margin, cards[0].Width, VelaTheme.SpacingM, cards.Count));
+        }
         // 箭头对准卡片画面中部，扣除卡片下方的标题文字高度。
-        Children.Add(new HorizontalPager(
-            new ItemsRepeater
-            {
-                ItemsSource = cards, ItemTemplate = new MediaCardFactory(), Margin = new Thickness(margin, 0, margin, 0),
-                Layout = new StackLayout { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM }
-            },
-            arrowBottomInset: 28));
+        Children.Add(new HorizontalPager(repeater, arrowBottomInset: 28));
     }
 
     /// <summary>分区标题右侧的「数量 ›」或「→」，查看全部的入口。</summary>

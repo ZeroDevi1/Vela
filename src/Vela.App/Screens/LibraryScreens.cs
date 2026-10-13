@@ -307,7 +307,7 @@ internal sealed class FolderScreen(MediaItem folder) : LoadedScreen<IReadOnlyLis
     internal static UIElement Grid(IReadOnlyList<MediaItem> items, Cards cards, double margin, VelaLayout layout)
     {
         if (items.Count == 0) return Message("", "空文件夹");
-        return new ItemsRepeater
+        var grid = new ItemsRepeater
         {
             ItemTemplate = new MediaCardFactory(), Margin = new Thickness(margin, 0, margin, 0),
             Layout = new UniformGridLayout
@@ -319,5 +319,7 @@ internal sealed class FolderScreen(MediaItem folder) : LoadedScreen<IReadOnlyLis
                 ? cards.Poster(item, subtitle: item.ChildCount is { } count ? $"{count} 项" : "", useSubtitle: true) with { PlaceholderGlyph = "", Menu = null }
                 : cards.Poster(item)).ToList()
         };
+        CardSizing.FillGrid(grid, layout.PosterWidth());
+        return grid;
     }
 }

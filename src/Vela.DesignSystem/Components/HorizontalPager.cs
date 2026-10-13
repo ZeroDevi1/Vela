@@ -12,20 +12,6 @@ namespace Vela.DesignSystem;
 /// </summary>
 public static class HorizontalScroll
 {
-    /// <summary>建立只横向滚动、并应用上述滚轮规则的滚动区。</summary>
-    /// <param name="scrollBar">横向滚动条的显示方式。</param>
-    /// <param name="padding">内容四周的留白，随内容滚动。</param>
-    public static ScrollViewer Create(UIElement content, ScrollBarVisibility scrollBar, Thickness padding = default)
-    {
-        var scroller = new ScrollViewer
-        {
-            Content = content, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = scrollBar,
-            VerticalScrollMode = ScrollMode.Disabled, Padding = padding
-        };
-        PassWheelToPage(scroller, content);
-        return scroller;
-    }
-
     /// <summary>为只横向滚动的 <paramref name="scroller"/> 应用上述规则。</summary>
     /// <param name="content"><paramref name="scroller"/> 的内容根元素；滚轮事件须先经过它再到达 <paramref name="scroller"/>。</param>
     public static void PassWheelToPage(ScrollViewer scroller, UIElement content)

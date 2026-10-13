@@ -356,7 +356,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         var width = Layout == VelaLayout.Compact ? 220.0 : 280;
         var visible = episodes.Take(EpisodePaging.Range(page, episodes.Count)).ToList();
-        yield return new ItemsRepeater
+        var grid = new ItemsRepeater
         {
             ItemTemplate = new MediaCardFactory(), Margin = new Thickness(PageMargin, 0, PageMargin, 0),
             Layout = new UniformGridLayout
@@ -372,6 +372,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
                 IsPlayed = episode.IsPlayed
             }).ToList()
         };
+        CardSizing.FillGrid(grid, width);
+        yield return grid;
     }
 
     // 播放资源
@@ -384,12 +386,12 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         var selected = SelectedSource(content);
         if (content.SourceOptions.Count > 1)
         {
-            var cards = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM };
+            var cards = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM, Padding = new Thickness(PageMargin, 0, PageMargin, 0) };
             foreach (var (groupTitle, options) in MediaFormat.GroupByResolution(content.SourceOptions))
             {
                 foreach (var option in options) cards.Children.Add(SourceCard(content, option, groupTitle, option.Source.Id == selected?.Id));
             }
-            panel.Children.Add(HorizontalScroll.Create(cards, ScrollBarVisibility.Auto, new Thickness(PageMargin, 0, PageMargin, 8)));
+            panel.Children.Add(new HorizontalPager(cards));
         }
         else if (selected is not null)
         {
@@ -501,7 +503,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     /// <summary>演职人员：圆形头像（没有头像时显示姓名首字），导演 / 编剧在前；点按进入人物页。</summary>
     private StackPanel People(ItemDetails details)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM, Padding = new Thickness(PageMargin, 0, PageMargin, 8) };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM, Padding = new Thickness(PageMargin, 0, PageMargin, 0) };
         foreach (var person in MediaFormat.OrderedPeople(details.People))
         {
             var role = string.IsNullOrEmpty(person.Role) ? MediaFormat.PersonTypeName(person.Type) : person.Role;
@@ -531,7 +533,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Children =
             {
                 SectionTitle("演职人员"),
-                HorizontalScroll.Create(row, ScrollBarVisibility.Auto)
+                // 箭头对准头像中部，扣除头像下方两行文字的高度。
+                new HorizontalPager(row, arrowBottomInset: 56)
             }
         };
     }
@@ -626,7 +629,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
                 }
                 row.Children.Add(chip);
             }
-            panel.Children.Add(HorizontalScroll.Create(row, ScrollBarVisibility.Hidden));
+            panel.Children.Add(new HorizontalPager(row));
         }
         // Emby 不返回 GenreItems 时退回只有名称的类型列表。
         var genres = details.GenreItems.Count > 0 ? details.GenreItems : [.. details.Item.Genres.Select(genre => new ItemDetails.NamedId(null, genre))];
@@ -704,7 +707,7 @@ internal sealed class PersonScreen(ItemDetails.Person person, string serverId) :
         var works = content.Works.Where(work => _filter is null || work.Kind == _filter).ToList();
         sections.Children.Add(works.Count == 0
             ? Message("", "没有作品", "这台服务器上没有该人物参与的作品。")
-            : new ItemsRepeater
+            : CardSizing.FillGrid(new ItemsRepeater
             {
                 ItemTemplate = new MediaCardFactory(), Margin = new Thickness(PageMargin, 0, PageMargin, 0),
                 Layout = new UniformGridLayout
@@ -713,7 +716,7 @@ internal sealed class PersonScreen(ItemDetails.Person person, string serverId) :
                     ItemsJustification = UniformGridLayoutItemsJustification.Start
                 },
                 ItemsSource = works.Select(work => Cards.Poster(work)).ToList()
-            });
+            }, Layout.PosterWidth()));
         return new ScrollViewer { Content = sections };
     }
 }
