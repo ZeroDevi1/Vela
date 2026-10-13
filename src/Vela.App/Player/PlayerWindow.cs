@@ -93,6 +93,28 @@ public sealed class PlayerWindow : Window
     /// <summary>方向键按下的时刻与方向（-1 左 / 1 右）；未按下时为 null。</summary>
     private (DateTime At, int Direction)? _arrowDown;
     private bool _arrowHolding;
+
+    /// <summary>「OSD 信息显示」：左上角的文字块，每秒更新一次；偏好全部关闭时不显示。</summary>
+    private readonly Border _osdBox = new()
+    {
+        CornerRadius = new CornerRadius(VelaTheme.ControlRadius), Padding = new Thickness(8, 6, 8, 6), IsHitTestVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed
+    };
+    private readonly TextBlock _osdText = new() { FontFamily = new FontFamily("Cascadia Mono, Consolas"), LineHeight = 0 };
+    private readonly PlayerOsd _osd = new();
+    private DateTime _osdUpdatedAt;
+    /// <summary>快退 / 快进按钮与倍速按钮；可在设置中隐藏。<c>BuildControls</c> 中赋值。</summary>
+    private Button[] _seekButtons = [];
+    private Button? _speedButton;
+    /// <summary>右键已点过一下、正在等待是否为双击。</summary>
+    private bool _pendingRightClick;
+    /// <summary>指针在窗口内容上方。</summary>
+    private bool _pointerInside;
+    /// <summary>本窗口已调用 <c>ShowCursor(false)</c> 且尚未恢复；该调用是计数式的，须成对。</summary>
+    private bool _cursorHidden;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int ShowCursor(bool show);
     private Action? _pendingClick;
     private bool _closing;
 
@@ -146,16 +168,30 @@ public sealed class PlayerWindow : Window
         var input = new Grid { Background = new SolidColorBrush(Colors.Transparent) };
         input.Tapped += OnTapped;
         input.DoubleTapped += OnDoubleTapped;
-        input.RightTapped += (_, _) => PerformClick(_preferences.RightClickAction);
+        input.RightTapped += (_, _) => OnRightTapped();
 
         var root = new Grid { Background = new SolidColorBrush(Colors.Black), RequestedTheme = ElementTheme.Dark };
-        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, input, _controls, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
+        _osdBox.Child = _osdText;
+        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _controls, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
         {
             root.Children.Add(layer);
         }
-        root.PointerMoved += (_, _) => _controller.TouchControls();
+        root.PointerMoved += (_, _) =>
+        {
+            _pointerInside = true;
+            _controller.TouchControls();
+        };
         // 指针离开窗口内容（含移到系统标题按钮上）后尽快收起控制层。
-        root.PointerExited += (_, _) => _controller.PointerLeftWindow();
+        root.PointerExited += (_, _) =>
+        {
+            _pointerInside = false;
+            _controller.PointerLeftWindow();
+        };
+        // 切到别的窗口时不会收到 PointerExited，这里一并恢复指针。
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated) _pointerInside = false;
+        };
         root.PointerWheelChanged += OnWheel;
         root.PreviewKeyDown += OnKeyDown;
         root.PreviewKeyUp += OnKeyUp;
@@ -185,12 +221,13 @@ public sealed class PlayerWindow : Window
         };
         _refreshTimer = DispatcherQueue.CreateTimer();
         _refreshTimer.Interval = TimeSpan.FromMilliseconds(100);
-        _refreshTimer.Tick += (_, _) => Refresh();
+        _refreshTimer.Tick += (_, _) => CrashLog.Guard(Refresh);
         _refreshTimer.Start();
 
         Closed += (_, _) =>
         {
             _closing = true;
+            UpdateCursor(controlsVisible: true);
             _refreshTimer.Stop();
             _clickTimer.Stop();
             _nowPlaying.Dispose();
@@ -317,6 +354,9 @@ public sealed class PlayerWindow : Window
                 MenuButton("", "倍速", BuildSpeedMenu), MenuButton("", "更多", BuildMoreMenu), _fullScreenButton
             }
         };
+        // 可在设置中隐藏的按钮：按上面两组里的位置取引用。
+        _seekButtons = [(Button)left.Children[1], (Button)left.Children[3]];
+        _speedButton = (Button)right.Children[4];
         var buttons = new Grid { Children = { left, right } };
         _controls.Children.Add(new Border
         {
@@ -481,7 +521,7 @@ public sealed class PlayerWindow : Window
 
     private void BuildMoreMenu(MenuFlyout menu)
     {
-        if (_session.Item is { Chapters.Count: > 1 } chaptered)
+        if (_preferences.ButtonChapters && _session.Item is { Chapters.Count: > 1 } chaptered)
         {
             var chapters = new MenuFlyoutSubItem { Text = "章节" };
             var position = _controller.Engine.CurrentTime;
@@ -510,9 +550,9 @@ public sealed class PlayerWindow : Window
             menu.Items.Add(episodes);
         }
         if (menu.Items.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(Item("截图（Ctrl+Shift+S）", () => _ = CaptureAsync()));
+        if (_preferences.ButtonScreenshot) menu.Items.Add(Item("截图（Ctrl+Shift+S）", () => _ = CaptureAsync()));
         menu.Items.Add(Item($"画面比例：{_controller.Gravity.Title()}", () => _controller.CycleGravity()));
-        menu.Items.Add(Item("旋转 90°", () => _controller.RotateClockwise()));
+        if (_preferences.ButtonRotate) menu.Items.Add(Item("旋转 90°", () => _controller.RotateClockwise()));
         if (_controller.ZoomScale > 1) menu.Items.Add(Item("重置画面缩放", () => _controller.ResetZoom()));
         if (_session.HasServerItem && _session.MpvAvailable)
         {
@@ -600,6 +640,14 @@ public sealed class PlayerWindow : Window
         var showControls = _controller.ControlsVisible && !_controller.IsLocked;
         _controls.Opacity = showControls ? 1 : 0;
         _controls.IsHitTestVisible = showControls;
+        UpdateCursor(showControls);
+        UpdateOsd(showControls);
+
+        static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var button in _seekButtons) button.Visibility = Shown(_preferences.ButtonSeek);
+        _previousButton.Visibility = _nextButton.Visibility = Shown(_preferences.ButtonSwitchMedia);
+        _playButton.Visibility = Shown(_preferences.ButtonPlayPause);
+        if (_speedButton is not null) _speedButton.Visibility = Shown(_preferences.ButtonSpeed);
 
         var position = _controller.ScrubTime ?? engine.CurrentTime;
         _syncingProgress = true;
@@ -654,6 +702,34 @@ public sealed class PlayerWindow : Window
         _nowPlaying.Update();
     }
 
+    /// <summary>控制层隐藏且指针停在画面上时隐藏指针；控制层显示、指针离开或窗口关闭时恢复。</summary>
+    private void UpdateCursor(bool controlsVisible)
+    {
+        var hide = _pointerInside && !controlsVisible && !_closing;
+        if (hide == _cursorHidden) return;
+        _cursorHidden = hide;
+        ShowCursor(!hide);
+    }
+
+    /// <summary>每秒更新一次 OSD 文字；位置在标题栏下方，控制层显示与否都不被标题栏遮住。</summary>
+    private void UpdateOsd(bool controlsVisible)
+    {
+        if (!_preferences.OsdHasContent)
+        {
+            _osdBox.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var now = DateTime.Now;
+        if ((now - _osdUpdatedAt).TotalSeconds < 1 && _osdBox.Visibility == Visibility.Visible) return;
+        _osdUpdatedAt = now;
+        _osdText.Text = string.Join('\n', _osd.Lines(_preferences, _controller.Engine, now, Clock));
+        // 字号取系统字体阶梯的 Caption / Body / BodyLarge。
+        _osdText.FontSize = _preferences.OsdTextSize switch { OsdTextSize.Small => 12, OsdTextSize.Large => 16, _ => 14 };
+        _osdBox.Background = _preferences.OsdTextBackground ? new SolidColorBrush(Windows.UI.Color.FromArgb(115, 0, 0, 0)) : null;
+        _osdBox.Margin = new Thickness(_preferences.OsdHugEdges ? 4 : 16, TopRowHeight + 8, 0, 0);
+        _osdBox.Visibility = Visibility.Visible;
+    }
+
     private static void Show(Border box, TextBlock label, string? text)
     {
         box.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
@@ -682,9 +758,41 @@ public sealed class PlayerWindow : Window
 
     // 输入
 
+    /// <summary>
+    /// 右键单击 / 双击。右键没有系统的双击事件：配置了双击动作时，<see cref="ClickDelay"/> 内的第二下视为双击，
+    /// 第一下的单击动作等这段时间过后才执行（与左键的处理一致）。
+    /// </summary>
+    private void OnRightTapped()
+    {
+        if (_controller.IsLocked) return;
+        var doubleAction = _preferences.RightDoubleClickAction;
+        if (doubleAction == MouseClickAction.None)
+        {
+            PerformClick(_preferences.RightClickAction);
+            return;
+        }
+        _clickTimer.Stop();
+        if (_pendingRightClick)
+        {
+            _pendingRightClick = false;
+            _pendingClick = null;
+            PerformClick(doubleAction);
+            return;
+        }
+        _pendingRightClick = true;
+        _pendingClick = () =>
+        {
+            _pendingRightClick = false;
+            PerformClick(_preferences.RightClickAction);
+        };
+        _clickTimer.Start();
+    }
+
     private void OnTapped(object sender, TappedRoutedEventArgs args)
     {
         if (_controller.IsLocked) return;
+        // 左键介入后，之前那一下右键不再参与双击判定。
+        _pendingRightClick = false;
         Action single;
         bool hasDouble;
         if (args.PointerDeviceType == PointerDeviceType.Touch && _preferences.TouchGestures)
