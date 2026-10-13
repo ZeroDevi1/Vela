@@ -184,6 +184,8 @@
 
 未确认前，V0–V3 中不依赖 Q1 的部分可先做；Q1 影响标题栏头像菜单里的「设置」入口与 W7 的结构。
 
+**2026-10-13 用户答复**：要求先做视觉任务，「包括 Q1、主题等」。据此 Q1 按建议执行（设置为应用内页面，对齐计划 D6 被取代）；Q2、Q3 未单独答复，按各自的建议落地（快捷键表放设置 → 关于；播放器恒为深色）。实施记录见 §8.6。
+
 ---
 
 ## 7. 实施记录（2026-10-12）
@@ -315,3 +317,23 @@
 **U6 文档（已做）**：UI_UX.md 文末的 2026-09 记录移入 `docs/archive/UI_UX-2026-09-records.md`，§2 信息架构改为现行外壳，§5.2 指向对齐计划 §6；对齐计划 §3 开头增加「外观以本文为准」的取代对照表。D6（设置独立窗口）因 Q1 未答复，只标注待确认。
 
 **仍未执行的验收**：浅色 / 高对比主题、100% / 150% DPI、1920 DIP 宽度、Snap 布局浮层与失活变淡、完整的键盘焦点走查。
+
+### 8.6 执行记录（2026-10-13 第二轮：用户反馈与 Q1）
+
+状态：已构建（0 警告 0 错误）。核对方式与前几轮不同：用户当时在使用电脑，没有占用前台，改用 UI 自动化操作控件 + `PrintWindow` 抓取 Vela 窗口画面，因此**需要指针悬停或真实按键的项没有核对**（翻页箭头的外观、指针移出后 1 秒隐藏、Ctrl+,）。
+
+已核对（截图）：设置页深色与浅色；切换主题即时生效，首页、详情页（头图上的标题栏、图片上的浅色文字——§7.4 第 6 项）在浅色下正常；侧边栏三个入口中的页脚「设置」项；图标栏下服务器项与其他项同高；播放器的标题栏与悬浮块、控制层自动隐藏后只剩系统按钮；音轨菜单含「关闭」，选择「关闭」与重新选音轨不崩溃。
+
+未核对：字幕的字号 / 位置 / 延迟子菜单（核对用的片源没有字幕轨，按钮为禁用）、「关闭」后是否确实静音（没有听）、对话框的主题、高对比主题。
+
+| 项 | 做法 | 位置 |
+|---|---|---|
+| 播放器控制层的上下阴影 | 去掉整片渐变遮罩。顶部为一条 48 DIP 的实色标题栏（返回、标题、系统按钮），底部为限宽 960 居中的悬浮控制块（`VelaOverlayCardStyle`），其余画面不再被压暗；两者随控制层显示与隐藏 | [PlayerWindow.cs](../src/Vela.App/Player/PlayerWindow.cs) `BuildControls` |
+| 指针移出后隐藏 | 指针离开播放器窗口内容 1 秒后隐藏控制层（暂停、拖动进度、菜单打开时保持显示；关闭了自动隐藏时不隐藏） | [PlayerController.cs](../src/Vela.Player/PlayerController.cs) `PointerLeftWindow` |
+| 音频「关闭」 | 音轨菜单首项「关闭」＝静音，音轨选择不变；选任一音轨取消静音。只有一条音轨时菜单也可用 | 同上 `BuildAudioMenu` |
+| 字幕配置 | 字幕菜单增加「字号」（0.8–2.0 五档）、「位置」（距底部 0–200 五档）、「延迟」（±0.5 秒、重置）子菜单；字号与位置写入 `player.subtitle.*` 并立即应用，延迟只对本次播放有效 | 同上 `BuildSubtitleMenu` |
+| 侧边栏服务器项过高 | 窗格收起为图标栏时隐藏服务器项的副标题，高度回到单行 | [MainWindow.xaml.cs](../src/Vela.App/MainWindow.xaml.cs) `UpdateServerSubtitles` |
+| 翻页箭头 | 改为系统 FlipView 的外形：贴边的 20×40 窄条 + 8 号实心三角（`CaretSolid8`，U+EDD9 / U+EDDA） | [HorizontalPager.cs](../src/Vela.DesignSystem/Components/HorizontalPager.cs) |
+| Q1 设置页 | `NavigationView` 自带的页脚「设置」项、标题栏服务器菜单里的「设置」、Ctrl+, 三个入口，进入应用内的 [SettingsScreen.cs](../src/Vela.App/Screens/SettingsScreen.cs)。目前的分组：外观（主题）、首页与详情页（轮播开关 / 样式 / 大小、详情页头图）、海报（标题对齐、评分、已看标记、未看集数）、关于（版本、快捷键表）。播放、字幕、下载等分组仍属 W7 | 同左 |
+| 主题 | `app.theme` = system / light / dark，`AppModel.Theme`；主窗口根元素 `RequestedTheme` + `AppWindow.TitleBar.PreferredTheme` 同步系统标题按钮；`ContentDialog` 在各创建处设置主题。播放器不受影响 | [AppModel.cs](../src/Vela.App/AppModel.cs)、`MainWindow.ApplyTheme` |
+
