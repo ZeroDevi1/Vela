@@ -85,7 +85,9 @@ internal sealed class SettingsScreen : Screen
                     Row(null, "倍速", null, Toggle(player.ButtonSpeed, value => player.ButtonSpeed = value, "按钮 倍速")),
                     Row(null, "章节", "「更多」菜单。", Toggle(player.ButtonChapters, value => player.ButtonChapters = value, "按钮 章节")),
                     Row(null, "截图", "「更多」菜单。", Toggle(player.ButtonScreenshot, value => player.ButtonScreenshot = value, "按钮 截图")),
-                    Row(null, "旋转", "「更多」菜单。", Toggle(player.ButtonRotate, value => player.ButtonRotate = value, "按钮 旋转")))),
+                    Row(null, "旋转", "「更多」菜单。", Toggle(player.ButtonRotate, value => player.ButtonRotate = value, "按钮 旋转")),
+                    Row(null, "小窗与画中画", "「更多」菜单。", Toggle(
+                        player.ButtonPictureInPicture, value => player.ButtonPictureInPicture = value, "按钮 小窗与画中画")))),
             Group("键盘与鼠标",
                 Card("", "左键单击", null, MouseAction(player.LeftClickAction, value => player.LeftClickAction = value, "左键单击")),
                 Card("", "左键双击", null, MouseAction(player.LeftDoubleClickAction, value => player.LeftDoubleClickAction = value, "左键双击")),
