@@ -1,0 +1,93 @@
+# 构建 Windows x64 安装包（MSI，按用户安装）。
+# - 推送 v主.次.修订 形式的 tag（例如 v0.1.0）：构建、测试、打包，并把 MSI 附到同名 GitHub Release（草稿，确认后手动发布）。
+# - 手动运行（Actions → Build installer → Run workflow）：按输入的版本号构建，产物只作为工作流附件，不创建 Release。
+# 安装包未签名：首次运行时 Windows SmartScreen 会提示「未知发布者」。
+name: Build installer
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号（主.次.修订，例如 0.1.0）'
+        required: true
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    # 固定镜像版本：镜像升级可能改变预装的 7-Zip 与系统组件。
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          $raw = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}'.TrimStart('v') } else { '${{ inputs.version }}' }
+          # MSI 只支持三段纯数字版本，且每段有上限；不符合时直接失败，不猜测。
+          if ($raw -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
+            throw "版本号必须是 主.次.修订（如 0.1.0），收到：$raw"
+          }
+          "value=$raw" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: '**/packages.lock.json'
+
+      # libmpv：按 native-dependencies.json 下载固定版本并校验 SHA256（压缩包与 DLL 各一次）。
+      - name: Prepare libmpv
+        shell: pwsh
+        run: ./scripts/Prepare-M1.ps1
+
+      - name: Restore
+        run: dotnet restore Vela.slnx -p:Platform=x64 --locked-mode
+
+      - name: Build
+        run: dotnet build Vela.slnx -c Release -p:Platform=x64 --no-restore
+
+      - name: Test
+        run: dotnet test --solution Vela.slnx -c Release -p:Platform=x64 --no-build
+
+      # 运行时标识与自包含已写在 Vela.App.csproj 里；这里再传 -r 会让被引用的库按 win-x64 重新还原并改写锁定文件。
+      - name: Publish
+        run: >-
+          dotnet publish src/Vela.App/Vela.App.csproj -c Release -p:Platform=x64 --no-restore
+          -p:Version=${{ steps.version.outputs.value }} -o artifacts/Vela-win-x64
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          $publish = (Resolve-Path artifacts/Vela-win-x64).Path
+          dotnet build installer/Vela.Installer.wixproj -c Release -p:ProductVersion=${{ steps.version.outputs.value }} "-p:AppPublishDir=$publish"
+          if ($LASTEXITCODE -ne 0) { throw "MSI 构建失败：$LASTEXITCODE" }
+
+      # 许可材料随产物保留；清单中的 gaps 为分发前仍需人工核对的项目，不阻止构建。
+      - name: Collect dependency notices
+        shell: pwsh
+        run: ./scripts/Collect-DependencyNotices.ps1 -OutputDirectory artifacts/dependency-notices -BuildDirectory artifacts/Vela-win-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vela-${{ steps.version.outputs.value }}-win-x64
+          path: |
+            installer/bin/Release/Vela-${{ steps.version.outputs.value }}-win-x64.msi
+            artifacts/dependency-notices/
+          if-no-files-found: error
+
+      - name: Create draft release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: installer/bin/Release/Vela-${{ steps.version.outputs.value }}-win-x64.msi

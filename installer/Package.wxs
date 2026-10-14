@@ -1,0 +1,47 @@
+<!--
+  Vela 安装包定义。按用户安装：Scope="perUserOrMachine"（WiX 设置 ALLUSERS=2 与 MSIINSTALLPERUSER=1）时，系统把 ProgramFiles6432Folder
+  重定向到 %LocalAppData%\Programs，不需要管理员权限，也不写 HKLM。只写 Scope="perUser" 不会重定向，安装目录会是
+  C:\Program Files 而失败（实测 1603）。应用数据（服务器、凭据、偏好、下载）在 %LocalAppData%\Vela，卸载时保留。
+  MSI 的字符串保持 ASCII，避免代码页问题。
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- UpgradeCode 固定不变：新版本据此识别并替换旧版本。改动会导致新旧版本并存。 -->
+  <Package Name="Vela" Manufacturer="ZeroDevi1" Version="$(var.ProductVersion)" UpgradeCode="deaa2ca1-a4e8-4f35-9d0a-3d47766c503f"
+           Scope="perUserOrMachine" Compressed="yes">
+    <SummaryInformation Description="Vela media client for Jellyfin and Emby" />
+
+    <!-- 安装新版本时先卸载旧版本；拒绝用旧版本覆盖新版本。 -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Vela is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="VelaIcon" SourceFile="$(var.RepoRoot)\src\Vela.App\Assets\vela-app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="VelaIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/ZeroDevi1/Vela-for-Windows" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- 「已安装的应用」里显示安装位置（按用户安装时目录在安装过程中才确定）。 -->
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="Vela" />
+    </StandardDirectory>
+
+    <!-- 发布目录的全部文件（自包含运行时、Windows App SDK、libmpv 与应用本身）。 -->
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="$(var.PublishDir)**" />
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="VelaShortcut" Name="Vela" Description="Vela media client" Target="[INSTALLFOLDER]Vela.App.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="VelaIcon" />
+        <!-- 按用户安装的组件须以 HKCU 注册表值为键路径。 -->
+        <RegistryValue Root="HKCU" Key="Software\Vela\Installer" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>

@@ -38,12 +38,19 @@ dotnet test --solution Vela.slnx -p:Platform=x64 --no-build
 
 首次构建前运行 `pwsh -NoProfile -File scripts/Prepare-M1.ps1` 准备锁定版本的 libmpv（缺失时只能使用系统内核）。
 
-发布自包含的 x64 包，并收集依赖许可材料（离线读取还原结果，缺口写入清单的 `gaps`）：
+## 安装包
+
+发布自包含的 x64 包（运行时标识与自包含已写在项目里，不要再传 `-r`，否则会改写库项目的锁定文件），打成 MSI，并收集依赖许可材料（离线读取还原结果，缺口写入清单的 `gaps`）：
 
 ```powershell
-dotnet publish src/Vela.App/Vela.App.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained -o artifacts/Vela-win-x64
+dotnet publish src/Vela.App/Vela.App.csproj -c Release -p:Platform=x64 -p:Version=0.1.0 -o artifacts/Vela-win-x64
+dotnet build installer/Vela.Installer.wixproj -c Release -p:ProductVersion=0.1.0 "-p:AppPublishDir=$((Resolve-Path artifacts/Vela-win-x64).Path)"
 pwsh -NoProfile -File scripts/Collect-DependencyNotices.ps1 -BuildDirectory artifacts/Vela-win-x64
 ```
+
+MSI 输出在 `installer/bin/Release/`，按用户安装到 `%LocalAppData%\Programs\Vela`（不需要管理员权限），带开始菜单快捷方式；新版本覆盖安装时自动替换旧版本；卸载不删除 `%LocalAppData%\Vela` 下的应用数据。安装包未签名，首次运行时 SmartScreen 会提示未知发布者。
+
+GitHub Actions（`.github/workflows/installer.yml`）：推送 `v0.1.0` 形式的 tag 时构建、测试、打包并创建附带 MSI 的草稿 Release；也可在 Actions 页手动运行并输入版本号，产物作为工作流附件。
 
 许可收集结果不等于分发审计完成：mpv / FFmpeg 的静态依赖与对应源码、SQLite 原生库的构建来源、运行时文件逐项核对、服务商标志的使用条件仍需人工完成后才能对外分发。
 
