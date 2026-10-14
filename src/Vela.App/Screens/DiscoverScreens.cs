@@ -754,7 +754,7 @@ internal sealed class CatalogDetailScreen(CatalogTitle title) : Screen
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var check = new FontIcon { Glyph = "", Foreground = new SolidColorBrush(Colors.SeaGreen), VerticalAlignment = VerticalAlignment.Center };
+        var check = new FontIcon { Glyph = "", Foreground = (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"], VerticalAlignment = VerticalAlignment.Center };
         var text = new StackPanel
         {
             Children = { VelaStyles.SingleLine(match.ServerName, VelaStyles.BodyStrong), VelaStyles.SingleLine(line, VelaStyles.CaptionSecondary) }

@@ -152,8 +152,16 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void ApplyCaptionColors()
     {
-        var light = Root.ActualTheme == ElementTheme.Light;
         var titleBar = AppWindow.TitleBar;
+        // 高对比主题：全部交还系统，按用户的高对比配色绘制。
+        if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
+        {
+            titleBar.ButtonBackgroundColor = titleBar.ButtonInactiveBackgroundColor = null;
+            titleBar.ButtonForegroundColor = titleBar.ButtonHoverForegroundColor = titleBar.ButtonPressedForegroundColor = null;
+            titleBar.ButtonHoverBackgroundColor = titleBar.ButtonPressedBackgroundColor = titleBar.ButtonInactiveForegroundColor = null;
+            return;
+        }
+        var light = Root.ActualTheme == ElementTheme.Light;
         titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
         titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
         titleBar.ButtonForegroundColor = light ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;

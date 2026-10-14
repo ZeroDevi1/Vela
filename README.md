@@ -2,7 +2,7 @@
 
 Vela 的原生 Windows 客户端，使用 **C# / .NET 10 / WinUI 3 / Windows App SDK**。功能、设置项与操作流程以 macOS 版（本地 `C:\Projects\CursorProjects\Vela-iOS`）为基线，界面遵循 Windows Fluent / WinUI 3 规范。
 
-**当前状态：2026-10-11 起按 [macOS 对齐重做计划](docs/MACOS_PARITY_PLAN.md) 重做。W0（基线整理）与 W1（工程骨架、Core / Network / Data 基础）的代码已完成：`Vela.Core`、`Vela.Network`、`Vela.Data` 有单元测试覆盖，`Vela.Player`、`Vela.DesignSystem` 为骨架，`Vela.App` 目前只有空的主窗口。界面从 W2 开始接入。各阶段状态见 [Roadmap](ROADMAP.md)。**
+**当前状态（2026-10-14）：按 [macOS 对齐重做计划](docs/MACOS_PARITY_PLAN.md) 重做，W0–W9 的代码均已完成并接入界面：导航外壳与多服务器 / 多线路、首页 / 媒体库 / 搜索 / 详情、双内核播放器（mpv + 系统）、小窗 / 画中画 / VR 转平面、HDR 输出与音频直通、设置、发现 / 订阅 / Seerr / Trakt、服务器与元数据管理、离线下载。界面目前只有中文；HDR 输出、音频直通与下载尚未在对应硬件 / 真实下载上验收。逐项状态与验证记录见计划文档的「执行记录」。**
 
 ## 阅读入口
 
@@ -36,6 +36,15 @@ dotnet test --solution Vela.slnx -p:Platform=x64 --no-build
 
 服务器列表保存在 `%LOCALAPPDATA%/Vela/servers.json`，访问令牌以 DPAPI（当前 Windows 用户）加密后保存在 `%LOCALAPPDATA%/Vela/credentials/`，密码不保存。首次运行会从重做前的 `%LOCALAPPDATA%/Vela/client/accounts.db` 迁入账号，旧文件保留不动。
 
-播放内核接入（W5）后还需先运行 `pwsh -NoProfile -File scripts/Prepare-M1.ps1` 准备锁定版本的 libmpv。
+首次构建前运行 `pwsh -NoProfile -File scripts/Prepare-M1.ps1` 准备锁定版本的 libmpv（缺失时只能使用系统内核）。
+
+发布自包含的 x64 包，并收集依赖许可材料（离线读取还原结果，缺口写入清单的 `gaps`）：
+
+```powershell
+dotnet publish src/Vela.App/Vela.App.csproj -c Release -p:Platform=x64 -r win-x64 --self-contained -o artifacts/Vela-win-x64
+pwsh -NoProfile -File scripts/Collect-DependencyNotices.ps1 -BuildDirectory artifacts/Vela-win-x64
+```
+
+许可收集结果不等于分发审计完成：mpv / FFmpeg 的静态依赖与对应源码、SQLite 原生库的构建来源、运行时文件逐项核对、服务商标志的使用条件仍需人工完成后才能对外分发。
 
 Vela 图标来自 JellyCine 的 `branding/vela/vela-app-icon.png`，已复制到 `src/Vela.App/Assets`；生成方法见该目录的 README。
