@@ -747,3 +747,34 @@ W6 未做：HDR10 / HLG 输出与元数据显示、杜比视界映射、音频�
 
 - **VR 手动排布没能选中。** 两次在子菜单里点「180° 单眼」，菜单都没有关闭，画面没有变化，随后的 Ctrl + 滚轮被当成快进。是点击没有送到子菜单（测试手段的问题）还是菜单项本身不响应，没有查清。同一写法的音轨菜单项此前经 UI 自动化调用是有效的。
 - 没测到：置顶小窗、系统画中画、画面亮度、按钮显隐、指针静止隐藏、指针移出 1 秒隐藏、右键双击、随机播放、预加载、字幕的字号 / 位置 / 延迟（测试用的那一集字幕按钮是禁用的）、音频「关闭」是否静音。
+
+### W8 发现、订阅、Seerr、Trakt、管理、元数据（2026-10-14，🟡 代码完成，未实机）
+
+开始前先复查了上一节「VR 手动排布没能选中」：`Choice` → `PlayerController.SelectVrLayout` → `ApplyVr` 的写法与已验证可用的音轨菜单相同，代码里没有找到缺陷，暂按测试手段问题处理，下次实机时复核。
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| TMDB 凭据 | `Vela.Data/Catalog/CatalogService.cs`：DPAPI 存储（用途命名空间 `app.vela.connections`，与服务器 token 互不可读）；`ConnectionDialogs.EditTmdbAsync`：保存前用新凭据请求一次类型列表，无效或无法访问时不保存并显示原因 | `CatalogServiceTests`（保存去空白、清除、重载） |
+| 目录匹配、跨服务器继续观看 | `CatalogService.MatchAsync`（并发上限 4，逐条核对类型与 provider id，活动服务器优先，失败服务器单独列出）、`FederatedResumeAsync` | `CatalogServiceTests`：服务器忽略过滤参数时的核对、`AnyProviderIdEquals` 参数、按最近播放合并 |
+| 发现页 | `DiscoverScreens.cs`：分类分段、16 个分区（按屏幕实例缓存）、推荐分类下的跨服务器继续观看、「查看全部」分页网格（排序 / 类型 / 年份筛选，翻页不重建界面）、目录详情（头图、在服务器中、演职人员、相关推荐）；未配置 TMDB 时显示说明与填写入口 | 未实机（本机没有 TMDB 凭据） |
+| 获奖作品 | `AwardsScreen`，我的媒体顶部入口；Wikidata client 在 `AppModel` 中共用以复用缓存 | 未实机 |
+| MoviePilot 订阅与日历 | `Vela.Data/Subscription/SubscriptionService.cs`：连接时登录并读一次订阅确认；token 失效时用保存的密码重新登录一次；填写两步验证码时不保存密码；取消订阅只在唯一匹配时删除；日历并发 3、窗口过去 7 天至未来 30 天，失败回退 Bangumi 并附原因 | `SubscriptionServiceTests` 6 个；Bangumi 实际接口的返回结构用 `curl` 核对与解析代码一致 |
+| 订阅标签页 | `SubscriptionScreens.cs`：日历按日分组（今天 / 明天 / 昨天）、条目进入目录详情或交浏览器打开 Bangumi 条目页；「我的订阅」（状态、缺集、取消需确认）；工具栏进入 MoviePilot 连接页 | 未实机 |
+| Seerr | `SeerrService`（每台媒体服务器单独连接，Cookie 存 DPAPI，连接表以 JSON 字符串存偏好）；连接页、「我的请求」、目录详情的状态与请求（剧集选季） | `SeerrServiceTests`（重载、同一 Seerr 被另一台服务器使用时保留会话） |
+| Trakt | `TraktService`（设备码授权轮询、令牌刷新、令牌被撤销时断开）；连接页；`PlayerSession` 在开始 / 暂停 / 继续时 start / pause，结束、切集、关闭时 stop | `TraktServiceTests` 2 个；授权与 scrobble 未实机 |
+| 设置「连接」分组 | TMDB（对话框）、MoviePilot、Seerr、Trakt（设置内子页面）；返回设置页时连接状态有变化才重建 | 未实机 |
+| 服务器管理 | `AdminScreens.cs`：服务器编辑页「服务器管理」进入；系统信息、扫描全部媒体库与执行计划任务（均需确认）、活动会话、活动日志（滚动加载）；非管理员显示说明，私密服务器未解锁时不显示内容 | 未实机 |
+| 元数据管理 | 详情页对管理员显示「管理元数据」：编辑（列表字段按内容比较是否有改动）、从提供方刷新（补缺 / 替换全部）、识别、图片（删除 / 从提供方选择）、字幕（删除外挂、在线搜索下载）；有改动时回到详情页重新加载 | 未实机 |
+| 播放器在线字幕 | 字幕菜单「在线搜索字幕…」：语言（最近搜索过的在前）→ 搜索（哈希匹配优先、按下载量）→ 下载后每 1.5 秒重读播放信息，最多 8 次，出现即选中；403 提示开启字幕管理权限 | 未实机 |
+
+其他改动：所有标签都有了根页面，`TabPlaceholderPage` 删除。
+
+与 macOS 的差异：
+
+- 没有构建时内置的 TMDB 凭据，未填写即视为未配置；保存前增加一次在线验证（macOS 直接保存）。
+- MoviePilot / Seerr / Trakt 的连接页是设置里的子页面（设置为应用内页面，见视觉计划 Q1），订阅页工具栏也能进入 MoviePilot 连接页。
+- 下拉刷新换成页面上的刷新按钮；「查看全部」的筛选用三个下拉框而不是一个菜单。
+
+W8 未做：聚合搜索接入 TMDB 与豆瓣来源（`SubscriptionService.SearchDoubanAsync` 与 `TmdbClient.SearchAsync` 已就位，搜索页尚未调用）。
+
+验证：构建 0 警告 0 错误，232 个测试通过（Data 新增 12 个）。**全部界面未实机运行**：用户正在使用电脑，本轮没有启动应用；TMDB、MoviePilot、Seerr、Trakt 也没有可用的测试凭据，相关流程只由桩测试覆盖。
