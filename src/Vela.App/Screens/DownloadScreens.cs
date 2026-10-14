@@ -51,7 +51,7 @@ internal static class DownloadText
 
     /// <summary>下载按 mpv 的能力选流：离线文件由 mpv 播放（与播放器的「自动」一致），音频偏好同播放设置。</summary>
     public static PlaybackCapabilities Capabilities(AppModel app) => PlaybackRules.EffectiveCapabilities(
-        PlaybackCapabilityProbe.For(PlaybackEngineKind.Mpv), app.PlayerPreferences.NativeAudio, app.PlayerPreferences.EnableAtmos);
+        PlaybackCapabilityProbe.For(PlaybackEngineKind.Mpv, app.PlayerPreferences.Renderer), app.PlayerPreferences.NativeAudio, app.PlayerPreferences.EnableAtmos);
 
     /// <summary>记录的标题与副标题：单集为剧名 +「S01E05 · 集名」。</summary>
     public static (string Title, string? Subtitle) Titles(MediaItem item) =>

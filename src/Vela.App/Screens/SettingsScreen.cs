@@ -44,6 +44,10 @@ internal sealed class SettingsScreen : Screen
                     Titled<PlaybackEngineMode>(value => value.Title()), player.EngineMode, value => player.EngineMode = value, "播放内核")),
                 Card("", "mpv 解码方式", "下次起播时生效；系统内核由系统决定。", Choice(
                     Titled<DecodeMode>(value => value.Title()), player.DecodeMode, value => player.DecodeMode = value, "mpv 解码方式")),
+                Card("\uE7F4", "mpv 渲染器", "高质量支持杜比视界色彩映射与 HDR 输出；兼容的 GPU 负担更轻。下次起播时生效。", Choice(
+                    Titled<MpvRenderer>(value => value.Title()), player.Renderer, value => player.Renderer = value, "mpv 渲染器")),
+                Card("\uE706", "HDR 输出", "仅 mpv 高质量渲染器。需要在 Windows 显示设置中开启「使用 HDR」。下次起播时生效。", Choice(
+                    Titled<HdrOutputMode>(value => value.Title()), player.HdrOutput, value => player.HdrOutput = value, "HDR 输出")),
                 Card("", "从上次进度继续", "关闭后总是从头播放。", Toggle(player.ResumePlayback, value => player.ResumePlayback = value, "从上次进度继续")),
                 Card("", "自动播放下一集", "一集结束后倒计时播放下一集。", Toggle(player.AutoPlayNext, value => player.AutoPlayNext = value, "自动播放下一集")),
                 Card("", "自动跳过片头", "关闭时只显示「跳过片头」按钮。", Toggle(player.AutoSkipIntro, value => player.AutoSkipIntro = value, "自动跳过片头")),
@@ -110,10 +114,13 @@ internal sealed class SettingsScreen : Screen
                     player.EnableAtmos, value => player.EnableAtmos = value, "杜比全景声直通")),
                 Card("", "多声道原样输出", "关闭后服务器下混为立体声。下次起播时生效。", Toggle(
                     player.NativeAudio, value => player.NativeAudio = value, "多声道原样输出")),
+                Card("\uE7F5", "音频直通", "仅 mpv：杜比 / DTS 音轨原样送给功放或回音壁解码。没有接收器时开启会没有声音。下次起播时生效。", Toggle(
+                    player.AudioPassthrough, value => player.AudioPassthrough = value, "音频直通")),
                 Card("", "记住字幕", "记住在某部作品中手动选择的字幕语言或关闭状态。", Toggle(
                     player.RememberSubtitle, value => player.RememberSubtitle = value, "记住字幕")),
                 Card("", "首选字幕语言", "字号与位置在播放器的字幕菜单里调整。", Language(
                     player.PreferredSubtitleLanguage, value => player.PreferredSubtitleLanguage = value, "首选字幕语言"))),
+            Group("本机能力", Capabilities()),
             Group("连接",
                 Card("", "TMDB", App.Catalog.IsConfigured ? "已配置。发现页、获奖作品与目录详情使用它。" : "未配置：发现页与获奖作品不可用。",
                     ConnectionButton(() => ConnectionDialogs.EditTmdbAsync(App, XamlRoot!))),
@@ -159,6 +166,21 @@ internal sealed class SettingsScreen : Screen
     public override void Appeared()
     {
         if (_builtConnections is not null && _builtConnections != ConnectionState) Refresh();
+    }
+
+    /// <summary>本机能力：显示器 HDR 状态、系统解码器、mpv 是否可用。只读，进入设置页时读取（不随显示设置实时刷新）。</summary>
+    private UIElement[] Capabilities()
+    {
+        static string Yes(bool? value, string yes, string no) => value is null ? "检测中…" : value.Value ? yes : no;
+        var decoders = PlaybackCapabilityProbe.Decoders;
+        var hdr = App.WindowHandle != 0 && PlaybackCapabilityProbe.IsHdrDisplay(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.WindowHandle));
+        return
+        [
+            Card("\uE7F4", "显示器 HDR", hdr ? "已开启：mpv 高质量渲染器会输出 HDR 信号。" : "未开启：HDR 片源会色调映射为 SDR 显示。", null),
+            Card("\uE8B2", "系统 HEVC 解码器", Yes(decoders?.Hevc, "已安装：系统内核可直接播放 HEVC。", "未安装：系统内核播放 HEVC 时由服务器转码（可在应用商店安装「HEVC 视频扩展」）。"), null),
+            Card("\uE8B2", "系统 AV1 解码器", Yes(decoders?.Av1, "已安装：系统内核可直接播放 AV1。", "未安装：系统内核播放 AV1 时由服务器转码（可在应用商店安装「AV1 视频扩展」）。"), null),
+            Card("\uE768", "mpv 内核", MpvEngine.IsAvailable ? "可用：直放各种容器与编码，支持 HDR 色调映射与杜比视界映射（高质量渲染器）。" : "缺少 libmpv，只能使用系统内核。", null)
+        ];
     }
 
     private static IEnumerable<(T Value, string Title)> Titled<T>(Func<T, string> title) where T : struct, Enum =>

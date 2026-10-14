@@ -33,6 +33,8 @@ public partial class App : Application
         _window = new MainWindow(_model);
         _window.Closed += (_, _) => _model.Dispose();
         _window.Activate();
+        // 系统解码器决定系统内核的选流；查询较慢（数百毫秒），放在窗口显示之后。
+        _ = Vela.Player.PlaybackCapabilityProbe.ProbeSystemDecodersAsync();
     }
 }
 

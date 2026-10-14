@@ -64,6 +64,8 @@ public sealed partial class PlayerSession : ObservableObject
     private bool? _traktPaused;
 
     public PlayerController Controller { get; }
+    /// <summary>播放器窗口所在的显示器当前是否输出 HDR；创建 mpv 内核时读取。null 时按 SDR。</summary>
+    private readonly Func<bool>? _isHdrDisplay;
     /// <summary>拖动进度时的预览帧；只在直放且 libmpv 可用时启用。随会话关闭释放。</summary>
     public ScrubPreviewer Preview { get; }
 
@@ -86,9 +88,11 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>当前条目所在剧集的全部单集（按播出顺序）；不是剧集或尚未取到时为空。</summary>
     [ObservableProperty] public partial IReadOnlyList<MediaItem> Episodes { get; private set; } = [];
 
-    public PlayerSession(AppModel model, PlaybackRequest request)
+    /// <param name="isHdrDisplay">播放器窗口所在显示器当前是否输出 HDR；每次创建 mpv 内核时调用（窗口可能已移到别的显示器）。</param>
+    public PlayerSession(AppModel model, PlaybackRequest request, Func<bool>? isHdrDisplay = null)
     {
         _model = model;
+        _isHdrDisplay = isHdrDisplay;
         _request = request;
         _preferences = model.PlayerPreferences;
         _trackMemory = new TrackMemory(model.Preferences);
@@ -191,7 +195,7 @@ public sealed partial class PlayerSession : ObservableObject
         Task<ResolvedStream> Resolve(PlaybackEngineKind kind, int? audio = null, int? burn = null) => PlaybackResolver.ResolveAsync(
             item, _server!, client,
             PlaybackRules.EffectiveCapabilities(
-                PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos,
+                PlaybackCapabilityProbe.For(kind, _preferences.Renderer), _preferences.NativeAudio, _preferences.EnableAtmos,
                 _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate),
             kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
             // 从其他段回到第一段时沿用详情页选中的版本，否则会按「视频首选版本」换到别的版本（例如没有分段的平面版）。
@@ -362,7 +366,11 @@ public sealed partial class PlayerSession : ObservableObject
         {
             try
             {
-                return new MpvEngine(new MpvEngineOptions(_preferences.DecodeMode == DecodeMode.Hardware, _preferences.SoftwareDecodeThreads));
+                // HDR 输出只在显示器当前已开启 HDR 时打开；否则 mpv 把 HDR 片源色调映射为 SDR。
+                var hdrOutput = _preferences.HdrOutput == HdrOutputMode.Auto && _isHdrDisplay?.Invoke() == true;
+                return new MpvEngine(new MpvEngineOptions(
+                    _preferences.DecodeMode == DecodeMode.Hardware, _preferences.SoftwareDecodeThreads, _preferences.Renderer, hdrOutput,
+                    _preferences.AudioPassthrough));
             }
             catch (Exception error) when (error is DllNotFoundException or InvalidOperationException or EntryPointNotFoundException or BadImageFormatException)
             {
@@ -511,7 +519,7 @@ public sealed partial class PlayerSession : ObservableObject
         var kind = PlaybackEngineChoice.RequestedEngine(mode);
         var start = PlaybackRules.ResumePosition(next, _preferences.ResumePlayback);
         var capabilities = PlaybackRules.EffectiveCapabilities(
-            PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos, null, QualityOption.All[0].Bitrate);
+            PlaybackCapabilityProbe.For(kind, _preferences.Renderer), _preferences.NativeAudio, _preferences.EnableAtmos, null, QualityOption.All[0].Bitrate);
         var generation = _generation;
         _preloadTask = PreloadAsync();
 
@@ -721,7 +729,7 @@ public sealed partial class PlayerSession : ObservableObject
         await client.DownloadRemoteSubtitleAsync(item.Id, subtitle.Id);
         var kind = Controller.Engine.Kind;
         var capabilities = PlaybackRules.EffectiveCapabilities(
-            PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos, _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate);
+            PlaybackCapabilityProbe.For(kind, _preferences.Renderer), _preferences.NativeAudio, _preferences.EnableAtmos, _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate);
         for (var attempt = 0; attempt < 8; attempt++)
         {
             await Task.Delay(TimeSpan.FromSeconds(1.5));

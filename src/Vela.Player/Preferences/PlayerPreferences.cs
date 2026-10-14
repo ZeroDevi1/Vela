@@ -6,6 +6,24 @@ namespace Vela.Player;
 
 public enum DecodeMode { Hardware, Software }
 
+/// <summary>mpv 视频渲染器（Windows 增项）。</summary>
+public enum MpvRenderer
+{
+    /// <summary>gpu-next（libplacebo）：杜比视界 P5 / P8 色彩映射、HDR 输出、动态色调映射。</summary>
+    HighQuality,
+    /// <summary>gpu：旧渲染器，GPU 负担更轻；杜比视界画面颜色会不正确，服务器按不支持杜比视界选流。</summary>
+    Compatible
+}
+
+/// <summary>HDR 片源的输出方式（Windows 增项，仅 mpv）。</summary>
+public enum HdrOutputMode
+{
+    /// <summary>显示器已开启 HDR 时输出 HDR 信号，否则色调映射为 SDR。</summary>
+    Auto,
+    /// <summary>总是色调映射为 SDR。</summary>
+    Off
+}
+
 public enum ScreenshotFormat { Png, Jpg }
 
 /// <summary>触屏单击 / 双击动作。「快退快进」「倍速」按点击位置在左 / 右半屏区分方向与倍速。</summary>
@@ -30,6 +48,8 @@ public enum OsdTextSize { Small, Standard, Large }
 public static class PlayerOptionTitles
 {
     public static string Title(this DecodeMode value) => value == DecodeMode.Hardware ? "硬解码 (HW/GPU)" : "软解码 (CPU)";
+    public static string Title(this MpvRenderer value) => value == MpvRenderer.HighQuality ? "高质量 (gpu-next)" : "兼容 (gpu)";
+    public static string Title(this HdrOutputMode value) => value == HdrOutputMode.Auto ? "自动（显示器开启 HDR 时输出 HDR）" : "关闭（映射为 SDR）";
     public static string Title(this ProgressTimeMode value) => value == ProgressTimeMode.Total ? "总时长" : "剩余时长";
 
     public static string Title(this PlayerTapAction value) => value switch
@@ -121,6 +141,15 @@ public sealed class PlayerPreferences(IPreferenceStore store) : ObservableObject
     /// <summary>mpv 首选解码：硬解（D3D11VA）/ 软解（CPU）。系统内核始终由系统决定。</summary>
     public DecodeMode DecodeMode { get => Choice("player.decodeMode", DecodeMode.Hardware); set => SetChoice("player.decodeMode", value); }
     public int SoftwareDecodeThreads { get => store.Get("player.softwareDecodeThreads", 0); set => Set("player.softwareDecodeThreads", value); }
+    /// <summary>mpv 渲染器；下次起播时生效。</summary>
+    public MpvRenderer Renderer { get => Choice("player.video.renderer", MpvRenderer.HighQuality); set => SetChoice("player.video.renderer", value); }
+    /// <summary>HDR 输出方式；只在高质量渲染器下生效，下次起播时生效。</summary>
+    public HdrOutputMode HdrOutput { get => Choice("player.video.hdrOutput", HdrOutputMode.Auto); set => SetChoice("player.video.hdrOutput", value); }
+    /// <summary>
+    /// 音频直通（Windows 增项，仅 mpv）：AC3 / E-AC3 / DTS / DTS-HD / TrueHD 原样经 S/PDIF / HDMI 送给接收器解码。
+    /// 默认关闭：没有接收器时开启会没有声音。下次起播时生效。
+    /// </summary>
+    public bool AudioPassthrough { get => store.Get("player.audio.passthrough", false); set => Set("player.audio.passthrough", value); }
 
     // 视频截图
 

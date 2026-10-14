@@ -10,7 +10,12 @@ namespace Vela.Player;
 /// <summary>mpv 内核的可调选项，来自播放偏好。</summary>
 /// <param name="HardwareDecoding">硬解（D3D11VA，失败时 mpv 自动回退软解）；false 为始终软解。</param>
 /// <param name="SoftwareDecodeThreads">软解线程数；0 为自动。</param>
-public sealed record MpvEngineOptions(bool HardwareDecoding = true, int SoftwareDecodeThreads = 0);
+/// <param name="Renderer">视频渲染器。</param>
+/// <param name="HdrOutput">让交换链输出 HDR（显示器已开启 HDR 时由调用方传 true）；只在高质量渲染器下有效。</param>
+/// <param name="AudioPassthrough">杜比 / DTS 音频原样直通给接收器。</param>
+public sealed record MpvEngineOptions(
+    bool HardwareDecoding = true, int SoftwareDecodeThreads = 0, MpvRenderer Renderer = MpvRenderer.HighQuality, bool HdrOutput = false,
+    bool AudioPassthrough = false);
 
 /// <summary>
 /// libmpv 内核：直放原文件（MKV 等任意容器）、自己渲染内嵌 / 外挂字幕、D3D11 composition 输出到 <see cref="SwapChainPanel"/>。
@@ -50,7 +55,9 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public MpvEngine(MpvEngineOptions? options = null)
     {
         options ??= new MpvEngineOptions();
-        _session = new MpvSession();
+        _session = CreateSession(options, out var fallback);
+        RendererFallback = fallback;
+        if (options.AudioPassthrough) _session.TrySetProperty("audio-spdif", "ac3,eac3,dts,dts-hd,truehd");
         _session.TrySetProperty("hwdec", options.HardwareDecoding ? "auto-safe" : "no");
         if (options.SoftwareDecodeThreads > 0) _session.TrySetProperty("vd-lavc-threads", Text(options.SoftwareDecodeThreads));
         _session.TrySetProperty("sub-scale", "1");
@@ -96,6 +103,42 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         }
     }
 
+    /// <summary>mpv 以六位小数给出的浮点属性（亮度、峰值）去掉多余的零：10 以上取整，其余保留至多四位小数。其他文字原样返回。</summary>
+    private static string? Tidy(string? text) =>
+        text is not null && text.Contains('.') && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+            ? value >= 10 ? value.ToString("0", CultureInfo.InvariantCulture) : value.ToString("0.####", CultureInfo.InvariantCulture)
+            : text;
+
+    /// <summary>高质量渲染器初始化失败、已退回兼容渲染器的原因；没有退回时为 null。</summary>
+    public string? RendererFallback { get; }
+
+    /// <summary>
+    /// 按选项创建会话。高质量渲染器写成 <c>gpu-next,gpu</c>：视频输出在加载第一个文件时才创建，gpu-next 不可用（显卡 / 驱动不支持）时
+    /// mpv 按顺序退回 gpu，实际使用的渲染器见诊断里的「渲染器」。会话本身创建失败时同样退回默认会话并记下原因。
+    /// HDR 输出：<c>target-colorspace-hint</c> 让交换链按片源标记 HDR，系统 HDR 关闭时不传，由 mpv 色调映射到 SDR。
+    /// </summary>
+    private static MpvSession CreateSession(MpvEngineOptions options, out string? fallback)
+    {
+        fallback = null;
+        if (options.Renderer == MpvRenderer.Compatible) return new MpvSession();
+        var rendering = new Dictionary<string, string>
+        {
+            ["vo"] = "gpu-next,gpu",
+            // 动态色调映射：按场景亮度直方图计算峰值，HDR → SDR 时高光与暗部细节更好。
+            ["hdr-compute-peak"] = "yes",
+            ["target-colorspace-hint"] = options.HdrOutput ? "yes" : "no"
+        };
+        try
+        {
+            return new MpvSession(rendering);
+        }
+        catch (InvalidOperationException error)
+        {
+            fallback = error.Message;
+            return new MpvSession();
+        }
+    }
+
     public double? CurrentFrameRate() =>
         _stopped ? null : _session.GetDouble("estimated-vf-fps") ?? _session.GetDouble("container-fps");
 
@@ -109,9 +152,17 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             ("输出色域", "video-target-params/primaries"), ("输出传递函数", "video-target-params/gamma"),
             ("音轨", "current-tracks/audio/lang"), ("字幕轨", "current-tracks/sub/lang"), ("字幕格式", "current-tracks/sub/codec"),
             ("音频解码器", "audio-codec-name"), ("音频输出格式", "audio-out-params/format"), ("音频输出声道", "audio-out-params/channels"),
-            ("丢帧（解码）", "decoder-frame-drop-count"), ("丢帧（输出）", "frame-drop-count")
+            ("丢帧（解码）", "decoder-frame-drop-count"), ("丢帧（输出）", "frame-drop-count"),
+            // HDR 静态元数据（片源未标记时不显示）与输出峰值。
+            ("渲染器", "current-vo"), ("HDR 最大亮度 (nit)", "video-params/max-luma"), ("HDR 最小亮度 (nit)", "video-params/min-luma"),
+            ("MaxCLL (nit)", "video-params/max-cll"), ("MaxFALL (nit)", "video-params/max-fall"), ("输出峰值", "video-target-params/sig-peak")
         ];
-        return [.. items.Select(item => (item.Name, Value: _session.TryGetText(item.Property))).Where(item => !string.IsNullOrEmpty(item.Value))!];
+        var lines = items
+            .Select(item => (item.Name, Value: Tidy(_session.TryGetText(item.Property))))
+            .Where(item => !string.IsNullOrEmpty(item.Value) && item.Value != "0")
+            .ToList();
+        if (RendererFallback is { } reason) lines.Add(("渲染器回退", reason));
+        return lines!;
     }
 
     public void Load(PlaybackSource source)

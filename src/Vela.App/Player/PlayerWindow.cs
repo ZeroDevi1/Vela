@@ -163,7 +163,7 @@ public sealed class PlayerWindow : Window
     private PlayerWindow(AppModel model, PlaybackRequest request)
     {
         _model = model;
-        _session = new PlayerSession(model, request);
+        _session = new PlayerSession(model, request, () => PlaybackCapabilityProbe.IsHdrDisplay(AppWindow.Id));
         _controller = _session.Controller;
         _preferences = model.PlayerPreferences;
 
