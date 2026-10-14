@@ -10,6 +10,7 @@ namespace Vela.App;
 /// <summary>
 /// 首页：分类（首页 / 电影 / 剧集）、轮播、媒体库、继续观看、接下来、各库最近添加；电影 / 剧集分类下按风格分区。
 /// 数据按屏幕实例缓存：返回首页不重复请求，手动刷新或切换服务器（标签被重建）时重新加载。
+/// 没有网络时改为显示已下载的内容（离线首页），网络恢复后回到正常首页。
 /// </summary>
 internal sealed class HomeScreen : Screen
 {
@@ -24,12 +25,46 @@ internal sealed class HomeScreen : Screen
 
     public override string Title => "首页";
 
+    /// <summary>离线首页的下载列表；只在离线显示期间存在。</summary>
+    private DownloadList? _offline;
+
     public override void Appeared()
     {
-        if (_content is null && !_loading) _ = LoadAsync();
+        App.Network.PropertyChanged += OnNetworkChanged;
+        App.Downloads.PropertyChanged += OnDownloadsChanged;
+        if (_content is null && !_loading && App.Network.IsOnline) _ = LoadAsync();
     }
 
-    public override void Disappeared() => _loadSource?.Cancel();
+    public override void Disappeared()
+    {
+        App.Network.PropertyChanged -= OnNetworkChanged;
+        App.Downloads.PropertyChanged -= OnDownloadsChanged;
+        _loadSource?.Cancel();
+    }
+
+    private void OnNetworkChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(NetworkStatus.IsOnline)) return;
+        Refresh();
+        if (App.Network.IsOnline && _content is null && !_loading) _ = LoadAsync();
+    }
+
+    private void OnDownloadsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => _offline?.Update();
+
+    /// <summary>离线首页：说明 + 已完成的下载（点按离线播放）。</summary>
+    private ScrollViewer OfflineView()
+    {
+        _offline = new DownloadList(App, () => XamlRoot, completedOnly: true);
+        var list = (FrameworkElement)_offline.Element;
+        list.Margin = new Thickness(PageMargin, 0, PageMargin, 0);
+        return Page(
+            new InfoBar
+            {
+                Severity = InfoBarSeverity.Informational, IsOpen = true, IsClosable = false, Title = "当前没有网络连接",
+                Message = "可以播放已下载的内容。", Margin = new Thickness(PageMargin, 0, PageMargin, 0)
+            },
+            list);
+    }
 
     private async Task LoadAsync()
     {
@@ -76,6 +111,8 @@ internal sealed class HomeScreen : Screen
 
     protected override UIElement Build()
     {
+        _offline = null;
+        if (!App.Network.IsOnline) return OfflineView();
         var stack = new StackPanel { Spacing = VelaTheme.SpacingXL, Padding = new Thickness(0, VelaTheme.SpacingXS, 0, VelaTheme.SpacingXL) };
         if (_content is null)
         {

@@ -43,6 +43,8 @@ public sealed class AppModel : IDisposable
     /// <summary>各媒体服务器的 Seerr 连接。</summary>
     public SeerrService Seerr { get; }
     public TraktService Trakt { get; }
+    /// <summary>离线下载；进行中的下载随进程结束而中断，下次启动时续跑。</summary>
+    public DownloadManager Downloads { get; }
 
     /// <summary>主窗口内容区的版式分档，由主窗口随尺寸更新；变化时触发 <see cref="LayoutChanged"/>。</summary>
     public VelaLayout Layout
@@ -138,6 +140,7 @@ public sealed class AppModel : IDisposable
         Subscriptions = new SubscriptionService(Preferences, connections);
         Seerr = new SeerrService(Preferences, connections);
         var traktLogger = LoggerFactory.CreateLogger<TraktService>();
+        Downloads = new DownloadManager(VelaPaths.Root, Client);
         Trakt = new TraktService(Preferences, connections, reason => traktLogger.LogWarning("Trakt scrobble 失败：{Reason}", reason));
 
         // 图片控件经磁盘缓存取图；海报角标与标题对齐跟随偏好。
@@ -153,6 +156,8 @@ public sealed class AppModel : IDisposable
 
         // 启动时按当前网络评估一次线路，之后随网络变化评估。
         LineRouter.HandleAccessChange(Network.Access);
+        // 须在设置传输失败回调与迁移账号之后：续跑会创建 client。
+        Downloads.ResumeInterrupted();
         Network.PropertyChanged += (_, change) =>
         {
             if (change.PropertyName == nameof(NetworkStatus.Access)) LineRouter.HandleAccessChange(Network.Access);
@@ -220,6 +225,7 @@ public sealed class AppModel : IDisposable
     public void Dispose()
     {
         Network.Dispose();
+        Downloads.Dispose();
         _host.Dispose();
     }
 }

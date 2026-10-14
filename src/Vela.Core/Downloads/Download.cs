@@ -73,6 +73,11 @@ public sealed record DownloadRecord
     public string? PlaySessionId { get; init; }
     /// <summary>转码下载时选择的音轨（<c>MediaStream.Index</c>）；原画下载包含全部音轨，为 null。</summary>
     public int? AudioStreamIndex { get; init; }
+    /// <summary>
+    /// 下载地址相对服务器根的路径与查询（不含访问 token），暂停后继续、应用重启后续跑时据此重新拼出带 token 的地址。
+    /// 记录文件以明文保存，所以不能存完整地址。下载完成后不再使用。
+    /// </summary>
+    public string? SourcePath { get; init; }
 
     /// <summary>新建一条排队中的记录。</summary>
     /// <param name="createdAt">null 时取当前时间。</param>

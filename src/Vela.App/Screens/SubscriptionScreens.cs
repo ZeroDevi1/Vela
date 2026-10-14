@@ -13,13 +13,14 @@ namespace Vela.App;
 /// <summary>订阅页与「我的请求」共用的列表行：小海报 + 标题 + 副标题，可选右侧附件；有打开动作时整行可点。</summary>
 internal static class ListRows
 {
-    public static UIElement Row(Uri? poster, string title, string? subtitle, Action? open, UIElement? accessory = null, string? caption = null)
+    public static UIElement Row(Uri? poster, string title, string? subtitle, Action? open, UIElement? accessory = null, string? caption = null, UIElement? extra = null)
     {
         var image = new RemoteImage("") { Source = poster, DecodePixelWidth = 96, Width = 48, Height = 72, CornerRadius = new CornerRadius(VelaTheme.ControlRadius) };
         var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(new TextBlock { Text = title, Style = VelaStyles.BodyStrong, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
         if (!string.IsNullOrEmpty(subtitle)) text.Children.Add(VelaStyles.SingleLine(subtitle, VelaStyles.BodySecondary));
         if (!string.IsNullOrEmpty(caption)) text.Children.Add(VelaStyles.SingleLine(caption, VelaStyles.CaptionSecondary));
+        if (extra is not null) text.Children.Add(extra);
         var grid = new Grid { ColumnSpacing = VelaTheme.SpacingM };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });

@@ -71,6 +71,16 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         return content;
     }
 
+    /// <summary>下载按钮的字形：已下载 / 下载中 / 已暂停 / 未下载。</summary>
+    private string DownloadGlyph(MediaItem item)
+    {
+        var records = App.Downloads.RecordsFor(item.ServerId, item.Id);
+        if (records.Any(record => record.State == DownloadState.Completed)) return "";
+        if (records.Any(record => record.State is DownloadState.Downloading or DownloadState.Queued)) return "";
+        if (records.Any(record => record.State == DownloadState.Paused)) return "";
+        return "";
+    }
+
     private async Task LoadAdminAsync(MediaServerClient client)
     {
         try
@@ -289,6 +299,19 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             await client.RefreshMetadataAsync(item.Id);
             return "已提交刷新，服务器完成后重新打开本页即可看到更新";
         }));
+        if (item.Kind.IsPlayable())
+        {
+            var download = new Button { Content = new FontIcon { Glyph = DownloadGlyph(item), FontSize = 16 }, Padding = new Thickness(9, 5, 9, 6), VerticalAlignment = VerticalAlignment.Stretch };
+            AutomationProperties.SetName(download, "下载");
+            ToolTipService.SetToolTip(download, "下载");
+            download.Click += async (_, _) =>
+            {
+                if (XamlRoot is not { } root) return;
+                await DownloadDialogs.ShowItemAsync(App, root, item, SelectedSource(content));
+                Refresh();
+            };
+            row.Children.Add(download);
+        }
         if (_isAdmin)
         {
             var manage = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Padding = new Thickness(9, 5, 9, 6), VerticalAlignment = VerticalAlignment.Stretch };
@@ -407,7 +430,18 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Margin = new Thickness(PageMargin, 0, PageMargin, 0), HorizontalAlignment = HorizontalAlignment.Left
         };
         AutomationProperties.SetName(picker, $"季：{selected.Name}");
-        yield return picker;
+        picker.Margin = new Thickness(0);
+        var downloadSeason = new Button { Content = "下载本季" };
+        downloadSeason.Click += async (_, _) =>
+        {
+            if (XamlRoot is not { } root) return;
+            await DownloadDialogs.ShowSeasonAsync(App, root, content.Item.ServerId, content.Item.Id, selected.Id, $"{content.Item.Name} · {selected.Name}");
+        };
+        yield return new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS, Margin = new Thickness(PageMargin, 0, PageMargin, 0),
+            Children = { picker, downloadSeason }
+        };
 
         if (_seasonError is { } error) yield return Failure(error, () => _ = LoadSeasonAsync(content));
         else if (_seasonEpisodes is null) yield return Loading();

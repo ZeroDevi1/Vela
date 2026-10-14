@@ -208,7 +208,7 @@ public sealed partial class MainWindow : Window
         }
 
         Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "浏览" });
-        foreach (var tab in (AppTab[])[AppTab.Home, AppTab.Media, AppTab.Favorites, AppTab.Discover, AppTab.Subscriptions])
+        foreach (var tab in (AppTab[])[AppTab.Home, AppTab.Media, AppTab.Favorites, AppTab.Discover, AppTab.Subscriptions, AppTab.Downloads])
         {
             Nav.MenuItems.Add(TabItem(tab));
         }
@@ -366,6 +366,7 @@ public sealed partial class MainWindow : Window
             AppTab.Favorites => new FavoritesScreen(),
             AppTab.Discover => new DiscoverScreen(),
             AppTab.Subscriptions => new SubscriptionsScreen(),
+            AppTab.Downloads => new DownloadsScreen(),
             AppTab.Settings => new SettingsScreen(),
             AppTab.Search => _searchScreen = new SearchScreen { CompletionsChanged = completions => SearchBox.ItemsSource = completions },
             _ => throw new ArgumentOutOfRangeException(nameof(tab))
