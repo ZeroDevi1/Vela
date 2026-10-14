@@ -226,6 +226,14 @@ public sealed class PlayerPreferences(IPreferenceStore store) : ObservableObject
     /// <summary>播放器独立亮度：对画面做增益（不改变显示器亮度）。</summary>
     public bool IndependentBrightness { get => store.Get("player.independentBrightness", false); set => Set("player.independentBrightness", value); }
     /// <summary>画面亮度 0...1，0.5 为不调整。</summary>
+    /// <summary>
+    /// 控制块相对默认位置（底部居中）的偏移，按播放器内容区宽 / 高的比例记（-1...1），窗口大小变化后保持相对位置。
+    /// 两者均为 0 表示默认位置。Windows 增项（macOS 的控制层固定）。
+    /// </summary>
+    public double ControlsOffsetX { get => Math.Clamp(store.Get("player.controls.offsetX", 0.0), -1, 1); set => Set("player.controls.offsetX", value); }
+    /// <inheritdoc cref="ControlsOffsetX"/>
+    public double ControlsOffsetY { get => Math.Clamp(store.Get("player.controls.offsetY", 0.0), -1, 1); set => Set("player.controls.offsetY", value); }
+
     public double PlayerBrightness { get => Math.Clamp(store.Get("player.brightness", 0.5), 0, 1); set => Set("player.brightness", value); }
     public ProgressTimeMode ProgressTimeMode { get => Choice("player.progressTimeMode", ProgressTimeMode.Total); set => SetChoice("player.progressTimeMode", value); }
     /// <summary>控制栏自动隐藏秒数；0 为不自动隐藏。</summary>

@@ -35,12 +35,17 @@ public sealed class PlayerWindow : Window
     /// <summary>顶行高度（DIP），与高标题栏的系统按钮同高。</summary>
     private const double TopRowHeight = 48;
     /// <summary>
-    /// 控制块离窗口底边的距离（DIP）：给画面底部的字幕留出约两行的高度，控制层显示时不遮住字幕。
+    /// 控制块离窗口底边的距离（DIP）：给画面底部的字幕（含双语两行）留出位置，控制层显示时不遮住字幕。
     /// 经验值；调大会让控制块更多地压在画面中部。
     /// </summary>
-    private const double ControlsBottomInset = 112;
+    private const double ControlsBottomInset = 140;
     /// <summary>跳过片头按钮与下一集卡片离底边的距离：位于控制块（约 80 DIP 高）上方。</summary>
     private const double OverlayBottomInset = ControlsBottomInset + 104;
+    /// <summary>内容区窄于此宽度（DIP）时隐藏次要按钮，置顶小窗等小窗口里控制块放得下。</summary>
+    private const double CompactWidth = 640;
+    /// <summary>内容区窄于 <see cref="CompactWidth"/>；由尺寸变化更新，刷新时据此隐藏次要按钮。</summary>
+    private bool _compactControls;
+    private Button _infoButton = null!;
     /// <summary>取得系统按钮实际宽度之前，顶行右侧的留白（DIP）。经验值：三个标题按钮在 100% 缩放下约 138。</summary>
     private const double CaptionInsetFallback = 138;
 
@@ -59,6 +64,11 @@ public sealed class PlayerWindow : Window
     private readonly Border _subtitleBox;
     private readonly TextBlock _subtitleText;
     private readonly Grid _controls = new();
+    /// <summary>底部控制块；拖动时经 <see cref="_controlShift"/> 偏移，偏移量按比例存入偏好。</summary>
+    private Border _controlCard = null!;
+    private readonly TranslateTransform _controlShift = new();
+    /// <summary>拖动控制块时按下的位置（相对内容区）与当时的偏移；未拖动时为 null。</summary>
+    private (Windows.Foundation.Point Pointer, double X, double Y)? _controlDrag;
     /// <summary>顶行：关闭按钮 + 拖动区。右边距随系统标题按钮的宽度更新。</summary>
     private readonly Grid _topRow = new() { Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, ColumnSpacing = 4 };
     /// <summary>窗口的拖动区（交给 <c>SetTitleBar</c>），里面只放不可交互的标题文字；按钮必须在它之外才能点到。</summary>
@@ -126,6 +136,8 @@ public sealed class PlayerWindow : Window
     private const int MiniWidth = 480, MiniHeight = 270, MiniMargin = 16;
     /// <summary>进入置顶小窗前的窗口位置与大小（物理像素）；不在小窗状态时为 null。</summary>
     private Windows.Graphics.RectInt32? _boundsBeforeMini;
+    /// <summary>进入置顶小窗前窗口是最大化的：退出时恢复最大化（最大化窗口的位置与大小不能直接存下来还原）。</summary>
+    private bool _maximizedBeforeMini;
     /// <summary>VR 转平面时按住拖动转视角：上一次的指针位置（相对输入层）；未按下时为 null。</summary>
     private Windows.Foundation.Point? _vrDragPoint;
     /// <summary>右键已点过一下、正在等待是否为双击。</summary>
@@ -246,7 +258,13 @@ public sealed class PlayerWindow : Window
             _playButton.Focus(FocusState.Programmatic);
         };
         // 窗口尺寸、全屏切换与 DPI 变化都会经过这里。
-        root.SizeChanged += (_, _) => UpdateCaptionInset();
+        root.SizeChanged += (_, _) =>
+        {
+            UpdateCaptionInset();
+            UpdateControlLayout(root);
+            // 控制块的默认位置要等这次布局完成才确定。
+            DispatcherQueue.TryEnqueue(ApplyControlOffset);
+        };
         Content = root;
         // 只有顶行的标题区域可拖动窗口；不指定时系统把顶部整条都当拖动区，顶行按钮会点不到。
         SetTitleBar(_dragRegion);
@@ -395,7 +413,7 @@ public sealed class PlayerWindow : Window
             Orientation = Orientation.Horizontal, Spacing = 2, HorizontalAlignment = HorizontalAlignment.Right,
             Children =
             {
-                MenuButton("", "播放信息", BuildInfoMenu), _audioButton, _subtitleButton, _qualityButton,
+                (_infoButton = MenuButton("", "播放信息", BuildInfoMenu)), _audioButton, _subtitleButton, _qualityButton,
                 MenuButton("", "倍速", BuildSpeedMenu), MenuButton("", "更多", BuildMoreMenu), _fullScreenButton
             }
         };
@@ -403,13 +421,107 @@ public sealed class PlayerWindow : Window
         _seekButtons = [(Button)left.Children[1], (Button)left.Children[3]];
         _speedButton = (Button)right.Children[4];
         var buttons = new Grid { Children = { left, right } };
-        _controls.Children.Add(new Border
+        _controlCard = new Border
         {
-            // 悬浮块：限宽并居中，宽窗口下不横贯整个画面。
+            // 悬浮块：限宽并居中，宽窗口下不横贯整个画面。默认位置在底部，可拖到别处（见 AttachControlDrag）。
             Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 960, Margin = new Thickness(16, 0, 16, ControlsBottomInset),
             Padding = new Thickness(16, 6, 12, 6),
             Child = new StackPanel { Spacing = 2, Children = { progressRow, buttons } }
-        });
+        };
+        AttachControlDrag(_controlCard);
+        _controls.Children.Add(_controlCard);
+    }
+
+    // 控制块拖动
+
+    /// <summary>
+    /// 按住控制块的空白处拖动它；按钮与进度条照常响应、不触发拖动。松开时把偏移按内容区宽 / 高的比例存入偏好，
+    /// 下次打开播放器、窗口大小变化后保持相对位置。双击空白处恢复默认位置。
+    /// </summary>
+    private void AttachControlDrag(Border card)
+    {
+        card.RenderTransform = _controlShift;
+        card.Loaded += (_, _) => ApplyControlOffset();
+        card.PointerPressed += (_, args) =>
+        {
+            if (Content is not FrameworkElement root || IsInsideControl(args.OriginalSource, card)) return;
+            var point = args.GetCurrentPoint(root);
+            if (!point.Properties.IsLeftButtonPressed) return;
+            _controlDrag = (point.Position, _controlShift.X, _controlShift.Y);
+            card.CapturePointer(args.Pointer);
+            _controller.PinControls(true);
+            args.Handled = true;
+        };
+        card.PointerMoved += (_, args) =>
+        {
+            if (_controlDrag is not { } drag || Content is not FrameworkElement root) return;
+            var position = args.GetCurrentPoint(root).Position;
+            SetControlShift(drag.X + position.X - drag.Pointer.X, drag.Y + position.Y - drag.Pointer.Y);
+            args.Handled = true;
+        };
+        void EndDrag()
+        {
+            if (_controlDrag is null || Content is not FrameworkElement root) return;
+            _controlDrag = null;
+            card.ReleasePointerCaptures();
+            _controller.PinControls(false);
+            if (root.ActualWidth <= 0 || root.ActualHeight <= 0) return;
+            _preferences.ControlsOffsetX = _controlShift.X / root.ActualWidth;
+            _preferences.ControlsOffsetY = _controlShift.Y / root.ActualHeight;
+        }
+        card.PointerReleased += (_, _) => EndDrag();
+        card.PointerCaptureLost += (_, _) => EndDrag();
+        card.DoubleTapped += (_, args) =>
+        {
+            if (IsInsideControl(args.OriginalSource, card)) return;
+            ResetControlPosition();
+            args.Handled = true;
+        };
+    }
+
+    /// <summary>事件源是否在控制块里的按钮、进度条等可交互控件内（这些控件的按下 / 双击不算拖动或复位）。</summary>
+    private static bool IsInsideControl(object source, Border card)
+    {
+        for (var element = source as DependencyObject; element is not null && element != card; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is Control) return true;
+        }
+        return false;
+    }
+
+    /// <summary>按偏好里的比例重新放置控制块；内容区尺寸变化（窗口、全屏、DPI）后在下一次布局完成时调用。</summary>
+    private void ApplyControlOffset()
+    {
+        if (Content is not FrameworkElement root || _controlDrag is not null) return;
+        SetControlShift(_preferences.ControlsOffsetX * root.ActualWidth, _preferences.ControlsOffsetY * root.ActualHeight);
+    }
+
+    /// <summary>设置偏移并限制在内容区内（顶部让出标题栏），控制块不会被拖出窗口。</summary>
+    private void SetControlShift(double x, double y)
+    {
+        if (Content is not FrameworkElement root || _controlCard.ActualWidth <= 0) return;
+        var offset = _controlCard.ActualOffset;
+        _controlShift.X = Math.Clamp(x, -offset.X, Math.Max(-offset.X, root.ActualWidth - offset.X - _controlCard.ActualWidth));
+        _controlShift.Y = Math.Clamp(y, TopRowHeight - offset.Y, Math.Max(TopRowHeight - offset.Y, root.ActualHeight - offset.Y - _controlCard.ActualHeight));
+    }
+
+    /// <summary>
+    /// 按内容区尺寸调整控制块：离底边的距离取高度的 17%（上限 <see cref="ControlsBottomInset"/>），小窗里不至于压到画面中部；
+    /// 窄于 <see cref="CompactWidth"/> 时隐藏次要按钮。跳过片头按钮与下一集卡片随之上下移动。
+    /// </summary>
+    private void UpdateControlLayout(FrameworkElement root)
+    {
+        var inset = Math.Min(ControlsBottomInset, root.ActualHeight * 0.17);
+        _controlCard.Margin = new Thickness(16, 0, 16, inset);
+        _skipButton.Margin = _upNextCard.Margin = new Thickness(0, 0, 24, inset + OverlayBottomInset - ControlsBottomInset);
+        _compactControls = root.ActualWidth < CompactWidth;
+    }
+
+    private void ResetControlPosition()
+    {
+        _preferences.ControlsOffsetX = 0;
+        _preferences.ControlsOffsetY = 0;
+        _controlShift.X = _controlShift.Y = 0;
     }
 
     /// <summary>系统标题按钮固定为深色主题的外观（浅色字形、透明底），高度与顶行一致。</summary>
@@ -754,6 +866,7 @@ public sealed class PlayerWindow : Window
             menu.Items.Add(brightness);
         }
         if (_controller.ZoomScale > 1) menu.Items.Add(Item("重置画面缩放", () => _controller.ResetZoom()));
+        if (_controlShift.X != 0 || _controlShift.Y != 0) menu.Items.Add(Item("重置控制栏位置", ResetControlPosition));
         if (_session.HasServerItem && _session.MpvAvailable)
         {
             var engines = new MenuFlyoutSubItem { Text = "切换内核" };
@@ -858,9 +971,11 @@ public sealed class PlayerWindow : Window
 
         static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in _seekButtons) button.Visibility = Shown(_preferences.ButtonSeek);
-        _previousButton.Visibility = _nextButton.Visibility = Shown(_preferences.ButtonSwitchMedia);
+        // 窄窗口（小窗）里只保留播放、快退快进、音量、音轨、字幕、更多与全屏。
+        _previousButton.Visibility = _nextButton.Visibility = Shown(_preferences.ButtonSwitchMedia && !_compactControls);
         _playButton.Visibility = Shown(_preferences.ButtonPlayPause);
-        if (_speedButton is not null) _speedButton.Visibility = Shown(_preferences.ButtonSpeed);
+        if (_speedButton is not null) _speedButton.Visibility = Shown(_preferences.ButtonSpeed && !_compactControls);
+        _infoButton.Visibility = _qualityButton.Visibility = Shown(!_compactControls);
 
         var position = _controller.ScrubTime ?? engine.CurrentTime;
         _syncingProgress = true;
@@ -1254,10 +1369,12 @@ public sealed class PlayerWindow : Window
             presenter.PreferredMinimumWidth = 480;
             presenter.PreferredMinimumHeight = 300;
             AppWindow.MoveAndResize(previous);
+            if (_maximizedBeforeMini) presenter.Maximize();
             _controller.ShowMessage("已退出小窗", seconds: 1.5);
             return;
         }
-        if (presenter.State == OverlappedPresenterState.Maximized) presenter.Restore();
+        _maximizedBeforeMini = presenter.State == OverlappedPresenterState.Maximized;
+        if (_maximizedBeforeMini) presenter.Restore();
         _boundsBeforeMini = new Windows.Graphics.RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
         var scale = (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
         var (width, height, margin) = ((int)(MiniWidth * scale), (int)(MiniHeight * scale), (int)(MiniMargin * scale));
@@ -1279,6 +1396,8 @@ public sealed class PlayerWindow : Window
             return;
         }
         if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) ToggleFullScreen();
+        // 从置顶小窗进入时先恢复成普通窗口：退出画中画后回到原来的位置与大小，而不是停在小窗状态。
+        if (_boundsBeforeMini is not null) ToggleMiniWindow();
         AppWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
     }
 
