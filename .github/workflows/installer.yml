@@ -77,8 +77,13 @@ jobs:
         shell: pwsh
         run: ./scripts/Collect-DependencyNotices.ps1 -OutputDirectory artifacts/dependency-notices -BuildDirectory artifacts/Vela-win-x64
 
+      # 推 tag 时 MSI 进 Release，不再占用工作流附件存储（账号的附件配额满时上传会失败，曾导致 Release 步骤被跳过）。
+      # 手动运行时上传为附件，只保留 7 天；配额满等上传失败不影响构建结果。
       - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        continue-on-error: true
         with:
+          retention-days: 7
           name: Vela-${{ steps.version.outputs.value }}-win-x64
           path: |
             installer/bin/Release/Vela-${{ steps.version.outputs.value }}-win-x64.msi
