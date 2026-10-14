@@ -184,19 +184,59 @@ public static class MediaFormat
     }
 
     /// <summary>
-    /// 音轨 / 字幕菜单项的两行文字。主标题：中文语言名（无法识别时用原始标题）；
-    /// 副标题：原始标题、参数、标记；图形字幕注明由服务器烧录或内核渲染（<paramref name="imageSubtitleNote"/>）。
+    /// 音轨 / 字幕菜单项的两行文字，尽量用中文表达。
+    /// 主标题：中文语言名；语言未知时用封装内的轨道标题，音轨再退到「编码 + 声道」（如「FLAC 立体声」），字幕退到服务器标题。
+    /// 副标题：含中文等非 ASCII 字符的轨道标题（如「简日双语」；英文标题多半只是语言名，与主标题重复，不再列出）、
+    /// 编码与声道 / 字幕格式、采样率与码率、默认 / 强制 / 外挂标记；图形字幕注明由谁渲染（<paramref name="imageSubtitleNote"/>）。
     /// </summary>
     public static (string Primary, string Secondary) StreamTexts(MediaStreamInfo stream, string imageSubtitleNote = "图形字幕")
     {
         var label = stream.TrackLabel ?? new TrackLabel($"轨道 {stream.Index}", null, [], []);
+        var isAudio = stream.Type == "Audio";
+        var technical = isAudio
+            ? string.Join(" ", ((string?[])[CodecName(stream.Codec), ChannelName(stream.Channels)]).OfType<string>())
+            : CodecName(stream.Codec) ?? "";
+        var title = string.IsNullOrWhiteSpace(stream.Title) ? null : stream.Title.Trim();
+        var primary = label.LanguageName ?? title ?? (isAudio && technical.Length > 0 ? technical : label.Title);
+
         var secondary = new List<string>();
-        if (label.LanguageName is not null) secondary.Add(label.Title);
+        if (title is not null && title != primary && title.Any(character => character > 0x7F)) secondary.Add(title);
+        if (technical.Length > 0 && technical != primary) secondary.Add(technical);
         secondary.AddRange(label.Details);
-        secondary.AddRange(label.Flags.Select(TrackLabelFormatter.FlagTitle));
         if (stream.Type == "Subtitle" && !stream.IsTextSubtitle) secondary.Add(imageSubtitleNote);
-        return (label.LanguageName ?? label.Title, string.Join(" · ", secondary));
+        secondary.AddRange(label.Flags.Select(TrackLabelFormatter.FlagTitle));
+        return (primary, string.Join(" · ", secondary));
     }
+
+    /// <summary>编码的常见写法（字幕格式按通行叫法，如 subrip → SRT）；未知编码转大写，缺失为 null。</summary>
+    internal static string? CodecName(string? codec) => codec?.ToLowerInvariant() switch
+    {
+        null or "" => null,
+        "subrip" or "srt" => "SRT",
+        "ass" or "ssa" => "ASS",
+        "webvtt" or "vtt" => "WebVTT",
+        "mov_text" => "MP4 字幕",
+        "pgssub" or "pgs" or "hdmv_pgs_subtitle" => "PGS",
+        "dvdsub" or "dvd_subtitle" or "vobsub" => "VobSub",
+        "dvbsub" or "dvb_subtitle" => "DVB",
+        "eac3" => "E-AC3",
+        "truehd" => "TrueHD",
+        "dts" => "DTS",
+        "opus" => "Opus",
+        "vorbis" => "Vorbis",
+        var other => other.ToUpperInvariant()
+    };
+
+    /// <summary>声道数的中文说法；未知为 null。</summary>
+    internal static string? ChannelName(int? channels) => channels switch
+    {
+        null or <= 0 => null,
+        1 => "单声道",
+        2 => "立体声",
+        6 => "5.1 声道",
+        8 => "7.1 声道",
+        var count => $"{count} 声道"
+    };
 
     /// <summary>媒体信息中一条流的全部属性（名称、值），空值省略。</summary>
     public static IReadOnlyList<(string Name, string Value)> StreamRows(MediaStreamInfo stream)

@@ -34,6 +34,13 @@ public sealed class PlayerWindow : Window
     private const double VolumeStep = 0.05;
     /// <summary>顶行高度（DIP），与高标题栏的系统按钮同高。</summary>
     private const double TopRowHeight = 48;
+    /// <summary>
+    /// 控制块离窗口底边的距离（DIP）：给画面底部的字幕留出约两行的高度，控制层显示时不遮住字幕。
+    /// 经验值；调大会让控制块更多地压在画面中部。
+    /// </summary>
+    private const double ControlsBottomInset = 112;
+    /// <summary>跳过片头按钮与下一集卡片离底边的距离：位于控制块（约 80 DIP 高）上方。</summary>
+    private const double OverlayBottomInset = ControlsBottomInset + 104;
     /// <summary>取得系统按钮实际宽度之前，顶行右侧的留白（DIP）。经验值：三个标题按钮在 100% 缩放下约 138。</summary>
     private const double CaptionInsetFallback = 138;
 
@@ -75,7 +82,7 @@ public sealed class PlayerWindow : Window
     private readonly Button _skipButton = new()
     {
         Style = VelaStyles.OverlayButton, Padding = new Thickness(16, 8, 16, 8), HorizontalAlignment = HorizontalAlignment.Right,
-        VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120), Visibility = Visibility.Collapsed
+        VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, OverlayBottomInset), Visibility = Visibility.Collapsed
     };
     private readonly Border _upNextCard;
     private readonly TextBlock _upNextHeading = VelaStyles.SingleLine("", VelaStyles.CaptionSecondary);
@@ -243,8 +250,8 @@ public sealed class PlayerWindow : Window
         Content = root;
         // 只有顶行的标题区域可拖动窗口；不指定时系统把顶部整条都当拖动区，顶行按钮会点不到。
         SetTitleBar(_dragRegion);
-        // 播放器默认以全屏打开；Esc 或全屏按钮回到窗口（窗口大小为上面设定的初始值）。
-        ToggleFullScreen();
+        // 播放器默认以带标题栏的最大化窗口打开；全屏由 F / 全屏按钮切换。
+        if (AppWindow.Presenter is OverlappedPresenter opening) opening.Maximize();
 
         _controller.OnRequestClose = Close;
         _nowPlaying = new NowPlaying(_session, DispatcherQueue);
@@ -399,7 +406,7 @@ public sealed class PlayerWindow : Window
         _controls.Children.Add(new Border
         {
             // 悬浮块：限宽并居中，宽窗口下不横贯整个画面。
-            Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 960, Margin = new Thickness(16),
+            Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 960, Margin = new Thickness(16, 0, 16, ControlsBottomInset),
             Padding = new Thickness(16, 6, 12, 6),
             Child = new StackPanel { Spacing = 2, Children = { progressRow, buttons } }
         });
@@ -437,7 +444,7 @@ public sealed class PlayerWindow : Window
         return new Border
         {
             Style = VelaStyles.OverlayCard, Padding = new Thickness(16),
-            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, 120),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 24, OverlayBottomInset),
             Width = 300, Visibility = Visibility.Collapsed,
             Child = new StackPanel
             {
@@ -485,7 +492,7 @@ public sealed class PlayerWindow : Window
         foreach (var audio in stream.MediaSource.AudioStreams)
         {
             var index = audio.Index;
-            menu.Items.Add(Choice(TrackTitle(audio), "audio", !muted && index == _session.AudioIndex, () =>
+            menu.Items.Add(TrackChoice(audio, "audio", !muted && index == _session.AudioIndex, () =>
             {
                 _controller.Engine.SetMuted(false);
                 _ = _session.SelectAudioAsync(index);
@@ -500,7 +507,7 @@ public sealed class PlayerWindow : Window
         foreach (var subtitle in stream.MediaSource.SubtitleStreams)
         {
             var index = subtitle.Index;
-            menu.Items.Add(Choice(TrackTitle(subtitle), "subtitle", index == _session.SubtitleIndex, () => _ = _session.SelectSubtitleAsync(index)));
+            menu.Items.Add(TrackChoice(subtitle, "subtitle", index == _session.SubtitleIndex, () => _ = _session.SelectSubtitleAsync(index)));
         }
         if (_session.HasServerItem) menu.Items.Add(Item("在线搜索字幕…", () => _ = SearchSubtitlesAsync()));
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -809,8 +816,18 @@ public sealed class PlayerWindow : Window
         return item;
     }
 
-    private static string TrackTitle(MediaStreamInfo stream) =>
-        stream.DisplayTitle ?? stream.Title ?? stream.Language ?? $"轨道 {stream.Index}";
+    /// <summary>
+    /// 音轨 / 字幕菜单项：主文字为中文语言名（无法识别时为原始标题），原始标题、参数与默认 / 外挂等标记放在右侧的灰色说明里
+    /// （与详情页的轨道选择一致，见 <see cref="MediaFormat.StreamTexts"/>）。
+    /// </summary>
+    private RadioMenuFlyoutItem TrackChoice(MediaStreamInfo stream, string group, bool isChecked, Action click)
+    {
+        // 图形字幕：mpv 自己渲染，系统内核需要服务器烧录进画面。
+        var (primary, secondary) = MediaFormat.StreamTexts(stream, _controller.Engine is ISubtitleRendering ? "图形字幕" : "图形字幕 · 服务器烧录");
+        var item = Choice(primary, group, isChecked, click);
+        if (secondary.Length > 0) item.KeyboardAcceleratorTextOverride = secondary;
+        return item;
+    }
 
     // 刷新
 
@@ -1124,6 +1141,13 @@ public sealed class PlayerWindow : Window
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        // 菜单或对话框打开时按键归它们（Esc 关菜单、空格 / 方向键选项）；这里是隧道事件，不让开就会先被播放器处理，
+        // 例如 Esc 在关菜单的同时关掉播放器。悬停提示也是弹出层，不算在内。
+        if (Content.XamlRoot is { } root
+            && Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child is not ToolTip))
+        {
+            return;
+        }
         var control = IsDown(VirtualKey.Control);
         var shift = IsDown(VirtualKey.Shift);
         var handled = true;

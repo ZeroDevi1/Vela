@@ -58,10 +58,18 @@ public class MediaFormatTests
     [Fact]
     public void StreamTextsAndRows()
     {
-        var audio = Stream(""" "Type":"Audio","Language":"jpn","DisplayTitle":"Japanese AAC stereo (Default)","SampleRate":48000,"IsDefault":true """);
-        Assert.Equal(("日语", "Japanese AAC stereo · 48 kHz · 默认"), MediaFormat.StreamTexts(audio));
+        var audio = Stream(""" "Type":"Audio","Language":"jpn","DisplayTitle":"Japanese AAC stereo (Default)","Codec":"aac","Channels":2,"SampleRate":48000,"IsDefault":true """);
+        Assert.Equal(("日语", "AAC 立体声 · 48 kHz · 默认"), MediaFormat.StreamTexts(audio));
+        // 没有语言标记的音轨：主标题用编码与声道的中文说法。
+        var unknown = Stream(""" "Type":"Audio","DisplayTitle":"FLAC stereo (Default)","Codec":"flac","Channels":2,"IsDefault":true """);
+        Assert.Equal(("FLAC 立体声", "默认"), MediaFormat.StreamTexts(unknown));
         var pgs = Stream(""" "Type":"Subtitle","Language":"xx","DisplayTitle":"Signs","Codec":"pgssub" """);
-        Assert.Equal(("Signs", "图形字幕"), MediaFormat.StreamTexts(pgs));
+        Assert.Equal(("Signs", "PGS · 图形字幕"), MediaFormat.StreamTexts(pgs));
+        // 中文描述性标题保留在副标题里；英文标题只是语言名，不重复。
+        var bilingual = Stream(""" "Type":"Subtitle","Language":"chi","Title":"简日双语","Codec":"ass","IsExternal":true """);
+        Assert.Equal(("简体中文", "简日双语 · ASS · 外挂"), MediaFormat.StreamTexts(bilingual));
+        var english = Stream(""" "Type":"Subtitle","Language":"chi","Title":"Chinese Simplified","DisplayTitle":"Chinese Simplified (ASS)","Codec":"ass" """);
+        Assert.Equal("ASS", MediaFormat.StreamTexts(english).Secondary);
 
         var rows = MediaFormat.StreamRows(Stream(""" "Type":"Video","Codec":"hevc","CodecTag":"hvc1","Width":3840,"Height":2160,"ColorTransfer":"smpte2084","IsDefault":true """));
         Assert.Contains(("编码", "hevc / hvc1"), rows);
