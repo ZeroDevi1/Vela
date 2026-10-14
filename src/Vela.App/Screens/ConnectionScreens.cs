@@ -20,20 +20,24 @@ internal abstract class FormScreen : Screen
     protected string? Error { get; set; }
 
     /// <summary>一组：小标题 + 若干行，限制宽度以便阅读。</summary>
-    protected StackPanel Group(string title, params UIElement?[] rows) => Group(title, 560, rows);
+    protected Grid Group(string title, params UIElement?[] rows) => Group(title, 560, rows);
 
     /// <param name="maxWidth">分组的最大宽度；图片网格等较宽的内容用 <see cref="double.PositiveInfinity"/>。</param>
-    protected StackPanel Group(string title, double maxWidth, params UIElement?[] rows)
+    protected Grid Group(string title, double maxWidth, params UIElement?[] rows)
     {
         var heading = new TextBlock { Text = title, Style = VelaStyles.BodyStrong };
         AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
-        var group = new StackPanel { Spacing = VelaTheme.SpacingS, MaxWidth = maxWidth, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
+        var group = new StackPanel { Spacing = VelaTheme.SpacingS };
         group.Children.Add(heading);
         foreach (var row in rows)
         {
             if (row is not null) group.Children.Add(row);
         }
-        return group;
+        // 用列的最大宽度而不是面板的：靠左的面板会按内容收缩，各组宽度随内容参差；列在上限内铺满可用宽度。
+        var host = new Grid { Margin = new Thickness(PageMargin, 0, PageMargin, 0), Children = { group } };
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MaxWidth = maxWidth });
+        host.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        return host;
     }
 
     /// <summary>只读的「名称：值」行。</summary>

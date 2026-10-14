@@ -318,11 +318,12 @@ internal sealed class ActivityLogScreen(string serverId) : Screen
         grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 16, Foreground = (Brush)Application.Current.Resources[brush], VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) });
         var text = new StackPanel { Spacing = 2 };
         text.Children.Add(new TextBlock { Text = entry.Name, Style = VelaStyles.Body, TextWrapping = TextWrapping.Wrap });
-        if ((entry.ShortOverview ?? entry.Overview) is { Length: > 0 } detail)
-        {
-            text.Children.Add(new TextBlock { Text = detail, Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap, MaxLines = 3 });
-        }
-        if (entry.Date is { } date) text.Children.Add(new TextBlock { Text = date.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture), Style = VelaStyles.CaptionSecondary });
+        // 时间与详情放在同一行：各占一行时时间离下一条更近，容易被看成下一条的标题。
+        var caption = string.Join(" · ", ((string?[])
+        [
+            entry.Date?.ToLocalTime().ToString("M月d日 HH:mm", CultureInfo.InvariantCulture), entry.ShortOverview ?? entry.Overview
+        ]).Where(part => !string.IsNullOrEmpty(part)));
+        if (caption.Length > 0) text.Children.Add(new TextBlock { Text = caption, Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap, MaxLines = 3 });
         Grid.SetColumn(text, 1);
         grid.Children.Add(text);
         return grid;
