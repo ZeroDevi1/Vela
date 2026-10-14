@@ -11,7 +11,7 @@ namespace Vela.App;
 /// <summary>
 /// 聚合搜索（输入框在主窗口标题栏，经 <see cref="Search"/> 传入关键词）：同时搜索所有非私密服务器，结果按电影 / 剧集 / 单集分类、按标题与关键词的匹配程度排序；单个源失败单独提示。
 /// 未输入时显示当前服务器的随机推荐（私密服务器不显示：搜索页是跨服务器入口）。
-/// TMDB 与豆瓣来源随 W8 的连接设置接入。
+/// 另外搜索 TMDB（已配置凭据时）与豆瓣（经 MoviePilot，已连接时）：这两类是目录条目，进入目录详情后再按 provider id 匹配服务器资源。
 /// </summary>
 internal sealed class SearchScreen : Screen
 {
@@ -23,6 +23,12 @@ internal sealed class SearchScreen : Screen
     private readonly StackPanel _results = new() { Spacing = VelaTheme.SpacingXL };
     private readonly HashSet<SearchKind> _kinds = [.. Enum.GetValues<SearchKind>()];
     private IReadOnlyList<FederatedSearchSection> _sections = [];
+    /// <summary>TMDB 结果；未配置或尚未搜索为 null。失败原因在 <see cref="_tmdbError"/>。</summary>
+    private IReadOnlyList<CatalogTitle>? _tmdb;
+    private string? _tmdbError;
+    /// <summary>豆瓣结果；未连接 MoviePilot 或尚未搜索为 null。失败原因在 <see cref="_doubanError"/>。</summary>
+    private IReadOnlyList<DoubanTitle>? _douban;
+    private string? _doubanError;
     private IReadOnlyList<MediaItem>? _suggestions;
     private string? _suggestionsServerId;
     private string _query = "";
@@ -75,6 +81,7 @@ internal sealed class SearchScreen : Screen
         if (string.IsNullOrWhiteSpace(text))
         {
             _sections = [];
+            (_tmdb, _tmdbError, _douban, _doubanError) = (null, null, null, null);
             _searching = false;
             CompletionsChanged?.Invoke(null);
             UpdateResults();
@@ -85,10 +92,17 @@ internal sealed class SearchScreen : Screen
             if (delay > TimeSpan.Zero) await Task.Delay(delay, source.Token);
             _searching = true;
             UpdateResults();
-            var sections = await App.Search.SearchAsync(text, App.SearchableSources, cancellationToken: source.Token);
+            var servers = App.Search.SearchAsync(text, App.SearchableSources, cancellationToken: source.Token);
+            var tmdb = App.Catalog.Client is { } catalog ? Capture(() => catalog.SearchAsync(text, source.Token)) : null;
+            var douban = App.Subscriptions.IsConnected ? Capture(() => App.Subscriptions.SearchDoubanAsync(text, source.Token)) : null;
+            var sections = await servers;
+            var tmdbResult = tmdb is null ? default : await tmdb;
+            var doubanResult = douban is null ? default : await douban;
             // 期间用户继续输入时丢弃过期结果。
             if (source.IsCancellationRequested) return;
             _sections = sections;
+            (_tmdb, _tmdbError) = tmdbResult;
+            (_douban, _doubanError) = doubanResult;
             _searching = false;
             CompletionsChanged?.Invoke(SearchResults.Completions(SearchResults.Ranked(sections, text), text));
             UpdateResults();
@@ -96,6 +110,19 @@ internal sealed class SearchScreen : Screen
         catch (OperationCanceledException)
         {
             // 被新的输入取代。
+        }
+    }
+
+    /// <summary>目录源单独捕获失败：一个来源失败只影响自己的分区。</summary>
+    private static async Task<(IReadOnlyList<T>? Value, string? Error)> Capture<T>(Func<Task<IReadOnlyList<T>>> load)
+    {
+        try
+        {
+            return (await load(), null);
+        }
+        catch (Exception error) when (error is TmdbException or MoviePilotException or ApiException)
+        {
+            return (null, error.Message);
         }
     }
 
@@ -125,7 +152,8 @@ internal sealed class SearchScreen : Screen
             _results.Children.Add(Loading());
             return;
         }
-        if (ranked.Count == 0 && _sections.All(section => section.Error is null))
+        var catalogEmpty = (_tmdb?.Count ?? 0) == 0 && (_douban?.Count ?? 0) == 0 && _tmdbError is null && _doubanError is null;
+        if (ranked.Count == 0 && _sections.All(section => section.Error is null) && catalogEmpty)
         {
             _results.Children.Add(Message("", $"没有找到「{_query}」", "换个关键词试试；搜索范围是所有非私密服务器。"));
             return;
@@ -143,6 +171,60 @@ internal sealed class SearchScreen : Screen
         {
             _results.Children.Add(Warning($"{section.SourceName}：{section.Error}"));
         }
+        if (_tmdb is { Count: > 0 } tmdb)
+        {
+            _results.Children.Add(new MediaShelf(
+                $"TMDB（{tmdb.Count}）", [.. tmdb.Select(title => CatalogCards.Poster(title, Layout.PosterWidth(), () => Open(new CatalogDetailScreen(title))))], PageMargin));
+        }
+        if (_tmdbError is { } tmdbError) _results.Children.Add(Warning($"TMDB：{tmdbError}"));
+        if (_douban is { Count: > 0 } douban)
+        {
+            _results.Children.Add(new MediaShelf($"豆瓣（{douban.Count}）", [.. douban.Select(title => new MediaCardData
+            {
+                Title = title.Title, Subtitle = title.Year, ImageUrl = title.PosterUrl, Rating = title.Rating, Width = Layout.PosterWidth(),
+                Open = () => _ = OpenDoubanAsync(title)
+            })], PageMargin));
+        }
+        if (_doubanError is { } doubanError) _results.Children.Add(Warning($"豆瓣：{doubanError}"));
+    }
+
+    /// <summary>
+    /// 豆瓣条目 → 目录详情：只按豆瓣返回的 TMDB / IMDb id 换算，不按标题猜测。
+    /// 都没有（或 IMDb id 在 TMDB 找不到同类型条目）时说明原因，并可在浏览器打开豆瓣页面。
+    /// </summary>
+    private async Task OpenDoubanAsync(DoubanTitle title)
+    {
+        if (title.TmdbId is { } tmdbId)
+        {
+            Open(new CatalogDetailScreen(new CatalogTitle
+            {
+                TmdbId = tmdbId, MediaType = title.MediaType, Title = title.Title, Date = title.Year is { } year ? $"{year}-01-01" : null, VoteAverage = title.Rating
+            }));
+            return;
+        }
+        if (title.ImdbId is { } imdbId && App.Catalog.Client is { } client)
+        {
+            try
+            {
+                if ((await client.FindAsync(imdbId)).FirstOrDefault(candidate => candidate.MediaType == title.MediaType) is { } match)
+                {
+                    Open(new CatalogDetailScreen(match));
+                    return;
+                }
+            }
+            catch (Exception error) when (error is TmdbException or ApiException)
+            {
+                // 换算失败与没有 id 一样处理：下面的对话框说明无法匹配。
+            }
+        }
+        if (XamlRoot is not { } root) return;
+        var result = await new ContentDialog
+        {
+            XamlRoot = root, RequestedTheme = App.Theme, Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            Title = "无法匹配到 TMDB 条目", Content = "豆瓣没有提供该条目的 TMDB / IMDb id，无法确认它在服务器中对应哪部作品。",
+            PrimaryButtonText = "在豆瓣查看", CloseButtonText = "关闭"
+        }.ShowAsync();
+        if (result == ContentDialogResult.Primary) _ = Windows.System.Launcher.LaunchUriAsync(new Uri($"https://movie.douban.com/subject/{Uri.EscapeDataString(title.DoubanId)}/"));
     }
 
     /// <summary>类型筛选（至少保留一项）。</summary>
@@ -177,7 +259,7 @@ internal sealed class SearchScreen : Screen
         }
         else if (_suggestions.Count == 0)
         {
-            yield return Message("", "聚合搜索", "同时搜索所有非私密服务器。");
+            yield return Message("", "聚合搜索", "同时搜索所有非私密服务器，以及 TMDB（已配置时）与豆瓣（已连接 MoviePilot 时）。");
         }
         else
         {
