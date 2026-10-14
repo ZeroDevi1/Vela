@@ -359,18 +359,18 @@ public sealed partial class MainWindow : Window
         };
         _histories[tab] = new NavigationHistory(frame);
         TabHost.Children.Add(frame);
-        Screen? root = tab switch
+        Screen root = tab switch
         {
             AppTab.Home => new HomeScreen(),
             AppTab.Media => new MyMediaScreen(),
             AppTab.Favorites => new FavoritesScreen(),
+            AppTab.Discover => new DiscoverScreen(),
+            AppTab.Subscriptions => new SubscriptionsScreen(),
             AppTab.Settings => new SettingsScreen(),
             AppTab.Search => _searchScreen = new SearchScreen { CompletionsChanged = completions => SearchBox.ItemsSource = completions },
-            // 发现与订阅在 W8 接入。
-            _ => null
+            _ => throw new ArgumentOutOfRangeException(nameof(tab))
         };
-        if (root is null) frame.Navigate(typeof(TabPlaceholderPage), Context(tab));
-        else _histories[tab].Push(root, Context(tab));
+        _histories[tab].Push(root, Context(tab));
     }
 
     private NavigationHistory? CurrentHistory =>

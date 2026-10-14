@@ -502,6 +502,7 @@ public sealed class PlayerWindow : Window
             var index = subtitle.Index;
             menu.Items.Add(Choice(TrackTitle(subtitle), "subtitle", index == _session.SubtitleIndex, () => _ = _session.SelectSubtitleAsync(index)));
         }
+        if (_session.HasServerItem) menu.Items.Add(Item("在线搜索字幕…", () => _ = SearchSubtitlesAsync()));
         menu.Items.Add(new MenuFlyoutSeparator());
 
         // 字号与位置写入播放偏好（对之后的播放同样生效），并立即应用到当前内核；服务器烧录进画面的字幕不受影响。
@@ -539,6 +540,118 @@ public sealed class PlayerWindow : Window
         reset.IsEnabled = Math.Abs(current) > 0.001;
         timing.Items.Add(reset);
         menu.Items.Add(timing);
+    }
+
+    /// <summary>
+    /// 在线搜索字幕：选语言（最近搜索过的在前）→ 由服务器的字幕插件搜索 → 点选结果让服务器下载并直接选中。
+    /// 对话框打开期间控制层保持显示。
+    /// </summary>
+    private async Task SearchSubtitlesAsync()
+    {
+        if ((Content as FrameworkElement)?.XamlRoot is not { } root) return;
+        var all = PlayerPreferences.LanguageOptions.Where(option => option.Code.Length > 0).ToList();
+        var recent = _preferences.RecentSubtitleSearchLanguages.Select(code => all.FirstOrDefault(option => option.Code == code)).Where(option => option.Code is not null).ToList();
+        var languages = recent.Concat(all.Where(option => recent.All(known => known.Code != option.Code))).ToList();
+        var initial = recent.FirstOrDefault().Code ?? (_preferences.PreferredSubtitleLanguage.Length > 0 ? _preferences.PreferredSubtitleLanguage : "chi");
+
+        var picker = new ComboBox { ItemsSource = languages.Select(option => option.Title).ToList(), MinWidth = 160 };
+        picker.SelectedIndex = Math.Max(0, languages.FindIndex(option => option.Code == initial));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker, "字幕语言");
+        var search = new Button { Content = "搜索", Style = VelaStyles.AccentButton };
+        var status = new TextBlock { Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap };
+        var results = new StackPanel { Spacing = 2 };
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root, RequestedTheme = ElementTheme.Dark, Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            Title = "在线搜索字幕", CloseButtonText = "关闭",
+            Content = new StackPanel
+            {
+                Spacing = VelaTheme.SpacingS, MinWidth = 420,
+                Children =
+                {
+                    new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS, Children = { picker, search } },
+                    status,
+                    new ScrollViewer { Content = results, MaxHeight = 360 }
+                }
+            }
+        };
+
+        // 403 多为账号没有「字幕管理」权限，给出可操作的提示。
+        static string Describe(ApiException error) =>
+            error.StatusCode == 403 ? "服务器拒绝：当前账号没有字幕管理权限（在服务器的用户设置中开启）" : error.Message;
+
+        async Task DownloadAsync(RemoteSubtitle subtitle)
+        {
+            results.IsHitTestVisible = false;
+            search.IsEnabled = false;
+            status.Text = $"正在下载「{subtitle.Name ?? subtitle.Id}」，等待服务器刷新字幕列表…";
+            try
+            {
+                if (await _session.DownloadRemoteSubtitleAsync(subtitle))
+                {
+                    dialog.Hide();
+                    _controller.ShowMessage("已加载在线字幕", seconds: 2);
+                    return;
+                }
+                status.Text = "字幕已下载到服务器，但服务器尚未刷新完条目，请稍后重新打开播放器";
+            }
+            catch (ApiException error)
+            {
+                status.Text = $"下载失败：{Describe(error)}";
+            }
+            results.IsHitTestVisible = true;
+            search.IsEnabled = true;
+        }
+
+        search.Click += async (_, _) =>
+        {
+            if (picker.SelectedIndex < 0) return;
+            search.IsEnabled = false;
+            results.Children.Clear();
+            status.Text = "正在搜索（字幕插件逐个查询外部站点，可能需要一些时间）…";
+            try
+            {
+                var found = await _session.SearchRemoteSubtitlesAsync(languages[picker.SelectedIndex].Code);
+                status.Text = found.Count == 0 ? "没有找到字幕" : $"找到 {found.Count} 个字幕，点选即下载";
+                foreach (var subtitle in found)
+                {
+                    var details = string.Join(" · ", ((string?[])
+                    [
+                        subtitle.ProviderName, subtitle.Format?.ToUpperInvariant(), subtitle.DownloadCount is { } count ? $"下载 {count}" : null,
+                        subtitle.IsHashMatch == true ? "文件匹配" : null
+                    ]).Where(part => !string.IsNullOrEmpty(part)));
+                    var row = new Button
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Style = VelaStyles.SubtleButton,
+                        Content = new StackPanel
+                        {
+                            Children =
+                            {
+                                new TextBlock { Text = subtitle.Name ?? subtitle.Id, TextWrapping = TextWrapping.Wrap, MaxLines = 2 },
+                                new TextBlock { Text = details, Style = VelaStyles.CaptionSecondary }
+                            }
+                        }
+                    };
+                    row.Click += (_, _) => _ = DownloadAsync(subtitle);
+                    results.Children.Add(row);
+                }
+            }
+            catch (ApiException error)
+            {
+                status.Text = $"搜索失败：{Describe(error)}";
+            }
+            search.IsEnabled = true;
+        };
+
+        _controller.PinControls(true);
+        try
+        {
+            await dialog.ShowAsync();
+        }
+        finally
+        {
+            _controller.PinControls(false);
+        }
     }
 
     private void BuildQualityMenu(MenuFlyout menu)

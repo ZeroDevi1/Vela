@@ -18,6 +18,8 @@ public sealed partial class ServerEditPage : Page
 {
     private AppModel? _model;
     private NavigationHistory? _history;
+    /// <summary>进入本页时的导航上下文；从本页再进入的页面沿用它（同一标签）。</summary>
+    private PageContext? _context;
     private string _serverId = "";
     /// <summary>正在用存储中的值刷新控件；此时控件的变更事件不回写，避免循环。</summary>
     private bool _refreshing;
@@ -31,6 +33,7 @@ public sealed partial class ServerEditPage : Page
         if (e.Parameter is not PageContext { Argument: string serverId } context) return;
         _model = context.App;
         _history = context.History;
+        _context = context;
         _serverId = serverId;
         _model.Servers.PropertyChanged += OnStoreChanged;
         _model.LineRouter.PropertyChanged += OnStoreChanged;
@@ -133,6 +136,11 @@ public sealed partial class ServerEditPage : Page
     }
 
     private void OnActivate(object sender, RoutedEventArgs e) => _model?.Servers.Activate(_serverId);
+
+    private void OnAdmin(object sender, RoutedEventArgs e)
+    {
+        if (_context is { } context) context.History.Push(new ServerAdminScreen(_serverId), context with { Argument = null });
+    }
 
     private async void OnRemove(object sender, RoutedEventArgs e)
     {

@@ -9,9 +9,9 @@ using Vela.Player;
 namespace Vela.App;
 
 /// <summary>
-/// 设置页（应用内页面，从侧边栏页脚或 Ctrl+, 进入）：外观、首页与详情页、海报、播放、播放器界面、键盘与鼠标、音频与字幕、关于。
+/// 设置页（应用内页面，从侧边栏页脚或 Ctrl+, 进入）：外观、首页与详情页、海报、播放、播放器界面、键盘与鼠标、音频与字幕、连接、关于。
 /// 每项修改即时写入偏好；主题立即生效，界面偏好在相关页面下次建立时生效，播放偏好的生效时机见 <see cref="PlayerPreferences"/>。
-/// 只列出已被界面或播放器读取的偏好；下载、连接、本机能力等分组随对应功能加入。
+/// 只列出已被界面或播放器读取的偏好；下载、本机能力等分组随对应功能加入。
 /// </summary>
 internal sealed class SettingsScreen : Screen
 {
@@ -19,6 +19,7 @@ internal sealed class SettingsScreen : Screen
 
     protected override UIElement Build()
     {
+        _builtConnections = ConnectionState;
         var library = App.LibraryPreferences;
         var player = App.PlayerPreferences;
         return Page(
@@ -113,9 +114,51 @@ internal sealed class SettingsScreen : Screen
                     player.RememberSubtitle, value => player.RememberSubtitle = value, "记住字幕")),
                 Card("", "首选字幕语言", "字号与位置在播放器的字幕菜单里调整。", Language(
                     player.PreferredSubtitleLanguage, value => player.PreferredSubtitleLanguage = value, "首选字幕语言"))),
+            Group("连接",
+                Card("", "TMDB", App.Catalog.IsConfigured ? "已配置。发现页、获奖作品与目录详情使用它。" : "未配置：发现页与获奖作品不可用。",
+                    ConnectionButton(() => ConnectionDialogs.EditTmdbAsync(App, XamlRoot!))),
+                Card("", "MoviePilot", App.Subscriptions.IsConnected ? $"已连接 {App.Subscriptions.Url}" : "订阅与订阅日历；未连接时日历显示 Bangumi 放送。",
+                    OpenButton(() => new MoviePilotSettingsScreen())),
+                Card("", "Seerr", App.Seerr.Connection(App.Servers.ActiveServer?.Id) is { } seerr
+                        ? $"当前服务器已连接 {seerr.Url}"
+                        : "每台媒体服务器单独连接；在发现页的作品详情中提交请求。",
+                    OpenButton(() => new SeerrSettingsScreen())),
+                Card("", "Trakt", App.Trakt.IsConnected ? "已连接，播放时同步观看记录。" : "播放时同步观看记录到 Trakt。",
+                    OpenButton(() => new TraktSettingsScreen()))),
             Group("关于",
                 Card("", "Vela", $"版本 {typeof(SettingsScreen).Assembly.GetName().Version?.ToString(3) ?? "未知"}", null),
                 Shortcuts()));
+    }
+
+    /// <summary>连接行右侧的「设置…」按钮：打开对话框，保存或清除后重建本页以更新状态说明。</summary>
+    private Button ConnectionButton(Func<Task<bool>> edit)
+    {
+        var button = new Button { Content = "设置…" };
+        button.Click += async (_, _) =>
+        {
+            if (XamlRoot is not null && await edit()) Refresh();
+        };
+        return button;
+    }
+
+    /// <summary>进入连接设置子页面的按钮；返回设置页时若连接状态有变化，本页重建以更新状态说明（见 <see cref="Appeared"/>）。</summary>
+    private Button OpenButton(Func<Screen> screen)
+    {
+        var button = new Button { Content = "设置…" };
+        button.Click += (_, _) => Open(screen());
+        return button;
+    }
+
+    /// <summary>建立界面时各连接的状态；返回本页时状态变了才重建（重建会回到页面顶部）。</summary>
+    private string? _builtConnections;
+
+    private string ConnectionState => string.Join('|',
+        App.Catalog.IsConfigured, App.Subscriptions.IsConnected, App.Subscriptions.Url,
+        App.Seerr.Connection(App.Servers.ActiveServer?.Id)?.Url, App.Trakt.IsConnected);
+
+    public override void Appeared()
+    {
+        if (_builtConnections is not null && _builtConnections != ConnectionState) Refresh();
     }
 
     private static IEnumerable<(T Value, string Title)> Titled<T>(Func<T, string> title) where T : struct, Enum =>

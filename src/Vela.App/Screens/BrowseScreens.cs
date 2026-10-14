@@ -81,7 +81,7 @@ internal abstract class LoadedScreen<T> : Screen where T : class
     }
 }
 
-/// <summary>我的媒体：顶部「为你推荐」「已观看」入口 + 媒体库大卡网格。</summary>
+/// <summary>我的媒体：顶部「为你推荐」「已观看」「获奖作品」入口 + 媒体库大卡网格。</summary>
 internal sealed class MyMediaScreen : LoadedScreen<IReadOnlyList<MediaItem>>
 {
     public override string Title => "我的媒体";
@@ -91,7 +91,6 @@ internal sealed class MyMediaScreen : LoadedScreen<IReadOnlyList<MediaItem>>
     protected override UIElement BuildLoaded(IReadOnlyList<MediaItem> libraries)
     {
         var entries = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS, Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
-        // 「获奖作品」依赖 TMDB 凭据，随 W8 的连接设置一起接入。
         foreach (var (feed, glyph) in ((DiscoverFeed, string)[])[(DiscoverFeed.Recommendations, ""), (DiscoverFeed.Watched, "")])
         {
             var button = new Button
@@ -106,6 +105,18 @@ internal sealed class MyMediaScreen : LoadedScreen<IReadOnlyList<MediaItem>>
             button.Click += (_, _) => Open(new FeedScreen(feed));
             entries.Children.Add(button);
         }
+        // 获奖作品的标题与海报来自 TMDB；未配置时在页面内说明，入口照常显示。
+        var awards = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 8,
+                Children = { new FontIcon { Glyph = "", FontSize = 14 }, new TextBlock { Text = "获奖作品" } }
+            }
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(awards, "获奖作品");
+        awards.Click += (_, _) => Open(new AwardsScreen());
+        entries.Children.Add(awards);
 
         if (libraries.Count == 0) return RefreshablePage([entries, Message("", "没有媒体库", "这个账号在服务器上没有可访问的媒体库。")]);
         var width = Layout switch { VelaLayout.Compact => 260.0, VelaLayout.Regular => 300, _ => 340 };

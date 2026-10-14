@@ -31,8 +31,23 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     private IReadOnlyList<MediaItem> _parts = [];
     /// <summary><see cref="_parts"/> 所属的版本（媒体源 id）；与当前选择不一致说明分段还没按新版本加载。</summary>
     private string? _partsSourceId;
+    /// <summary>当前账号是服务器管理员：显示「管理元数据」。读取失败按非管理员处理。</summary>
+    private bool _isAdmin;
+    /// <summary>元数据管理改动过条目：回到本页时重新加载。</summary>
+    private bool _stale;
 
     public override string Title => (_item ?? seed).Name;
+
+    public override void Appeared()
+    {
+        if (_stale)
+        {
+            _stale = false;
+            _ = ReloadAsync();
+            return;
+        }
+        base.Appeared();
+    }
 
     /// <summary>加载完成后页面以头图开始，头图延伸到标题栏下方；加载中与失败状态没有头图，仍从标题栏下方开始。</summary>
     public override bool ExtendsUnderTitleBar => Value is not null;
@@ -44,6 +59,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     protected override async Task<DetailContent> LoadAsync(MediaServerClient client)
     {
         var content = await DetailLoader.LoadAsync(client, seed);
+        if (!_isAdmin) _ = LoadAdminAsync(client);
         _item = content.Item;
         _selection = DetailSelection.Initial(content.SourceOptions, Preferences.PreferredVersion);
         _ = LoadPartsAsync(content);
@@ -53,6 +69,20 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             _ = LoadSeasonAsync(content);
         }
         return content;
+    }
+
+    private async Task LoadAdminAsync(MediaServerClient client)
+    {
+        try
+        {
+            _isAdmin = await client.IsAdministratorAsync();
+        }
+        catch (ApiException)
+        {
+            // 见 _isAdmin：按非管理员处理，不显示入口。
+            return;
+        }
+        if (_isAdmin) Refresh();
     }
 
     /// <summary>加载所选版本的分段：详情加载完选定默认版本、以及用户切换版本后各调用一次。返回前版本已被再次切换则丢弃结果。</summary>
@@ -259,6 +289,14 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             await client.RefreshMetadataAsync(item.Id);
             return "已提交刷新，服务器完成后重新打开本页即可看到更新";
         }));
+        if (_isAdmin)
+        {
+            var manage = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Padding = new Thickness(9, 5, 9, 6), VerticalAlignment = VerticalAlignment.Stretch };
+            AutomationProperties.SetName(manage, "管理元数据");
+            ToolTipService.SetToolTip(manage, "管理元数据");
+            manage.Click += (_, _) => Open(new MetadataManagerScreen(item, SelectedSource(content), () => _stale = true));
+            row.Children.Add(manage);
+        }
         if (item.CommunityRating is > 0 and var rating)
         {
             row.Children.Add(new TextBlock { Text = $"★ {rating:F1}", Style = VelaStyles.BodyStrong, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) });

@@ -43,6 +43,7 @@
 
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="ActivateButton" Content="设为当前服务器" Click="OnActivate" />
+                    <Button Content="服务器管理" Click="OnAdmin" />
                     <Button Content="删除服务器…" Click="OnRemove" />
                 </StackPanel>
             </StackPanel>

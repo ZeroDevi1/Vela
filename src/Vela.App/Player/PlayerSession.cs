@@ -60,6 +60,8 @@ public sealed partial class PlayerSession : ObservableObject
     private (string ItemId, PlaybackEngineKind Engine, double Start, ResolvedStream Stream)? _preloaded;
     /// <summary>进行中的预加载；同一时刻至多一个。</summary>
     private Task? _preloadTask;
+    /// <summary>上次发给 Trakt 的暂停状态；null 表示当前条目尚未 scrobble start（结束、切集、关闭时发 stop 并清空）。</summary>
+    private bool? _traktPaused;
 
     public PlayerController Controller { get; }
     /// <summary>拖动进度时的预览帧；只在直放且 libmpv 可用时启用。随会话关闭释放。</summary>
@@ -455,6 +457,20 @@ public sealed partial class PlayerSession : ObservableObject
             _reporter?.Start();
         }
         _reporter?.Tick(engine.CurrentTime, status.Kind == PlaybackStatusKind.Paused);
+        // Trakt：开始播放后 start，暂停 / 继续时切换 pause / start，播完 stop。
+        if (status.Kind is PlaybackStatusKind.Playing or PlaybackStatusKind.Paused)
+        {
+            var paused = status.Kind == PlaybackStatusKind.Paused;
+            if (_traktPaused != paused)
+            {
+                _traktPaused = paused;
+                TraktReport(paused ? TraktScrobbleAction.Pause : TraktScrobbleAction.Start);
+            }
+        }
+        else if (status.Kind == PlaybackStatusKind.Ended)
+        {
+            TraktStop();
+        }
 
         var (action, segment) = _autoSkip.Tick(Controller.ActiveSkippableSegment, _preferences.AutoSkipIntro, _preferences.HintBeforeSkip);
         if (action == AutoSkipState.Action.ShowHint) Controller.ShowMessage("即将跳过片头", seconds: AutoSkipState.HintDuration.TotalSeconds);
@@ -679,6 +695,52 @@ public sealed partial class PlayerSession : ObservableObject
         await RestartAsync();
     }
 
+    // 在线字幕
+
+    /// <summary>在线搜索字幕（由服务器的字幕插件完成），并记入「字幕搜索记录」。哈希精确匹配的排前面，其余按下载量。</summary>
+    /// <param name="language">ISO 639-2 语言代码。</param>
+    /// <exception cref="ApiException">搜索失败（403 多为账号没有字幕管理权限）。</exception>
+    public async Task<IReadOnlyList<RemoteSubtitle>> SearchRemoteSubtitlesAsync(string language)
+    {
+        if (_client is not { } client || Item is not { } item) return [];
+        _preferences.RememberSubtitleSearch(language);
+        var results = await client.SearchRemoteSubtitlesAsync(item.Id, Stream?.MediaSource.Id, language);
+        return [.. results.OrderByDescending(result => result.IsHashMatch == true).ThenByDescending(result => result.DownloadCount ?? 0)];
+    }
+
+    /// <summary>
+    /// 让服务器下载字幕，等它出现在媒体流列表后直接选中（只更新字幕列表，不重新起播）。
+    /// 服务器下载后要刷新条目才会列出新字幕：每 1.5 秒重新读取一次播放信息，最多 8 次（约 12 秒）。
+    /// </summary>
+    /// <returns>新字幕已选中为 true；超时仍未列出或期间换了条目为 false（字幕已保存在服务器上，重新打开播放器即可看到）。</returns>
+    /// <exception cref="ApiException">下载或读取播放信息失败。</exception>
+    public async Task<bool> DownloadRemoteSubtitleAsync(RemoteSubtitle subtitle)
+    {
+        if (_client is not { } client || Item is not { } item || Stream is not { } current) return false;
+        var known = current.MediaSource.SubtitleStreams.Select(stream => stream.Index).ToHashSet();
+        await client.DownloadRemoteSubtitleAsync(item.Id, subtitle.Id);
+        var kind = Controller.Engine.Kind;
+        var capabilities = PlaybackRules.EffectiveCapabilities(
+            PlaybackCapabilityProbe.For(kind), _preferences.NativeAudio, _preferences.EnableAtmos, _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate);
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5));
+            if (_closed || Item?.Id != item.Id) return false;
+            var info = await client.PlaybackInfoAsync(
+                item.Id, capabilities, kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer, current.MediaSource.Id);
+            if (info.MediaSources.FirstOrDefault(source => source.Id == current.MediaSource.Id) is not { } source
+                || source.SubtitleStreams.FirstOrDefault(stream => !known.Contains(stream.Index)) is not { } added
+                || Stream is not { } latest || latest.MediaSource.Id != source.Id)
+            {
+                continue;
+            }
+            Stream = latest with { MediaSource = source };
+            await SelectSubtitleAsync(added.Index);
+            return true;
+        }
+        return false;
+    }
+
     /// <summary>设定「串流画质」并从当前位置重新选流。</summary>
     public Task SelectQualityAsync(QualityOption quality)
     {
@@ -726,6 +788,7 @@ public sealed partial class PlayerSession : ObservableObject
     public async Task SwitchToAsync(MediaItem item, PlaybackOptions? options = null)
     {
         if (_closed) return;
+        TraktStop();
         var reporter = _reporter;
         _reporter = null;
         if (reporter is not null) _ = reporter.StopAsync(Controller.Engine.CurrentTime);
@@ -738,6 +801,19 @@ public sealed partial class PlayerSession : ObservableObject
         _autoSkip.Reset();
         Stream = null;
         await StartAsync();
+    }
+
+    private void TraktReport(TraktScrobbleAction action)
+    {
+        if (Item is { } item) _model.Trakt.Scrobble(action, item, Controller.Engine.CurrentTime, Controller.Engine.Duration);
+    }
+
+    /// <summary>当前条目 start 过才发 stop，避免重复。</summary>
+    private void TraktStop()
+    {
+        if (_traktPaused is null) return;
+        TraktReport(TraktScrobbleAction.Stop);
+        _traktPaused = null;
     }
 
     /// <summary>截图保存到「图片\Vela」。</summary>
@@ -768,6 +844,7 @@ public sealed partial class PlayerSession : ObservableObject
         _generation++;
         _ticker.Stop();
         var position = Controller.Engine.CurrentTime;
+        TraktStop();
         Controller.Shutdown();
         Preview.Dispose();
         DiscardPreloaded();

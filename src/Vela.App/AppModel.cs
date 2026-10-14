@@ -34,6 +34,15 @@ public sealed class AppModel : IDisposable
     /// <summary>播放偏好；播放器与设置页共用同一实例，修改即时生效。</summary>
     public Vela.Player.PlayerPreferences PlayerPreferences { get; }
     public FederatedSearchService Search { get; } = new();
+    /// <summary>发现 / 目录：TMDB 凭据与跨服务器匹配。</summary>
+    public CatalogService Catalog { get; }
+    /// <summary>获奖作品查询；进程内共用以复用其结果缓存（Wikidata 公共服务有频率限制）。</summary>
+    public WikidataAwardsClient Awards { get; } = new();
+    /// <summary>MoviePilot 订阅与日历。</summary>
+    public SubscriptionService Subscriptions { get; }
+    /// <summary>各媒体服务器的 Seerr 连接。</summary>
+    public SeerrService Seerr { get; }
+    public TraktService Trakt { get; }
 
     /// <summary>主窗口内容区的版式分档，由主窗口随尺寸更新；变化时触发 <see cref="LayoutChanged"/>。</summary>
     public VelaLayout Layout
@@ -123,6 +132,13 @@ public sealed class AppModel : IDisposable
         Images = _host.Services.GetRequiredService<ImageCache>();
         Preferences = _host.Services.GetRequiredService<PreferencesStore>();
         PlayerPreferences = new Vela.Player.PlayerPreferences(Preferences);
+        // 外部服务凭据与服务器 token 分开存放（不同的用途命名空间），互不可读。
+        var connections = new ProtectedDataStore(VelaPaths.Credentials, "app.vela.connections");
+        Catalog = new CatalogService(connections);
+        Subscriptions = new SubscriptionService(Preferences, connections);
+        Seerr = new SeerrService(Preferences, connections);
+        var traktLogger = LoggerFactory.CreateLogger<TraktService>();
+        Trakt = new TraktService(Preferences, connections, reason => traktLogger.LogWarning("Trakt scrobble 失败：{Reason}", reason));
 
         // 图片控件经磁盘缓存取图；海报角标与标题对齐跟随偏好。
         RemoteImage.Loader = Images.FileAsync;
