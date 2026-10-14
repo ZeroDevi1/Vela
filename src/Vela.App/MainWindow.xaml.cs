@@ -64,6 +64,8 @@ public sealed partial class MainWindow : Window
         };
         Root.KeyboardAccelerators.Add(settingsAccelerator);
         _model.ThemeChanged += ApplyTheme;
+        // 「跟随系统」时系统主题变化不经过 ApplyTheme。
+        Root.ActualThemeChanged += (_, _) => ApplyCaptionColors();
         ApplyTheme();
         // 窗格收起为图标栏时隐藏服务器项的副标题，使其与其他项同高。
         Nav.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => UpdateServerSubtitles());
@@ -128,7 +130,6 @@ public sealed partial class MainWindow : Window
         if (active) _model.LineRouter.AppDidBecomeActive();
     }
 
-    /// <summary>内容区尺寸变化时更新版式分档；页面按它取边距与卡片尺寸。</summary>
     /// <summary>
     /// 把应用主题应用到窗口内容与系统标题按钮。菜单与浮出控件跟随触发它的元素；
     /// <see cref="ContentDialog"/> 不在这棵树里，创建处须另行设置（见 <see cref="AppModel.Theme"/> 的各使用处）。
@@ -142,8 +143,28 @@ public sealed partial class MainWindow : Window
             ElementTheme.Dark => Microsoft.UI.Windowing.TitleBarTheme.Dark,
             _ => Microsoft.UI.Windowing.TitleBarTheme.UseDefaultAppMode
         };
+        ApplyCaptionColors();
     }
 
+    /// <summary>
+    /// 系统标题按钮的字形颜色按实际主题（「跟随系统」时为系统主题）设置。内容延伸进标题栏后，只设 <c>PreferredTheme</c>
+    /// 不会改变按钮颜色（实测切到浅色后按钮仍是白色、看不见），须显式给出前景色。
+    /// </summary>
+    private void ApplyCaptionColors()
+    {
+        var light = Root.ActualTheme == ElementTheme.Light;
+        var titleBar = AppWindow.TitleBar;
+        titleBar.ButtonBackgroundColor = Microsoft.UI.Colors.Transparent;
+        titleBar.ButtonInactiveBackgroundColor = Microsoft.UI.Colors.Transparent;
+        titleBar.ButtonForegroundColor = light ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
+        titleBar.ButtonHoverForegroundColor = light ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
+        titleBar.ButtonPressedForegroundColor = light ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
+        titleBar.ButtonHoverBackgroundColor = light ? Windows.UI.Color.FromArgb(0x18, 0, 0, 0) : Windows.UI.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF);
+        titleBar.ButtonPressedBackgroundColor = light ? Windows.UI.Color.FromArgb(0x30, 0, 0, 0) : Windows.UI.Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF);
+        titleBar.ButtonInactiveForegroundColor = Microsoft.UI.Colors.Gray;
+    }
+
+    /// <summary>内容区尺寸变化时更新版式分档；页面按它取边距与卡片尺寸。</summary>
     private void OnContentSizeChanged(object sender, SizeChangedEventArgs e)
     {
         _model.Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
