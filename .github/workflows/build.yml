@@ -74,3 +74,67 @@ jobs:
             build/ci/${{ matrix.platform }}/build.log
             build/ci/${{ matrix.platform }}/Build.xcresult
           retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download iOS IPA
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Vela-iOS-iPadOS-unsigned.ipa
+          path: release-assets
+          skip-decompress: true
+
+      - name: Download macOS DMG
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Vela-macOS-universal.dmg
+          path: release-assets
+          skip-decompress: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          IPA="release-assets/Vela-iOS-iPadOS-unsigned.ipa"
+          DMG="release-assets/Vela-macOS-universal.dmg"
+          test -f "$IPA"
+          test -f "$DMG"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" "$DMG" --clobber
+            exit 0
+          fi
+
+          {
+            gh api "repos/${GH_REPO}/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              --jq '.body' || true
+            cat <<'EOF'
+
+          设备需运行 iOS、iPadOS 或 macOS 27 及以上版本。
+
+          - **iPhone / iPad** 下载 `Vela-iOS-iPadOS-unsigned.ipa`，使用自己的证书或侧载工具签名后安装。
+          - **Mac** 下载 `Vela-macOS-universal.dmg`，打开后将 Vela 拖入「应用程序」。支持 Apple 芯片和 Intel。应用采用 ad-hoc 签名，未公证。
+          EOF
+          } > release-notes.md
+
+          PRERELEASE_ARGS=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_ARGS=(--prerelease)
+          fi
+
+          gh release create "$TAG" "$IPA" "$DMG" \
+            --title "Vela $TAG" \
+            --notes-file release-notes.md \
+            "${PRERELEASE_ARGS[@]}"
