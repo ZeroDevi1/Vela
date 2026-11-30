@@ -14,7 +14,7 @@ import VelaCore
 @MainActor
 @Observable
 public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitleProviding, EnginePictureInPictureProviding,
-    PictureInPictureSubtitleBurning, VideoGravityAdjustable, DecodedFrameProviding, HDRMetadataReporting, PlaybackMediaInfoProviding {
+    PictureInPictureSubtitleBurning, VideoGravityAdjustable, VRDisplaySuppressing, DecodedFrameProviding, HDRMetadataReporting, PlaybackMediaInfoProviding {
     public let kind: PlaybackEngineKind = .ksPlayer
     public private(set) var status: PlaybackStatus = .idle
     public private(set) var currentTime: TimeInterval = 0
@@ -63,6 +63,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     /// 本次播放是否已记录过 HDR 元数据（首帧送显后记录一次，排查色调映射用）。
     @ObservationIgnored private var hasLoggedHDRMetadata = false
     @ObservationIgnored private var contentMode: UIViewContentMode = .scaleAspectFit
+    @ObservationIgnored private var suppressesDisplayEnqueue = false
     /// 选中的内嵌字幕轨（文本或 PGS），不需要服务器提取。
     public private(set) var hasEmbeddedSubtitle = false
     @ObservationIgnored private var embeddedSubtitle: (any SubtitleInfo)?
@@ -166,15 +167,23 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 bitrate: source.bitrate, maximumDuration: options.maxBufferDuration
             )
         }
-        Log.player.info("KSPlayer 缓冲策略：resume=\(options.preferredForwardBufferDuration)s max=\(options.maxBufferDuration)s fastOpen=\(options.isSecondOpen) bitrate=\(source.bitrate ?? 0)")
+        options.maxPacketBufferBytes = source.packetBufferByteLimit
+        options.formatContextOptions["reconnect_delay_max"] = 5
+        options.formatContextOptions["rw_timeout"] = 20_000_000
         if !source.httpHeaders.isEmpty { options.appendHeader(source.httpHeaders) }
         if source.allowsByteRangeCaching, ["http", "https"].contains(source.url.scheme?.lowercased() ?? ""),
            source.url.pathExtension.lowercased() != "m3u8" {
-            // 容纳前向预读和此前读过的一段内容，由临时文件保存以免扩大解码内存占用。
-            let bytesPerSecond = Double(max(1, source.bitrate ?? PlayerPreferences.assumedBitrate)) / 8
-            let bytes = 2 * options.maxBufferDuration * bytesPerSecond
-            options.httpSeekCacheSize = Int(min(max(bytes, 128 * 1_048_576), 2 * 1_073_741_824))
+            if source.diskCacheByteLimit > 0 {
+                options.httpSeekCacheSize = source.diskCacheByteLimit
+            } else {
+                // 容纳前向预读和此前读过的一段内容，由临时文件保存以免扩大解码内存占用。
+                let bytesPerSecond = Double(max(1, source.bitrate ?? PlayerPreferences.assumedBitrate)) / 8
+                let bytes = 2 * options.maxBufferDuration * bytesPerSecond
+                options.httpSeekCacheSize = Int(min(max(bytes, 128 * 1_048_576), 2 * 1_073_741_824))
+            }
+            options.httpPrefetchEnabled = source.allowsBackgroundPrefetch && options.httpSeekCacheSize >= 128 * 1_048_576
         }
+        Log.player.info("KSPlayer 缓冲策略：resume=\(options.preferredForwardBufferDuration)s max=\(options.maxBufferDuration)s ramMB=\(options.maxPacketBufferBytes / 1_048_576) diskMB=\(options.httpSeekCacheSize / 1_048_576) prefetch=\(options.httpPrefetchEnabled) fastOpen=\(options.isSecondOpen) bitrate=\(source.bitrate ?? 0)")
         self.options = options
 
         // 音频输出在创建 KSMEPlayer 时按全局的 `KSOptions.audioPlayerType` 确定，替换片源时沿用；
@@ -199,6 +208,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         }
         player?.isMuted = isMuted
         player?.playbackRate = rate
+        player?.suppressesDisplayEnqueue = suppressesDisplayEnqueue
         attachVideoView()
         player?.prepareToPlay()
     }
@@ -303,6 +313,13 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         guard let player, let frame = await player.cachedVideoPreview(at: time, width: 480),
               !Task.isCancelled, player === self.player else { return nil }
         return ScrubPreviewFrameSample(image: frame.image, time: frame.time)
+    }
+
+    public func makeScrubKeyframeGrabber(url: URL, httpHeaders: [String: String] = [:]) -> KSKeyframePreviewGrabber {
+        if let player {
+            return player.makeKeyframePreviewGrabber(url: url, httpHeaders: httpHeaders)
+        }
+        return KSKeyframePreviewGrabber(url: url, httpHeaders: httpHeaders)
     }
 
     public func currentFrameRate() -> Double? {
@@ -446,6 +463,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         case .stretch: .scaleToFill
         }
         player?.contentMode = contentMode
+    }
+
+    func setDisplayEnqueueSuppressed(_ suppressed: Bool) {
+        suppressesDisplayEnqueue = suppressed
+        player?.suppressesDisplayEnqueue = suppressed
     }
 
     /// 最近一帧解码画面（VR 转平面逐帧读取）。软解得到的帧不是 `CVPixelBuffer` 时为 nil。

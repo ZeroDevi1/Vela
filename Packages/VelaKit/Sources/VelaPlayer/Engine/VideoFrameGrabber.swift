@@ -10,6 +10,10 @@ enum VideoFrameGrabber {
     private static let attributes = CVPixelBufferAttributes(pixelFormatTypes: [CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA)])
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
+    static func makeOutput() -> AVPlayerItemVideoOutput {
+        AVPlayerItemVideoOutput(pixelBufferAttributes: attributes)
+    }
+
     /// 挂载输出并等待一帧。
     /// - Parameters:
     ///   - nudge: 输出挂载后若迟迟没有新帧（通常是暂停中），调用一次以促使内核重新送帧，例如原地 seek。
@@ -30,9 +34,20 @@ enum VideoFrameGrabber {
         nudge: (() async -> Void)? = nil,
         prepare: (() async -> Bool)? = nil
     ) async -> ScrubPreviewFrameSample? {
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: attributes)
+        let output = makeOutput()
         item.add(output)
         defer { item.remove(output) }
+        return await grabSample(from: item, output: output, maxPixelWidth: maxPixelWidth, timeout: timeout, nudge: nudge, prepare: prepare)
+    }
+
+    static func grabSample(
+        from item: AVPlayerItem,
+        output: AVPlayerItemVideoOutput,
+        maxPixelWidth: CGFloat? = nil,
+        timeout: Duration,
+        nudge: (() async -> Void)? = nil,
+        prepare: (() async -> Bool)? = nil
+    ) async -> ScrubPreviewFrameSample? {
         if let prepare {
             guard await prepare(), !Task.isCancelled else { return nil }
         }
@@ -56,7 +71,7 @@ enum VideoFrameGrabber {
                 nudged = true
                 await nudge()
             }
-            try? await Task.sleep(for: .milliseconds(30))
+            try? await Task.sleep(for: .milliseconds(15))
             if Task.isCancelled { return nil }
         }
         return nil

@@ -1,0 +1,760 @@
+Fast keyframe-indexed and disk-cached scrub previews in KSPlayer.
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift b/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
+index 4e973d9..ec45151 100644
+--- a/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
+@@ -8,7 +8,8 @@ public struct KSCachedVideoPreview: Sendable {
+     public let time: TimeInterval
+ }
+ 
+-/// 前向数据留在播放队列。仅保留一小段已送解码的包，从而补齐队首所在 GOP 的关键帧。
++/// 仅保留关键帧的轻量化拖动预览缓存，并持久化复用单帧解码器与缩放器。
++/// seek 不会清空已记录的关键帧，来回拖动时可直接命中内存关键帧并在 10–25 ms 内出图。
+ final class CachedVideoPreview: @unchecked Sendable {
+     private final class Stream {
+         let parameters: UnsafeMutablePointer<AVCodecParameters>
+@@ -41,154 +42,188 @@ final class CachedVideoPreview: @unchecked Sendable {
+         }
+     }
+ 
++    private struct Entry {
++        let time: TimeInterval
++        let packet: Packet
++        let sequence: UInt64
++    }
++
++    private final class DecoderSession {
++        let trackID: Int32
++        var decoder: UnsafeMutablePointer<AVCodecContext>?
++        var output: UnsafeMutablePointer<AVFrame>?
++        var scaler: VideoSwresample?
++        var scalerWidth: Int32 = 0
++        var scalerHeight: Int32 = 0
++
++        init?(stream: Stream) {
++            let options = KSOptions()
++            options.hardwareDecode = false
++            options.decoderOptions["threads"] = "4"
++            var parameters = stream.parameters.pointee
++            guard let decoder = try? parameters.createContext(options: options),
++                  let output = av_frame_alloc() else {
++                return nil
++            }
++            decoder.pointee.skip_loop_filter = AVDISCARD_ALL
++            decoder.pointee.skip_frame = AVDISCARD_NONKEY
++            decoder.pointee.flags2 |= AV_CODEC_FLAG2_FAST
++            self.trackID = stream.trackID
++            self.decoder = decoder
++            self.output = output
++        }
++
++        deinit {
++            av_frame_free(&output)
++            avcodec_free_context(&decoder)
++            scaler?.shutdown()
++            scaler = nil
++        }
++
++        func image(from frame: AVFrame, maxWidth: Int32) -> CGImage? {
++            guard frame.width > 0, frame.height > 0 else { return nil }
++            let dstWidth = min(maxWidth, frame.width)
++            let dstHeight = max(1, Int32(Int64(frame.height) * Int64(dstWidth) / Int64(frame.width)))
++            if scaler == nil || scalerWidth != dstWidth || scalerHeight != dstHeight {
++                scaler?.shutdown()
++                scaler = VideoSwresample(dstWidth: dstWidth, dstHeight: dstHeight, isDovi: false)
++                scalerWidth = dstWidth
++                scalerHeight = dstHeight
++            }
++            return scaler?.transfer(frame: frame, forceScale: true)?.cgImage()
++        }
++    }
++
+     private let lock = NSLock()
++    private let decodeLock = NSLock()
+     private var stream: Stream?
+     private var lastTrackID: Int32?
+-    private weak var queue: CircularBuffer<Packet>?
+-    private var history: [Packet] = []
+-    private var historyBytes = 0
+-    private var revision = 0
+-    private let historyLimit = 24 * 1024 * 1024
+-    private let packetLimit = 720
+-
+-    func attach(to queue: CircularBuffer<Packet>?) {
+-        lock.withLock { self.queue = queue }
+-    }
++    private var entries: [Entry] = []
++    private var totalBytes = 0
++    private var sequence: UInt64 = 0
++    private var session: DecoderSession?
++
++    private let byteLimit = 32 * 1024 * 1024
++    private let keyframeLimit = 360
++    private static let maxKeyframeDistance: TimeInterval = 6.0
+ 
+     /// 由读包线程调用。深拷贝编解码参数，使预览快照不依赖主解封装器的生命周期。
+     func prepare(track: FFmpegAssetTrack, startTime: TimeInterval) {
+-        lock.withLock {
+-            guard lastTrackID != track.trackID else { return }
++        let resetDecoder = lock.withLock { () -> Bool in
++            guard lastTrackID != track.trackID else { return false }
+             lastTrackID = track.trackID
+             stream = Stream(track: track, startTime: startTime)
+-            resetHistory()
++            entries.removeAll()
++            totalBytes = 0
++            return true
++        }
++        if resetDecoder {
++            decodeLock.withLock { session = nil }
+         }
+     }
+ 
+-    func record(_ packet: Packet) {
++    func recordKeyframe(_ packet: Packet) {
+         lock.withLock {
+-            guard stream?.trackID == packet.assetTrack.trackID, packet.size > 0,
+-                  !history.isEmpty || packet.isKeyFrame else { return }
+-            history.append(packet)
+-            historyBytes += Int(packet.size)
+-            if historyBytes > historyLimit || history.count > packetLimit {
+-                let count = history.dropFirst().firstIndex(where: { $0.isKeyFrame }) ?? history.count
+-                historyBytes -= history.prefix(count).reduce(0) { $0 + Int($1.size) }
+-                history.removeFirst(count)
++            guard let stream, stream.trackID == packet.assetTrack.trackID,
++                  packet.isKeyFrame, packet.size > 0, packet.timestamp != .min else { return }
++            let time = stream.time(packet.timestamp)
++            guard time.isFinite else { return }
++            let index = insertionIndexLocked(for: time)
++            if index > 0, abs(entries[index - 1].time - time) < 0.1 { return }
++            if index < entries.count, abs(entries[index].time - time) < 0.1 { return }
++
++            sequence &+= 1
++            entries.insert(Entry(time: time, packet: packet, sequence: sequence), at: index)
++            totalBytes += Int(packet.size)
++
++            while (totalBytes > byteLimit || entries.count > keyframeLimit), entries.count > 1 {
++                guard let victimIndex = entries.indices.min(by: { entries[$0].sequence < entries[$1].sequence }) else { break }
++                let removed = entries.remove(at: victimIndex)
++                totalBytes = max(0, totalBytes - Int(removed.packet.size))
+             }
+         }
+     }
+ 
+-    func flush() {
+-        lock.withLock { resetHistory() }
+-    }
+-
+     func close() {
+         lock.withLock {
+-            resetHistory()
++            entries.removeAll()
++            totalBytes = 0
+             stream = nil
+             lastTrackID = nil
+-            queue = nil
+         }
+-    }
+-
+-    private func resetHistory() {
+-        history.removeAll()
+-        historyBytes = 0
+-        revision &+= 1
++        decodeLock.withLock {
++            session = nil
++        }
+     }
+ 
+     func frame(at target: TimeInterval, width: Int32) -> KSCachedVideoPreview? {
+-        let (currentStream, queue, revision) = lock.withLock { (stream, self.queue, self.revision) }
+-        guard let currentStream, !Task.isCancelled else { return nil }
+-        // 先读待解码队列，再读历史。两次读取之间移动的包可能出现两次，按对象身份合并。
+-        let pending = queue?.snapshot() ?? []
+-        guard let history = lock.withLock({ self.revision == revision ? self.history : nil }) else { return nil }
+-        let end = pending.first.flatMap { first in history.firstIndex(where: { $0 === first }) } ?? history.count
+-        let packets = Array(history.prefix(end)) + pending
+-        var start: Int?
+-        var reached: Int?
+-        var next = packets.count
+-        for (index, packet) in packets.enumerated() {
+-            guard !Task.isCancelled else { return nil }
+-            guard packet.assetTrack.trackID == currentStream.trackID else {
+-                if reached != nil { next = index; break }
+-                start = nil
+-                continue
+-            }
+-            guard packet.timestamp != .min else { continue }
+-            let time = currentStream.time(packet.timestamp)
+-            if packet.isKeyFrame {
+-                if time <= target {
+-                    start = index
+-                    reached = nil
+-                } else {
+-                    if start == nil { return nil }
+-                    if reached != nil {
+-                        next = index
+-                        break
+-                    }
+-                }
+-            }
+-            if start != nil, time >= target, reached == nil { reached = index }
+-            // 给有 B 帧重排的解码器少量读前数据。
+-            if let reached, index - reached >= 16 { next = index + 1; break }
++        guard target.isFinite, width > 0, !Task.isCancelled else { return nil }
++        let match = lock.withLock { () -> (stream: Stream, entry: Entry)? in
++            guard let stream, let entry = nearestEntryLocked(to: target),
++                  abs(entry.time - target) <= Self.maxKeyframeDistance else { return nil }
++            return (stream, entry)
+         }
+-        guard let start, reached != nil, next - start <= packetLimit, start < next else { return nil }
+-        return decode(packets[start..<next], stream: currentStream, target: target, width: width)
++        guard let match, !Task.isCancelled else { return nil }
++        return decode(entry: match.entry, stream: match.stream, width: width)
+     }
+ 
+-    private func decode(_ packets: ArraySlice<Packet>, stream: Stream, target: TimeInterval, width: Int32) -> KSCachedVideoPreview? {
+-        let options = KSOptions()
+-        options.hardwareDecode = false
+-        options.decoderOptions["threads"] = "2"
+-        var parameters = stream.parameters.pointee
+-        guard let decoder = try? parameters.createContext(options: options) else { return nil }
+-        defer {
+-            var pointer: UnsafeMutablePointer<AVCodecContext>? = decoder
+-            avcodec_free_context(&pointer)
+-        }
+-        var output = av_frame_alloc()
+-        var best = av_frame_alloc()
+-        defer {
+-            av_frame_free(&output)
+-            av_frame_free(&best)
+-        }
+-        guard let output, let best else { return nil }
+-        var bestTime = TimeInterval.infinity
+-        func receive() -> Bool {
+-            while !Task.isCancelled, avcodec_receive_frame(decoder, output) >= 0 {
+-                defer { av_frame_unref(output) }
+-                let timestamp = output.pointee.best_effort_timestamp
+-                guard timestamp != .min else { continue }
+-                let time = stream.time(timestamp)
+-                if abs(time - target) < abs(bestTime - target) {
+-                    av_frame_unref(best)
+-                    if av_frame_ref(best, output) >= 0 { bestTime = time }
+-                }
+-                if time >= target { return true }
+-            }
+-            return false
++    private func decode(entry: Entry, stream: Stream, width: Int32) -> KSCachedVideoPreview? {
++        decodeLock.lock()
++        defer { decodeLock.unlock() }
++
++        guard !Task.isCancelled else { return nil }
++        let activeSession: DecoderSession
++        if let existing = session, existing.trackID == stream.trackID {
++            activeSession = existing
++        } else {
++            guard let created = DecoderSession(stream: stream) else { return nil }
++            session = created
++            activeSession = created
+         }
+ 
+-        var reached = false
+-        for packet in packets {
+-            guard !Task.isCancelled, let input = packet.corePacket,
+-                  avcodec_send_packet(decoder, input) >= 0 else { return nil }
+-            if receive() { reached = true; break }
+-        }
+-        if !reached, !Task.isCancelled {
++        guard let decoder = activeSession.decoder, let output = activeSession.output,
++              let input = entry.packet.corePacket else { return nil }
++
++        avcodec_flush_buffers(decoder)
++        guard avcodec_send_packet(decoder, input) >= 0 else { return nil }
++
++        var receiveResult = avcodec_receive_frame(decoder, output)
++        if receiveResult == AVError.tryAgain.code {
+             _ = avcodec_send_packet(decoder, nil)
+-            _ = receive()
++            receiveResult = avcodec_receive_frame(decoder, output)
+         }
++        guard receiveResult >= 0 else { return nil }
++        defer { av_frame_unref(output) }
++
++        guard !Task.isCancelled, let image = activeSession.image(from: output.pointee, maxWidth: width) else {
++            return nil
++        }
++        let timestamp = output.pointee.best_effort_timestamp
++        let frameTime = timestamp != .min ? stream.time(timestamp) : entry.time
++        return KSCachedVideoPreview(image: image, time: frameTime.isFinite ? frameTime : entry.time)
++    }
++
++    private func insertionIndexLocked(for time: TimeInterval) -> Int {
++        var low = 0
++        var high = entries.count
++        while low < high {
++            let mid = low + (high - low) / 2
++            if entries[mid].time < time {
++                low = mid + 1
++            } else {
++                high = mid
++            }
++        }
++        return low
++    }
+ 
+-        let frame = best.pointee
+-        guard !Task.isCancelled, abs(bestTime - target) <= 0.75, frame.width > 0, frame.height > 0 else { return nil }
+-        let width = min(width, frame.width)
+-        let height = max(1, Int32(Int64(frame.height) * Int64(width) / Int64(frame.width)))
+-        let scaler = VideoSwresample(dstWidth: width, dstHeight: height, isDovi: false)
+-        defer { scaler.shutdown() }
+-        guard let image = scaler.transfer(frame: frame, forceScale: true)?.cgImage() else { return nil }
+-        return KSCachedVideoPreview(image: image, time: bestTime)
++    private func nearestEntryLocked(to target: TimeInterval) -> Entry? {
++        guard !entries.isEmpty else { return nil }
++        let index = insertionIndexLocked(for: target)
++        if index == 0 { return entries[0] }
++        if index == entries.count { return entries[entries.count - 1] }
++        let prev = entries[index - 1]
++        let next = entries[index]
++        return abs(prev.time - target) <= abs(next.time - target) ? prev : next
+     }
+ }
+diff --git a/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift b/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
+new file mode 100644
+index 0000000..631ae41
+--- /dev/null
++++ b/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
+@@ -0,0 +1,360 @@
++import AVFoundation
++import Foundation
++import Libavcodec
++import Libavformat
++
++/// 针对本地或直放非原生容器（如 MKV / WebM / TS）的单关键帧高速抽帧器。
++/// 优先从主播放器共享的 `CachedHTTPInput` 磁盘缓存中只读读取，缓存未命中时再按需通过独立 HTTP Range 拉取单关键帧。
++public final class KSKeyframePreviewGrabber: @unchecked Sendable {
++    private final class InterruptFlag: @unchecked Sendable {
++        private let lock = NSLock()
++        private var closed = false
++
++        var isClosed: Bool { lock.withLock { closed } }
++
++        func markClosed() {
++            lock.withLock { closed = true }
++        }
++    }
++
++    private final class HybridCachedIO {
++        private weak var httpCache: CachedHTTPInput?
++        private let urlString: String
++        private let formatOptions: [String: Any]
++        private let interruptFlag: InterruptFlag
++        private let length: Int64
++
++        private var position: Int64 = 0
++        private var upstream: UnsafeMutablePointer<AVIOContext>?
++        private var upstreamOffset: Int64 = 0
++        private var upstreamFailed = false
++        private(set) var context: UnsafeMutablePointer<AVIOContext>?
++
++        init?(
++            httpCache: CachedHTTPInput,
++            urlString: String,
++            formatOptions: [String: Any],
++            interruptFlag: InterruptFlag
++        ) {
++            let length = httpCache.fileLength
++            guard length > 0 else { return nil }
++            self.httpCache = httpCache
++            self.urlString = urlString
++            self.formatOptions = formatOptions
++            self.interruptFlag = interruptFlag
++            self.length = length
++
++            let bufferSize: Int32 = 64 * 1024
++            guard let buffer = av_malloc(Int(bufferSize))?.assumingMemoryBound(to: UInt8.self) else { return nil }
++            context = avio_alloc_context(buffer, bufferSize, 0, Unmanaged.passUnretained(self).toOpaque(), { opaque, buffer, size in
++                guard let opaque, let buffer else { return -EINVAL }
++                return Unmanaged<HybridCachedIO>.fromOpaque(opaque).takeUnretainedValue().read(into: buffer, size: size)
++            }, nil, { opaque, offset, whence in
++                guard let opaque else { return Int64(-EINVAL) }
++                return Unmanaged<HybridCachedIO>.fromOpaque(opaque).takeUnretainedValue().seek(offset: offset, whence: whence)
++            })
++            if context == nil {
++                av_free(buffer)
++                return nil
++            }
++        }
++
++        deinit {
++            if let context { av_free(context.pointee.buffer) }
++            avio_context_free(&context)
++            avio_closep(&upstream)
++        }
++
++        private func seek(offset: Int64, whence: Int32) -> Int64 {
++            let origin: Int64
++            switch whence & ~AVSEEK_FORCE {
++            case AVSEEK_SIZE: return length
++            case SEEK_SET: origin = 0
++            case SEEK_CUR: origin = position
++            case SEEK_END: origin = length
++            default: return Int64(-EINVAL)
++            }
++            let (target, overflow) = origin.addingReportingOverflow(offset)
++            guard !overflow, target >= 0 else { return Int64(-EINVAL) }
++            position = target
++            return target
++        }
++
++        private func read(into buffer: UnsafeMutablePointer<UInt8>, size: Int32) -> Int32 {
++            guard !interruptFlag.isClosed else { return AVError.exit.code }
++            guard position < length else { return AVError.eof.code }
++
++            if let httpCache {
++                let cached = httpCache.readCachedOnly(at: position, into: buffer, size: Int(size))
++                if cached > 0 {
++                    position += Int64(cached)
++                    return Int32(cached)
++                }
++            }
++
++            guard ensureUpstreamOpen(), let upstream else { return -EIO }
++            if upstreamOffset != position {
++                let sought = avio_seek(upstream, position, SEEK_SET)
++                guard sought == position else {
++                    upstreamOffset = -1
++                    return sought < 0 ? Int32(clamping: sought) : -EIO
++                }
++                upstreamOffset = sought
++            }
++
++            let read = avio_read_partial(upstream, buffer, size)
++            guard read > 0 else {
++                return read == 0 ? AVError.eof.code : read
++            }
++            position += Int64(read)
++            upstreamOffset += Int64(read)
++            return read
++        }
++
++        private func ensureUpstreamOpen() -> Bool {
++            if upstream != nil { return true }
++            guard !upstreamFailed, !interruptFlag.isClosed else { return false }
++
++            var bridgeInterrupt = AVIOInterruptCB()
++            bridgeInterrupt.opaque = Unmanaged.passUnretained(interruptFlag).toOpaque()
++            bridgeInterrupt.callback = { opaque -> Int32 in
++                guard let opaque else { return 0 }
++                return Unmanaged<InterruptFlag>.fromOpaque(opaque).takeUnretainedValue().isClosed ? 1 : 0
++            }
++
++            var avOptions = formatOptions.avOptions
++            var opened: UnsafeMutablePointer<AVIOContext>?
++            let result = avio_open2(&opened, urlString, AVIO_FLAG_READ, &bridgeInterrupt, &avOptions)
++            av_dict_free(&avOptions)
++            guard result >= 0, let opened else {
++                upstreamFailed = true
++                return false
++            }
++            upstream = opened
++            upstreamOffset = 0
++            return true
++        }
++    }
++
++    private let url: URL
++    private let httpHeaders: [String: String]
++    private let queue = DispatchQueue(label: "ks.preview.grabber", qos: .userInitiated)
++    private let interruptFlag = InterruptFlag()
++    weak var httpCache: CachedHTTPInput?
++
++    private var formatCtx: UnsafeMutablePointer<AVFormatContext>?
++    private var hybridIO: HybridCachedIO?
++    private var videoStreamIndex: Int32 = -1
++    private var codecCtx: UnsafeMutablePointer<AVCodecContext>?
++    private var avFrame: UnsafeMutablePointer<AVFrame>?
++    private var avPacket: UnsafeMutablePointer<AVPacket>?
++    private var scaler: VideoSwresample?
++    private var scalerWidth: Int32 = 0
++    private var scalerHeight: Int32 = 0
++    private var secondsPerTick: Double = 0
++    private var startTime: TimeInterval = 0
++    private var openFailed = false
++
++    public init(url: URL, httpHeaders: [String: String] = [:]) {
++        self.url = url
++        self.httpHeaders = httpHeaders
++    }
++
++    public func close() {
++        interruptFlag.markClosed()
++        queue.async { [self] in
++            releaseResources()
++        }
++    }
++
++    deinit {
++        interruptFlag.markClosed()
++        releaseResources()
++    }
++
++    public func frame(at time: TimeInterval, width: Int32 = 480) async -> KSCachedVideoPreview? {
++        guard time.isFinite, width > 0, !Task.isCancelled, !interruptFlag.isClosed else { return nil }
++        return await withCheckedContinuation { continuation in
++            queue.async { [weak self] in
++                guard let self, !self.interruptFlag.isClosed else {
++                    continuation.resume(returning: nil)
++                    return
++                }
++                continuation.resume(returning: self.grabFrame(at: max(0, time), width: width))
++            }
++        }
++    }
++
++    private func grabFrame(at time: TimeInterval, width: Int32) -> KSCachedVideoPreview? {
++        guard ensureOpened(), let formatCtx, let codecCtx, let avFrame, let avPacket,
++              videoStreamIndex >= 0, secondsPerTick > 0 else {
++            return nil
++        }
++
++        let targetSeconds = startTime + time
++        let seekTarget = Int64((targetSeconds / secondsPerTick).rounded())
++        avcodec_flush_buffers(codecCtx)
++        guard av_seek_frame(formatCtx, videoStreamIndex, seekTarget, AVSEEK_FLAG_BACKWARD) >= 0 else {
++            return nil
++        }
++        avcodec_flush_buffers(codecCtx)
++
++        var packetsScanned = 0
++        var decoded = false
++        while packetsScanned < 256, !interruptFlag.isClosed, av_read_frame(formatCtx, avPacket) >= 0 {
++            defer { av_packet_unref(avPacket) }
++            packetsScanned += 1
++            guard avPacket.pointee.stream_index == videoStreamIndex else { continue }
++            guard (avPacket.pointee.flags & AV_PKT_FLAG_KEY) != 0, avPacket.pointee.size > 0 else { continue }
++
++            guard avcodec_send_packet(codecCtx, avPacket) >= 0 else { break }
++            var receiveResult = avcodec_receive_frame(codecCtx, avFrame)
++            if receiveResult == AVError.tryAgain.code {
++                _ = avcodec_send_packet(codecCtx, nil)
++                receiveResult = avcodec_receive_frame(codecCtx, avFrame)
++            }
++            if receiveResult >= 0 {
++                decoded = true
++                break
++            }
++        }
++
++        guard decoded else { return nil }
++        defer { av_frame_unref(avFrame) }
++
++        let frame = avFrame.pointee
++        guard !interruptFlag.isClosed, frame.width > 0, frame.height > 0 else { return nil }
++        let dstWidth = min(width, frame.width)
++        let dstHeight = max(1, Int32(Int64(frame.height) * Int64(dstWidth) / Int64(frame.width)))
++        if scaler == nil || scalerWidth != dstWidth || scalerHeight != dstHeight {
++            scaler?.shutdown()
++            scaler = VideoSwresample(dstWidth: dstWidth, dstHeight: dstHeight, isDovi: false)
++            scalerWidth = dstWidth
++            scalerHeight = dstHeight
++        }
++        guard let image = scaler?.transfer(frame: frame, forceScale: true)?.cgImage() else { return nil }
++
++        let timestamp = frame.best_effort_timestamp != .min ? frame.best_effort_timestamp : frame.pts
++        let actualTime: TimeInterval
++        if timestamp != .min {
++            actualTime = Double(timestamp) * secondsPerTick - startTime
++        } else {
++            actualTime = time
++        }
++        return KSCachedVideoPreview(image: image, time: actualTime.isFinite ? max(0, actualTime) : time)
++    }
++
++    private func ensureOpened() -> Bool {
++        if formatCtx != nil, codecCtx != nil { return true }
++        guard !openFailed, !interruptFlag.isClosed else { return false }
++
++        let urlString = url.isFileURL ? url.path : url.absoluteString
++        let options = KSOptions()
++        options.formatContextOptions["reconnect"] = 1
++        options.formatContextOptions["reconnect_streamed"] = 1
++        options.formatContextOptions["reconnect_delay_max"] = 2
++        options.formatContextOptions["rw_timeout"] = 5_000_000
++        if !httpHeaders.isEmpty { options.appendHeader(httpHeaders) }
++
++        guard let ctx = avformat_alloc_context() else {
++            openFailed = true
++            return false
++        }
++
++        var interruptCB = AVIOInterruptCB()
++        interruptCB.opaque = Unmanaged.passUnretained(interruptFlag).toOpaque()
++        interruptCB.callback = { opaque -> Int32 in
++            guard let opaque else { return 0 }
++            return Unmanaged<InterruptFlag>.fromOpaque(opaque).takeUnretainedValue().isClosed ? 1 : 0
++        }
++        ctx.pointee.interrupt_callback = interruptCB
++        ctx.pointee.probesize = 512 * 1024
++        ctx.pointee.max_analyze_duration = 500_000
++
++        if !url.isFileURL, let httpCache {
++            hybridIO = HybridCachedIO(
++                httpCache: httpCache,
++                urlString: urlString,
++                formatOptions: options.formatContextOptions,
++                interruptFlag: interruptFlag
++            )
++            ctx.pointee.pb = hybridIO?.context
++        }
++
++        var avOptions = options.formatContextOptions.avOptions
++        var openedCtx: UnsafeMutablePointer<AVFormatContext>? = ctx
++        let openResult = avformat_open_input(&openedCtx, urlString, nil, &avOptions)
++        av_dict_free(&avOptions)
++        guard openResult == 0, let openedCtx else {
++            openedCtx?.pointee.interrupt_callback.opaque = nil
++            openedCtx?.pointee.interrupt_callback.callback = nil
++            avformat_close_input(&openedCtx)
++            hybridIO = nil
++            openFailed = true
++            return false
++        }
++        formatCtx = openedCtx
++
++        guard avformat_find_stream_info(openedCtx, nil) >= 0 else {
++            releaseResources()
++            openFailed = true
++            return false
++        }
++
++        let bestVideo = av_find_best_stream(openedCtx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
++        guard bestVideo >= 0, let stream = openedCtx.pointee.streams[Int(bestVideo)],
++              let codecpar = stream.pointee.codecpar, stream.pointee.time_base.den > 0 else {
++            releaseResources()
++            openFailed = true
++            return false
++        }
++
++        for i in 0..<Int(openedCtx.pointee.nb_streams) where Int32(i) != bestVideo {
++            openedCtx.pointee.streams[i]?.pointee.discard = AVDISCARD_ALL
++        }
++
++        let decodeOptions = KSOptions()
++        decodeOptions.hardwareDecode = false
++        decodeOptions.decoderOptions["threads"] = "4"
++        var params = codecpar.pointee
++        guard let decoder = try? params.createContext(options: decodeOptions),
++              let frame = av_frame_alloc(),
++              let packet = av_packet_alloc() else {
++            releaseResources()
++            openFailed = true
++            return false
++        }
++        decoder.pointee.skip_loop_filter = AVDISCARD_ALL
++        decoder.pointee.skip_frame = AVDISCARD_NONKEY
++        decoder.pointee.flags2 |= AV_CODEC_FLAG2_FAST
++
++        videoStreamIndex = bestVideo
++        codecCtx = decoder
++        avFrame = frame
++        avPacket = packet
++        secondsPerTick = Double(stream.pointee.time_base.num) / Double(stream.pointee.time_base.den)
++        if stream.pointee.start_time != Int64.min {
++            startTime = Double(stream.pointee.start_time) * secondsPerTick
++        } else if openedCtx.pointee.start_time != Int64.min {
++            startTime = Double(openedCtx.pointee.start_time) / Double(AV_TIME_BASE)
++        } else {
++            startTime = 0
++        }
++        return true
++    }
++
++    private func releaseResources() {
++        av_packet_free(&avPacket)
++        av_frame_free(&avFrame)
++        avcodec_free_context(&codecCtx)
++        scaler?.shutdown()
++        scaler = nil
++        scalerWidth = 0
++        scalerHeight = 0
++        formatCtx?.pointee.interrupt_callback.opaque = nil
++        formatCtx?.pointee.interrupt_callback.callback = nil
++        avformat_close_input(&formatCtx)
++        hybridIO = nil
++        videoStreamIndex = -1
++    }
++}
+diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+index 3ab75f3..d4a8ceb 100644
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -380,6 +380,12 @@ extension KSMEPlayer: MediaPlayerProtocol {
+         await playerItem.cachedVideoPreview(at: time, width: width)
+     }
+ 
++    public func makeKeyframePreviewGrabber(url: URL, httpHeaders: [String: String] = [:]) -> KSKeyframePreviewGrabber {
++        let grabber = KSKeyframePreviewGrabber(url: url, httpHeaders: httpHeaders)
++        grabber.httpCache = playerItem.activeHTTPCache
++        return grabber
++    }
++
+     public var dynamicInfo: DynamicInfo? {
+         playerItem.dynamicInfo
+     }
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+index ce4ed6b..14c0fc2 100644
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -451,7 +451,6 @@ extension MEPlayerItem {
+                 videoTrack = track
+                 if options.cachesVideoPreviewPackets {
+                     track.videoPreview = videoPreview
+-                    videoPreview.attach(to: (track as? AsyncPlayerItemTrack<VideoVTBFrame>)?.packetQueue)
+                 }
+                 if first.codecpar.codec_id != AV_CODEC_ID_MJPEG {
+                     videoAudioTracks.append(track)
+@@ -657,6 +656,9 @@ extension MEPlayerItem {
+                         preparedPreviewTrackID = first.trackID
+                         videoTrack?.videoPreview?.prepare(track: first, startTime: startTime.seconds)
+                     }
++                    if packet.isKeyFrame {
++                        videoTrack?.videoPreview?.recordKeyframe(packet)
++                    }
+                     videoTrack?.putPacket(packet: packet)
+                 } else if first.mediaType == .audio {
+                     if options.readAudioTime == 0 {
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+index 325ae46..f28a8f8 100644
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+@@ -71,7 +71,6 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
+     }
+ 
+     func seek(time: TimeInterval) {
+-        videoPreview?.flush()
+         if options.isAccurateSeek {
+             seekTime = time
+         } else {
+@@ -89,7 +88,6 @@ class SyncPlayerItemTrack<Frame: MEFrame>: PlayerItemTrackProtocol, CustomString
+             state = .decoding
+         }
+         if state == .decoding {
+-            videoPreview?.record(packet)
+             doDecode(packet: packet)
+         }
+     }
+@@ -260,11 +258,7 @@ final class AsyncPlayerItemTrack<Frame: MEFrame>: SyncPlayerItemTrack<Frame> {
+                 if isEndOfFile, packetQueue.count == 0 {
+                     state = .finished
+                 } else {
+-                    let packet = packetQueue.pop(wait: true, where: { packet, _ in
+-                        if self.state == .decoding { self.videoPreview?.record(packet) }
+-                        return true
+-                    })
+-                    guard let packet, state != .flush, state != .closed else { continue }
++                    guard let packet = packetQueue.pop(wait: true), state != .flush, state != .closed else { continue }
+                     autoreleasepool {
+                         doDecode(packet: packet)
+                     }

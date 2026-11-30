@@ -167,10 +167,37 @@ final class PlayerSession {
                 }
                 // 离线 / 外部地址没有服务器元数据，只按路径（文件名）识别 VR 排布。
                 let vrLayout = VRLayoutParser.parse(mediaSourcePath: url.path)
-                controller.load(PlaybackSource(url: url, title: request.title, vrLayout: vrLayout, allowsByteRangeCaching: true))
+                let isMetered = app.network.isMetered
+                let forwardBufferDuration: TimeInterval
+                if url.isFileURL {
+                    forwardBufferDuration = 0
+                } else {
+                    forwardBufferDuration = controller.engine.kind == .avFoundation
+                        ? preferences.avPlayerForwardBufferDuration(isMetered: isMetered)
+                        : preferences.forwardBufferDuration(bitrate: nil, isMetered: isMetered)
+                }
+                controller.load(PlaybackSource(
+                    url: url,
+                    title: request.title,
+                    vrLayout: vrLayout,
+                    forwardBufferDuration: forwardBufferDuration,
+                    allowsByteRangeCaching: !url.isFileURL,
+                    isMetered: isMetered,
+                    packetBufferByteLimit: preferences.packetBufferByteLimit(isMetered: isMetered),
+                    diskCacheByteLimit: url.isFileURL ? 0 : preferences.diskCacheByteLimit(bitrate: nil, isMetered: isMetered),
+                    allowsBackgroundPrefetch: !url.isFileURL && preferences.allowsBackgroundPrefetch(isMetered: isMetered)
+                ))
                 // 外部地址不涉及服务器转码会话，预览可以直接用同一地址。
-                controller.scrubPreview.configure(url.pathExtension.lowercased() == "m3u8" ? .stream(url) : .file(url),
-                                                  allowsSweep: previewAllowsSweep(url))
+                let ext = url.pathExtension.lowercased()
+                let previewSource: ScrubPreviewer.Source
+                if ext == "m3u8" {
+                    previewSource = .stream(url)
+                } else if controller.engine.kind == .avFoundation || ["mp4", "m4v", "mov"].contains(ext) {
+                    previewSource = .file(url)
+                } else {
+                    previewSource = .keyframe(url, headers: [:])
+                }
+                controller.scrubPreview.configure(previewSource, allowsSweep: url.isFileURL)
                 #if DEBUG
                 scheduleDebugEngineSwitches()
                 #endif
@@ -463,6 +490,17 @@ final class PlayerSession {
         #else
         let url = stream.url
         #endif
+        let preferences = app?.playerPreferences
+        let isMetered = app?.network.isMetered ?? true
+        let bitrate = stream.mediaSource.bitrate
+        let forwardBufferDuration: TimeInterval
+        if let preferences {
+            forwardBufferDuration = controller.engine.kind == .avFoundation
+                ? preferences.avPlayerForwardBufferDuration(isMetered: isMetered)
+                : preferences.forwardBufferDuration(bitrate: bitrate, isMetered: isMetered)
+        } else {
+            forwardBufferDuration = 0
+        }
         controller.load(
             PlaybackSource(
                 url: url,
@@ -470,11 +508,13 @@ final class PlayerSession {
                 subtitle: item.episodeLabel.map { "\($0) · \(item.name)" },
                 startTime: startTime,
                 vrLayout: vrLayout,
-                forwardBufferDuration: app?.playerPreferences.forwardBufferDuration(
-                    bitrate: stream.mediaSource.bitrate, isMetered: app?.network.isMetered ?? true
-                ) ?? 0,
-                bitrate: stream.mediaSource.bitrate,
-                allowsByteRangeCaching: stream.method == .directPlay
+                forwardBufferDuration: forwardBufferDuration,
+                bitrate: bitrate,
+                allowsByteRangeCaching: stream.method == .directPlay,
+                isMetered: isMetered,
+                packetBufferByteLimit: preferences?.packetBufferByteLimit(isMetered: isMetered) ?? 0,
+                diskCacheByteLimit: preferences?.diskCacheByteLimit(bitrate: bitrate, isMetered: isMetered) ?? 0,
+                allowsBackgroundPrefetch: preferences?.allowsBackgroundPrefetch(isMetered: isMetered) ?? true
             ),
             resetMetadata: resetMetadata
         )
@@ -1226,22 +1266,31 @@ final class PlayerSession {
 
     // MARK: - 拖动预览
 
-    /// 直放的单文件直接本地抽帧；HLS 在首次拖动时向服务器另取一路低码率流，不与主播放共享转码会话。
+    /// 直放的单文件直接本地抽帧；KSPlayer 直放的非原生容器通过关键帧抽帧器复用主缓存；HLS 在首次拖动时向服务器取低码率流。
     private func configurePreview(for stream: ResolvedStream, item: MediaItem) {
         stopPreviewEncoding()
         let isPlaylist = stream.url.pathExtension.lowercased() == "m3u8"
+        let isMetered = app?.network.isMetered ?? true
         let serverFrame: ScrubPreviewer.FrameProvider?
+        let serverPreload: (@MainActor (TimeInterval) async -> Bool)?
         if let client {
             let previews = ServerScrubPreviews(client: client, itemID: item.id, source: stream.mediaSource)
             serverFrame = { await previews.frame(at: $0) }
+            serverPreload = { await previews.preload(around: $0, isMetered: isMetered) }
         } else {
             serverFrame = nil
+            serverPreload = nil
         }
-        // KSPlayer 直放的多为系统框架打不开的容器（MKV 等），本地抽帧不可用，改用服务器预览流。
         let container = stream.mediaSource.container?.split(separator: ",").first.map { String($0).lowercased() } ?? ""
         let systemReadable = controller.engine.kind == .avFoundation || ["mp4", "m4v", "mov"].contains(container)
-        if stream.method == .directPlay, !isPlaylist, systemReadable {
-            controller.scrubPreview.configure(.file(stream.url), allowsSweep: previewAllowsSweep(stream.url), serverFrame: serverFrame)
+        if stream.method == .directPlay, !isPlaylist {
+            if systemReadable {
+                controller.scrubPreview.configure(.file(stream.url), allowsSweep: previewAllowsSweep(stream.url),
+                                                  serverFrame: serverFrame, serverPreload: serverPreload)
+            } else {
+                controller.scrubPreview.configure(.keyframe(stream.url, headers: [:]), allowsSweep: stream.url.isFileURL,
+                                                  serverFrame: serverFrame, serverPreload: serverPreload)
+            }
             return
         }
         guard let app, let client else {
@@ -1250,7 +1299,7 @@ final class PlayerSession {
         }
         let resolver = app.playbackResolver
         let mediaSourceID = stream.mediaSource.id
-        controller.scrubPreview.configure(allowsSweep: previewAllowsSweep(nil), serverFrame: serverFrame) { [weak self] in
+        controller.scrubPreview.configure(allowsSweep: previewAllowsSweep(nil), serverFrame: serverFrame, serverPreload: serverPreload) { [weak self] in
             do {
                 let preview = try await resolver.resolvePreview(item: item, client: client, mediaSourceID: mediaSourceID)
                 guard !Task.isCancelled, let self, self.item?.id == item.id, !self.closed else {
@@ -1403,6 +1452,9 @@ final class PlayerSession {
             self.sleepDeadline = nil
             engine.pause()
             controller.showMessage("睡眠定时已到，已暂停播放", symbol: "moon.zzz.fill", duration: .seconds(4))
+        }
+        if engine.duration > 0, app?.playerPreferences.scrubPreview != .off {
+            controller.scrubPreview.warmup(duration: engine.duration, currentTime: position)
         }
         if engine.pendingSeekPosition == nil {
             autoSkipIfNeeded()

@@ -75,7 +75,7 @@ struct PlayerControlsView: View {
     }
 
     private func fullControls(landscape: Bool) -> some View {
-        let chrome: Double = controller.scrubTime == nil ? 1 : 0
+        let chrome: Double = controller.isScrubbing ? 0 : 1
         let edge: CGFloat = landscape ? 20 : 12
         return ZStack {
             VStack(spacing: 0) {
@@ -312,7 +312,7 @@ struct PlayerControlsView: View {
     /// 顶栏（关闭、内核、画中画、信息、更多）+ 底部工具条（标题、进度、播放控制与各面板入口、倍速、全屏）。
     /// 键盘操作由菜单栏「播放」菜单提供（`PlayerCommands`）。
     private var macControls: some View {
-        let chrome: Double = controller.scrubTime == nil ? 1 : 0
+        let chrome: Double = controller.isScrubbing ? 0 : 1
         let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
         return VStack(spacing: 0) {
             topSection(landscape: true)
@@ -778,7 +778,7 @@ private struct PlayerScrubber: View {
             let progress = fraction(position, of: duration)
             let buffered = controller.engine.pendingSeekPosition == nil
                 ? fraction(controller.engine.bufferedTime, of: duration) : progress
-            let isScrubbing = controller.scrubTime != nil
+            let isScrubbing = controller.isScrubbing
 
             Canvas { context, size in
                 draw(in: &context, size: size, progress: progress, buffered: buffered, duration: duration, thick: isScrubbing)
@@ -987,7 +987,7 @@ struct PlayerHUDView: View {
     let controller: PlayerController
 
     var body: some View {
-        if let hud = controller.hud, controller.scrubTime == nil {
+        if let hud = controller.hud, !controller.isScrubbing {
             Label(text(hud), systemImage: symbol(hud))
                 .font(.title3.weight(.semibold).monospacedDigit())
                 .foregroundStyle(.white)

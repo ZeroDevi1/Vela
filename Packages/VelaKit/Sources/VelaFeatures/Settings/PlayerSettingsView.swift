@@ -124,13 +124,13 @@ struct PlayerSettingsView: View {
             Section {
                 Picker("预缓冲时长", selection: $prefs.forwardBufferSeconds) {
                     ForEach(PlayerPreferences.forwardBufferOptions, id: \.self) { seconds in
-                        Text(seconds == 0 ? "自动" : seconds >= 60 && seconds % 60 == 0 ? "\(seconds / 60) 分钟" : "\(seconds) 秒").tag(seconds)
+                        Text(Self.bufferOptionLabel(seconds)).tag(seconds)
                     }
                 }
             } header: {
                 Text("播放缓存")
             } footer: {
-                Text("自动：Wi-Fi 下最多预读 10 分钟，蜂窝网络或低数据模式下最多 5 分钟，并按片源码率限制预读体积。8K VR 等高码率片源频繁卡顿时可调大。下次起播生效。")
+                Text("自动：Wi-Fi 下尽可能利用可用临时磁盘与安全内存进行连续预读，蜂窝或低数据模式下限制流量。选择「尽可能多」时始终按最大安全空间预读。下次起播生效。")
             }
 
             Section {
@@ -149,6 +149,16 @@ struct PlayerSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("播放设置")
+    }
+
+    private static func bufferOptionLabel(_ seconds: Int) -> String {
+        switch seconds {
+        case 0: "自动"
+        case ..<0: "尽可能多"
+        case let s where s >= 3600 && s % 3600 == 0: "\(s / 3600) 小时"
+        case let s where s >= 60 && s % 60 == 0: "\(s / 60) 分钟"
+        default: "\(seconds) 秒"
+        }
     }
 }
 

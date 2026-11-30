@@ -19,8 +19,8 @@ public final class PlayerPreferences {
     public static let keyHoldSpeedOptions: [Float] = [0.25, 0.5, 0.75, 1.25, 1.5, 2, 2.5, 3]
     /// macOS「数字键切换倍速」：0 为 0.5×，1–4 为对应倍速。
     public static let digitKeySpeeds: [Character: Float] = ["0": 0.5, "1": 1, "2": 2, "3": 3, "4": 4]
-    /// 可选的前向缓冲时长（秒）；0 为自动。
-    public static let forwardBufferOptions: [Int] = [0, 15, 30, 60, 120, 300, 600]
+    /// 可选的前向缓冲时长（秒）；0 为自动，-1 为尽可能多。
+    public static let forwardBufferOptions: [Int] = [0, 15, 30, 60, 120, 300, 600, 1800, 3600, -1]
     /// 软件解码线程数；0 为自动（按 CPU 核心数）。
     public static let decodeThreadOptions: [Int] = [0, 1, 2, 4, 6, 8]
     /// 控制栏自动隐藏秒数；0 为不自动隐藏。
@@ -262,12 +262,76 @@ public final class PlayerPreferences {
         if seconds > 0 {
             duration = TimeInterval(seconds)
             byteBudget = memoryBudget
+        } else if seconds < 0 {
+            duration = 3600
+            byteBudget = memoryBudget
         } else {
             duration = isMetered ? 300 : 600
             byteBudget = isMetered ? min(memoryBudget, 268_435_456) : memoryBudget
         }
         let bytesPerSecond = Double(bitrate.flatMap { $0 > 0 ? $0 : nil } ?? assumedBitrate) / 8
         return min(duration, max(30, byteBudget / bytesPerSecond))
+    }
+
+    /// AVPlayer 使用苹果原生流式缓冲区（磁盘与系统管理），Wi-Fi 自动或「尽可能多」可放宽至 1 小时。
+    public func avPlayerForwardBufferDuration(isMetered: Bool) -> TimeInterval {
+        Self.avPlayerForwardBufferDuration(seconds: forwardBufferSeconds, isMetered: isMetered)
+    }
+
+    nonisolated static func avPlayerForwardBufferDuration(seconds: Int, isMetered: Bool) -> TimeInterval {
+        if seconds < 0 { return 3600 }
+        if seconds == 0 { return isMetered ? 300 : 3600 }
+        return TimeInterval(seconds)
+    }
+
+    /// KSPlayer 未解码包队列内存预算（防止大缓存触发 Jetsam OOM）。
+    public func packetBufferByteLimit(isMetered: Bool) -> Int {
+        Self.packetBufferByteLimit(seconds: forwardBufferSeconds, isMetered: isMetered,
+                                   physicalMemory: ProcessInfo.processInfo.physicalMemory)
+    }
+
+    nonisolated static func packetBufferByteLimit(seconds: Int, isMetered: Bool, physicalMemory: UInt64) -> Int {
+        let cap = Int(min(physicalMemory / 8, 1_073_741_824))
+        return (seconds == 0 && isMetered) ? min(cap, 268_435_456) : cap
+    }
+
+    /// KSPlayer 临时磁盘缓存上限（字节），保留至少 2 GB 可用空间以免挤爆存储。
+    public func diskCacheByteLimit(bitrate: Int?, isMetered: Bool) -> Int {
+        let values = try? FileManager.default.temporaryDirectory.resourceValues(
+            forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        )
+        let available = values?.volumeAvailableCapacityForImportantUsage
+            ?? values?.volumeAvailableCapacity.map(Int64.init)
+            ?? 0
+        return Self.diskCacheByteLimit(seconds: forwardBufferSeconds, bitrate: bitrate,
+                                       isMetered: isMetered, availableDiskBytes: available)
+    }
+
+    nonisolated static func diskCacheByteLimit(seconds: Int, bitrate: Int?, isMetered: Bool,
+                                               availableDiskBytes: Int64) -> Int {
+        #if os(macOS)
+        let platformMax: Int64 = 8 * 1_073_741_824
+        #else
+        let platformMax: Int64 = 4 * 1_073_741_824
+        #endif
+        let reserve: Int64 = 2 * 1_073_741_824
+        let usable = max(Int64(0), availableDiskBytes - reserve)
+        let safeMax = Int(min(usable / 2, platformMax))
+        guard safeMax >= 128 * 1_048_576 else { return 0 }
+        if seconds == 0 && isMetered {
+            return min(safeMax, 268_435_456)
+        }
+        if seconds <= 0 {
+            return safeMax
+        }
+        let bytesPerSecond = Double(bitrate.flatMap { $0 > 0 ? $0 : nil } ?? assumedBitrate) / 8
+        let targetBytes = max(268_435_456, 2 * TimeInterval(seconds) * bytesPerSecond)
+        return Int(min(Double(safeMax), targetBytes))
+    }
+
+    /// 非计费网络或显式选择「尽可能多」时允许 KSPlayer 开启单连接后台磁盘预读。
+    public func allowsBackgroundPrefetch(isMetered: Bool) -> Bool {
+        forwardBufferSeconds < 0 || !isMetered
     }
 
     /// 服务器未给出码率时的估算值（bps）：按 4K 片源偏高估计，宁可预读短一些也不占用过多内存。

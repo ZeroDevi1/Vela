@@ -106,6 +106,8 @@ public final class PlayerController {
 
     /// 拖动进度时的预览位置；非 nil 时进度条显示预览值，松手才执行 seek。
     public private(set) var scrubTime: TimeInterval?
+    /// 是否处于拖动进度条过程中；供控制层显隐订阅，避免拖动期间 `scrubTime` 120 Hz 触发全树重绘。
+    public private(set) var isScrubbing = false
     /// 本次拖动开始时的位置，用于显示偏移量。
     public private(set) var scrubOrigin: TimeInterval = 0
     /// 拖动时的本地画面预览；预览源由播放会话按播放方式配置。
@@ -155,9 +157,13 @@ public final class PlayerController {
         if let player = engine as? KSPlayerEngine, preferences.scrubPreview != .off {
             player.cachesVideoPreviewPackets = true
             scrubPreview.bufferedFrame = { [weak player] in await player?.cachedScrubFrame(at: $0) }
+            scrubPreview.makeKeyframeGrabber = { [weak player] url, headers in
+                player?.makeScrubKeyframeGrabber(url: url, httpHeaders: headers) ?? KSKeyframePreviewGrabber(url: url, httpHeaders: headers)
+            }
         } else {
             (engine as? KSPlayerEngine)?.cachesVideoPreviewPackets = false
             scrubPreview.bufferedFrame = nil
+            scrubPreview.makeKeyframeGrabber = nil
         }
         engine.load(source)
         scheduleAutoHide()
@@ -497,6 +503,7 @@ public final class PlayerController {
     public func beginScrub() {
         scrubOrigin = engine.pendingSeekPosition ?? engine.currentTime
         scrubTime = scrubOrigin
+        isScrubbing = true
         controlsVisible = true
         hideTask?.cancel()
     }
@@ -526,6 +533,7 @@ public final class PlayerController {
     public func endScrub(commit: Bool = true) {
         defer {
             scrubTime = nil
+            isScrubbing = false
             scrubPreview.clear()
             scheduleAutoHide()
         }

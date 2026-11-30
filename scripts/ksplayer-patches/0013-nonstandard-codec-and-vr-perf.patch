@@ -1,0 +1,342 @@
+Improve non-standard codec smoothness and add VR display suppression.
+
+diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+index da5e905..38ce142 100644
+--- a/Sources/KSPlayer/AVPlayer/KSOptions.swift
++++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+@@ -401,11 +401,11 @@ open class KSOptions {
+             videoClockDelayCount = 0
+             return (diff, .remain)
+         } else {
+-            if diff < -4 / fps {
++            if diff < min(-0.08, -4 / fps) {
+                 videoClockDelayCount += 1
+                 let log = "[video] video delay=\(diff), clock=\(desire), delay count=\(videoClockDelayCount), frameCount=\(frameCount)"
+                 if frameCount == 1 {
+-                    if diff < -1, videoClockDelayCount % 10 == 0 {
++                    if diff < -1.5, videoClockDelayCount % 15 == 0 {
+                         KSLog("\(log) drop gop Packet")
+                         return (diff, .dropGOPPacket)
+                     } else if videoClockDelayCount % 5 == 0 {
+@@ -419,7 +419,7 @@ open class KSOptions {
+                         KSLog("\(log) seek video track")
+                         return (diff, .seek)
+                     }
+-                    if diff < -1, videoClockDelayCount % 10 == 0 {
++                    if diff < -1.5, videoClockDelayCount % 15 == 0 {
+                         KSLog("\(log) flush video track")
+                         return (diff, .flush)
+                     }
+diff --git a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift b/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
+index 76998ec..f3526ec 100644
+--- a/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
++++ b/Sources/KSPlayer/MEPlayer/AVFFmpegExtension.swift
+@@ -30,6 +30,7 @@ extension UnsafeMutablePointer where Pointee == AVCodecContext {
+                         break
+                     }
+                     // 只要有hw_device_ctx就可以了。不需要hw_frames_ctx
++                    av_buffer_unref(&ctx.pointee.hw_device_ctx)
+                     ctx.pointee.hw_device_ctx = deviceCtx
+ //                    var framesCtx = av_hwframe_ctx_alloc(deviceCtx)
+ //                    if let framesCtx {
+@@ -87,8 +88,18 @@ extension AVCodecParameters {
+             avcodec_free_context(&codecContextOption)
+             throw NSError(errorCode: .codecContextSetParam, avErrorCode: result)
+         }
+-        if codec_type == AVMEDIA_TYPE_VIDEO, options?.hardwareDecode ?? false {
+-            codecContext.getFormat()
++        if codec_type == AVMEDIA_TYPE_VIDEO {
++            let pixelFormat = AVPixelFormat(rawValue: format)
++            let isHi10P = codec_id == AV_CODEC_ID_H264 && pixelFormat.bitDepth > 8
++            let isSubsamplingUnsupportedByVT = [
++                AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUVJ422P, AV_PIX_FMT_YUV422P10LE, AV_PIX_FMT_YUV422P10BE,
++                AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV444P10LE, AV_PIX_FMT_YUV444P10BE,
++                AV_PIX_FMT_NV16, AV_PIX_FMT_NV24, AV_PIX_FMT_P210LE, AV_PIX_FMT_P410LE,
++            ].contains(pixelFormat)
++            if options?.hardwareDecode ?? false, !isHi10P, !isSubsamplingUnsupportedByVT {
++                codecContext.getFormat()
++            }
++            codecContext.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE
+         }
+         guard let codec = avcodec_find_decoder(codecContext.pointee.codec_id) else {
+             avcodec_free_context(&codecContextOption)
+@@ -343,6 +354,8 @@ extension AVCodecID {
+             return .mpeg4Video
+         case AV_CODEC_ID_VP9:
+             return CMFormatDescription.MediaSubType(rawValue: kCMVideoCodecType_VP9)
++        case AV_CODEC_ID_AV1:
++            return CMFormatDescription.MediaSubType(rawValue: 0x61763031)
+         case AV_CODEC_ID_AAC:
+             return .mpeg4AAC
+         case AV_CODEC_ID_AC3:
+diff --git a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift b/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
+index f3d18cb..d090b8a 100644
+--- a/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
++++ b/Sources/KSPlayer/MEPlayer/FFmpegAssetTrack.swift
+@@ -99,12 +99,21 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
+                 codecID: codecpar.codec_id
+             )
+         } else {
+-            if stream.pointee.duration > 0, stream.pointee.nb_frames > 0, stream.pointee.nb_frames != stream.pointee.duration {
+-                nominalFrameRate = Float(stream.pointee.nb_frames) * Float(timebase.den) / Float(stream.pointee.duration) * Float(timebase.num)
+-            } else if avgFrameRate.den > 0, avgFrameRate.num > 0 {
+-                nominalFrameRate = Float(avgFrameRate.num) / Float(avgFrameRate.den)
++            func validFPS(_ value: Float) -> Float? {
++                value.isFinite && value >= 5 && value <= 240 ? value : nil
++            }
++            if avgFrameRate.den > 0, avgFrameRate.num > 0,
++               let avg = validFPS(Float(avgFrameRate.num) / Float(avgFrameRate.den)) {
++                nominalFrameRate = avg
++            } else if stream.pointee.duration > 0, stream.pointee.nb_frames > 0,
++                      stream.pointee.nb_frames != stream.pointee.duration,
++                      let computed = validFPS(Float(stream.pointee.nb_frames) * Float(timebase.den) / Float(stream.pointee.duration) * Float(timebase.num)) {
++                nominalFrameRate = computed
++            } else if realFrameRate.den > 0, realFrameRate.num > 0,
++                      let real = validFPS(Float(realFrameRate.num) / Float(realFrameRate.den)) {
++                nominalFrameRate = real
+             } else {
+-                nominalFrameRate = 24
++                nominalFrameRate = 30
+             }
+         }
+ 
+@@ -209,7 +218,7 @@ public class FFmpegAssetTrack: MediaPlayerTrack {
+             let atomsData: Data?
+             if let extradata {
+                 extradataSize = codecpar.extradata_size
+-                if extradataSize >= 5, extradata[4] == 0xFE {
++                if codecpar.codec_id == AV_CODEC_ID_H264, extradataSize >= 7, extradata[0] == 1, extradata[4] == 0xFE {
+                     extradata[4] = 0xFF
+                     isConvertNALSize = true
+                 } else {
+@@ -309,4 +318,29 @@ extension FFmpegAssetTrack {
+         let format = AVPixelFormat(codecpar.format)
+         return format.osType(fullRange: formatDescription?.fullRangeVideo ?? false)
+     }
++
++    /// 仅标准 MP4/MKV 封装的 8-bit 4:2:0 H.264（avcC）与 8/10-bit 4:2:0 HEVC（hvcC）适合直接走异步 VideoToolbox；
++    /// 其余非标准码流（Annex-B、Hi10P、4:2:2/4:4:4、MPEG-4/MPEG-2/VP9/AV1 等）交给 FFmpegDecode 统一解包重排与硬件/多线程软解。
++    var supportsAsyncVideoToolbox: Bool {
++        guard let extradata = codecpar.extradata, codecpar.extradata_size > 0 else { return false }
++        let size = Int(codecpar.extradata_size)
++        if size >= 3 && extradata[0] == 0 && extradata[1] == 0 && (extradata[2] == 1 || (size >= 4 && extradata[2] == 0 && extradata[3] == 1)) {
++            return false
++        }
++        let format = AVPixelFormat(rawValue: codecpar.format)
++        switch codecpar.codec_id {
++        case AV_CODEC_ID_H264:
++            return size >= 7 && extradata[0] == 1 && format.bitDepth <= 8
++                && [AV_PIX_FMT_NONE, AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_NV12].contains(format)
++        case AV_CODEC_ID_HEVC:
++            return size >= 23 && extradata[0] == 1 && format.bitDepth <= 10
++                && [
++                    AV_PIX_FMT_NONE,
++                    AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_NV12,
++                    AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_YUV420P10BE, AV_PIX_FMT_P010LE, AV_PIX_FMT_P010BE,
++                ].contains(format)
++        default:
++            return false
++        }
++    }
+ }
+diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+index d4a8ceb..44dd24a 100644
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -94,6 +94,11 @@ public class KSMEPlayer: NSObject {
+         }
+     }
+ 
++    public var suppressesDisplayEnqueue: Bool {
++        get { (videoOutput as? MetalPlayView)?.suppressesDisplayEnqueue ?? false }
++        set { (videoOutput as? MetalPlayView)?.suppressesDisplayEnqueue = newValue }
++    }
++
+     public private(set) var loadState = MediaLoadState.idle {
+         didSet {
+             if loadState != oldValue {
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+index 14c0fc2..ed49553 100644
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -444,7 +444,9 @@ extension MEPlayerItem {
+                 }
+                 naturalSize = abs(rotation - 90) <= 1 || abs(rotation - 270) <= 1 ? first.naturalSize.reverse : first.naturalSize
+                 options.process(assetTrack: first)
+-                let frameCapacity = options.videoFrameMaxCount(fps: first.nominalFrameRate, naturalSize: naturalSize, isLive: duration == 0)
++                let baseCapacity = options.videoFrameMaxCount(fps: first.nominalFrameRate, naturalSize: naturalSize, isLive: duration == 0)
++                let reorderNeed = UInt8(min(24, max(0, Int(first.codecpar.video_delay)) + 8))
++                let frameCapacity = max(baseCapacity, reorderNeed)
+                 let track = options.syncDecodeVideo ? SyncPlayerItemTrack<VideoVTBFrame>(mediaType: .video, frameCapacity: frameCapacity, options: options) : AsyncPlayerItemTrack<VideoVTBFrame>(mediaType: .video, frameCapacity: frameCapacity, options: options)
+                 track.delegate = self
+                 allPlayerItemTracks.append(track)
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+index f28a8f8..c9c1dc5 100644
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+@@ -321,6 +321,7 @@ extension SyncPlayerItemTrack {
+                 return decoder
+             } else {
+                 if mediaType == .video, options.asynchronousDecompression, options.hardwareDecode,
++                   assetTrack.supportsAsyncVideoToolbox,
+                    let session = DecompressionSession(assetTrack: assetTrack, options: options)
+                 {
+                     return VideoToolboxDecode(options: options, session: session)
+diff --git a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
+index 004083e..90a5d36 100644
+--- a/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
++++ b/Sources/KSPlayer/MEPlayer/MetalPlayView.swift
+@@ -86,6 +86,17 @@ public final class MetalPlayView: UIView, VideoOutput {
+     public var compressedVideoTimebase: CMTimebase?
+     /// Vela: the display layer is decoding compressed frames itself (entered on the first such frame).
+     public private(set) var isCompressedVideo = false
++    /// Vela: VR 转平面接管渲染时跳过向隐藏显示图层送帧，消除 8K 双重渲染。
++    public var suppressesDisplayEnqueue = false {
++        didSet {
++            guard suppressesDisplayEnqueue, !oldValue, !isCompressedVideo else { return }
++            if displayView.isHidden {
++                metalView.clear()
++            } else {
++                displayView.displayLayer.flushAndRemoveImage()
++            }
++        }
++    }
+     public init(options: KSOptions) {
+         self.options = options
+         super.init(frame: .zero)
+@@ -213,6 +224,10 @@ extension MetalPlayView {
+             isDovi = frame.isDovi
+             fps = frame.fps
+             let cmtime = frame.cmtime
++            if suppressesDisplayEnqueue {
++                renderSource?.setVideo(time: cmtime, position: frame.position)
++                return
++            }
+             let par = pixelBuffer.size
+             let sar = pixelBuffer.aspectRatio
+             if let pixelBuffer = pixelBuffer.cvPixelBuffer, options.isUseDisplayLayer() {
+diff --git a/Sources/KSPlayer/MEPlayer/Resample.swift b/Sources/KSPlayer/MEPlayer/Resample.swift
+index f51ab21..23e9c68 100644
+--- a/Sources/KSPlayer/MEPlayer/Resample.swift
++++ b/Sources/KSPlayer/MEPlayer/Resample.swift
+@@ -121,7 +121,8 @@ class VideoSwresample: FrameChange {
+         let format = AVPixelFormat(rawValue: frame.format)
+         let width = frame.width
+         let height = frame.height
+-        if format.leftShift > 0, !forceScale {
++        let fastTenBitBiPlanar = format == AV_PIX_FMT_YUV420P10LE && !forceScale && dstWidth == nil && dstHeight == nil && dstFormat == nil
++        if format.leftShift > 0, !forceScale, !fastTenBitBiPlanar {
+             return PixelBuffer(frame: frame)
+         }
+         let pbuf = transfer(format: format, width: width, height: height, data: Array(tuple: frame.data), linesize: Array(tuple: frame.linesize))
+@@ -173,7 +174,38 @@ class VideoSwresample: FrameChange {
+                     let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pbuf, i)
+                     var contents = pbuf.baseAddressOfPlane(at: i)
+                     var source = data[i]!
+-                    if bufferPlaneCount < planeCount, i + 2 == planeCount, byteCount == 1, let destination = contents?.assumingMemoryBound(to: UInt8.self) {
++                    if format == AV_PIX_FMT_YUV420P10LE, bufferPlaneCount == 2 {
++                        if i == 0, let destination = contents?.assumingMemoryBound(to: UInt16.self) {
++                            let src = source.withMemoryRebound(to: UInt16.self, capacity: size / 2) { $0 }
++                            let srcStride = size / 2
++                            let dstStride = bytesPerRow / 2
++                            let pixelWidth = min(pbuf.widthOfPlane(at: 0), srcStride, dstStride)
++                            for row in 0 ..< height {
++                                let rowSrc = src.advanced(by: row * srcStride)
++                                let rowDst = destination.advanced(by: row * dstStride)
++                                for column in 0 ..< pixelWidth {
++                                    rowDst[column] = rowSrc[column] &<< 6
++                                }
++                            }
++                        } else if i == 1, let destination = contents?.assumingMemoryBound(to: UInt16.self),
++                                  let uBase = data[1], let vBase = data[2] {
++                            let srcU = uBase.withMemoryRebound(to: UInt16.self, capacity: size / 2) { $0 }
++                            let srcStride = Int(linesize[1]) / 2
++                            let vStride = Int(linesize[2]) / 2
++                            let srcV = vBase.withMemoryRebound(to: UInt16.self, capacity: vStride) { $0 }
++                            let dstStride = bytesPerRow / 2
++                            let pixelWidth = min(pbuf.widthOfPlane(at: 1), srcStride, vStride, dstStride / 2)
++                            for row in 0 ..< height {
++                                let u = srcU.advanced(by: row * srcStride)
++                                let v = srcV.advanced(by: row * vStride)
++                                let out = destination.advanced(by: row * dstStride)
++                                for column in 0 ..< pixelWidth {
++                                    out[2 * column] = u[column] &<< 6
++                                    out[2 * column + 1] = v[column] &<< 6
++                                }
++                            }
++                        }
++                    } else if bufferPlaneCount < planeCount, i + 2 == planeCount, byteCount == 1, let destination = contents?.assumingMemoryBound(to: UInt8.self) {
+                         // Vela: 8-bit fast path for interleaving U / V into the CbCr plane (the generic loop below issues
+                         // two copyMemory calls per sample, about a million per 1080p frame).
+                         let sourceU = data[i]!
+@@ -188,6 +220,22 @@ class VideoSwresample: FrameChange {
+                                 out[2 * column + 1] = v[column]
+                             }
+                         }
++                    } else if bufferPlaneCount < planeCount, i + 2 == planeCount, byteCount == 2, let destination = contents?.assumingMemoryBound(to: UInt16.self) {
++                        let sourceU = data[i]!.withMemoryRebound(to: UInt16.self, capacity: size / 2) { $0 }
++                        let sourceV = data[i + 1]!.withMemoryRebound(to: UInt16.self, capacity: Int(linesize[i + 1]) / 2) { $0 }
++                        let uStride = size / 2
++                        let vStride = Int(linesize[i + 1]) / 2
++                        let dstStride = bytesPerRow / 2
++                        let width = min(pbuf.widthOfPlane(at: i), uStride, vStride, dstStride / 2)
++                        for row in 0 ..< height {
++                            let u = sourceU.advanced(by: row * uStride)
++                            let v = sourceV.advanced(by: row * vStride)
++                            let out = destination.advanced(by: row * dstStride)
++                            for column in 0 ..< width {
++                                out[2 * column] = u[column]
++                                out[2 * column + 1] = v[column]
++                            }
++                        }
+                     } else if bufferPlaneCount < planeCount, i + 2 == planeCount {
+                         var sourceU = data[i]!
+                         var sourceV = data[i + 1]!
+diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
+index 22b4af4..c1a928a 100644
+--- a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
++++ b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
+@@ -21,6 +21,7 @@ class VideoToolboxDecode: DecodeProtocol {
+     private var startTime = Int64(0)
+     private var lastPosition = Int64(0)
+     private var needReconfig = false
++    private var consecutiveErrors = 0
+     /// Vela: in-band HDR SEI, which VideoToolbox does not attach to its output (see `HDRSEIScanner`).
+     private let hdrSEIScanner: HDRSEIScanner?
+     /// Vela: container metadata updated by the latest SEI; nil until the stream carries one (the container's alone
+@@ -90,7 +91,8 @@ class VideoToolboxDecode: DecodeProtocol {
+                 }
+                 guard status == noErr else {
+                     if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr || status == kVTVideoDecoderBadDataErr {
+-                        if packet.isKeyFrame {
++                        self.consecutiveErrors += 1
++                        if packet.isKeyFrame || self.consecutiveErrors >= 3 {
+                             completionHandler(.failure(NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)))
+                         } else {
+                             // 解决从后台切换到前台，解码失败的问题
+@@ -99,6 +101,7 @@ class VideoToolboxDecode: DecodeProtocol {
+                     }
+                     return
+                 }
++                self.consecutiveErrors = 0
+                 let frame = VideoVTBFrame(fps: session.assetTrack.nominalFrameRate, isDovi: session.assetTrack.dovi != nil)
+                 frame.corePixelBuffer = imageBuffer
+                 if let edrMetaData {
+@@ -125,7 +128,8 @@ class VideoToolboxDecode: DecodeProtocol {
+                     VTDecompressionSessionWaitForAsynchronousFrames(session.decompressionSession)
+                 }
+             } else if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr || status == kVTVideoDecoderBadDataErr {
+-                if packet.isKeyFrame {
++                consecutiveErrors += 1
++                if packet.isKeyFrame || consecutiveErrors >= 3 {
+                     throw NSError(errorCode: .codecVideoReceiveFrame, avErrorCode: status)
+                 } else {
+                     // 解决从后台切换到前台，解码失败的问题
+@@ -140,6 +144,7 @@ class VideoToolboxDecode: DecodeProtocol {
+     func doFlushCodec() {
+         lastPosition = 0
+         startTime = 0
++        consecutiveErrors = 0
+         decodeOrderProbe.reset()
+     }
+ 

@@ -379,6 +379,8 @@ public struct PlayerSurface: PlayerPlatformViewRepresentable {
         }
         let host = controller.surfaceHost()
         (controller.engine as? any VideoGravityAdjustable)?.setGravity(controller.videoGravity)
+        let suppressDisplay = controller.vrEnabled && controller.vrIssue == nil && !controller.isPictureInPictureActive
+        (controller.engine as? any VRDisplaySuppressing)?.setDisplayEnqueueSuppressed(suppressDisplay)
         if let engine = controller.engine as? any EnginePictureInPictureProviding {
             // 读取状态以便起播（readyToPlay）后再次更新，此时内核的画中画控制器已创建，可以接管。
             if engine.status != .loading { host.adoptEnginePictureInPicture() }

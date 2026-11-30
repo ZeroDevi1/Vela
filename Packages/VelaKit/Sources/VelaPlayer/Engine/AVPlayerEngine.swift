@@ -105,6 +105,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         item.allowedAudioSpatializationFormats = allowsMultichannelSpatialization ? .monoStereoAndMultichannel : .monoAndStereo
         // 预缓冲时长（秒）；0 表示由系统按网络情况决定。高码率片源（如 8K VR）可在设置中调大以减少卡顿。
         item.preferredForwardBufferDuration = source.forwardBufferDuration
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = !source.isMetered
         observeItem(item)
         player.replaceCurrentItem(with: item)
         if source.startTime > 0 {

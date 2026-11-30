@@ -5,7 +5,7 @@ import VelaCore
 import VelaNetwork
 import VelaPlayer
 
-/// 索引和图片只供当前媒体版本使用。Jellyfin 同一张图板上的多帧共用一次下载。
+/// 索引和图片只供当前媒体版本使用。Jellyfin 同一张图板上的多帧共用一次下载，支持多图板 LRU 缓存与邻近预取。
 actor ServerScrubPreviews {
     private enum Index: Sendable {
         case jellyfin(JellyfinTrickplayLayout)
@@ -16,8 +16,17 @@ actor ServerScrubPreviews {
     private let itemID: String
     private let source: MediaSourceInfo
     private var indexTask: Task<Index?, Never>?
-    private var tile: (number: Int, image: CGImage)?
-    private var tileTransfer: (number: Int, id: UUID, task: Task<CGImage?, Never>)?
+    private var allowsPrefetch = true
+
+    private var decodedTiles: [Int: CGImage] = [:]
+    private var decodedTileOrder: [Int] = []
+    private var rawTiles: [Int: Data] = [:]
+    private var rawTileOrder: [Int] = []
+    private var tileTransfers: [Int: Task<CGImage?, Never>] = [:]
+    private var embyTransfers: [Int64: Task<CGImage?, Never>] = [:]
+
+    private static let maxDecodedTiles = 6
+    private static let maxRawTiles = 24
 
     init(client: MediaServerClient, itemID: String, source: MediaSourceInfo) {
         self.client = client
@@ -27,23 +36,35 @@ actor ServerScrubPreviews {
 
     deinit {
         indexTask?.cancel()
-        tileTransfer?.task.cancel()
+        tileTransfers.values.forEach { $0.cancel() }
+        embyTransfers.values.forEach { $0.cancel() }
+    }
+
+    /// 起播后预加载缩略图索引，非计费网络下同时预热当前时间附近的 Trickplay 图板。
+    func preload(around time: TimeInterval, isMetered: Bool) async -> Bool {
+        allowsPrefetch = !isMetered
+        let task = ensureIndexTask()
+        guard let index = await task.value, !Task.isCancelled else { return false }
+        if case .jellyfin(let layout) = index, !isMetered, layout.interval > 0, layout.columns > 0, layout.rows > 0 {
+            let interval = Double(layout.interval) / 1000
+            let sample = max(0, Int(min((time / interval).rounded(), Double(layout.thumbnailCount - 1))))
+            let tileNumber = sample / (layout.columns * layout.rows)
+            _ = await loadTile(number: tileNumber, layout: layout, prefetchAdjacent: true)
+        }
+        return true
     }
 
     func frame(at time: TimeInterval) async -> ScrubPreviewFrameSample? {
-        let task = indexTask ?? Task { [client, itemID, source] in
-            try? await Self.loadIndex(client: client, itemID: itemID, source: source)
-        }
-        indexTask = task
+        let task = ensureIndexTask()
         guard let index = await task.value, !Task.isCancelled else { return nil }
         switch index {
         case .jellyfin(let layout):
             let interval = Double(layout.interval) / 1000
-            let sample = Int(min((time / interval).rounded(), Double(layout.thumbnailCount - 1)))
+            let sample = max(0, Int(min((time / interval).rounded(), Double(layout.thumbnailCount - 1))))
             let frameTime = Double(sample) * interval
-            guard abs(frameTime - time) <= 5 else { return nil }
+            guard abs(frameTime - time) <= max(5, interval) else { return nil }
             let (number, cell) = sample.quotientAndRemainder(dividingBy: layout.columns * layout.rows)
-            guard let tile = await loadTile(number: number, layout: layout), !Task.isCancelled else { return nil }
+            guard let tile = await loadTile(number: number, layout: layout, prefetchAdjacent: allowsPrefetch), !Task.isCancelled else { return nil }
             let rect = CGRect(x: (cell % layout.columns) * layout.width, y: (cell / layout.columns) * layout.height,
                               width: layout.width, height: layout.height)
             guard rect.maxX <= CGFloat(tile.width), rect.maxY <= CGFloat(tile.height),
@@ -55,15 +76,41 @@ actor ServerScrubPreviews {
             bitmap.draw(cellImage, in: CGRect(origin: .zero, size: rect.size))
             return bitmap.makeImage().map { ScrubPreviewFrameSample(image: $0, time: frameTime) }
         case .emby(let itemID, let thumbnails):
-            guard let entry = thumbnails.min(by: {
-                abs(Ticks.seconds($0.positionTicks) - time) < abs(Ticks.seconds($1.positionTicks) - time)
-            }) else { return nil }
+            guard let entry = Self.nearestThumbnail(to: time, in: thumbnails) else { return nil }
             let frameTime = Ticks.seconds(entry.positionTicks)
-            guard abs(frameTime - time) <= 5,
-                  let data = try? await client.embySeekThumbnail(itemID: itemID, mediaSourceID: source.id, thumbnail: entry),
-                  !Task.isCancelled, let image = Self.decode(data, maxPixels: 1_000_000) else { return nil }
+            guard abs(frameTime - time) <= 10,
+                  let image = await loadEmbyImage(itemID: itemID, entry: entry), !Task.isCancelled else { return nil }
             return ScrubPreviewFrameSample(image: image, time: frameTime)
         }
+    }
+
+    private func ensureIndexTask() -> Task<Index?, Never> {
+        if let indexTask { return indexTask }
+        let task = Task { [client, itemID, source] in
+            try? await Self.loadIndex(client: client, itemID: itemID, source: source)
+        }
+        indexTask = task
+        return task
+    }
+
+    private static func nearestThumbnail(to time: TimeInterval, in thumbnails: [EmbySeekThumbnail]) -> EmbySeekThumbnail? {
+        guard !thumbnails.isEmpty else { return nil }
+        let targetTicks = Ticks.ticks(time)
+        var low = 0
+        var high = thumbnails.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if thumbnails[mid].positionTicks < targetTicks {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 { return thumbnails[0] }
+        if low == thumbnails.count { return thumbnails[thumbnails.count - 1] }
+        let prev = thumbnails[low - 1]
+        let next = thumbnails[low]
+        return abs(prev.positionTicks - targetTicks) <= abs(next.positionTicks - targetTicks) ? prev : next
     }
 
     private static func loadIndex(client: MediaServerClient, itemID: String, source: MediaSourceInfo) async throws -> Index? {
@@ -89,32 +136,123 @@ actor ServerScrubPreviews {
                 thumbnailItemID = itemID
             }
             let thumbnails = try await client.embySeekThumbnails(itemID: thumbnailItemID)
+                .sorted { $0.positionTicks < $1.positionTicks }
             return thumbnails.isEmpty ? nil : .emby(itemID: thumbnailItemID, thumbnails: thumbnails)
         case .navidrome:
             return nil
         }
     }
 
-    private func loadTile(number: Int, layout: JellyfinTrickplayLayout) async -> CGImage? {
-        if let tile, tile.number == number { return tile.image }
+    private func loadTile(number: Int, layout: JellyfinTrickplayLayout, prefetchAdjacent: Bool) async -> CGImage? {
+        if let cached = decodedTiles[number] {
+            touch(&decodedTileOrder, key: number)
+            if prefetchAdjacent { scheduleAdjacentTilePrefetch(after: number, layout: layout) }
+            return cached
+        }
 
-        if tileTransfer?.number != number {
-            tileTransfer?.task.cancel()
+        if let data = rawTiles[number], let decoded = Self.decode(data, maxPixels: 8_000_000) {
+            touch(&rawTileOrder, key: number)
+            cacheDecodedTile(decoded, number: number)
+            if prefetchAdjacent { scheduleAdjacentTilePrefetch(after: number, layout: layout) }
+            return decoded
+        }
+
+        for (transferNumber, task) in tileTransfers where abs(transferNumber - number) > 2 {
+            task.cancel()
+            tileTransfers[transferNumber] = nil
+        }
+
+        let transferTask: Task<CGImage?, Never>
+        if let existing = tileTransfers[number] {
+            transferTask = existing
+        } else {
             let task = Task { [client, itemID, source] in
                 guard let data = try? await client.trickplayTile(itemID: itemID, mediaSourceID: source.id,
-                                                               width: layout.width, index: number),
+                                                                 width: layout.width, index: number),
                       !Task.isCancelled else { return nil as CGImage? }
+                await self.storeRawTile(data, number: number)
                 return Self.decode(data, maxPixels: 8_000_000)
             }
-            tileTransfer = (number, UUID(), task)
+            tileTransfers[number] = task
+            transferTask = task
         }
-        guard let transfer = tileTransfer else { return nil }
-        let image = await transfer.task.value
-        if transfer.id == tileTransfer?.id {
-            tileTransfer = nil
-            if let image { tile = (number, image) }
+
+        let image = await transferTask.value
+        if tileTransfers[number] != nil {
+            tileTransfers[number] = nil
+        }
+        if let image {
+            cacheDecodedTile(image, number: number)
+            if prefetchAdjacent { scheduleAdjacentTilePrefetch(after: number, layout: layout) }
         }
         return image
+    }
+
+    private func loadEmbyImage(itemID: String, entry: EmbySeekThumbnail) async -> CGImage? {
+        for (ticks, task) in embyTransfers where ticks != entry.positionTicks {
+            task.cancel()
+            embyTransfers[ticks] = nil
+        }
+        let task: Task<CGImage?, Never>
+        if let existing = embyTransfers[entry.positionTicks] {
+            task = existing
+        } else {
+            let created = Task { [client, source] in
+                guard let data = try? await client.embySeekThumbnail(itemID: itemID, mediaSourceID: source.id, thumbnail: entry),
+                      !Task.isCancelled else { return nil as CGImage? }
+                return Self.decode(data, maxPixels: 1_000_000)
+            }
+            embyTransfers[entry.positionTicks] = created
+            task = created
+        }
+        let image = await task.value
+        embyTransfers[entry.positionTicks] = nil
+        return image
+    }
+
+    private func scheduleAdjacentTilePrefetch(after number: Int, layout: JellyfinTrickplayLayout) {
+        let cellsPerTile = max(1, layout.columns * layout.rows)
+        let maxTileNumber = max(0, (layout.thumbnailCount - 1) / cellsPerTile)
+        let next = number + 1
+        guard next <= maxTileNumber,
+              decodedTiles[next] == nil, rawTiles[next] == nil, tileTransfers[next] == nil else { return }
+        tileTransfers[next] = Task(priority: .utility) { [client, itemID, source] in
+            defer { Task { await self.clearTransfer(number: next) } }
+            guard let data = try? await client.trickplayTile(itemID: itemID, mediaSourceID: source.id,
+                                                             width: layout.width, index: next),
+                  !Task.isCancelled else { return nil as CGImage? }
+            await self.storeRawTile(data, number: next)
+            return Self.decode(data, maxPixels: 8_000_000)
+        }
+    }
+
+    private func clearTransfer(number: Int) {
+        tileTransfers[number] = nil
+    }
+
+    private func storeRawTile(_ data: Data, number: Int) {
+        rawTiles[number] = data
+        touch(&rawTileOrder, key: number)
+        while rawTileOrder.count > Self.maxRawTiles {
+            let victim = rawTileOrder.removeFirst()
+            rawTiles.removeValue(forKey: victim)
+        }
+    }
+
+    private func cacheDecodedTile(_ image: CGImage, number: Int) {
+        decodedTiles[number] = image
+        touch(&decodedTileOrder, key: number)
+        while decodedTileOrder.count > Self.maxDecodedTiles {
+            let victim = decodedTileOrder.removeFirst()
+            decodedTiles.removeValue(forKey: victim)
+        }
+    }
+
+    private func touch(_ order: inout [Int], key: Int) {
+        if let index = order.firstIndex(of: key) {
+            order.remove(at: index)
+        }
+        order.append(key)
     }
 
     private static func decode(_ data: Data, maxPixels: Int) -> CGImage? {

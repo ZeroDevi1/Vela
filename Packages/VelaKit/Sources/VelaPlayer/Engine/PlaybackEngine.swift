@@ -139,6 +139,12 @@ public protocol VideoGravityAdjustable: PlaybackEngine {
     func setGravity(_ gravity: PlayerController.VideoGravity)
 }
 
+/// VR 转平面渲染接管画面时，抑制内核自身隐藏图层上的重复入队与绘制。
+@MainActor
+protocol VRDisplaySuppressing: PlaybackEngine {
+    func setDisplayEnqueueSuppressed(_ suppressed: Bool)
+}
+
 /// 能提供最近一帧解码画面（`CVPixelBuffer`）的内核；VR 转平面经此取帧。系统内核改用 `AVPlayerItemVideoOutput`。
 @MainActor
 public protocol DecodedFrameProviding: PlaybackEngine {
@@ -245,6 +251,14 @@ public struct PlaybackSource: Sendable, Hashable {
     public var bitrate: Int?
     /// 可保留同一网络文件的已读字节，供 KSPlayer 跳转复用。
     public var allowsByteRangeCaching: Bool
+    /// 当前是否处于蜂窝 / 低数据等计费网络。
+    public var isMetered: Bool
+    /// KSPlayer 未解码包队列内存上限（字节），0 表示不限制。
+    public var packetBufferByteLimit: Int
+    /// KSPlayer 临时磁盘缓存上限（字节），0 表示使用默认策略。
+    public var diskCacheByteLimit: Int
+    /// 是否允许单连接后台主动磁盘预读。
+    public var allowsBackgroundPrefetch: Bool
 
     public init(
         url: URL,
@@ -256,7 +270,11 @@ public struct PlaybackSource: Sendable, Hashable {
         vrLayout: VRLayout? = nil,
         forwardBufferDuration: TimeInterval = 0,
         bitrate: Int? = nil,
-        allowsByteRangeCaching: Bool = false
+        allowsByteRangeCaching: Bool = false,
+        isMetered: Bool = false,
+        packetBufferByteLimit: Int = 0,
+        diskCacheByteLimit: Int = 0,
+        allowsBackgroundPrefetch: Bool = true
     ) {
         self.url = url
         self.title = title
@@ -268,5 +286,9 @@ public struct PlaybackSource: Sendable, Hashable {
         self.forwardBufferDuration = forwardBufferDuration
         self.bitrate = bitrate
         self.allowsByteRangeCaching = allowsByteRangeCaching
+        self.isMetered = isMetered
+        self.packetBufferByteLimit = packetBufferByteLimit
+        self.diskCacheByteLimit = diskCacheByteLimit
+        self.allowsBackgroundPrefetch = allowsBackgroundPrefetch
     }
 }

@@ -133,11 +133,27 @@ final class DecodedFrameVRFrameSource: VRFrameSource {
 /// VR 转平面渲染：逐帧从画面来源取图，经 Metal 反投影为普通 2D 画面（取左眼）。
 ///
 /// 只在开启「VR 转平面」时创建；关闭或切换内核时移除。
-/// 支持 8 / 10 位 YUV 双平面、8 位 YUV 三平面（视频范围 / 全范围）与 BGRA 帧；YUV 按 BT.709 转 RGB。
+/// 支持 8 / 10 位 YUV 双平面（4:2:0 / 4:2:2 / 4:4:4）、8 位 YUV 三平面与 BGRA 帧；YUV 按 BT.709 转 RGB。
 @MainActor
 final class VRRenderer: NSObject, MTKViewDelegate {
-    var layout: VRLayout
-    var state = VRViewState()
+    var layout: VRLayout {
+        didSet {
+            if layout != oldValue { needsRender = true }
+        }
+    }
+
+    var state = VRViewState() {
+        didSet {
+            if state != oldValue { needsRender = true }
+        }
+    }
+
+    private struct Uniforms {
+        var col0: SIMD4<Float>
+        var col1: SIMD4<Float>
+        var col2: SIMD4<Float>
+        var meta: SIMD4<Float>
+    }
 
     private let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -148,6 +164,9 @@ final class VRRenderer: NSObject, MTKViewDelegate {
 
     private var source: VRFrameSource?
     private var loggedTextureFailure = false
+    private var needsRender = true
+    private var hasPresentedOnce = false
+    private var textureUpdateCount = 0
     /// 诊断：开始等待首帧的时刻（挂载来源或开始播放时重置），以及已上报的问题。
     private var waitingSince: CFTimeInterval?
     private var reportedIssue: String?
@@ -186,12 +205,19 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         return view
     }
 
+    func requestRender() {
+        needsRender = true
+    }
+
     /// 绑定画面来源（内核替换时由视图重建）。
     func attach(_ source: VRFrameSource) {
         self.source?.detach()
         self.source = source
         currentFrame = nil
+        needsRender = true
+        hasPresentedOnce = false
         waitingSince = nil
+        if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
         report(nil)
     }
 
@@ -199,19 +225,25 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         source?.detach()
         source = nil
         currentFrame = nil
+        if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
     }
 
     // MARK: - MTKViewDelegate
 
-    nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        MainActor.assumeIsolated {
+            needsRender = true
+        }
+    }
 
     nonisolated func draw(in view: MTKView) {
         MainActor.assumeIsolated { render(in: view) }
     }
 
     private func render(in view: MTKView) {
-        updateTexture()
+        let hasNewFrame = updateTexture()
         diagnose()
+        guard hasNewFrame || needsRender || !hasPresentedOnce else { return }
         guard let descriptor = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(),
@@ -221,29 +253,41 @@ final class VRRenderer: NSObject, MTKViewDelegate {
             let chromaRed = currentFrame.chromaRed.flatMap(CVMetalTextureGetTexture) ?? chroma
             var params = uniforms(viewSize: view.drawableSize, mode: currentFrame.mode)
             encoder.setRenderPipelineState(pipeline)
+            encoder.setVertexBytes(&params, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.setFragmentTexture(luma, index: 0)
             encoder.setFragmentTexture(chroma, index: 1)
             encoder.setFragmentTexture(chromaRed, index: 2)
-            encoder.setFragmentBytes(&params, length: MemoryLayout<SIMD4<Float>>.stride * 2, index: 0)
+            encoder.setFragmentBytes(&params, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            let frameInFlight = currentFrame
+            buffer.addCompletedHandler { _ in _ = frameInFlight }
         }
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()
+        needsRender = false
+        hasPresentedOnce = true
     }
 
-    private func updateTexture() {
+    @discardableResult
+    private func updateTexture() -> Bool {
         guard let source, let cache = textureCache,
-              let frame = source.nextFrame(hostTime: CACurrentMediaTime()) else { return }
+              let frame = source.nextFrame(hostTime: CACurrentMediaTime()) else { return false }
         switch Self.makeTextures(from: frame, cache: cache) {
         case .success(let textures):
             currentFrame = textures
+            textureUpdateCount += 1
+            if textureUpdateCount % 60 == 0 {
+                CVMetalTextureCacheFlush(cache, 0)
+            }
             report(nil)
+            return true
         case .failure(let failure):
-            guard !loggedTextureFailure else { return }
+            guard !loggedTextureFailure else { return false }
             loggedTextureFailure = true
             Log.player.error("VR 纹理创建失败：\(failure.message, privacy: .public)")
             report("VR 纹理创建失败（\(failure.message)）")
+            return false
         }
     }
 
@@ -276,7 +320,7 @@ final class VRRenderer: NSObject, MTKViewDelegate {
     }
 
     /// 一帧画面对应的纹理与着色器取色方式。
-    struct VRFrameTextures {
+    struct VRFrameTextures: @unchecked Sendable {
         var luma: CVMetalTexture
         /// 双平面时为 CbCr 交错平面；三平面时为 Cb 平面；BGRA 帧为 nil。
         var chroma: CVMetalTexture?
@@ -295,10 +339,22 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         let format = CVPixelBufferGetPixelFormatType(buffer)
         let planes: (luma: MTLPixelFormat, chroma: MTLPixelFormat, mode: Float)?
         switch format {
-        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: planes = (.r8Unorm, .rg8Unorm, 0)
-        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: planes = (.r8Unorm, .rg8Unorm, 1)
-        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange: planes = (.r16Unorm, .rg16Unorm, 0)
-        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: planes = (.r16Unorm, .rg16Unorm, 1)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
+             kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange:
+            planes = (.r8Unorm, .rg8Unorm, 0)
+        case kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr8BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr8BiPlanarFullRange:
+            planes = (.r8Unorm, .rg8Unorm, 1)
+        case kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange:
+            planes = (.r16Unorm, .rg16Unorm, 0)
+        case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_422YpCbCr10BiPlanarFullRange,
+             kCVPixelFormatType_444YpCbCr10BiPlanarFullRange:
+            planes = (.r16Unorm, .rg16Unorm, 1)
         case kCVPixelFormatType_420YpCbCr8Planar, kCVPixelFormatType_420YpCbCr8PlanarFullRange:
             // FFmpeg 软解输出的 I420（y420 / f420）：Y、Cb、Cr 三个单通道平面。
             guard CVPixelBufferGetPlaneCount(buffer) == 3 else { return .failure(TextureFailure(message: "平面数异常 \(fourCC(format))")) }
@@ -355,22 +411,35 @@ final class VRRenderer: NSObject, MTKViewDelegate {
     /// 测试用：与系统内核视频输出相同的像素缓冲区属性。
     nonisolated static var pixelBufferAttributes: [String: Any] { AVPlayerVRFrameSource.attributes }
 
-    /// 两个 float4：(aspect, outputFOV, yaw, pitch)、(projection, inputFOV, stereo, 取色方式)。
-    private func uniforms(viewSize: CGSize, mode: Float) -> (SIMD4<Float>, SIMD4<Float>) {
+    /// 预计算旋转射线基向量与反投影常量，由顶点着色器插值到像素片元。
+    private func uniforms(viewSize: CGSize, mode: Float) -> Uniforms {
         let aspect = Float(viewSize.width / max(viewSize.height, 1))
+        let tanHalf = tan(Float(state.outputFOV) * .pi / 360) / max(aspect, 1)
+        let sx = aspect * tanHalf
+        let sy = tanHalf
+
+        let yaw = Float(state.yaw) * .pi / 180
+        let pitch = Float(state.pitch) * .pi / 180
+        let cy = cos(yaw), syYaw = sin(yaw)
+        let cp = cos(pitch), sp = sin(pitch)
+
         let projection: Float = switch layout.projection {
         case .halfEquirect: 0
         case .equirect: 1
         case .fisheye: 2
         }
-        let stereo: Float = switch layout.stereo {
-        case .mono: 0
-        case .sideBySide: 1
-        case .topBottom: 2
-        }
-        return (
-            SIMD4(aspect, Float(state.outputFOV), Float(state.yaw), Float(state.pitch)),
-            SIMD4(projection, Float(layout.inputFOV), stereo, mode)
+        let sourceFOVDeg: Float = layout.projection == .equirect ? 360 : max(Float(layout.inputFOV), 1)
+        let invSourceFOVRad = 1 / (sourceFOVDeg * .pi / 180)
+        let invPi: Float = 1 / .pi
+
+        let uvScaleX: Float = layout.stereo == .sideBySide ? 0.5 : 1
+        let uvScaleY: Float = layout.stereo == .topBottom ? 0.5 : 1
+
+        return Uniforms(
+            col0: SIMD4(sx * cy, 0, -sx * syYaw, invSourceFOVRad),
+            col1: SIMD4(-sy * sp * syYaw, sy * cp, -sy * sp * cy, invPi),
+            col2: SIMD4(cp * syYaw, sp, cp * cy, 0),
+            meta: SIMD4(projection, uvScaleX, uvScaleY, mode)
         )
     }
 
@@ -379,74 +448,76 @@ final class VRRenderer: NSObject, MTKViewDelegate {
     #include <metal_stdlib>
     using namespace metal;
 
-    struct VOut { float4 position [[position]]; float2 ndc; };
+    struct Params {
+        float4 col0;
+        float4 col1;
+        float4 col2;
+        float4 meta;
+    };
 
-    vertex VOut vr_vertex(uint vid [[vertex_id]]) {
+    struct VOut {
+        float4 position [[position]];
+        float3 ray;
+    };
+
+    vertex VOut vr_vertex(uint vid [[vertex_id]], constant Params &p [[buffer(0)]]) {
         const float2 positions[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };
+        float2 ndc = positions[vid];
         VOut out;
-        out.position = float4(positions[vid], 0, 1);
-        out.ndc = positions[vid];
+        out.position = float4(ndc, 0, 1);
+        out.ray = p.col0.xyz * ndc.x + p.col1.xyz * ndc.y + p.col2.xyz;
         return out;
     }
 
-    struct Params { float4 a; float4 b; };
-
-    // BT.709 YCbCr → RGB。mode：0 / 1 双平面（视频范围 / 全范围），2 纹理本身为 RGB，3 / 4 三平面（视频范围 / 全范围）。
-    static float4 sample_rgb(texture2d<float> luma, texture2d<float> chroma, texture2d<float> chromaRed, sampler s, float2 uv, float mode) {
-        if (mode > 1.5 && mode < 2.5) { return float4(luma.sample(s, uv).rgb, 1.0); }
-        float y;
-        float2 c;
-        if (mode > 2.5) {
-            float2 raw = float2(chroma.sample(s, uv).r, chromaRed.sample(s, uv).r);
-            if (mode > 3.5) {
+    // BT.709 YCbCr → RGB（FP16）。mode：0 / 1 双平面（视频范围 / 全范围），2 纹理本身为 RGB，3 / 4 三平面（视频范围 / 全范围）。
+    static half4 sample_rgb(texture2d<half> luma, texture2d<half> chroma, texture2d<half> chromaRed, sampler s, float2 uv, float mode) {
+        if (mode > 1.5f && mode < 2.5f) { return half4(luma.sample(s, uv).rgb, 1.0h); }
+        half y;
+        half2 c;
+        if (mode > 2.5f) {
+            half2 raw = half2(chroma.sample(s, uv).r, chromaRed.sample(s, uv).r);
+            if (mode > 3.5f) {
                 y = luma.sample(s, uv).r;
-                c = raw - 0.5;
+                c = raw - 0.5h;
             } else {
-                y = (luma.sample(s, uv).r - 16.0 / 255.0) * (255.0 / 219.0);
-                c = (raw - 128.0 / 255.0) * (255.0 / 224.0);
+                y = (luma.sample(s, uv).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+                c = (raw - half(128.0 / 255.0)) * half(255.0 / 224.0);
             }
-        } else if (mode > 0.5) {
+        } else if (mode > 0.5f) {
             y = luma.sample(s, uv).r;
-            c = chroma.sample(s, uv).rg - 0.5;
+            c = chroma.sample(s, uv).rg - 0.5h;
         } else {
-            y = (luma.sample(s, uv).r - 16.0 / 255.0) * (255.0 / 219.0);
-            c = (chroma.sample(s, uv).rg - 128.0 / 255.0) * (255.0 / 224.0);
+            y = (luma.sample(s, uv).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+            c = (chroma.sample(s, uv).rg - half(128.0 / 255.0)) * half(255.0 / 224.0);
         }
-        float3 rgb = float3(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x);
-        return float4(saturate(rgb), 1.0);
+        half3 rgb = half3(y + 1.5748h * c.y, y - 0.1873h * c.x - 0.4681h * c.y, y + 1.8556h * c.x);
+        return half4(saturate(rgb), 1.0h);
     }
 
-    fragment float4 vr_fragment(VOut in [[stage_in]], texture2d<float> luma [[texture(0)]], texture2d<float> chroma [[texture(1)]], texture2d<float> chromaRed [[texture(2)]], constant Params &p [[buffer(0)]]) {
+    fragment half4 vr_fragment(VOut in [[stage_in]],
+                               texture2d<half> luma [[texture(0)]],
+                               texture2d<half> chroma [[texture(1)]],
+                               texture2d<half> chromaRed [[texture(2)]],
+                               constant Params &p [[buffer(0)]]) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
-        float aspect = p.a.x;
-        float2 point = in.ndc;
-        point.x *= aspect;
-        float tanHalf = tan(p.a.y * M_PI_F / 360.0) / max(aspect, 1.0);
-        float3 dir = normalize(float3(point.x * tanHalf, point.y * tanHalf, 1.0));
-
-        float yaw = p.a.z * M_PI_F / 180.0;
-        float pitch = p.a.w * M_PI_F / 180.0;
-        float cy = cos(yaw), sy = sin(yaw), cp = cos(pitch), sp = sin(pitch);
-        float3 pitched = float3(dir.x, dir.y * cp + dir.z * sp, -dir.y * sp + dir.z * cp);
-        float3 look = float3(pitched.x * cy + pitched.z * sy, pitched.y, -pitched.x * sy + pitched.z * cy);
+        float3 look = normalize(in.ray);
 
         float2 uv;
-        if (p.b.x > 1.5) {
-            float theta = acos(clamp(look.z, -1.0, 1.0));
-            float r = theta / (p.b.y * M_PI_F / 180.0);
+        if (p.meta.x > 1.5f) {
+            float theta = acos(clamp(look.z, -1.0f, 1.0f));
+            float r = theta * p.col0.w;
             float mag = length(look.xy);
-            float2 n = mag > 1e-6 ? look.xy / mag : float2(0.0);
-            uv = n * r + 0.5;
-            uv.y = 1.0 - uv.y;
+            float2 n = mag > 1e-6f ? look.xy / mag : float2(0.0f);
+            uv = n * r + 0.5f;
+            uv.y = 1.0f - uv.y;
         } else {
-            float sourceFOV = p.b.x > 0.5 ? 360.0 : max(p.b.y, 1.0);
             float lon = atan2(look.x, look.z);
-            float lat = asin(clamp(look.y, -1.0, 1.0));
-            uv = float2(lon / (sourceFOV * M_PI_F / 180.0) + 0.5, 0.5 - lat / M_PI_F);
+            float lat = asin(clamp(look.y, -1.0f, 1.0f));
+            uv = float2(lon * p.col0.w + 0.5f, 0.5f - lat * p.col1.w);
         }
-        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { return float4(0, 0, 0, 1); }
-        if (p.b.z > 1.5) { uv.y *= 0.5; } else if (p.b.z > 0.5) { uv.x *= 0.5; }
-        return sample_rgb(luma, chroma, chromaRed, s, uv, p.b.w);
+        if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) { return half4(0, 0, 0, 1); }
+        uv *= p.meta.yz;
+        return sample_rgb(luma, chroma, chromaRed, s, uv, p.meta.w);
     }
     """
 }
@@ -465,6 +536,13 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
         var renderer: VRRenderer?
         /// 「重力感应」开启时跟随设备朝向转视角；随本视图存在（关闭 VR、收起播放页时停止）。
         var motion: VRMotionTracker?
+        var lastPausedTime: TimeInterval?
+        var delayedRedraws: [Task<Void, Never>] = []
+
+        func cancelDelayedRedraws() {
+            delayedRedraws.forEach { $0.cancel() }
+            delayedRedraws.removeAll()
+        }
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator() }
@@ -497,13 +575,26 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
         // 省掉静止画面上每秒数十次的全屏反投影（GPU 与电量）。
         view.isPaused = !playing
         view.enableSetNeedsDisplay = !playing
-        guard !playing else { return }
-        // 读取当前位置以便暂停中拖动进度后重绘；新帧可能稍晚送达，补画两次。
-        _ = controller.engine.currentTime
+        if playing {
+            context.coordinator.cancelDelayedRedraws()
+            context.coordinator.lastPausedTime = nil
+            return
+        }
+        context.coordinator.renderer?.requestRender()
         Self.redraw(view)
-        for delay in [0.15, 0.5] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
-                MainActor.assumeIsolated { if let view { Self.redraw(view) } }
+        let current = controller.engine.currentTime
+        if context.coordinator.lastPausedTime == nil || abs(current - (context.coordinator.lastPausedTime ?? 0)) > 0.001 {
+            context.coordinator.lastPausedTime = current
+            context.coordinator.cancelDelayedRedraws()
+            let renderer = context.coordinator.renderer
+            for delayMs in [150, 500] {
+                let task = Task { @MainActor [weak view, weak renderer] in
+                    try? await Task.sleep(for: .milliseconds(delayMs))
+                    guard !Task.isCancelled, let view else { return }
+                    renderer?.requestRender()
+                    Self.redraw(view)
+                }
+                context.coordinator.delayedRedraws.append(task)
             }
         }
     }
@@ -538,6 +629,7 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
     public func updateUIView(_ view: UIView, context: Context) { update(view, context: context) }
     public static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
         MainActor.assumeIsolated {
+            coordinator.cancelDelayedRedraws()
             coordinator.renderer?.detach()
             coordinator.motion?.stop()
         }
@@ -547,6 +639,7 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
     public func updateNSView(_ view: NSView, context: Context) { update(view, context: context) }
     public static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         MainActor.assumeIsolated {
+            coordinator.cancelDelayedRedraws()
             coordinator.renderer?.detach()
             coordinator.motion?.stop()
         }

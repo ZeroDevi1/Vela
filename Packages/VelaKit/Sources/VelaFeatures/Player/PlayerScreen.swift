@@ -55,23 +55,9 @@ public struct PlayerScreen: View {
                     .allowsHitTesting(false)
             }
 
-            // 「进度条预览：全屏模式」：拖动时预览帧铺满画面。
-            if session.controller.scrubTime != nil, app.playerPreferences.scrubPreview == .fullscreen,
-               let frame = session.controller.scrubPreview.image {
-                GeometryReader { proxy in
-                    // VR 转平面时按屏幕宽高比输出（长边 720 像素），与主画面的取景一致。
-                    let longSide = max(proxy.size.width, proxy.size.height, 1)
-                    ScrubPreviewImage(
-                        image: frame,
-                        controller: session.controller,
-                        pixelSize: CGSize(width: 720 * proxy.size.width / longSide, height: 720 * proxy.size.height / longSide)
-                    )
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                }
-                .background(.black)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
+            // 「进度条预览：全屏模式」：拖动时预览帧铺满画面，提取为独立子视图以免 `scrubPreview.image` 刷新整页。
+            if session.controller.isScrubbing, app.playerPreferences.scrubPreview == .fullscreen {
+                FullscreenScrubPreview(controller: session.controller)
             }
 
             // macOS 系统画中画期间窗口里没有画面，字幕改由小窗里的码流字幕轨显示。
@@ -550,6 +536,29 @@ private struct PlayerWindowReader: NSViewRepresentable {
     }
 }
 #endif
+
+/// 独立订阅 `scrubPreview.image`，避免全屏预览换帧时重建 `PlayerScreen`。
+private struct FullscreenScrubPreview: View {
+    let controller: PlayerController
+
+    var body: some View {
+        if let frame = controller.scrubPreview.image {
+            GeometryReader { proxy in
+                let longSide = max(proxy.size.width, proxy.size.height, 1)
+                ScrubPreviewImage(
+                    image: frame,
+                    controller: controller,
+                    pixelSize: CGSize(width: 720 * proxy.size.width / longSide, height: 720 * proxy.size.height / longSide)
+                )
+                .frame(width: proxy.size.width, height: proxy.size.height)
+                .clipped()
+            }
+            .background(.black)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        }
+    }
+}
 
 /// 渲染表面 + 画面旋转。旋转 90° / 270° 时交换宽高再旋转，使画面在新方向上仍按比例适应容器。
 private struct RotatableSurface: View {
