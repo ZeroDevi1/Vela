@@ -7,7 +7,9 @@ import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
 import android.system.ErrnoException
 import android.system.OsConstants
+import android.util.Log
 import androidx.media3.common.util.UnstableApi
+import com.vela.data.network.ServerTrust.applyServerTrust
 import com.vela.player.core.PlayerUtils
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +23,17 @@ import okhttp3.Request
  */
 @UnstableApi
 internal object MpvPlaybackCache {
+    private const val TAG = "MpvPlaybackCache"
+    private const val PLAYBACK_BLOCK_SIZE = 256 * 1024
+    private const val PLAYBACK_MAX_BLOCKS = 32
+    private const val PLAYBACK_FORWARD_SKIP_LIMIT = 2L * 1024L * 1024L
+    private const val PLAYBACK_MAX_READ_RETRIES = 2
+    private const val PLAYBACK_DATA_SOURCE_TIMEOUT_MS = 30_000
+
     private val rangeProbe = OkHttpClient.Builder()
+        .applyServerTrust()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
         .callTimeout(3, TimeUnit.SECONDS)
         .build()
     private val contentRange = Regex("bytes 0-0/([1-9][0-9]*)", RegexOption.IGNORE_CASE)
@@ -43,16 +55,26 @@ internal object MpvPlaybackCache {
 
     fun open(source: ScrubPreviewSource, size: Long): ParcelFileDescriptor {
         val playbackFactory = PlayerUtils.createCachedDataSourceFactory(
-            source.context, source.requestHeaders, timeoutMs = 15_000
+            source.context, source.requestHeaders, timeoutMs = PLAYBACK_DATA_SOURCE_TIMEOUT_MS
         )
-        val reader = ScrubMediaDataSource(playbackFactory, source.uri, source.cacheKey, size)
+        val reader = ScrubMediaDataSource(
+            factory = playbackFactory,
+            uri = source.uri,
+            cacheKey = source.cacheKey,
+            knownSize = size,
+            blockSize = PLAYBACK_BLOCK_SIZE,
+            maxBlocks = PLAYBACK_MAX_BLOCKS,
+            forwardSkipLimit = PLAYBACK_FORWARD_SKIP_LIMIT,
+            maxReadRetries = PLAYBACK_MAX_READ_RETRIES
+        )
         val thread = HandlerThread("mpv-cache-reader").apply { start() }
         val callback = object : ProxyFileDescriptorCallback() {
             override fun onGetSize(): Long = size
 
             override fun onRead(offset: Long, size: Int, data: ByteArray): Int = try {
                 reader.readAt(offset, data, 0, size).coerceAtLeast(0)
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w(TAG, "mpv cache read failed at offset=$offset size=$size: ${error.javaClass.simpleName}")
                 throw ErrnoException("mpv-cache-read", OsConstants.EIO)
             }
 

@@ -665,6 +665,21 @@ class PlayerViewModel @Inject constructor(
                     itemId = mediaId,
                     mediaSourceId = sessionMediaSourceId
                 )
+                val sourceVideoStream = apiMediaStreams.orEmpty()
+                    .firstOrNull { it.type.equals("Video", ignoreCase = true) }
+                vrVideoWidth = sourceVideoStream?.width
+                vrVideoHeight = sourceVideoStream?.height
+                val vrLayout = VrLayoutParser.parse(
+                    mediaSourcePath = primaryMediaSource?.path,
+                    itemPath = itemDetails?.path,
+                    itemName = itemDetails?.name,
+                    mediaSourceName = primaryMediaSource?.name,
+                    tags = itemDetails?.tags,
+                    video3DFormat = itemDetails?.video3DFormat,
+                    videoWidth = vrVideoWidth,
+                    videoHeight = vrVideoHeight
+                ) ?: vrLayoutFromParts(mediaId)
+
                 if (isMpvPlayback()) {
                     mpvExternalSubtitleUrls = withContext(Dispatchers.IO) {
                         MPVPlayer.materializeSubtitleFiles(
@@ -759,7 +774,8 @@ class PlayerViewModel @Inject constructor(
                             startPlayback = startPlayback,
                             remoteHttpPlayback = MPVPlayer.isRemoteHttpPlayback(primaryMediaSource),
                             bitrate = primaryMediaSource?.bitrate,
-                            descriptor = descriptor
+                            descriptor = descriptor,
+                            keepVrGpuNext = vrLayout != null
                         )
                     }
                     observePlaybackCachePolicy(context)
@@ -810,20 +826,6 @@ class PlayerViewModel @Inject constructor(
                     userPreference = userHardwareDecoding,
                     mediaStreams = decodePolicyStreams
                 )
-                val sourceVideoStream = apiMediaStreams.orEmpty()
-                    .firstOrNull { it.type.equals("Video", ignoreCase = true) }
-                vrVideoWidth = sourceVideoStream?.width
-                vrVideoHeight = sourceVideoStream?.height
-                val vrLayout = VrLayoutParser.parse(
-                    mediaSourcePath = primaryMediaSource?.path,
-                    itemPath = itemDetails?.path,
-                    itemName = itemDetails?.name,
-                    mediaSourceName = primaryMediaSource?.name,
-                    tags = itemDetails?.tags,
-                    video3DFormat = itemDetails?.video3DFormat,
-                    videoWidth = vrVideoWidth,
-                    videoHeight = vrVideoHeight
-                ) ?: vrLayoutFromParts(mediaId)
                 detectedVrLayout = vrLayout
                 manualVrLayout = if (vrLayout == null) {
                     VrLayoutParser.guessFromAspect(vrVideoWidth, vrVideoHeight)

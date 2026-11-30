@@ -31,9 +31,14 @@ object PlayerUtils {
     private const val MEBIBYTE = 1024 * 1024
     private const val MAX_PLAYBACK_BUFFER_MS = 900_000
     private const val WIFI_MAX_PLAYBACK_BUFFER_MS = 3_600_000
-    private const val WIFI_CACHE_TIME_SECONDS = 3_600
-    private const val WIFI_CACHE_SIZE_MB = 512
-    private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 256
+    private const val WIFI_LOW_RAM_CACHE_TIME_SECONDS = 600
+    private const val WIFI_MID_RAM_CACHE_TIME_SECONDS = 1_200
+    private const val WIFI_HIGH_RAM_CACHE_TIME_SECONDS = 1_800
+    private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 128
+    private const val WIFI_MID_RAM_CACHE_SIZE_MB = 256
+    private const val WIFI_HIGH_RAM_CACHE_SIZE_MB = 384
+    private const val LOW_RAM_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L
+    private const val MID_RAM_TOTAL_BYTES = 8L * 1024L * 1024L * 1024L
     private const val ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS = 30_000
     private const val ASYNC_MIN_PLAYBACK_BUFFER_MS = 15_000
     private const val BATTERY_MAX_PLAYBACK_BUFFER_MS = 30_000
@@ -140,13 +145,20 @@ object PlayerUtils {
         playerPreferences: PlayerPreferences = PlayerPreferences(context)
     ): PlaybackCacheBudget {
         if (isUnmeteredNetwork(context)) {
-            val cacheSizeMb = if (context.isLowRamDevice()) {
-                WIFI_LOW_RAM_CACHE_SIZE_MB
-            } else {
-                WIFI_CACHE_SIZE_MB
+            val totalRam = context.deviceTotalMemoryBytes()
+            val (cacheTimeSeconds, cacheSizeMb) = when {
+                context.isLowRamDevice() || (totalRam in 1L..LOW_RAM_TOTAL_BYTES) -> {
+                    WIFI_LOW_RAM_CACHE_TIME_SECONDS to WIFI_LOW_RAM_CACHE_SIZE_MB
+                }
+                totalRam == 0L || totalRam <= MID_RAM_TOTAL_BYTES -> {
+                    WIFI_MID_RAM_CACHE_TIME_SECONDS to WIFI_MID_RAM_CACHE_SIZE_MB
+                }
+                else -> {
+                    WIFI_HIGH_RAM_CACHE_TIME_SECONDS to WIFI_HIGH_RAM_CACHE_SIZE_MB
+                }
             }
             return PlaybackCacheBudget(
-                cacheTimeSeconds = WIFI_CACHE_TIME_SECONDS,
+                cacheTimeSeconds = cacheTimeSeconds,
                 cacheSizeMb = cacheSizeMb,
                 unconstrained = true
             )
@@ -305,6 +317,16 @@ object PlayerUtils {
     private fun Context.isLowRamDevice(): Boolean {
         return (getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
             ?.isLowRamDevice == true
+    }
+
+    private fun Context.deviceTotalMemoryBytes(): Long {
+        val am = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return 0L
+        val info = ActivityManager.MemoryInfo()
+        return runCatching {
+            am.getMemoryInfo(info)
+            info.totalMem
+        }.getOrDefault(0L)
     }
     
     /**

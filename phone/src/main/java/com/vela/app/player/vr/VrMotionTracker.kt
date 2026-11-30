@@ -51,14 +51,19 @@ class VrMotionTracker(context: Context) : SensorEventListener {
         val (heading, pitch) = orientation(rotationMatrix)
         val deltaPitch = lastPitch?.let { pitch - it } ?: 0.0
         var deltaYaw = 0.0
-        if (abs(pitch) < HEADING_PITCH_LIMIT && heading != null) {
+        val nextHeading = if (abs(pitch) < HEADING_PITCH_LIMIT && heading != null) {
             lastHeading?.let { deltaYaw = wrap(heading - it) }
-            lastHeading = heading
+            heading
         } else {
-            lastHeading = null
+            null
         }
+        val hasBaseline = lastPitch != null && (nextHeading == null || lastHeading != null)
+        if (hasBaseline && abs(deltaYaw) < MOTION_DEADZONE_DEGREES && abs(deltaPitch) < MOTION_DEADZONE_DEGREES) {
+            return
+        }
+        lastHeading = nextHeading
         lastPitch = pitch
-        if (deltaYaw == 0.0 && deltaPitch == 0.0) return
+        if (!hasBaseline || (deltaYaw == 0.0 && deltaPitch == 0.0)) return
         callback(deltaYaw.toFloat(), deltaPitch.toFloat())
     }
 
@@ -67,6 +72,8 @@ class VrMotionTracker(context: Context) : SensorEventListener {
     companion object {
         /** 视线接近竖直（俯仰超过该值，度）时水平角不稳定，暂停水平转动，避免画面突然甩动。 */
         private const val HEADING_PITCH_LIMIT = 80.0
+        /** 陀螺仪静止微抖死区（度）；未达阈值不触发回调也不吞掉缓慢累积的角度。 */
+        private const val MOTION_DEADZONE_DEGREES = 0.02
 
         fun isAvailable(context: Context): Boolean {
             val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager

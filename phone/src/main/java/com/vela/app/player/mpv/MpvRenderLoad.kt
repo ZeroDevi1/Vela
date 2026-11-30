@@ -18,6 +18,16 @@ internal object MpvRenderLoad {
     /** 高吞吐片源的像素率下限：3840x2160 48fps，单位像素/秒。 */
     private const val HIGH_THROUGHPUT_PIXEL_RATE = 3840L * 2160L * 48L
 
+    /** 触发 MediaCodec 预升频的高码率阈值（40 Mbps），保证高码率与倍速播放起跳不卡顿。 */
+    private const val HIGH_BITRATE_OPERATING_RATE_THRESHOLD = 40_000_000
+
+    /** 高码率片源帧率未知时的保底 `operating-rate`。 */
+    private const val HIGH_BITRATE_MIN_OPERATING_RATE = 60
+
+    /** 5.7K/8K 超高像素片源的 `operating-rate` 合理上限，防止超出老硬件驱动上限引发拒绝或异常。 */
+    private const val HEAVY_SOURCE_MIN_OPERATING_RATE = 60
+    private const val HEAVY_SOURCE_MAX_OPERATING_RATE = 90
+
     /** `operating-rate` 相对片源帧率的倍数，对应长按倍速和最常用的 2x。 */
     private const val OPERATING_RATE_SPEED_HEADROOM = 2f
 
@@ -68,16 +78,29 @@ internal object MpvRenderLoad {
     }
 
     /**
-     * 高吞吐片源声明给 MediaCodec 的 `operating-rate`（帧/秒），取片源帧率的 2 倍；其余片源为 null。
+     * 高吞吐或高码率片源声明给 MediaCodec 的 `operating-rate`（帧/秒）。
      *
-     * 不声明时高通解码器按片源帧率定时钟，提速后要过几秒才升频，这段时间视频落后于音频。
-     * 只能在解码器配置时指定，所以按常用的 2x 预留；代价是这类片源 1x 播放时解码器也跑在高频档，
-     * 因此不对普通片源声明。
+     * 不声明时高通解码器按片源帧率定时钟，提速或高码率复杂帧出现后要过几秒才升频，这段时间视频落后于音频。
+     * 只能在解码器配置时指定，因此按常用的 2x 预留；普通低码率片源不声明以避免多余功耗。
      */
-    fun decoderOperatingRate(mediaStreams: List<MediaStream>?): Int? {
-        if (!isHighThroughputSource(mediaStreams)) return null
-        val fps = videoStream(mediaStreams)?.let(::frameRate) ?: return null
-        return (fps * OPERATING_RATE_SPEED_HEADROOM).roundToInt()
+    fun decoderOperatingRate(
+        mediaStreams: List<MediaStream>?,
+        sourceBitrate: Int? = null
+    ): Int? {
+        val video = videoStream(mediaStreams)
+        val fps = video?.let(::frameRate)
+        if (isHighThroughputSource(mediaStreams) && fps != null) {
+            if (isHeavySource(mediaStreams)) {
+                return fps.roundToInt().coerceIn(HEAVY_SOURCE_MIN_OPERATING_RATE, HEAVY_SOURCE_MAX_OPERATING_RATE)
+            }
+            return (fps * OPERATING_RATE_SPEED_HEADROOM).roundToInt()
+        }
+        val bitrate = video?.bitRate ?: sourceBitrate ?: 0
+        if (bitrate >= HIGH_BITRATE_OPERATING_RATE_THRESHOLD) {
+            return fps?.let { (it * OPERATING_RATE_SPEED_HEADROOM).roundToInt().coerceAtLeast(HIGH_BITRATE_MIN_OPERATING_RATE) }
+                ?: HIGH_BITRATE_MIN_OPERATING_RATE
+        }
+        return null
     }
 
     private fun videoStream(mediaStreams: List<MediaStream>?): MediaStream? {
@@ -88,10 +111,13 @@ internal object MpvRenderLoad {
         return (video.realFrameRate ?: video.averageFrameRate)?.takeIf { it > 0f }
     }
 
-    /** HDR 片源的中间纹理保留高精度，避免 8bit 色带。 */
-    fun fboFormat(mediaStreams: List<MediaStream>?): String {
-        if (!isHeavySource(mediaStreams)) return DEFAULT_FBO_FORMAT
-        val video = mediaStreams.orEmpty().first { it.type.equals("Video", ignoreCase = true) }
+    /** HDR 片源的中间纹理保留高精度，避免 8bit 色带；其余重负载或 VR 转平面 SDR 使用 `rgba8` 减半带宽。 */
+    fun fboFormat(
+        mediaStreams: List<MediaStream>?,
+        vrFlattenActive: Boolean = false
+    ): String {
+        if (!vrFlattenActive && !isHeavySource(mediaStreams)) return DEFAULT_FBO_FORMAT
+        val video = videoStream(mediaStreams) ?: return HEAVY_FBO_FORMAT
         val range = "${video.videoRange} ${video.videoRangeType} ${video.colorTransfer}".lowercase()
         val hdr = listOf("hdr", "dovi", "hlg", "pq", "2084", "arib-std-b67").any { it in range }
         return if (hdr) DEFAULT_FBO_FORMAT else HEAVY_FBO_FORMAT

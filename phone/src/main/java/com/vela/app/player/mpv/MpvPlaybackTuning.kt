@@ -6,10 +6,37 @@ internal object MpvPlaybackTuning {
     private const val SKIP_LOOP_FILTER_SPEED = 2.0
     private const val MAX_SURFACE_FRAME_RATE = 240.0
 
-    /** 高码率文件耗尽缓存后攒够一段再恢复，避免默认 1 秒缓存导致几秒一次碎片卡顿。 */
+    /** 高码率文件耗尽缓存后按码率分档攒够一段再恢复，避免 1 秒微缓存导致频繁碎片卡顿。 */
     fun cachePauseWaitSeconds(bitrate: Int?, cacheTimeSeconds: Int): Int {
-        val requested = if ((bitrate ?: 0) >= 40_000_000) 8 else 1
+        val bps = bitrate ?: 0
+        val requested = when {
+            bps >= 40_000_000 -> 8
+            bps >= 15_000_000 -> 4
+            else -> 1
+        }
         return requested.coerceAtMost(cacheTimeSeconds.coerceAtLeast(1))
+    }
+
+    /** 超高码率片源起播前预攒缓存，避免开播即欠载；中高码率保持秒开，仅在欠载重缓冲时拉高恢复门槛。 */
+    fun shouldPrebufferOnStart(bitrate: Int?, pauseWaitSeconds: Int): Boolean {
+        return (bitrate ?: 0) >= 40_000_000 && pauseWaitSeconds > 1
+    }
+
+    /**
+     * 计算 demuxer 后向缓存上限（MiB）。
+     * 已启用共享磁盘缓存时回跳可命中磁盘，大幅收敛内存占用；无磁盘缓存时适度保留后向内存。
+     */
+    fun demuxerBackCacheMb(forwardCacheMb: Int, hasDiskCache: Boolean): Int {
+        return if (hasDiskCache) {
+            (forwardCacheMb / 4).coerceIn(24, 64)
+        } else {
+            (forwardCacheMb / 3).coerceIn(32, 128)
+        }
+    }
+
+    /** 软解倍速或重负载软解时放宽非关键精度，降低 CPU 峰值压力。 */
+    fun useFastSoftwareDecode(speed: Double, heavySource: Boolean, isSoftwareDecoding: Boolean): Boolean {
+        return speed >= 1.5 || (isSoftwareDecoding && heavySource)
     }
 
     fun seekFlags(exact: Boolean, preferFastSeek: Boolean): String {

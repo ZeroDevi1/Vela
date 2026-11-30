@@ -63,6 +63,8 @@ internal object HevcHwdecColor {
         // copy 每帧把解码结果回读到 CPU 再上传 GPU；8K VR（7680x3840 约 44MB/帧）会卡在起播。
         // 超预算时放弃色彩修正：vf 也一并不加，否则 mpv 会为插 filter 退回软解。
         if (exceedsCopyBudget(video)) return false
+        // 4K 50/60fps 等高吞吐片源同样撑不住每帧 copy 回读；一并放弃色彩修正与 format 滤镜，保持零拷贝。
+        if (MpvRenderLoad.isHighThroughputSource(mediaStreams)) return false
         // 有明确的非 BT.709 标签时不凭分辨率或 hev1 封装覆盖它。
         return listOf(video.colorSpace, video.colorPrimaries, video.colorTransfer).all {
             isBlankOrUnspecified(it) || it?.lowercase() in setOf("bt709", "bt.709", "bt1886", "bt.1886")
