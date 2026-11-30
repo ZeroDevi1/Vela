@@ -1,4 +1,5 @@
 import Foundation
+@preconcurrency import KSPlayer
 import Observation
 import VelaCore
 
