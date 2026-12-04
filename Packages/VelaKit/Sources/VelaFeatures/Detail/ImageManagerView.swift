@@ -1,3 +1,4 @@
+import Foundation
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -5,6 +6,7 @@ import VelaCore
 import VelaDesignSystem
 import VelaNetwork
 
+/// 对齐 Jellyfin Web / Emby Web 的图片类型（编辑页与远程搜索共用）。
 private enum ManagedImageType: String, CaseIterable, Identifiable, Sendable {
     case primary = "Primary"
     case backdrop = "Backdrop"
@@ -14,6 +16,9 @@ private enum ManagedImageType: String, CaseIterable, Identifiable, Sendable {
     case banner = "Banner"
     case art = "Art"
     case disc = "Disc"
+    case box = "Box"
+    case boxRear = "BoxRear"
+    case menu = "Menu"
 
     var id: Self { self }
 
@@ -27,10 +32,48 @@ private enum ManagedImageType: String, CaseIterable, Identifiable, Sendable {
         case .banner: "横幅"
         case .art: "艺术图"
         case .disc: "光盘"
+        case .box: "封套"
+        case .boxRear: "封底"
+        case .menu: "菜单"
+        }
+    }
+
+    /// 常见主展示类型；其余小众类型在条目已有该图时在编辑页展示，并始终可在「搜索图片」中切换。
+    var isCommonSection: Bool {
+        switch self {
+        case .primary, .backdrop, .screenshot, .logo, .thumb, .banner, .art, .disc: true
+        case .box, .boxRear, .menu: false
         }
     }
 
     var allowsMultiple: Bool { self == .backdrop || self == .screenshot }
+
+    /// 与 jellyfin-web `imageDownloader.js` 一致的卡片纵横比，避免海报、横幅、光盘被统一压成 16:9。
+    func aspectRatio(for itemKind: MediaItem.Kind) -> CGFloat {
+        switch self {
+        case .backdrop, .screenshot, .art, .thumb, .logo:
+            16.0 / 9.0
+        case .banner:
+            3.6
+        case .disc:
+            1.0
+        case .primary:
+            if itemKind == .episode { 16.0 / 9.0 }
+            else if itemKind == .audio { 1.0 }
+            else { 2.0 / 3.0 }
+        case .box, .boxRear, .menu:
+            2.0 / 3.0
+        }
+    }
+
+    var minimumGridWidth: CGFloat {
+        switch self {
+        case .banner: 260
+        case .backdrop, .screenshot, .art, .thumb, .logo: 158
+        case .disc: 132
+        case .primary, .box, .boxRear, .menu: 112
+        }
+    }
 }
 
 struct ImageManagerView: View {
@@ -50,25 +93,43 @@ struct ImageManagerView: View {
 
     private var isBusy: Bool { saving || refreshing }
     private var client: MediaServerClient? { app.client(forServerID: item.serverID) }
-    private var types: [ManagedImageType] {
+
+    /// 远程搜索可用的全部图片类型（含 Box / BoxRear / Menu；Emby 另含 Screenshot）。
+    private var searchableTypes: [ManagedImageType] {
         ManagedImageType.allCases.filter { $0 != .screenshot || client?.kind == .emby }
+    }
+
+    /// 编辑页展示的分区：常用类型 + 当前条目已有的扩展类型。
+    private var sectionTypes: [ManagedImageType] {
+        let existingTypes = Set((images.value ?? []).map(\.type))
+        return searchableTypes.filter { $0.isCommonSection || existingTypes.contains($0.rawValue) }
+    }
+
+    /// 是否存在多张可重排图片（用于决定是否展示编辑/排序按钮）。
+    private var hasReorderableImages: Bool {
+        guard let list = images.value else { return false }
+        return sectionTypes.contains { type in
+            type.allowsMultiple && list.filter { $0.type == type.rawValue }.count > 1
+        }
     }
 
     var body: some View {
         Form {
             NavigationLink {
-                RemoteImagePicker(item: item, types: types, initialType: .primary, onApplied: didChange)
+                RemoteImagePicker(item: item, types: searchableTypes, initialType: .primary, onApplied: didChange)
             } label: {
                 Label("搜索图片", systemImage: "magnifyingglass")
             }
             .disabled(isBusy)
 
             if let error {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                }
             }
             switch images {
             case .loaded(let list):
-                ForEach(types) { type in
+                ForEach(sectionTypes) { type in
                     let current = list.filter { $0.type == type.rawValue }.sorted { ($0.index ?? 0) < ($1.index ?? 0) }
                     imageSection(type, images: current)
                         .disabled(isBusy)
@@ -81,6 +142,13 @@ struct ImageManagerView: View {
         }
         .navigationTitle("编辑图片")
         .toolbar {
+            #if os(iOS)
+            if hasReorderableImages {
+                ToolbarItem(placement: .topBarTrailing) {
+                    EditButton().disabled(isBusy)
+                }
+            }
+            #endif
             if isBusy {
                 ToolbarItem {
                     ProgressView().controlSize(.small).accessibilityLabel("正在更新图片")
@@ -102,13 +170,40 @@ struct ImageManagerView: View {
 
     private func imageSection(_ type: ManagedImageType, images: [ItemImageInfo]) -> some View {
         Section {
-            ForEach(Array(images.enumerated()), id: \.element.id) { position, image in
-                let previousIndex = position > 0 ? images[position - 1].index : nil
-                let nextIndex = position + 1 < images.count ? images[position + 1].index : nil
-                imageRow(image, type: type, previousIndex: previousIndex, nextIndex: nextIndex, canReorder: images.count > 1)
+            if type.allowsMultiple {
+                ForEach(Array(images.enumerated()), id: \.element.id) { position, image in
+                    let currentIndex = image.index ?? position
+                    let firstIndex = images.first?.index ?? 0
+                    let previousIndex = position > 0 ? (images[position - 1].index ?? (position - 1)) : nil
+                    let nextIndex = position + 1 < images.count ? (images[position + 1].index ?? (position + 1)) : nil
+                    imageRow(
+                        image,
+                        type: type,
+                        position: position,
+                        firstIndex: currentIndex != firstIndex ? firstIndex : nil,
+                        previousIndex: previousIndex,
+                        nextIndex: nextIndex,
+                        canReorder: images.count > 1
+                    )
+                }
+                .onMove { source, destination in
+                    moveRows(in: images, type: type, from: source, to: destination)
+                }
+            } else {
+                ForEach(Array(images.enumerated()), id: \.element.id) { position, image in
+                    imageRow(
+                        image,
+                        type: type,
+                        position: position,
+                        firstIndex: nil,
+                        previousIndex: nil,
+                        nextIndex: nil,
+                        canReorder: false
+                    )
+                }
             }
             NavigationLink {
-                RemoteImagePicker(item: item, types: types, initialType: type, onApplied: didChange)
+                RemoteImagePicker(item: item, types: searchableTypes, initialType: type, onApplied: didChange)
             } label: {
                 Label("搜索\(type.title)", systemImage: "magnifyingglass")
             }
@@ -120,14 +215,22 @@ struct ImageManagerView: View {
         } header: {
             Text(type.title)
         } footer: {
-            if type == .backdrop && images.count > 1 {
-                Text("用箭头调整顺序。详情页使用排在第一张的背景图。")
+            if type.allowsMultiple && images.count > 1 {
+                Text(type == .backdrop
+                     ? "支持点「编辑」拖拽或用按钮调整顺序（置顶 / 上移 / 下移）；详情页使用第 1 张作为首图。"
+                     : "支持点「编辑」拖拽或用按钮调整顺序（置顶 / 上移 / 下移）。")
             }
         }
     }
 
     private func imageRow(
-        _ image: ItemImageInfo, type: ManagedImageType, previousIndex: Int?, nextIndex: Int?, canReorder: Bool
+        _ image: ItemImageInfo,
+        type: ManagedImageType,
+        position: Int,
+        firstIndex: Int?,
+        previousIndex: Int?,
+        nextIndex: Int?,
+        canReorder: Bool
     ) -> some View {
         HStack {
             let thumbnail = imageURL(for: image, maxWidth: 300)
@@ -142,9 +245,11 @@ struct ImageManagerView: View {
             .buttonStyle(.borderless)
             .accessibilityLabel("查看\(type.title)")
 
-            VStack(alignment: .leading) {
-                if type.allowsMultiple, let index = image.index {
-                    Text("第 \(index + 1) 张").font(.subheadline)
+            VStack(alignment: .leading, spacing: 2) {
+                if type.allowsMultiple {
+                    let displayOrder = (image.index ?? position) + 1
+                    Text(position == 0 && type == .backdrop ? "第 \(displayOrder) 张 · 首图" : "第 \(displayOrder) 张")
+                        .font(.subheadline)
                 }
                 if let width = image.width, let height = image.height {
                     Text("\(width)×\(height)").font(.caption).foregroundStyle(.secondary)
@@ -152,8 +257,11 @@ struct ImageManagerView: View {
             }
             Spacer(minLength: 0)
             if type.allowsMultiple && canReorder {
-                reorderButton("上移", systemImage: "arrow.up", image: image, target: previousIndex)
-                reorderButton("下移", systemImage: "arrow.down", image: image, target: nextIndex)
+                if let firstIndex, position > 0 {
+                    moveButton("设为首图", systemImage: "arrow.up.to.line", image: image, from: image.index ?? position, target: firstIndex)
+                }
+                moveButton("上移", systemImage: "arrow.up", image: image, from: image.index ?? position, target: previousIndex)
+                moveButton("下移", systemImage: "arrow.down", image: image, from: image.index ?? position, target: nextIndex)
             }
             Button("删除", systemImage: "trash", role: .destructive) { pendingDelete = image }
                 .labelStyle(.iconOnly)
@@ -161,18 +269,34 @@ struct ImageManagerView: View {
         }
     }
 
-    private func reorderButton(_ label: String, systemImage: String, image: ItemImageInfo, target: Int?) -> some View {
+    private func moveButton(_ label: String, systemImage: String, image: ItemImageInfo, from: Int, target: Int?) -> some View {
         Button(label, systemImage: systemImage) {
-            guard let index = image.index, let target else { return }
+            guard let target, from != target else { return }
             Task {
                 await save(failureTitle: "调整顺序失败") { client in
-                    try await client.updateImageIndex(itemID: item.id, type: image.type, index: index, newIndex: target)
+                    try await client.moveImage(itemID: item.id, type: image.type, fromIndex: from, toIndex: target)
                 }
             }
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-        .disabled(image.index == nil || target == nil || image.index == target)
+        .disabled(target == nil || from == target)
+        .help(label)
+    }
+
+    /// 处理拖拽重排（`.onMove`）：将单个源位置换算为目标服务器索引，再顺次步进更新以兼容 Jellyfin 与 Emby。
+    private func moveRows(in current: [ItemImageInfo], type: ManagedImageType, from source: IndexSet, to destination: Int) {
+        guard let fromPosition = source.first, fromPosition < current.count else { return }
+        let targetPosition = min(max(destination > fromPosition ? destination - 1 : destination, 0), current.count - 1)
+        guard fromPosition != targetPosition else { return }
+        let fromIndex = current[fromPosition].index ?? fromPosition
+        let toIndex = current[targetPosition].index ?? targetPosition
+        guard fromIndex != toIndex else { return }
+        Task {
+            await save(failureTitle: "调整顺序失败") { client in
+                try await client.moveImage(itemID: item.id, type: type.rawValue, fromIndex: fromIndex, toIndex: toIndex)
+            }
+        }
     }
 
     private func imageURL(for image: ItemImageInfo, maxWidth: Int) -> URL? {
@@ -260,12 +384,19 @@ private struct RemoteImagePicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var request: Request
     @State private var images: LoadState<[RemoteImageInfo]> = .idle
+    @State private var totalCount: Int?
+    /// 来自 `/Items/{id}/RemoteImages/Providers` 的提供方及支持类型，供切换类型时即时筛选。
+    @State private var providerInfos: [RemoteImageProviderInfo] = []
     @State private var providers: [String] = []
     @State private var nextIndex: Int?
     @State private var loadingMore = false
     @State private var applying: String?
+    @State private var addedIDs: Set<String> = []
+    @State private var notice: String?
     @State private var error: String?
     @State private var preview: ImagePreviewSelection?
+    @State private var showsURLPrompt = false
+    @State private var customURL = ""
 
     private static let pageSize = 24
 
@@ -273,6 +404,8 @@ private struct RemoteImagePicker: View {
         var type: ManagedImageType
         var provider: String?
         var allLanguages = false
+        /// 季 / 单集时查询所属剧集的候选图片（Jellyfin 查父级 ID、Emby 传 `EnableSeriesImages=true`），下载仍落到当前条目。
+        var includeSeriesImages = false
     }
 
     private struct Request: Hashable, Sendable {
@@ -288,15 +421,52 @@ private struct RemoteImagePicker: View {
         _request = State(initialValue: Request(query: Query(type: initialType)))
     }
 
+    private var client: MediaServerClient? { app.client(forServerID: item.serverID) }
+
+    /// 季 / 单集且已知所属剧集时，允许显示父级剧集图片（与 Jellyfin Web `ShowParentImages` / Emby `EnableSeriesImages` 一致）。
+    private var parentSeriesID: String? {
+        guard item.kind == .season || item.kind == .episode else { return nil }
+        return item.seriesID
+    }
+
+    /// 实际用于查询远程图片与提供方的条目 ID：Jellyfin 勾选「显示所属剧集图片」时查询父级剧集 ID。
+    private func queryTargetItemID(for query: Query, client: MediaServerClient) -> String {
+        if query.includeSeriesImages, client.kind == .jellyfin, let parentSeriesID {
+            return parentSeriesID
+        }
+        return item.id
+    }
+
+    /// 结合提供方列表接口与当前查询结果，计算当前图片类型可用的提供方选项。
+    private var availableProviders: [String] {
+        let typeName = request.query.type.rawValue
+        let fromInfos = providerInfos
+            .filter { $0.supportedImages.isEmpty || $0.supportedImages.contains(typeName) }
+            .map(\.name)
+        var merged = Set(providers)
+        merged.formUnion(fromInfos)
+        if let selected = request.query.provider { merged.insert(selected) }
+        return merged.sorted()
+    }
+
     var body: some View {
         let request = request
         VStack(spacing: 0) {
             filters
                 .padding()
                 .disabled(applying != nil)
+            if let notice {
+                Label(notice, systemImage: "checkmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding([.horizontal, .bottom])
+            }
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
                     .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding([.horizontal, .bottom])
             }
             Divider()
@@ -309,36 +479,80 @@ private struct RemoteImagePicker: View {
             .id(request.query)
         }
         .navigationTitle("搜索图片")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("链接", systemImage: "link.badge.plus") {
+                    customURL = ""
+                    showsURLPrompt = true
+                }
+                .disabled(applying != nil)
+                .help("通过图片链接添加到当前类型")
+            }
+        }
+        .task(id: request.query.includeSeriesImages) { await loadProviders(for: request.query) }
         .task(id: request) { await load(request) }
         .imagePreview($preview)
+        .alert("通过链接添加\(request.query.type.title)", isPresented: $showsURLPrompt) {
+            TextField("https://example.com/poster.jpg", text: $customURL)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+            Button("取消", role: .cancel) {}
+            Button("下载并应用") {
+                let raw = customURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !raw.isEmpty else { return }
+                Task { await applyCustomURL(raw, type: request.query.type) }
+            }
+        } message: {
+            Text("服务器会直接下载该链接并设为当前条目的\(request.query.type.title)。")
+        }
     }
 
     private var filters: some View {
         VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
-            Picker("图片类型", selection: Binding(get: { request.query.type }, set: { type in
-                guard type != request.query.type else { return }
-                providers = []
-                search(Query(type: type, allLanguages: request.query.allLanguages))
-            })) {
-                ForEach(types) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.menu)
-            if !providers.isEmpty {
-                Picker("提供方", selection: Binding(get: { request.query.provider }, set: { provider in
-                    var query = request.query
-                    query.provider = provider
-                    search(query)
+            HStack {
+                Picker("图片类型", selection: Binding(get: { request.query.type }, set: { type in
+                    guard type != request.query.type else { return }
+                    providers = []
+                    search(Query(
+                        type: type,
+                        allLanguages: request.query.allLanguages,
+                        includeSeriesImages: request.query.includeSeriesImages
+                    ))
                 })) {
-                    Text("全部").tag(String?.none)
-                    ForEach(providers, id: \.self) { Text($0).tag(String?.some($0)) }
+                    ForEach(types) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.menu)
+
+                if !availableProviders.isEmpty {
+                    Spacer(minLength: 8)
+                    Picker("提供方", selection: Binding(get: { request.query.provider }, set: { provider in
+                        var query = request.query
+                        query.provider = provider
+                        search(query)
+                    })) {
+                        Text("全部提供方").tag(String?.none)
+                        ForEach(availableProviders, id: \.self) { Text($0).tag(String?.some($0)) }
+                    }
+                    .pickerStyle(.menu)
+                }
             }
             Toggle("显示全部语言", isOn: Binding(get: { request.query.allLanguages }, set: { allLanguages in
                 var query = request.query
                 query.allLanguages = allLanguages
                 search(query)
             }))
+            if parentSeriesID != nil {
+                Toggle("显示所属剧集图片", isOn: Binding(get: { request.query.includeSeriesImages }, set: { include in
+                    var query = request.query
+                    query.includeSeriesImages = include
+                    query.provider = nil
+                    providers = []
+                    search(query)
+                }))
+            }
         }
     }
 
@@ -346,10 +560,38 @@ private struct RemoteImagePicker: View {
     private var results: some View {
         switch images {
         case .loaded(let list) where list.isEmpty:
-            ContentUnavailableView("没有可用的图片", systemImage: "photo")
+            ContentUnavailableView {
+                Label("没有可用的\(request.query.type.title)", systemImage: "photo")
+            } description: {
+                if !request.query.allLanguages {
+                    Text("当前语言下未找到候选图片，部分图源的图片未标注中文语言。")
+                } else {
+                    Text("可尝试切换图片类型、提供方，或点击右上角通过图片链接添加。")
+                }
+            } actions: {
+                if !request.query.allLanguages {
+                    Button("显示全部语言并重试") {
+                        var query = request.query
+                        query.allLanguages = true
+                        search(query)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
         case .loaded(let list):
             let type = request.query.type
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: type == .primary ? 110 : 158), spacing: 12)], spacing: 12) {
+            HStack {
+                Text(summaryText(loaded: list.count, total: totalCount))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if type.allowsMultiple {
+                    Text("可连续添加多张")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: type.minimumGridWidth), spacing: 12)], spacing: 14) {
                 ForEach(list) { image in candidate(image, type: type) }
             }
             if let nextIndex {
@@ -366,71 +608,129 @@ private struct RemoteImagePicker: View {
         case .failed(let message):
             LoadFailureView(message: message) { search(request.query) }
         default:
-            ProgressView().frame(maxWidth: .infinity, minHeight: 180)
+            ProgressView("正在搜索\(request.query.type.title)…").frame(maxWidth: .infinity, minHeight: 180)
         }
     }
 
+    private func summaryText(loaded: Int, total: Int?) -> String {
+        if let total, total >= loaded {
+            return "已显示 \(loaded) / 共 \(total) 张"
+        }
+        return "已显示 \(loaded) 张"
+    }
+
     private func candidate(_ image: RemoteImageInfo, type: ManagedImageType) -> some View {
-        let url = URL(string: image.url)
-        let thumbnail = image.thumbnailURL.flatMap(URL.init(string:)) ?? url
+        let fullURL = client?.remoteImageDisplayURL(image.url) ?? URL(string: image.url)
+        let thumbnail = image.thumbnailURL.flatMap { client?.remoteImageDisplayURL($0) ?? URL(string: $0) } ?? fullURL
+        let isAdded = addedIDs.contains(image.id)
         return VStack(spacing: 6) {
             Button {
-                if let url { preview = ImagePreviewSelection(url: url, thumbnailURL: thumbnail) }
+                if let fullURL { preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail) }
             } label: {
                 Color.secondary.opacity(0.12)
-                    .aspectRatio(type == .primary ? 2.0 / 3.0 : 16.0 / 9.0, contentMode: .fit)
-                    .overlay { CachedImage(url: thumbnail, contentMode: .fit) { Image(systemName: "photo") } }
-                    .clipShape(.rect(cornerRadius: 6))
+                    .aspectRatio(type.aspectRatio(for: item.kind), contentMode: .fit)
+                    .overlay { CachedImage(url: thumbnail, contentMode: .fit) { Image(systemName: "photo").foregroundStyle(.tertiary) } }
+                    .clipShape(.rect(cornerRadius: 8))
             }
             .buttonStyle(.plain)
-            .disabled(url == nil)
+            .disabled(fullURL == nil)
             .accessibilityLabel("预览\(type.title)")
 
-            let dimensions = if let width = image.width, let height = image.height { "\(width)×\(height)" } else { "" }
-            Text([image.providerName, image.language, dimensions].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            VStack(spacing: 2) {
+                if let provider = image.providerName, !provider.isEmpty {
+                    Text(provider)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                }
+                let detail = Self.metadataLine(for: image)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let rating = Self.ratingLine(for: image) {
+                    Text(rating)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
 
             Button {
                 Task { await apply(image, type: type) }
             } label: {
                 if applying == image.id {
                     ProgressView().controlSize(.small)
+                } else if isAdded && type.allowsMultiple {
+                    Label("已添加", systemImage: "checkmark")
                 } else {
                     Label(type.allowsMultiple ? "添加图片" : "使用此图", systemImage: "arrow.down")
                 }
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(url == nil)
+            .disabled(fullURL == nil)
         }
         .disabled(applying != nil)
     }
 
+    private static func metadataLine(for image: RemoteImageInfo) -> String {
+        let dimensions = if let width = image.width, let height = image.height, width > 0, height > 0 { "\(width)×\(height)" } else { "" }
+        let language = image.displayLanguage ?? image.language
+        return [dimensions, language].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private static func ratingLine(for image: RemoteImageInfo) -> String? {
+        guard let rating = image.communityRating, rating > 0 else { return nil }
+        if image.ratingType?.lowercased() == "likes" {
+            return "\(Int(rating.rounded())) 赞"
+        }
+        let score = "★ " + rating.formatted(.number.precision(.fractionLength(1)))
+        if let votes = image.voteCount, votes > 0 {
+            return "\(score) · \(votes) 票"
+        }
+        return score
+    }
+
     private func search(_ query: Query) {
         images = .loading
+        totalCount = nil
         nextIndex = nil
         loadingMore = false
+        notice = nil
         error = nil
         request = Request(query: query)
     }
 
+    private func loadProviders(for query: Query) async {
+        guard let client else { return }
+        let targetID = queryTargetItemID(for: query, client: client)
+        if let fetched = try? await client.remoteImageProviders(itemID: targetID), !Task.isCancelled {
+            providerInfos = fetched
+        }
+    }
+
     private func load(_ request: Request) async {
         guard !Task.isCancelled, request == self.request else { return }
-        guard let client = app.client(forServerID: item.serverID) else {
+        guard let client else {
             if request.offset == 0 { images = .failed("无法连接媒体服务器。") }
             else { error = "无法连接媒体服务器。" }
             loadingMore = false
             return
         }
         let query = request.query
-        let itemID = item.id
+        let targetID = queryTargetItemID(for: query, client: client)
         let limit = Self.pageSize
         let result = await capture {
             try await client.remoteImages(
-                itemID: itemID, type: query.type.rawValue, providerName: query.provider, allLanguages: query.allLanguages,
-                startIndex: request.offset, limit: limit
+                itemID: targetID,
+                type: query.type.rawValue,
+                providerName: query.provider,
+                allLanguages: query.allLanguages,
+                enableSeriesImages: query.includeSeriesImages,
+                startIndex: request.offset,
+                limit: limit
             )
         }
         guard !Task.isCancelled, request == self.request else { return }
@@ -438,6 +738,7 @@ private struct RemoteImagePicker: View {
         switch result {
         case .success(let value):
             if query.provider == nil { providers = value.providers.sorted() }
+            if let total = value.totalRecordCount { totalCount = total }
             var current = request.offset == 0 ? [] : images.value ?? []
             var seen = Set(current.map(\.id))
             let unique = value.images.filter { seen.insert($0.id).inserted }
@@ -456,19 +757,48 @@ private struct RemoteImagePicker: View {
 
     private func apply(_ image: RemoteImageInfo, type: ManagedImageType) async {
         guard applying == nil, type == request.query.type else { return }
-        guard let client = app.client(forServerID: item.serverID) else {
+        guard let client else {
             error = "无法连接媒体服务器。"
             return
         }
         applying = image.id
         error = nil
+        notice = nil
         defer { applying = nil }
         do {
             try await client.downloadRemoteImage(itemID: item.id, type: type.rawValue, image: image)
             onApplied()
-            dismiss()
+            if type.allowsMultiple {
+                addedIDs.insert(image.id)
+                notice = "已添加一张\(type.title)，可继续选择或返回调整顺序。"
+            } else {
+                dismiss()
+            }
         } catch {
             self.error = "设置失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func applyCustomURL(_ rawURL: String, type: ManagedImageType) async {
+        guard applying == nil, let client else { return }
+        guard let parsed = URL(string: rawURL), parsed.scheme == "http" || parsed.scheme == "https" else {
+            error = "请输入有效的 http 或 https 图片链接。"
+            return
+        }
+        applying = rawURL
+        error = nil
+        notice = nil
+        defer { applying = nil }
+        do {
+            try await client.downloadRemoteImage(itemID: item.id, type: type.rawValue, imageURL: rawURL)
+            onApplied()
+            if type.allowsMultiple {
+                notice = "已通过链接添加\(type.title)。"
+            } else {
+                dismiss()
+            }
+        } catch {
+            self.error = "下载链接失败：\(error.localizedDescription)"
         }
     }
 }

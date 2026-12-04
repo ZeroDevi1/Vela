@@ -63,13 +63,18 @@ private struct MetadataEditView: View {
     @State private var metadata: EditableMetadata?
     @State private var original: EditableMetadata?
     @State private var error: String?
+    @State private var notice: String?
     @State private var isSaving = false
+    @State private var isRefreshing = false
     @State private var confirmRefresh = false
 
     var body: some View {
         Form {
             if let error {
                 Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+            }
+            if let notice {
+                Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
             }
             if let binding = Binding($metadata) {
                 Section("基本信息") {
@@ -102,7 +107,14 @@ private struct MetadataEditView: View {
                     Text("锁定后服务器刷新元数据时不会覆盖这里的修改。")
                 }
                 Section {
-                    Button("从元数据提供方刷新…", systemImage: "arrow.clockwise") { confirmRefresh = true }
+                    Button { confirmRefresh = true } label: {
+                        HStack {
+                            Label("从元数据提供方刷新…", systemImage: "arrow.clockwise")
+                            Spacer()
+                            if isRefreshing { ProgressView() }
+                        }
+                    }
+                    .disabled(isRefreshing || isSaving)
                 }
             } else if error == nil {
                 ProgressView().frame(maxWidth: .infinity)
@@ -114,15 +126,19 @@ private struct MetadataEditView: View {
                 if isSaving {
                     ProgressView()
                 } else {
-                    Button("保存") { Task { await save() } }.disabled(metadata == nil || metadata == original)
+                    Button("保存") { Task { await save() } }.disabled(metadata == nil || metadata == original || isRefreshing)
                 }
             }
         }
         .confirmationDialog("刷新元数据", isPresented: $confirmRefresh, titleVisibility: .visible) {
-            Button("补充缺失的元数据") { Task { await refresh(replaceAll: false) } }
-            Button("替换全部元数据与图片", role: .destructive) { Task { await refresh(replaceAll: true) } }
+            Button("补充缺失的元数据") { Task { await refresh(kind: .missing) } }
+            Button("替换全部元数据（保留图片）") { Task { await refresh(kind: .replaceMetadata) } }
+            Button("替换全部元数据与图片", role: .destructive) { Task { await refresh(kind: .replaceAll) } }
+            Button("仅扫描文件变更") { Task { await refresh(kind: .scan) } }
         } message: {
-            Text("替换全部会覆盖未锁定的字段与现有图片。")
+            Text(metadata?.lockData == true
+                 ? "当前条目已锁定元数据，刷新不会覆盖已锁定的内容。"
+                 : "替换全部会覆盖未锁定的字段；任务会在服务器后台执行。")
         }
         .task { await load() }
     }
@@ -152,6 +168,8 @@ private struct MetadataEditView: View {
     private func save() async {
         guard let client = app.client(forServerID: item.serverID), let metadata else { return }
         isSaving = true
+        error = nil
+        notice = nil
         defer { isSaving = false }
         do {
             try await client.updateMetadata(itemID: item.id, metadata)
@@ -163,12 +181,22 @@ private struct MetadataEditView: View {
         }
     }
 
-    private func refresh(replaceAll: Bool) async {
-        guard let client = app.client(forServerID: item.serverID) else { return }
+    private func refresh(kind: MetadataRefreshKind) async {
+        guard !isRefreshing, let client = app.client(forServerID: item.serverID) else { return }
+        isRefreshing = true
+        error = nil
+        notice = nil
+        defer { isRefreshing = false }
         do {
-            try await client.refreshMetadata(itemID: item.id, replaceAll: replaceAll)
-            error = nil
+            try await client.refreshMetadata(itemID: item.id, kind: kind)
+            notice = "已提交刷新任务，服务器正在后台更新元数据，稍后自动同步。"
             onChange()
+            // 服务器 QueueRefresh 为异步队列执行；短暂等待后在用户未做本地修改时同步一次最新字段。
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled, metadata == original, let refreshed = try? await client.editableMetadata(itemID: item.id) {
+                metadata = refreshed
+                original = refreshed
+            }
         } catch {
             self.error = "刷新失败：\(error.localizedDescription)"
         }
@@ -189,13 +217,38 @@ private struct IdentifyView: View {
     /// 提供方键 → 输入的 ID。
     @State private var ids: [String: String] = [:]
     @State private var loadedFields = false
+    @State private var isLocked = false
     @State private var results: LoadState<[RemoteMetadataResult]> = .idle
     @State private var replaceImages = true
     @State private var pending: RemoteMetadataResult?
+    @State private var isApplying = false
+    @State private var notice: String?
     @State private var error: String?
 
     var body: some View {
         Form {
+            if isLocked {
+                Section {
+                    Label("当前条目已锁定元数据，识别后服务器可能不会覆盖已锁定的内容，可先在「编辑元数据」中关闭锁定。", systemImage: "lock.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+            if isApplying {
+                Section {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在应用识别结果并由服务器拉取元数据与图片，请稍候…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let notice {
+                Section { Label(notice, systemImage: "checkmark.circle").foregroundStyle(.secondary) }
+            }
+            if let error {
+                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+            }
             Section {
                 TextField("名称", text: $name)
                 TextField("年份", value: $year, format: .number.grouping(.never))
@@ -204,15 +257,14 @@ private struct IdentifyView: View {
                         .autocorrectionDisabled()
                 }
                 Button("搜索", systemImage: "magnifyingglass") { Task { await search() } }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty && filledIDs.isEmpty)
+                    .disabled(isApplying || (name.trimmingCharacters(in: .whitespaces).isEmpty && filledIDs.isEmpty))
             } footer: {
                 Text("按名称与年份搜索，或填写外部 ID 精确匹配。")
             }
+            .disabled(isApplying)
             Section {
                 Toggle("替换现有图片", isOn: $replaceImages)
-            }
-            if let error {
-                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+                    .disabled(isApplying)
             }
             switch results {
             case .loaded(let list) where list.isEmpty:
@@ -220,8 +272,14 @@ private struct IdentifyView: View {
             case .loaded(let list):
                 Section("搜索结果") {
                     ForEach(list) { result in
-                        Button { pending = result } label: { ResultRow(result: result) }
-                            .buttonStyle(.plain)
+                        Button { pending = result } label: {
+                            ResultRow(
+                                result: result,
+                                previewURL: result.imageURL.flatMap { app.client(forServerID: item.serverID)?.remoteImageDisplayURL($0.absoluteString) ?? $0 }
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(isApplying)
                     }
                 }
             case .loading:
@@ -233,6 +291,11 @@ private struct IdentifyView: View {
             }
         }
         .navigationTitle("识别")
+        .toolbar {
+            if isApplying {
+                ToolbarItem(placement: .confirmationAction) { ProgressView() }
+            }
+        }
         .onAppear {
             if name.isEmpty {
                 name = item.name
@@ -252,7 +315,9 @@ private struct IdentifyView: View {
     }
 
     private func search() async {
-        guard let client = app.client(forServerID: item.serverID) else { return }
+        guard !isApplying, let client = app.client(forServerID: item.serverID) else { return }
+        error = nil
+        notice = nil
         results = .loading
         let providerIDs = filledIDs
         let (itemID, kind, name, year) = (item.id, item.kind, name, year)
@@ -279,7 +344,10 @@ private struct IdentifyView: View {
     private func loadFields() async {
         guard !loadedFields, let client = app.client(forServerID: item.serverID) else { return }
         loadedFields = true
-        var fields = (try? await client.externalIDInfos(itemID: item.id)) ?? []
+        async let fetchedFields = try? client.externalIDInfos(itemID: item.id)
+        async let fetchedMeta = try? client.editableMetadata(itemID: item.id)
+        var fields = await fetchedFields ?? []
+        isLocked = await fetchedMeta?.lockData ?? false
         if fields.isEmpty {
             fields = [ExternalIDInfo(name: "TMDB", key: "Tmdb"), ExternalIDInfo(name: "IMDb", key: "Imdb")]
         }
@@ -292,11 +360,21 @@ private struct IdentifyView: View {
     }
 
     private func apply(_ result: RemoteMetadataResult) async {
-        guard let client = app.client(forServerID: item.serverID) else { return }
+        guard !isApplying, let client = app.client(forServerID: item.serverID) else { return }
+        isApplying = true
+        error = nil
+        notice = nil
+        let startedAt = ContinuousClock.now
+        defer { isApplying = false }
         do {
             try await client.applyRemoteMetadata(itemID: item.id, result: result, replaceAllImages: replaceImages)
             onChange()
             dismiss()
+        } catch let apiError as APIError where apiError.isConnectionTimeoutOrDrop && (ContinuousClock.now - startedAt) >= .seconds(10) {
+            // Jellyfin ApplySearchCriteria 使用 CancellationToken.None 同步执行刮削与图片下载；
+            // 若反向代理或客户端在较长等待后断开 socket，服务端通常仍在后台继续完成。
+            notice = "识别请求已发送，但等待服务器完成时连接超时或断开。服务器通常仍在后台继续拉取元数据与图片，请稍候返回详情页查看。"
+            onChange()
         } catch {
             self.error = "应用失败：\(error.localizedDescription)"
         }
@@ -304,10 +382,11 @@ private struct IdentifyView: View {
 
     private struct ResultRow: View {
         let result: RemoteMetadataResult
+        let previewURL: URL?
 
         var body: some View {
             HStack(alignment: .top, spacing: 12) {
-                RemoteArtwork(url: result.imageURL, placeholderSymbol: "film")
+                RemoteArtwork(url: previewURL, placeholderSymbol: "film")
                     .frame(width: 50, height: 75)
                     .clipShape(.rect(cornerRadius: 6))
                 VStack(alignment: .leading, spacing: 3) {

@@ -89,16 +89,38 @@ public struct ItemImageInfo: Decodable, Identifiable, Sendable {
 public struct RemoteImageInfo: Decodable, Identifiable, Sendable {
     public var url: String
     public var thumbnailURL: String?
+    public var type: String?
     public var providerName: String?
     public var width: Int?
     public var height: Int?
     public var language: String?
+    public var displayLanguage: String?
     public var communityRating: Double?
+    public var voteCount: Int?
+    public var ratingType: String?
     public var id: String { url }
 
     enum CodingKeys: String, CodingKey {
-        case url = "Url", thumbnailURL = "ThumbnailUrl", providerName = "ProviderName", width = "Width"
-        case height = "Height", language = "Language", communityRating = "CommunityRating"
+        case url = "Url", thumbnailURL = "ThumbnailUrl", type = "Type", providerName = "ProviderName", width = "Width"
+        case height = "Height", language = "Language", displayLanguage = "DisplayLanguage"
+        case communityRating = "CommunityRating", voteCount = "VoteCount", ratingType = "RatingType"
+    }
+}
+
+/// 远程图片提供方及其支持的图片类型（`GET /Items/{id}/RemoteImages/Providers`）。
+public struct RemoteImageProviderInfo: Decodable, Identifiable, Hashable, Sendable {
+    public var name: String
+    public var supportedImages: [String]
+    public var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name = "Name", supportedImages = "SupportedImages"
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        supportedImages = try container.decodeIfPresent([String].self, forKey: .supportedImages) ?? []
     }
 }
 
@@ -143,12 +165,49 @@ public struct ExternalIDInfo: Decodable, Identifiable, Sendable {
     }
 }
 
+/// 元数据刷新模式（与 Jellyfin Web / Emby Web 刷新对话框一致）。
+public enum MetadataRefreshKind: Sendable {
+    /// 仅扫描新增或变更的文件（`Default`）；文件未变时不会调用远端刮削器。
+    case scan
+    /// 搜索并补充缺失的元数据与图片（`FullRefresh`，不覆盖已有值）。
+    case missing
+    /// 替换全部未锁定的元数据，保留现有图片。
+    case replaceMetadata
+    /// 替换全部未锁定的元数据与图片。
+    case replaceAll
+
+    var refreshMode: String {
+        switch self {
+        case .scan: "Default"
+        case .missing, .replaceMetadata, .replaceAll: "FullRefresh"
+        }
+    }
+
+    var replaceAllMetadata: Bool {
+        self == .replaceMetadata || self == .replaceAll
+    }
+
+    var replaceAllImages: Bool {
+        self == .replaceAll
+    }
+}
+
 extension MediaServerClient {
+    /// Emby 单条目接口默认会省略部分元数据字段，编辑回写前显式补全，避免保存时丢失演职员、标签或锁定配置。
+    private static let embyEditableItemFields = "AirTime,CustomRating,DateCreated,ExternalUrls,Genres,OriginalTitle,Overview,Path,People,ProductionLocations,ProviderIds,RemoteTrailers,Settings,SortName,Studios,Taglines,Tags"
+
     // MARK: - 编辑
 
     /// 读取条目的原始 JSON（用于整份回写）。
     func itemJSON(itemID: String) async throws -> [String: Any] {
-        let (data, _) = try await httpClient.data(APIRequest("/Users/\(userID)/Items/\(itemID)"), baseURL: baseURL, headers: requestHeaders)
+        let query: [URLQueryItem] = kind == .emby
+            ? [.init(name: "Fields", value: Self.embyEditableItemFields)]
+            : []
+        let (data, _) = try await httpClient.data(
+            APIRequest("/Users/\(userID)/Items/\(itemID)", query: query, retriesOnConnectionLost: true),
+            baseURL: baseURL,
+            headers: requestHeaders
+        )
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw APIError.http(status: -1, body: nil) }
         return json
     }
@@ -158,11 +217,23 @@ extension MediaServerClient {
     }
 
     /// 保存基本元数据：重新读取最新的条目 JSON，只替换编辑字段后提交，避免覆盖其他客户端在此期间的修改。
+    /// Jellyfin 更新剧集/季时会同步遍历全部子集并写库与 NFO，超时放宽到 90 秒。
     public func updateMetadata(itemID: String, _ metadata: EditableMetadata) async throws {
         var json = try await itemJSON(itemID: itemID)
         metadata.apply(to: &json)
         let body = try JSONSerialization.data(withJSONObject: json)
-        _ = try await httpClient.data(APIRequest("/Items/\(itemID)", method: .post, body: body), baseURL: baseURL, headers: requestHeaders)
+        _ = try await httpClient.data(
+            APIRequest(
+                "/Items/\(itemID)",
+                method: .post,
+                body: body,
+                timeout: 90,
+                reportsTransportFailure: false,
+                retriesOnConnectionLost: true
+            ),
+            baseURL: baseURL,
+            headers: requestHeaders
+        )
     }
 
     /// 增删条目标签（不区分大小写比较），其余元数据原样保留；需要管理员权限，否则服务器返回 403。
@@ -174,7 +245,18 @@ extension MediaServerClient {
         guard merged != existing else { return }
         json["Tags"] = merged
         let body = try JSONSerialization.data(withJSONObject: json)
-        _ = try await httpClient.data(APIRequest("/Items/\(itemID)", method: .post, body: body), baseURL: baseURL, headers: requestHeaders)
+        _ = try await httpClient.data(
+            APIRequest(
+                "/Items/\(itemID)",
+                method: .post,
+                body: body,
+                timeout: 90,
+                reportsTransportFailure: false,
+                retriesOnConnectionLost: true
+            ),
+            baseURL: baseURL,
+            headers: requestHeaders
+        )
     }
 
     /// 先去掉 `removing`，再把 `adding` 中尚不存在的追加到末尾；保留原有标签的顺序与大小写。
@@ -187,16 +269,36 @@ extension MediaServerClient {
         return result
     }
 
-    /// 刷新元数据；`replaceAll` 为 true 时替换全部元数据与图片（锁定字段除外）。
+    /// 刷新元数据；`replaceAll` 为 false 时按「补充缺失的元数据」(`FullRefresh`) 执行，为 true 时替换全部元数据与图片。
     public func refreshMetadata(itemID: String, replaceAll: Bool) async throws {
-        let mode = replaceAll ? "FullRefresh" : "Default"
-        _ = try await httpClient.data(APIRequest("/Items/\(itemID)/Refresh", method: .post, query: [
-            .init(name: "Recursive", value: "true"),
-            .init(name: "MetadataRefreshMode", value: mode),
-            .init(name: "ImageRefreshMode", value: mode),
-            .init(name: "ReplaceAllMetadata", value: replaceAll ? "true" : "false"),
-            .init(name: "ReplaceAllImages", value: replaceAll ? "true" : "false"),
-        ]), baseURL: baseURL, headers: requestHeaders)
+        try await refreshMetadata(itemID: itemID, kind: replaceAll ? .replaceAll : .missing)
+    }
+
+    /// 按指定刷新模式向服务器排队刷新元数据（Jellyfin / Emby 均在服务端后台队列执行并返回 204）。
+    public func refreshMetadata(itemID: String, kind refreshKind: MetadataRefreshKind) async throws {
+        // Emby 的 /Items/{Id}/Refresh 定义了 BaseRefreshRequest 请求体，传空 JSON `{}` 兼容严格反序列化；
+        // Jellyfin 该接口无 `[FromBody]` 参数，传 nil 由 HTTPClient 自动补 `Content-Length: 0`。
+        let body: Data? = self.kind == .emby ? Data("{}".utf8) : nil
+        let mode = refreshKind.refreshMode
+        _ = try await httpClient.data(
+            APIRequest(
+                "/Items/\(itemID)/Refresh",
+                method: .post,
+                query: [
+                    .init(name: "Recursive", value: "true"),
+                    .init(name: "MetadataRefreshMode", value: mode),
+                    .init(name: "ImageRefreshMode", value: mode),
+                    .init(name: "ReplaceAllMetadata", value: refreshKind.replaceAllMetadata ? "true" : "false"),
+                    .init(name: "ReplaceAllImages", value: refreshKind.replaceAllImages ? "true" : "false"),
+                ],
+                body: body,
+                timeout: 60,
+                reportsTransportFailure: false,
+                retriesOnConnectionLost: true
+            ),
+            baseURL: baseURL,
+            headers: requestHeaders
+        )
     }
 
     // MARK: - 识别
@@ -215,8 +317,13 @@ extension MediaServerClient {
 
     /// 条目可用于识别的外部 ID 类型；Emby 标记为不可识别的、以及没有键的项已排除。
     public func externalIDInfos(itemID: String) async throws -> [ExternalIDInfo] {
-        try await httpClient.decode([ExternalIDInfo].self, APIRequest("/Items/\(itemID)/ExternalIdInfos"), baseURL: baseURL, headers: requestHeaders)
-            .filter { !($0.key ?? "").isEmpty && $0.isSupportedAsIdentifier != false }
+        try await httpClient.decode(
+            [ExternalIDInfo].self,
+            APIRequest("/Items/\(itemID)/ExternalIdInfos", retriesOnConnectionLost: true),
+            baseURL: baseURL,
+            headers: requestHeaders
+        )
+        .filter { !($0.key ?? "").isEmpty && $0.isSupportedAsIdentifier != false }
     }
 
     /// 用名称 / 年份 / 外部 id 向服务器的元数据提供方搜索候选。
@@ -224,14 +331,31 @@ extension MediaServerClient {
         itemID: String, kind: MediaItem.Kind, name: String, year: Int?, providerIDs: [String: String]
     ) async throws -> [RemoteMetadataResult] {
         guard let type = Self.remoteSearchType(for: kind) else { return [] }
-        var info: [String: Any] = ["Name": name]
+        var info: [String: Any] = [:]
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedName.isEmpty { info["Name"] = trimmedName }
         if let year { info["Year"] = year }
         let ids = providerIDs.filter { !$0.value.isEmpty }
         if !ids.isEmpty { info["ProviderIds"] = ids }
-        let body = try JSONSerialization.data(withJSONObject: ["ItemId": itemID, "SearchInfo": info])
+        // Emby 的 RemoteSearchQuery.ItemId 为 Int64，数值 ID 直接按整数序列化；Jellyfin 为 Guid 字符串。
+        let itemIDValue: Any
+        if self.kind == .emby, let numericID = Int64(itemID) {
+            itemIDValue = numericID
+        } else {
+            itemIDValue = itemID
+        }
+        let body = try JSONSerialization.data(withJSONObject: ["ItemId": itemIDValue, "SearchInfo": info])
         let (data, _) = try await httpClient.data(
-            APIRequest("/Items/RemoteSearch/\(type)", method: .post, body: body, timeout: 60),
-            baseURL: baseURL, headers: requestHeaders
+            APIRequest(
+                "/Items/RemoteSearch/\(type)",
+                method: .post,
+                body: body,
+                timeout: 90,
+                reportsTransportFailure: false,
+                retriesOnConnectionLost: true
+            ),
+            baseURL: baseURL,
+            headers: requestHeaders
         )
         return try Self.parseRemoteSearch(data)
     }
@@ -252,39 +376,83 @@ extension MediaServerClient {
         }
     }
 
-    /// 应用识别结果；服务器随即按新的外部 id 刷新元数据。
+    /// 应用识别结果；服务端会同步等待全部刮削与图片下载完成后才返回 204，因此放宽超时到 180 秒并避免触发线路误切换。
     public func applyRemoteMetadata(itemID: String, result: RemoteMetadataResult, replaceAllImages: Bool) async throws {
         _ = try await httpClient.data(
-            APIRequest("/Items/RemoteSearch/Apply/\(itemID)", method: .post,
-                       query: [.init(name: "ReplaceAllImages", value: replaceAllImages ? "true" : "false")],
-                       body: result.raw, timeout: 60),
-            baseURL: baseURL, headers: requestHeaders
+            APIRequest(
+                "/Items/RemoteSearch/Apply/\(itemID)",
+                method: .post,
+                query: [.init(name: "ReplaceAllImages", value: replaceAllImages ? "true" : "false")],
+                body: result.raw,
+                timeout: 180,
+                reportsTransportFailure: false,
+                retriesOnConnectionLost: true
+            ),
+            baseURL: baseURL,
+            headers: requestHeaders
         )
     }
 
     // MARK: - 图片
 
     public func itemImages(itemID: String) async throws -> [ItemImageInfo] {
-        try await httpClient.decode([ItemImageInfo].self, APIRequest("/Items/\(itemID)/Images"), baseURL: baseURL, headers: requestHeaders)
+        try await httpClient.decode(
+            [ItemImageInfo].self,
+            APIRequest("/Items/\(itemID)/Images", retriesOnConnectionLost: true),
+            baseURL: baseURL, headers: requestHeaders
+        )
+    }
+
+    /// 条目可用的远程图片提供方及各自支持的图片类型。
+    public func remoteImageProviders(itemID: String) async throws -> [RemoteImageProviderInfo] {
+        try await httpClient.decode(
+            [RemoteImageProviderInfo].self,
+            APIRequest("/Items/\(itemID)/RemoteImages/Providers", reportsTransportFailure: false, retriesOnConnectionLost: true),
+            baseURL: baseURL, headers: requestHeaders
+        )
+        .filter { !$0.name.isEmpty }
     }
 
     /// 远程候选图片；`type` 为 `Primary` / `Backdrop` / `Logo` / `Thumb` 等，`providerName` 为 nil 时查询全部提供方。
+    /// `enableSeriesImages` 用于 Emby 在季 / 单集上同时包含所属剧集的图片。
     public func remoteImages(
         itemID: String, type: String, providerName: String?, allLanguages: Bool,
-        startIndex: Int = 0, limit: Int? = nil
+        enableSeriesImages: Bool = false, startIndex: Int = 0, limit: Int? = nil
     ) async throws -> RemoteImagesResult {
         var query: [URLQueryItem] = [
             .init(name: "Type", value: type),
             .init(name: "IncludeAllLanguages", value: allLanguages ? "true" : "false"),
         ]
         if let providerName { query.append(.init(name: "ProviderName", value: providerName)) }
+        if enableSeriesImages && kind == .emby { query.append(.init(name: "EnableSeriesImages", value: "true")) }
         if startIndex > 0 { query.append(.init(name: "StartIndex", value: String(startIndex))) }
         if let limit { query.append(.init(name: "Limit", value: String(limit))) }
         return try await httpClient.decode(
             RemoteImagesResult.self,
-            APIRequest("/Items/\(itemID)/RemoteImages", query: query, timeout: 60),
+            APIRequest("/Items/\(itemID)/RemoteImages", query: query, timeout: 60, reportsTransportFailure: false, retriesOnConnectionLost: true),
             baseURL: baseURL, headers: requestHeaders
         )
+    }
+
+    /// 构造用于客户端展示/预览的远程候选图片 URL。
+    /// Emby 经由 `/Images/Remote` 代理远程图片（解决手机端无法直连 TMDB / TVDB / Fanart 的问题）；Jellyfin 10.9+ 已移除该代理接口，直接返回原地址。
+    public func remoteImageDisplayURL(_ rawURL: String) -> URL? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("/") {
+            return try? HTTPClient.makeURL(baseURL: baseURL, path: trimmed, query: [])
+        }
+        if kind == .emby {
+            return try? HTTPClient.makeURL(
+                baseURL: baseURL,
+                path: "/Images/Remote",
+                query: [
+                    .init(name: "ImageUrl", value: trimmed),
+                    .init(name: kind.tokenQueryName, value: apiToken),
+                ]
+            )
+        }
+        return URL(string: trimmed)
     }
 
     /// 上传本地图片设为该类型的图片（背景图为追加）。服务器要求请求体为 Base64 文本、`Content-Type` 为图片类型。
@@ -294,33 +462,55 @@ extension MediaServerClient {
         var headers = requestHeaders
         headers["Content-Type"] = mimeType
         _ = try await httpClient.data(
-            APIRequest("/Items/\(itemID)/Images/\(type)", method: .post, body: body, timeout: 120),
+            APIRequest("/Items/\(itemID)/Images/\(type)", method: .post, body: body, timeout: 120, reportsTransportFailure: false, retriesOnConnectionLost: true),
             baseURL: baseURL, headers: headers
         )
     }
 
-    /// 让服务器下载远程图片并设为该类型的图片（背景图为追加）。
+    /// 让服务器下载远程图片并设为该类型的图片（背景图 / 剧照为追加）。
     public func downloadRemoteImage(itemID: String, type: String, image: RemoteImageInfo) async throws {
-        var query: [URLQueryItem] = [.init(name: "Type", value: type), .init(name: "ImageUrl", value: image.url)]
-        if let provider = image.providerName { query.append(.init(name: "ProviderName", value: provider)) }
+        try await downloadRemoteImage(itemID: itemID, type: type, imageURL: image.url, providerName: image.providerName)
+    }
+
+    /// 让服务器按图片 URL 下载并设为指定类型的图片。
+    /// Emby 的 `/Items/{Id}/RemoteImages/Download` 声明了 `BaseDownloadRemoteImage` 请求体，传 `{}` 兼容严格反序列化。
+    public func downloadRemoteImage(itemID: String, type: String, imageURL: String, providerName: String? = nil) async throws {
+        var query: [URLQueryItem] = [.init(name: "Type", value: type), .init(name: "ImageUrl", value: imageURL)]
+        if let provider = providerName, !provider.isEmpty { query.append(.init(name: "ProviderName", value: provider)) }
+        let body: Data? = kind == .emby ? Data("{}".utf8) : nil
         _ = try await httpClient.data(
-            APIRequest("/Items/\(itemID)/RemoteImages/Download", method: .post, query: query, timeout: 60),
+            APIRequest("/Items/\(itemID)/RemoteImages/Download", method: .post, query: query, body: body, timeout: 90, reportsTransportFailure: false, retriesOnConnectionLost: true),
             baseURL: baseURL, headers: requestHeaders
         )
     }
 
     public func deleteImage(itemID: String, type: String, index: Int?) async throws {
         let path = index.map { "/Items/\(itemID)/Images/\(type)/\($0)" } ?? "/Items/\(itemID)/Images/\(type)"
-        _ = try await httpClient.data(APIRequest(path, method: .delete), baseURL: baseURL, headers: requestHeaders)
+        _ = try await httpClient.data(APIRequest(path, method: .delete, reportsTransportFailure: false), baseURL: baseURL, headers: requestHeaders)
     }
 
-    /// 调整同类型图片的服务器索引；Jellyfin 会交换两个位置。
+    /// 调整同类型图片的服务器索引；Jellyfin 底层为 `SwapImagesAsync` 交换两个位置，Emby 为调整索引。
     public func updateImageIndex(itemID: String, type: String, index: Int, newIndex: Int) async throws {
         _ = try await httpClient.data(
             APIRequest("/Items/\(itemID)/Images/\(type)/\(index)/Index", method: .post,
-                       query: [.init(name: "NewIndex", value: String(newIndex))]),
+                       query: [.init(name: "NewIndex", value: String(newIndex))],
+                       reportsTransportFailure: false,
+                       retriesOnConnectionLost: true),
             baseURL: baseURL, headers: requestHeaders
         )
+    }
+
+    /// 将图片从 `fromIndex` 移动到 `toIndex` 并保持其余图片相对顺序不变。
+    /// 逐步执行相邻位置交换，确保 Jellyfin（交换语义）与 Emby（插入/移动语义）得到完全一致的最终顺序。
+    public func moveImage(itemID: String, type: String, fromIndex: Int, toIndex: Int) async throws {
+        guard fromIndex != toIndex else { return }
+        let step = toIndex > fromIndex ? 1 : -1
+        var current = fromIndex
+        while current != toIndex {
+            let next = current + step
+            try await updateImageIndex(itemID: itemID, type: type, index: current, newIndex: next)
+            current = next
+        }
     }
 
     /// 图片地址（带 tag 以绕过缓存）。

@@ -245,19 +245,9 @@ extension MediaServerClient {
         )
     }
 
-    /// 让服务器重新扫描文件并刷新元数据（不替换已有图片与元数据，只补缺）。需要管理员权限，否则服务器返回 401 / 403。
+    /// 让服务器补充缺失的元数据与图片（`FullRefresh`，不替换已有字段与图片）。需要管理员权限，否则服务器返回 401 / 403。
     public func refreshMetadata(itemID: String) async throws {
-        _ = try await httpClient.data(
-            APIRequest("/Items/\(itemID)/Refresh", method: .post, query: [
-                .init(name: "Recursive", value: "true"),
-                .init(name: "MetadataRefreshMode", value: "Default"),
-                .init(name: "ImageRefreshMode", value: "Default"),
-                .init(name: "ReplaceAllMetadata", value: "false"),
-                .init(name: "ReplaceAllImages", value: "false")
-            ]),
-            baseURL: baseURL,
-            headers: requestHeaders
-        )
+        try await refreshMetadata(itemID: itemID, kind: .missing)
     }
 
     // MARK: - 图片

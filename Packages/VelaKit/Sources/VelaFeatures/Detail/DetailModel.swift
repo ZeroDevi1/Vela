@@ -27,6 +27,8 @@ final class DetailModel {
     private(set) var actionError: String?
     /// 操作已提交的提示（如刷新元数据）；与 `actionError` 互斥。
     private(set) var actionNotice: String?
+    private(set) var isRefreshingMetadata = false
+    @ObservationIgnored private var delayedReloadTask: Task<Void, Never>?
     /// 客户端合并进来的同一部电影的其他条目（见 `MediaItemMerger`），其媒体源作为额外版本供选择。
     private(set) var alternates: [ItemDetails] = []
     /// 宽屏剧集页内嵌显示的季（`selectedSeasonID`）及其单集；iPhone 版式走季页面，不加载。
@@ -246,15 +248,43 @@ final class DetailModel {
     }
 
     /// 让服务器刷新元数据。剧集会递归刷新全部季与单集，因此「刷新」与「识别」类操作放在剧集入口而不是单集上。
-    /// 服务器在后台执行，完成时间不确定：只提示已提交，不等待结果。
+    /// 服务器在后台队列执行：立即提示已提交，并在几秒后自动复拉详情以同步最新内容。
     func refreshMetadata(client: MediaServerClient) async {
+        guard !isRefreshingMetadata else { return }
+        isRefreshingMetadata = true
+        defer { isRefreshingMetadata = false }
         do {
             try await client.refreshMetadata(itemID: item.id)
             actionError = nil
-            actionNotice = "已提交刷新，服务器完成后重新打开本页即可看到更新"
+            actionNotice = "已提交刷新，服务器后台更新后将自动刷新本页"
+            scheduleDelayedReload(client: client)
         } catch {
             actionNotice = nil
             actionError = "刷新失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 元数据编辑、识别或刷新后：先立即重拉一次，并在后台队列可能完成的时间点再复拉，避免界面停留在旧数据。
+    func reloadAfterMetadataChange(client: MediaServerClient) {
+        delayedReloadTask?.cancel()
+        delayedReloadTask = Task { [weak self] in
+            if let self { await self.load(client: client) }
+            for delay in [Duration.seconds(3), Duration.seconds(6)] {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self else { return }
+                await self.load(client: client)
+            }
+        }
+    }
+
+    private func scheduleDelayedReload(client: MediaServerClient) {
+        delayedReloadTask?.cancel()
+        delayedReloadTask = Task { [weak self] in
+            for delay in [Duration.seconds(3), Duration.seconds(6)] {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let self else { return }
+                await self.load(client: client)
+            }
         }
     }
 

@@ -60,7 +60,7 @@ struct ItemDetailView: View {
         .sheet(isPresented: $showsMetadataManager) {
             MetadataManagerView(item: item, mediaSource: model.selectedSource) {
                 guard let client else { return }
-                Task { await model.load(client: client) }
+                model.reloadAfterMetadataChange(client: client)
             }
         }
         .task(id: item.serverID) { isAdmin = (try? await client?.isAdministrator()) ?? false }
@@ -134,7 +134,7 @@ struct ItemDetailView: View {
                         progress: resumeFraction(target)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaPress)
             }
             HStack(spacing: VelaTheme.Spacing.m) {
                 if let target = playTarget, resumeFraction(target) != nil {
@@ -143,39 +143,57 @@ struct ItemDetailView: View {
                 if item.kind == .movie || item.kind == .episode {
                     DownloadButton(item: model.playbackItem, source: model.selectedSource)
                 }
-                iconButton(item.isPlayed ? "标记为未看" : "标记为已看", systemImage: item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle") {
+                iconButton(
+                    item.isPlayed ? "标记为未看" : "标记为已看",
+                    systemImage: item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle",
+                    tint: item.isPlayed ? VelaTheme.accentLight : .white,
+                    bounceTrigger: item.isPlayed
+                ) {
                     guard let client else { return }
                     Task { await model.togglePlayed(client: client) }
                 }
-                iconButton(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.fill" : "heart") {
+                iconButton(
+                    item.isFavorite ? "取消收藏" : "收藏",
+                    systemImage: item.isFavorite ? "heart.fill" : "heart",
+                    tint: item.isFavorite ? .pink : .white,
+                    bounceTrigger: item.isFavorite
+                ) {
                     guard let client else { return }
                     Task { await model.toggleFavorite(client: client) }
                 }
                 Menu { moreMenuItems } label: {
-                    Image(systemName: "ellipsis").font(.title3).frame(width: 30, height: 30)
+                    Image(systemName: "ellipsis").font(.title3).frame(width: 42, height: 42)
+                        .glassEffect(.regular.interactive(), in: .circle)
                 }
                 .menuIndicator(.hidden)
-                .buttonStyle(.bordered)
-                .tint(.white)
-                .buttonBorderShape(.circle)
+                .buttonStyle(.velaPress)
                 .accessibilityLabel("更多")
                 Spacer(minLength: 0)
                 WideRatingRow(item: item)
             }
+            .sensoryFeedback(.impact(weight: .light), trigger: item.isFavorite)
+            .sensoryFeedback(.impact(weight: .light), trigger: item.isPlayed)
         }
     }
 
 
-    private func iconButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(
+        _ title: String,
+        systemImage: String,
+        tint: Color = .white,
+        bounceTrigger: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.title3)
+                .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 30, height: 30)
+                .symbolEffect(.bounce, value: bounceTrigger)
+                .frame(width: 42, height: 42)
+                .glassEffect(.regular.interactive(), in: .circle)
         }
-        .buttonStyle(.bordered)
-        .tint(.white)
-        .buttonBorderShape(.circle)
+        .buttonStyle(.velaPress)
         .accessibilityLabel(title)
     }
 
@@ -224,19 +242,17 @@ struct ItemDetailView: View {
                 Button { play(target) } label: {
                     ProgressPlayLabel(title: playTitle(for: target), progress: resumeFraction(target))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaPress)
                 .frame(maxWidth: isCompact ? .infinity : 420)
                 // 有续播进度时，在播放按钮旁直接提供「从头播放」，不必进「更多」菜单。
                 if resumeFraction(target) != nil {
                     Button { playFromBeginning(target) } label: {
                         Image(systemName: "arrow.counterclockwise")
                             .font(.title3.weight(.semibold))
-                            .frame(width: 48, height: 48)
-                            .contentShape(.circle)
+                            .frame(width: 50, height: 50)
+                            .glassEffect(.regular.interactive(), in: .circle)
                     }
-                    .buttonStyle(.bordered)
-                    .tint(.white)
-                    .buttonBorderShape(.circle)
+                    .buttonStyle(.velaPress)
                     .accessibilityLabel("从头播放")
                 }
             }
@@ -284,14 +300,25 @@ struct ItemDetailView: View {
     @ToolbarContentBuilder
     private var toolbarActions: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            Button(item.isPlayed ? "标记为未看" : "标记为已看", systemImage: item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle") {
+            Button {
                 guard let client else { return }
                 Task { await model.togglePlayed(client: client) }
+            } label: {
+                Label(item.isPlayed ? "标记为未看" : "标记为已看", systemImage: item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle")
+                    .symbolEffect(.bounce, value: item.isPlayed)
             }
-            Button(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.fill" : "heart") {
+            .sensoryFeedback(.impact(weight: .light), trigger: item.isPlayed)
+
+            Button {
                 guard let client else { return }
                 Task { await model.toggleFavorite(client: client) }
+            } label: {
+                Label(item.isFavorite ? "取消收藏" : "收藏", systemImage: item.isFavorite ? "heart.fill" : "heart")
+                    .foregroundStyle(item.isFavorite ? Color.pink : Color.primary)
+                    .symbolEffect(.bounce, value: item.isFavorite)
             }
+            .sensoryFeedback(.impact(weight: .light), trigger: item.isFavorite)
+
             Menu("更多", systemImage: "ellipsis") { moreMenuItems }
         }
     }
@@ -312,6 +339,7 @@ struct ItemDetailView: View {
                 guard let client else { return }
                 Task { await model.refreshMetadata(client: client) }
             }
+            .disabled(model.isRefreshingMetadata)
         }
     }
 
@@ -368,7 +396,7 @@ struct ItemDetailView: View {
                     )
                     .overlay(alignment: .top) { EpisodeCountBadge(count: season.childCount) }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaCard)
             }
         }
 
@@ -402,21 +430,28 @@ struct ItemDetailView: View {
             VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
                 Text("外部链接").font(.title3.weight(.semibold)).velaPageMargin()
                 ScrollView(.horizontal) {
-                    HStack(spacing: VelaTheme.Spacing.s) {
-                        ForEach(links) { link in
-                            Button { openURL(link.url) } label: {
-                                Text(link.name)
+                    GlassEffectContainer(spacing: 8) {
+                        HStack(spacing: VelaTheme.Spacing.s) {
+                            ForEach(links) { link in
+                                Button { openURL(link.url) } label: {
+                                    HStack(spacing: 5) {
+                                        Text(link.name)
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.caption2.weight(.bold))
+                                            .opacity(0.7)
+                                    }
                                     .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 18)
+                                    .padding(.horizontal, 16)
                                     .padding(.vertical, 10)
-                                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
-                                    .contentShape(.capsule)
+                                    .glassEffect(.regular.interactive(), in: .capsule)
+                                }
+                                .buttonStyle(.velaPress)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .velaPageMargin()
                 }
+                .scrollClipDisabled()
                 .velaHideHorizontalScrollIndicators()
             }
         }
@@ -456,7 +491,7 @@ struct ItemDetailView: View {
                     badges: PosterBadges(other)
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.velaCard)
             .itemContextMenu(other)
         }
     }
@@ -485,6 +520,8 @@ private struct ProgressPlayLabel: View {
             }
             .compositingGroup()
             .clipShape(.capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
+            .shadow(color: .white.opacity(0.16), radius: 14, y: 4)
             .contentShape(.capsule)
             .accessibilityElement(children: .combine)
     }
@@ -560,6 +597,15 @@ private struct DetailHero: View {
             .frame(maxWidth: .infinity)
             .overlay {
                 DetailHeroArtwork(item: item, client: client, style: style, posterWidth: 1200, backdropWidth: 1920)
+                    // iOS 下拉头图微缩放 + 上滚柔和视差，打破静态海报的僵硬感。
+                    .visualEffect { content, proxy in
+                        let minY = proxy.frame(in: .scrollView).minY
+                        let stretch = max(0, minY)
+                        let parallax = minY < 0 ? -minY * 0.16 : -stretch * 0.38
+                        return content
+                            .scaleEffect(1 + stretch / 380, anchor: .center)
+                            .offset(y: parallax)
+                    }
             }
             .overlay {
                 LinearGradient(
@@ -644,26 +690,34 @@ private struct DetailHero: View {
 private struct RatingLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 3) {
-            configuration.icon.foregroundStyle(.red)
+            configuration.icon.foregroundStyle(.yellow)
             configuration.title
         }
     }
 }
 
-/// 默认显示 `collapsedLines` 行（4 行），点击展开全部。
+/// 默认显示 `collapsedLines` 行（4 行），点击弹簧展开 / 收起全部。
 struct ExpandableText: View {
     let text: String
     var collapsedLines = 4
     @State private var expanded = false
 
     var body: some View {
-        // 服务器简介常带全角空格缩进或首尾换行，折叠显示时会浪费一行。
-        Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            .font(.body)
-            .foregroundStyle(.secondary)
-            .lineLimit(expanded ? nil : collapsedLines)
-            .onTapGesture { withAnimation(.snappy) { expanded.toggle() } }
-            .accessibilityHint(expanded ? "" : "轻点展开全文")
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(trimmed)
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .lineLimit(expanded ? nil : collapsedLines)
+            if trimmed.count > 90 {
+                Text(expanded ? "收起" : "展开全文")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(VelaTheme.accentLight)
+            }
+        }
+        .contentShape(.rect)
+        .onTapGesture { withAnimation(VelaTheme.Motion.snappy) { expanded.toggle() } }
+        .accessibilityHint(expanded ? "轻点收起" : "轻点展开全文")
     }
 }
 

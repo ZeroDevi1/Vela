@@ -27,6 +27,12 @@ public enum APIError: LocalizedError, Sendable {
         }
     }
 
+    /// 常见于长耗时元数据刮削被客户端或反向代理断开 socket（服务端通常仍在后台继续执行）。
+    public var isConnectionTimeoutOrDrop: Bool {
+        guard case .transport(let error) = self else { return false }
+        return error.code == .timedOut || error.code == .networkConnectionLost
+    }
+
     /// 服务器的错误正文通常是一句可读原因（例如 Emby 的「账号已被禁用」），截取后附在提示里。
     private static func httpMessage(status: Int, body: String?) -> String {
         let base = status == 403 ? "服务器拒绝访问（HTTP 403）" : "服务器返回错误（HTTP \(status)）"
@@ -45,19 +51,28 @@ public struct APIRequest: Sendable {
     public var query: [URLQueryItem]
     public var body: Data?
     public var timeout: TimeInterval
+    /// 传输失败时是否通知多线路路由触发重探测；长耗时刮削/写盘请求设为 false，避免把服务端处理慢误判为线路故障。
+    public var reportsTransportFailure: Bool
+    /// 复用已失效的 HTTP/1.1 Keep-Alive 连接时，`URLSession` 不会自动重试 POST 并直接抛出 `networkConnectionLost`。
+    /// 开启后若请求在 5 秒内立即遇到连接断开，自动用新连接重试一次。
+    public var retriesOnConnectionLost: Bool
 
     public init(
         _ path: String,
         method: Method = .get,
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval = 20,
+        reportsTransportFailure: Bool = true,
+        retriesOnConnectionLost: Bool = false
     ) {
         self.method = method
         self.path = path
         self.query = query
         self.body = body
         self.timeout = timeout
+        self.reportsTransportFailure = reportsTransportFailure
+        self.retriesOnConnectionLost = retriesOnConnectionLost
     }
 
     public static func post(_ path: String, json: some Encodable & Sendable, query: [URLQueryItem] = []) throws -> APIRequest {
@@ -85,23 +100,19 @@ public struct HTTPClient: Sendable {
         let url = try Self.makeURL(baseURL: baseURL, path: request.path, query: request.query)
         var urlRequest = URLRequest(url: url, timeoutInterval: request.timeout)
         urlRequest.httpMethod = request.method.rawValue
-        urlRequest.httpBody = request.body
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        if request.body != nil {
+        if let body = request.body {
+            urlRequest.httpBody = body
             urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        } else if request.method == .post {
+            // 空体 POST 显式声明 Content-Length: 0，避免部分反代或 Kestrel/Emby 等待报文体导致连接重置。
+            urlRequest.setValue("0", forHTTPHeaderField: "Content-Length")
         }
         for (key, value) in headers {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
 
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: urlRequest)
-        } catch let error as URLError {
-            if Self.isConnectivityFailure(error) { onTransportFailure?(baseURL) }
-            throw APIError.transport(error)
-        }
+        let (data, response) = try await perform(urlRequest, request: request, baseURL: baseURL)
         guard let http = response as? HTTPURLResponse else {
             throw APIError.http(status: -1, body: nil)
         }
@@ -113,6 +124,33 @@ public struct HTTPClient: Sendable {
         default:
             Log.network.error("HTTP \(http.statusCode, privacy: .public) \(request.method.rawValue, privacy: .public) \(request.path, privacy: .public)")
             throw APIError.http(status: http.statusCode, body: String(data: data.prefix(512), encoding: .utf8))
+        }
+    }
+
+    /// 执行底层请求；对开启 `retriesOnConnectionLost` 且在短时间内立即断连的请求（典型失效 Keep-Alive socket）重试一次。
+    private func perform(
+        _ urlRequest: URLRequest,
+        request: APIRequest,
+        baseURL: URL
+    ) async throws -> (Data, URLResponse) {
+        let maxAttempts = request.retriesOnConnectionLost ? 2 : 1
+        var attempt = 0
+        while true {
+            attempt += 1
+            let startedAt = ContinuousClock.now
+            do {
+                return try await session.data(for: urlRequest)
+            } catch let error as URLError {
+                let elapsed = ContinuousClock.now - startedAt
+                if attempt < maxAttempts, error.code == .networkConnectionLost, elapsed < .seconds(5) {
+                    Log.network.warning("Socket dropped on \(request.method.rawValue, privacy: .public) \(request.path, privacy: .public), retrying once")
+                    continue
+                }
+                if request.reportsTransportFailure, Self.isConnectivityFailure(error) {
+                    onTransportFailure?(baseURL)
+                }
+                throw APIError.transport(error)
+            }
         }
     }
 

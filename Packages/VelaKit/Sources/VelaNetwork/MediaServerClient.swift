@@ -38,6 +38,7 @@ public struct MediaServerClient: Sendable {
     /// 供同模块其他文件中的扩展使用。
     var requestHeaders: [String: String] { headers }
     var httpClient: HTTPClient { http }
+    var apiToken: String { accessToken }
 
     /// 列表接口统一请求的附加字段；少请求字段能明显减小响应体。
     static let listFields = "Overview,Genres,ProviderIds,PrimaryImageAspectRatio,ParentBackdropItemId,ParentBackdropImageTags,CommunityRating,ProductionYear,MediaSourceCount"
