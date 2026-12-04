@@ -155,7 +155,7 @@ struct PlayerGestureLayer: UIViewRepresentable {
                     ) else { return }
                     switch kind {
                     case .seek where preferences.enableSwipeSeek:
-                        controller.beginScrub()
+                        controller.beginScrub(source: .gesture)
                         if preferences.hapticSwipeSeek { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
                     case .brightness where preferences.enableBrightnessSwipe:
                         levelAtPanStart = Double(view.window?.windowScene?.screen.brightness ?? 0.5)

@@ -55,7 +55,7 @@ struct DetailTagChips: View {
                             NavigationLink(value: DetailTagRoute(serverID: item.serverID, facet: chip.facet, id: id, name: chip.name, itemTypes: itemTypes)) {
                                 label(chip.name, tappable: true)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.velaPress)
                         } else {
                             label(chip.name, tappable: false)
                         }
@@ -71,14 +71,15 @@ struct DetailTagChips: View {
         HStack(spacing: 4) {
             Text(name)
             if tappable {
-                Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).opacity(0.7)
+                Image(systemName: "chevron.right").font(.caption2.weight(.bold)).opacity(0.7)
             }
         }
-        .font(.subheadline)
+        .font(.footnote.weight(.semibold))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(VelaTheme.accentDeep.opacity(0.35), in: .rect(cornerRadius: 8))
-        .contentShape(.rect(cornerRadius: 8))
+        .background(.ultraThinMaterial, in: .capsule)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+        .contentShape(.capsule)
         #if os(macOS)
         .pointerStyle(tappable ? .link : nil)
         #endif

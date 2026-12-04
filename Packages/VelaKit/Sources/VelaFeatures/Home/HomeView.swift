@@ -48,6 +48,8 @@ struct HomeView: View {
                 }
                 .padding(.bottom, VelaTheme.Spacing.l)
             }
+            .animation(VelaTheme.Motion.snappy, value: category)
+            .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #else
@@ -130,37 +132,37 @@ struct HomeView: View {
                         width: Self.landscapeWidth(compact: isCompact)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaCard)
             }
         }
 
         if prefs.showResume, !model.resume.isEmpty {
             MediaShelf("继续观看", items: model.resume) { item in
-                NavigationLink(value: item) { resumeCard(item) }.buttonStyle(.plain).itemContextMenu(item)
+                NavigationLink(value: item) { resumeCard(item) }.buttonStyle(.velaCard).itemContextMenu(item)
             } accessory: {
                 NavigationLink(value: HomeListRoute.resume) { ShelfCountLabel(count: model.resumeTotal) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.velaPress)
             }
         }
 
         if prefs.showNextUp, !model.nextUp.isEmpty {
             MediaShelf("接下来", items: model.nextUp) { item in
-                NavigationLink(value: item) { resumeCard(item) }.buttonStyle(.plain).itemContextMenu(item)
+                NavigationLink(value: item) { resumeCard(item) }.buttonStyle(.velaCard).itemContextMenu(item)
             } accessory: {
                 NavigationLink(value: HomeListRoute.nextUp) { ShelfCountLabel(count: model.nextUpTotal) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.velaPress)
             }
         }
 
         ForEach(model.shelves) { shelf in
             MediaShelf("最近添加-\(shelf.library.name)", items: unwatched(shelf.items)) { item in
-                NavigationLink(value: item) { posterCard(item) }.buttonStyle(.plain).itemContextMenu(item)
+                NavigationLink(value: item) { posterCard(item) }.buttonStyle(.velaCard).itemContextMenu(item)
             } accessory: {
                 // 从「最近添加」进入时临时按添加日期倒序，与分区含义一致。
                 NavigationLink(value: LibraryRoute(library: shelf.library, initialSort: LibrarySort(field: .dateCreated, descending: true))) {
                     ShelfViewAllArrow()
                 }
-                    .buttonStyle(.plain)
+                .buttonStyle(.velaPress)
             }
         }
 
@@ -191,11 +193,11 @@ struct HomeView: View {
         case .loaded(let shelves):
             ForEach(shelves) { shelf in
                 MediaShelf(shelf.genre.name, items: unwatched(shelf.items)) { item in
-                    NavigationLink(value: item) { posterCard(item) }.buttonStyle(.plain).itemContextMenu(item)
+                    NavigationLink(value: item) { posterCard(item) }.buttonStyle(.velaCard).itemContextMenu(item)
                 } accessory: {
                     if let type = category.itemType {
                         NavigationLink(value: GenreRoute(genre: shelf.genre, itemType: type)) { ShelfViewAllArrow() }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.velaPress)
                     }
                 }
             }
@@ -248,10 +250,12 @@ struct HomeView: View {
                     Image(systemName: "play.fill")
                         .font(.title3)
                         .foregroundStyle(.white)
+                        .offset(x: 1)
                         .frame(width: 44, height: 44)
-                        .background(.ultraThinMaterial, in: .circle)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaPress)
                 .frame(height: width * 9 / 16)
                 .accessibilityLabel("播放 \(item.seriesName ?? item.name)")
             }
@@ -355,6 +359,8 @@ private struct HomeCarousel: View {
     @State private var isScrolling = false
     /// 居中卡片正在播放预告片：暂停自动翻页，播完后立即翻到下一页。
     @State private var trailerPlaying = false
+    /// 当前居中封面的柔和氛围主色，随滑动平滑过渡。
+    @State private var ambientTone: Color?
     @Environment(AppModel.self) private var app
 
     private static let interval: Duration = .seconds(8)
@@ -390,64 +396,115 @@ private struct HomeCarousel: View {
         (0..<copies).flatMap { copy in items.indices.map { Slot(copy: copy, index: $0) } }
     }
 
+    private var currentItem: MediaItem? {
+        let index = visible?.index ?? 0
+        return items.indices.contains(index) ? items[index] : items.first
+    }
+
     var body: some View {
-        GeometryReader { proxy in
-            let cardWidth = if immersive {
-                proxy.size.width
-            } else if style == .poster {
-                min(proxy.size.width * 0.8, proxy.size.height * 2 / 3)
-            } else {
-                proxy.size.width * (compact ? 0.8 : 0.62)
-            }
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: immersive ? 0 : 10) {
-                    ForEach(slots, id: \.self) { slot in
-                        NavigationLink(value: items[slot.index]) {
-                            Group {
-                                if immersive {
-                                    ImmersiveHeroCard(item: items[slot.index], margin: layout.pageMargin)
-                                } else {
-                                    CarouselCard(item: items[slot.index], style: style)
+        VStack(spacing: immersive ? 0 : 12) {
+            GeometryReader { proxy in
+                let cardWidth = if immersive {
+                    proxy.size.width
+                } else if style == .poster {
+                    min(proxy.size.width * 0.8, proxy.size.height * 2 / 3)
+                } else {
+                    proxy.size.width * (compact ? 0.82 : 0.62)
+                }
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: immersive ? 0 : 10) {
+                        ForEach(slots, id: \.self) { slot in
+                            NavigationLink(value: items[slot.index]) {
+                                Group {
+                                    if immersive {
+                                        ImmersiveHeroCard(item: items[slot.index], margin: layout.pageMargin)
+                                    } else {
+                                        CarouselCard(item: items[slot.index], style: style)
+                                    }
+                                }
+                                .frame(width: cardWidth, height: proxy.size.height)
+                                .overlay {
+                                    if slot == visible, !isScrolling, app.libraryPreferences.autoplayTrailers {
+                                        InlineTrailerOverlay(item: items[slot.index]) {
+                                            trailerPlaying = true
+                                        } onFinish: {
+                                            guard trailerPlaying else { return }
+                                            trailerPlaying = false
+                                            advance()
+                                        }
+                                        .clipShape(.rect(cornerRadius: immersive ? 0 : VelaTheme.Radius.hero, style: .continuous))
+                                    }
                                 }
                             }
-                            .frame(width: cardWidth, height: proxy.size.height)
-                            .overlay {
-                                if slot == visible, !isScrolling, app.libraryPreferences.autoplayTrailers {
-                                    InlineTrailerOverlay(item: items[slot.index]) {
-                                        trailerPlaying = true
-                                    } onFinish: {
-                                        guard trailerPlaying else { return }
-                                        trailerPlaying = false
-                                        advance()
-                                    }
-                                    .clipShape(.rect(cornerRadius: immersive ? 0 : 28))
+                            .buttonStyle(.velaCard)
+                            // 非宽屏沉浸模式增加轻盈的横向景深过渡，滑动切换更有空间感与苹果原生质感。
+                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                                if immersive {
+                                    content
+                                } else {
+                                    let amount = min(abs(phase.value), 1)
+                                    content
+                                        .scaleEffect(1 - 0.065 * amount)
+                                        .opacity(1 - 0.18 * amount)
+                                        .offset(y: 6 * amount)
                                 }
                             }
                         }
-                        .buttonStyle(.plain)
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollTargetLayout()
+                .scrollClipDisabled(!immersive)
+                .contentMargins(.horizontal, (proxy.size.width - cardWidth) / 2, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .velaHideHorizontalScrollIndicators()
+                .scrollPosition($position, anchor: .center)
+                // 居中的卡片完全可见，两侧只露出一部分。
+                .onScrollTargetVisibilityChange(idType: Slot.self, threshold: 0.95) { ids in
+                    if let id = ids.first { visible = id }
+                }
+                .onScrollPhaseChange { _, phase in
+                    isScrolling = phase != .idle
+                    if phase == .idle { recenter() }
+                }
             }
-            .contentMargins(.horizontal, (proxy.size.width - cardWidth) / 2, for: .scrollContent)
-            .scrollTargetBehavior(.viewAligned)
-            .velaHideHorizontalScrollIndicators()
-            .scrollPosition($position, anchor: .center)
-            // 居中的卡片完全可见，两侧只露出一部分。
-            .onScrollTargetVisibilityChange(idType: Slot.self, threshold: 0.95) { ids in
-                if let id = ids.first { visible = id }
+            .frame(height: height)
+            .overlay(alignment: .bottomTrailing) {
+                if immersive, items.count > 1 {
+                    PageDots(count: items.count, current: visible?.index ?? 0)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .glassEffect(.regular, in: .capsule)
+                        .padding(.trailing, layout.pageMargin)
+                        .padding(.bottom, VelaTheme.Spacing.l)
+                }
             }
-            .onScrollPhaseChange { _, phase in
-                isScrolling = phase != .idle
-                if phase == .idle { recenter() }
+
+            if !immersive, items.count > 1 {
+                PageDots(count: items.count, current: visible?.index ?? 0, adaptiveTint: true)
             }
         }
-        .frame(height: height)
-        .overlay(alignment: .bottomTrailing) {
-            if immersive, items.count > 1 {
-                PageDots(count: items.count, current: visible?.index ?? 0)
-                    .padding(.trailing, layout.pageMargin)
-                    .padding(.bottom, VelaTheme.Spacing.l)
+        .background {
+            if !immersive, let ambientTone {
+                RadialGradient(
+                    colors: [ambientTone.opacity(0.32), ambientTone.opacity(0.08), .clear],
+                    center: .center,
+                    startRadius: 20,
+                    endRadius: 320
+                )
+                .scaleEffect(x: 1.5, y: 1.25)
+                .offset(y: -16)
+                .blur(radius: 36)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+            }
+        }
+        .task(id: currentItem?.id) {
+            guard !immersive, let item = currentItem,
+                  let url = app.imageURL(for: item, kind: style == .poster ? .primary : .backdrop, maxWidth: 200),
+                  let image = await ImagePipeline.shared.image(for: url),
+                  let hsb = BackdropTone.darkTone(for: image) else { return }
+            withAnimation(VelaTheme.Motion.smooth) {
+                ambientTone = Color(hue: hsb.hue, saturation: min(1, hsb.saturation * 1.25), brightness: min(0.75, hsb.brightness * 1.5))
             }
         }
         .task(id: AdvanceKey(visible: visible, isScrolling: isScrolling, itemIDs: items.map(\.id), trailerPlaying: trailerPlaying)) {
@@ -543,21 +600,31 @@ private struct ImmersiveHeroCard: View {
     }
 }
 
-/// 沉浸式头图右下角的页码点：当前页为加长胶囊。
+/// 轮播页码点：当前页弹性拉伸为胶囊。
 private struct PageDots: View {
     let count: Int
     let current: Int
+    var adaptiveTint = false
 
     var body: some View {
+        let visibleCount = min(count, 10)
+        let activeIndex = count > visibleCount ? Int((Double(current) / Double(max(1, count - 1)) * Double(visibleCount - 1)).rounded()) : current
         HStack(spacing: 6) {
-            ForEach(0..<count, id: \.self) { index in
+            ForEach(0..<visibleCount, id: \.self) { index in
                 Capsule()
-                    .fill(index == current ? Color.white : Color.white.opacity(0.4))
-                    .frame(width: index == current ? 18 : 7, height: 7)
+                    .fill(dotColor(active: index == activeIndex))
+                    .frame(width: index == activeIndex ? 20 : 6.5, height: 6.5)
             }
         }
-        .animation(.snappy, value: current)
+        .animation(VelaTheme.Motion.bouncy, value: activeIndex)
         .accessibilityHidden(true)
+    }
+
+    private func dotColor(active: Bool) -> Color {
+        if adaptiveTint {
+            return active ? VelaTheme.accent : Color.primary.opacity(0.22)
+        }
+        return active ? .white : .white.opacity(0.42)
     }
 }
 
@@ -587,9 +654,9 @@ private struct CarouselCard: View {
                     startPoint: .top, endPoint: .bottom
                 )
             }
-            .overlay(alignment: .bottom) { info.padding(.horizontal, 16).padding(.bottom, 14) }
-            .clipShape(.rect(cornerRadius: 28))
-            .contentShape(.rect(cornerRadius: 28))
+            .overlay(alignment: .bottom) { info.padding(.horizontal, 18).padding(.bottom, 16) }
+            .velaArtworkFrame(cornerRadius: VelaTheme.Radius.hero, shadowOpacity: 0.34)
+            .contentShape(.rect(cornerRadius: VelaTheme.Radius.hero, style: .continuous))
     }
 
     private var info: some View {
@@ -623,7 +690,7 @@ struct CarouselMetadataRow: View {
         HStack(spacing: 10) {
             if let rating = item.communityRating, rating > 0 {
                 HStack(spacing: 3) {
-                    Image(systemName: "star.fill").foregroundStyle(.red)
+                    Image(systemName: "star.fill").foregroundStyle(.yellow)
                     Text(rating.formatted(.number.precision(.fractionLength(1))))
                 }
                 .fixedSize()
@@ -638,9 +705,10 @@ struct CarouselMetadataRow: View {
             if let official = item.officialRating, !official.isEmpty {
                 Text(official)
                     .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .overlay(Capsule().stroke(.white.opacity(0.7), lineWidth: 1))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.white.opacity(0.16), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.6))
                     .fixedSize()
             }
         }

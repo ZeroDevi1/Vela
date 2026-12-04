@@ -145,8 +145,13 @@ struct WidePlayButtonLabel: View {
             }
         }
         .compositingGroup()
-        .clipShape(.rect(cornerRadius: 18))
-        .contentShape(.rect(cornerRadius: 18))
+        .clipShape(.rect(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
+        )
+        .shadow(color: .white.opacity(0.14), radius: 14, y: 4)
+        .contentShape(.rect(cornerRadius: 18, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

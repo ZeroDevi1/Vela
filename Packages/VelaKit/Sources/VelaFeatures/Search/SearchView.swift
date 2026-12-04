@@ -80,7 +80,7 @@ struct SearchView: View {
                                         width: layout.posterWidth
                                     )
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.velaCard)
                                 .itemContextMenu(item)
                             } accessory: {
                                 viewAllLink(kind)
@@ -137,7 +137,7 @@ struct SearchView: View {
             NavigationLink(value: SearchCategoryRoute(serverID: serverID, query: trimmedQuery, kind: kind)) {
                 ShelfViewAllArrow()
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.velaPress)
         }
     }
 
@@ -396,11 +396,10 @@ private struct SearchSuggestionsView: View {
                         NavigationLink(value: item) {
                             RemoteArtwork(url: app.imageURL(for: item, kind: .primary, maxWidth: 600))
                                 .frame(width: cardWidth, height: height)
-                                .overlay(Color.black.opacity(0.2))
-                                .clipShape(.rect(cornerRadius: 20))
-                                .shadow(color: .black.opacity(0.5), radius: slot == page ? 12 : 6, y: 6)
+                                .overlay(Color.black.opacity(0.16))
+                                .velaArtworkFrame(cornerRadius: 22, shadowOpacity: slot == page ? 0.48 : 0.25)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.velaCard)
                         .accessibilityLabel(item.name)
                         // 偏离中心的卡片缩小到 0.85、透明度 0.6，并绕 Y 轴倾斜（Android `graphicsLayer` 的 rotationY = 偏移 × 25°）。
                         .scrollTransition(.interactive, axis: .horizontal) { content, phase in
@@ -446,7 +445,7 @@ private struct SearchSuggestionsView: View {
         var parts: [AttributedString] = []
         if let rating = item.communityRating, rating > 0 {
             var star = AttributedString("★ ")
-            star.foregroundColor = Color(red: 1, green: 0.302, blue: 0.31)
+            star.foregroundColor = .yellow
             parts.append(star + AttributedString(rating.formatted(.number.precision(.fractionLength(1)))))
         }
         if let year = item.productionYear {

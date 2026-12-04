@@ -114,18 +114,20 @@ public struct PlayerScreen: View {
                     }
                     .foregroundStyle(.white)
                 }
-                if let target = session.controller.engine.pendingSeekPosition, !isMiniWindow {
+                if let target = session.controller.engine.pendingSeekPosition, !isMiniWindow, session.controller.jumpPreview == nil {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small).tint(.white)
                         Text("正在跳转到 \(PlayerTime.format(target))").monospacedDigit()
                     }
-                    .font(.subheadline.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.72), in: .capsule)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 9)
+                    .glassEffect(.regular, in: .capsule)
+                    .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 60)
+                    .padding(.top, 56)
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
                     .allowsHitTesting(false)
                 } else if !session.controller.controlsVisible || session.controller.isLocked || isMiniWindow,
                           session.isSwitchingStream || session.controller.engine.status == .buffering
@@ -228,6 +230,7 @@ public struct PlayerScreen: View {
     /// 控制层、跳过 / 下一集卡片、提示与面板；小窗模式下不显示。
     @ViewBuilder
     private var fullControls: some View {
+        PlayerSeekPreviewOverlay(controller: session.controller, chapters: session.chapters.map(\.chapter))
         PlayerHUDView(controller: session.controller)
         PlayerControlsView(session: session, panel: $panel, onClose: close)
         SkipSegmentButton(controller: session.controller)

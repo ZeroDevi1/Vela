@@ -166,8 +166,34 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     }
 
     private static func bufferEnd(in item: AVPlayerItem, at time: CMTime) -> TimeInterval? {
-        let end = item.loadedTimeRanges.lazy.map(\.timeRangeValue).first { $0.containsTime(time) }?.end.seconds
-        return end.flatMap { $0.isFinite ? $0 : nil }
+        let current = time.seconds
+        guard current.isFinite else { return nil }
+        // 按起点排序并合并相邻/微小间隙（≤ 0.5 秒，常见于 HLS 分片或关键帧边界）的缓冲段，
+        // 反映当前位置之后真正可供连续播放的缓冲终点。
+        let ranges = item.loadedTimeRanges
+            .map(\.timeRangeValue)
+            .compactMap { range -> (start: TimeInterval, end: TimeInterval)? in
+                let start = range.start.seconds
+                let end = range.end.seconds
+                guard start.isFinite, end.isFinite, end > start else { return nil }
+                return (start, end)
+            }
+            .sorted { $0.start < $1.start }
+
+        let gapTolerance: TimeInterval = 0.5
+        var horizon: TimeInterval?
+        for range in ranges {
+            if let currentHorizon = horizon {
+                if range.start <= currentHorizon + gapTolerance {
+                    horizon = max(currentHorizon, range.end)
+                } else {
+                    break
+                }
+            } else if range.start <= current + gapTolerance && range.end >= current {
+                horizon = range.end
+            }
+        }
+        return horizon
     }
 
     public func currentFrameRate() -> Double? {
@@ -315,6 +341,17 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             Task { @MainActor in
                 guard let self, self.player.currentItem === item, self.videoSize != size else { return }
                 self.videoSize = size
+            }
+        }, item.observe(\.loadedTimeRanges, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.player.currentItem === item,
+                      item.status == .readyToPlay, self.pendingSeekPosition == nil else { return }
+                let time = self.player.currentTime()
+                guard time.isNumeric else { return }
+                let buffered = Self.bufferEnd(in: item, at: time) ?? time.seconds
+                if buffered.isFinite, abs(self.bufferedTime - buffered) >= 0.2 {
+                    self.bufferedTime = buffered
+                }
             }
         }, item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let status = item.status

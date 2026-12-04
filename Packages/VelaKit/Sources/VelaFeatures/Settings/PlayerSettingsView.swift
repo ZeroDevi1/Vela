@@ -116,9 +116,11 @@ struct PlayerSettingsView: View {
             }
 
             Section {
-                Picker("进度条预览", selection: $prefs.scrubPreview) {
+                Picker("进度跳转预览", selection: $prefs.scrubPreview) {
                     ForEach(ScrubPreviewMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
+            } footer: {
+                Text("拖动底部进度条、在屏幕中间横向滑动进度以及快进/快退跳转时显示画面预览。")
             }
 
             Section {

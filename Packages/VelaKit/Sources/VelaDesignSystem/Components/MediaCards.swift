@@ -57,10 +57,18 @@ public struct RemoteArtwork: View {
     public var body: some View {
         CachedImage(url: url) {
             ZStack {
-                Rectangle().fill(.quaternary)
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.secondary.opacity(0.18), Color.secondary.opacity(0.10)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .velaShimmer()
                 if !placeholderSymbol.isEmpty {
                     Image(systemName: placeholderSymbol)
-                        .font(.title2)
+                        .font(.title2.weight(.light))
                         .foregroundStyle(.tertiary)
                 }
             }
@@ -124,14 +132,14 @@ public struct PosterCard: View {
 
     public var body: some View {
         // 标题、副标题显示在海报下方，默认居中（与 Android 版一致），可设置为左对齐。
-        VStack(alignment: display.titleAlignment, spacing: 2) {
+        VStack(alignment: display.titleAlignment, spacing: 3) {
             RemoteArtwork(url: imageURL)
                 .frame(width: width, height: width * 1.5)
                 .overlay(alignment: .bottom) { ProgressStrip(progress: progress) }
                 .overlay(alignment: .topTrailing) { topBadge }
                 .overlay(alignment: .bottomTrailing) { ratingBadge }
                 .overlay(alignment: .topLeading) { versionBadge }
-                .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+                .velaArtworkFrame(cornerRadius: VelaTheme.Radius.card)
                 .velaCardHover()
                 .padding(.bottom, VelaTheme.Spacing.xs)
             Text(title)
@@ -152,20 +160,24 @@ public struct PosterCard: View {
     @ViewBuilder
     private var topBadge: some View {
         if display.showUnplayedCount, let count = badges.unplayedCount, count > 0 {
-            // 未看集数：深色半透明圆角标，超过 99 显示「99+」。
+            // 未看集数：磨砂暗色胶囊，超过 99 显示「99+」。
             Text(count > 99 ? "99+" : "\(count)")
                 .font(.caption2.weight(.bold).monospacedDigit())
                 .foregroundStyle(.white)
-                .padding(.horizontal, 5)
+                .padding(.horizontal, 6)
                 .frame(minWidth: 22, minHeight: 22)
-                .background(.black.opacity(0.6), in: .capsule)
+                .background(.ultraThinMaterial, in: .capsule)
+                .background(.black.opacity(0.35), in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                .environment(\.colorScheme, .dark)
                 .padding(6)
                 .accessibilityLabel("\(count) 集未看")
         } else if display.showPlayedMark, badges.isPlayed {
             Image(systemName: "checkmark.circle.fill")
                 .font(.title3)
                 .symbolRenderingMode(.palette)
-                .foregroundStyle(.white, VelaTheme.accentDeep)
+                .foregroundStyle(.white, VelaTheme.accent)
+                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
                 .padding(6)
                 .accessibilityLabel("已看")
         }
@@ -175,11 +187,14 @@ public struct PosterCard: View {
     private var versionBadge: some View {
         if badges.versionCount > 1 {
             Text("\(badges.versionCount) 版本")
-                .font(.caption2.weight(.bold))
+                .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(.black.opacity(0.6), in: .capsule)
+                .background(.ultraThinMaterial, in: .capsule)
+                .background(.black.opacity(0.35), in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                .environment(\.colorScheme, .dark)
                 .padding(6)
         }
     }
@@ -187,14 +202,22 @@ public struct PosterCard: View {
     @ViewBuilder
     private var ratingBadge: some View {
         if display.showRating, let rating = badges.rating, rating > 0 {
-            Text(rating.formatted(.number.precision(.fractionLength(1))))
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.black.opacity(0.55), in: .capsule)
-                .padding(6)
-                .accessibilityLabel("评分 \(rating.formatted(.number.precision(.fractionLength(1))))")
+            HStack(spacing: 2.5) {
+                Image(systemName: "star.fill")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.yellow)
+                Text(rating.formatted(.number.precision(.fractionLength(1))))
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white)
+            }
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 3)
+            .background(.ultraThinMaterial, in: .capsule)
+            .background(.black.opacity(0.38), in: .capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+            .environment(\.colorScheme, .dark)
+            .padding(6)
+            .accessibilityLabel("评分 \(rating.formatted(.number.precision(.fractionLength(1))))")
         }
     }
 }
@@ -219,22 +242,25 @@ public struct LandscapeCard: View {
     }
 
     public var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 3) {
             RemoteArtwork(url: imageURL, placeholderSymbol: "play.rectangle")
                 .frame(width: width, height: width * 9 / 16)
                 .overlay(alignment: .topTrailing) {
                     if let caption {
                         Text(caption)
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.black.opacity(0.6), in: .capsule)
+                            .padding(.vertical, 3.5)
+                            .background(.ultraThinMaterial, in: .capsule)
+                            .background(.black.opacity(0.38), in: .capsule)
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
+                            .environment(\.colorScheme, .dark)
                             .padding(8)
                     }
                 }
                 .overlay(alignment: .bottom) { ProgressStrip(progress: progress) }
-                .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+                .velaArtworkFrame(cornerRadius: VelaTheme.Radius.card)
                 .velaCardHover()
                 .padding(.bottom, VelaTheme.Spacing.xs)
             Text(title)
@@ -253,21 +279,40 @@ public struct LandscapeCard: View {
     }
 }
 
-/// 卡片底部的观看进度条。没有进度时不占位。
+/// 卡片底部的观看进度条。内嵌圆角胶囊 + 柔和底衬渐变，在明暗画面上都清晰且具 iOS 精致感。
 struct ProgressStrip: View {
     let progress: Double?
 
     var body: some View {
         if let progress, progress > 0 {
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(.black.opacity(0.45))
-                    // 与 Android 版一致使用红色进度，在任意海报色调上都醒目。
-                    Rectangle().fill(.red).frame(width: proxy.size.width * progress)
+            let clamped = min(1, max(0, progress))
+            ZStack(alignment: .bottom) {
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.45)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 22)
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.28))
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [VelaTheme.accentDeep, VelaTheme.accentLight],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(6, proxy.size.width * clamped))
+                    }
                 }
+                .frame(height: 4)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 7)
             }
-            .frame(height: 4)
-            .accessibilityLabel(Text("已观看 \(Int(progress * 100))%"))
+            .allowsHitTesting(false)
+            .accessibilityLabel(Text("已观看 \(Int(clamped * 100))%"))
         }
     }
 }
@@ -293,10 +338,10 @@ public struct MediaShelf<Item: Identifiable, Card: View, Accessory: View>: View 
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+            HStack(alignment: .center) {
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .font(.title3.weight(.bold))
                 Spacer(minLength: VelaTheme.Spacing.s)
                 accessory
             }
@@ -308,6 +353,7 @@ public struct MediaShelf<Item: Identifiable, Card: View, Accessory: View>: View 
                 .scrollTargetLayout()
                 .padding(.horizontal, layout.pageMargin)
             }
+            .scrollClipDisabled()
             .velaHideHorizontalScrollIndicators()
             .scrollTargetBehavior(.viewAligned)
             .velaHorizontalPaging()
@@ -330,26 +376,31 @@ public struct ShelfCountLabel: View {
     }
 
     public var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
             Text(count.formatted())
-            Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold).monospacedDigit())
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.bold))
         }
-        .font(.title3)
         .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(.fill.tertiary, in: .capsule)
         .accessibilityLabel("查看全部 \(count) 项")
     }
 }
 
-/// 分区标题右侧的「→」，查看全部入口（与 Android 版「最近添加」分区一致）。
+/// 分区标题右侧的「›」，查看全部入口，采用 iOS 轻量胶囊图标按钮。
 public struct ShelfViewAllArrow: View {
     public init() {}
 
     public var body: some View {
-        Image(systemName: "arrow.right")
-            .font(.body.weight(.semibold))
+        Image(systemName: "chevron.right")
+            .font(.caption.weight(.bold))
             .foregroundStyle(.secondary)
-            .frame(width: 32, height: 32)
-            .contentShape(.rect)
+            .frame(width: 28, height: 28)
+            .background(.fill.tertiary, in: .circle)
+            .contentShape(.circle)
             .accessibilityLabel("查看全部")
     }
 }

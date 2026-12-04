@@ -21,6 +21,7 @@ struct PlayerControlsView: View {
     let onClose: () -> Void
     /// 「更多 → 添加本地字幕」的文件选择器。
     @State private var isImportingSubtitle = false
+    @State private var isPlayButtonPressed = false
 
     private var controller: PlayerController { session.controller }
     /// 「自定义播放器按钮」。
@@ -53,10 +54,10 @@ struct PlayerControlsView: View {
                         #endif
                     }
                 }
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .scale(scale: 0.985)))
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: visible)
+        .animation(VelaTheme.Motion.snappy, value: visible)
         .fileImporter(isPresented: $isImportingSubtitle, allowedContentTypes: Self.subtitleTypes) { result in
             switch result {
             case .success(let url): session.loadLocalSubtitle(from: url)
@@ -75,15 +76,23 @@ struct PlayerControlsView: View {
     }
 
     private func fullControls(landscape: Bool) -> some View {
+        let isGestureScrub = controller.isScrubbing && controller.scrubSource == .gesture
         let chrome: Double = controller.isScrubbing ? 0 : 1
         let edge: CGFloat = landscape ? 20 : 12
+        let showTopScrubTime = controller.isScrubbing && controller.scrubSource == .bar
+            && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
         return ZStack {
             VStack(spacing: 0) {
                 topSection(landscape: landscape)
                     .opacity(chrome)
-                    .overlay(alignment: .top) { ScrubTimeIndicator(controller: controller) }
+                    .overlay(alignment: .top) {
+                        if showTopScrubTime {
+                            ScrubTimeIndicator(controller: controller)
+                        }
+                    }
                 Spacer(minLength: 0)
                 bottomSection(landscape: landscape, chrome: chrome)
+                    .opacity(isGestureScrub ? 0 : 1)
             }
 
             // 播放出错时中央显示错误与重试按钮，不再叠放传输控件与两侧按钮。
@@ -101,9 +110,9 @@ struct PlayerControlsView: View {
             }
         }
         .padding(.horizontal, landscape ? 8 : 0)
-        .background { scrims(landscape: landscape) }
+        .background { scrims(landscape: landscape).opacity(isGestureScrub ? 0.35 : 1) }
         .foregroundStyle(.white)
-        .animation(.easeOut(duration: 0.2), value: chrome)
+        .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
     }
 
     /// 上下渐变遮罩：保证白色控件在亮画面上的对比度。
@@ -313,17 +322,23 @@ struct PlayerControlsView: View {
     /// 键盘操作由菜单栏「播放」菜单提供（`PlayerCommands`）。
     private var macControls: some View {
         let chrome: Double = controller.isScrubbing ? 0 : 1
+        let showTopScrubTime = controller.isScrubbing && controller.scrubSource == .bar
+            && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
         let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
         return VStack(spacing: 0) {
             topSection(landscape: true)
                 .opacity(chrome)
-                .overlay(alignment: .top) { ScrubTimeIndicator(controller: controller) }
+                .overlay(alignment: .top) {
+                    if showTopScrubTime {
+                        ScrubTimeIndicator(controller: controller)
+                    }
+                }
             Spacer(minLength: 0)
             VStack(alignment: .leading, spacing: 6) {
                 titleBlock.opacity(chrome)
                 HStack(spacing: 10) {
                     PlaybackTimeLabel(controller: controller)
-                    PlayerScrubber(controller: controller, chapterStarts: session.chapters.map(\.chapter.start))
+                    PlayerScrubber(controller: controller, chapters: session.chapters.map(\.chapter))
                 }
                 HStack(spacing: 8) {
                     if hasNavigation {
@@ -362,7 +377,7 @@ struct PlayerControlsView: View {
         }
         .background { scrims(landscape: true) }
         .foregroundStyle(.white)
-        .animation(.easeOut(duration: 0.2), value: chrome)
+        .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
     }
 
     /// 底栏的播放 / 暂停；缓冲时显示小号转圈。
@@ -423,13 +438,22 @@ struct PlayerControlsView: View {
         }
     }
 
-    /// 右侧倍速：上下按钮按 0.25× 微调，中间点按展开预设。
+    /// 右侧倍速：胶囊控制簇（上/下微调 0.25×，中间点按展开预设），呈现连贯的 iOS 悬浮控制感。
     private func speedControl(landscape: Bool) -> some View {
-        let size: CGFloat = landscape ? 48 : 40
+        let size: CGFloat = landscape ? 44 : 38
         let rate = controller.engine.rate
-        return VStack(spacing: 12) {
-            circleButton("plus", label: "加快播放", size: size) { stepSpeed(Self.speedStep) }
-                .disabled(rate >= Self.speedRange.upperBound - 0.001)
+        return VStack(spacing: 4) {
+            Button { stepSpeed(Self.speedStep) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: size * 0.4, weight: .semibold))
+                    .frame(width: size, height: size)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.velaPress)
+            .disabled(rate >= Self.speedRange.upperBound - 0.001)
+            .opacity(rate >= Self.speedRange.upperBound - 0.001 ? 0.35 : 1)
+            .accessibilityLabel("加快播放")
+
             Menu {
                 Picker("播放速度", selection: Binding(
                     get: { controller.engine.rate },
@@ -441,21 +465,35 @@ struct PlayerControlsView: View {
                 }
                 pinWhileOpen
             } label: {
-                // 与按钮相同的半透明底：倍速值浮在画面中部，亮画面上没有底色会看不清。
                 Text("\(rate.formatted())×")
-                    .font(.subheadline.weight(rate == 1 ? .medium : .bold).monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .frame(minWidth: size, minHeight: 32)
-                    .background(Capsule().fill(Self.buttonFill))
+                    .font(.footnote.weight(rate == 1 ? .semibold : .bold).monospacedDigit())
+                    .foregroundStyle(rate == 1 ? Color.white : VelaTheme.accentLight)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: size, minHeight: 30)
+                    .background(Capsule().fill(.white.opacity(rate == 1 ? 0.12 : 0.18)))
                     .contentShape(.capsule)
             }
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
             .accessibilityLabel("播放速度")
             .accessibilityValue("\(rate.formatted())×")
-            circleButton("minus", label: "减慢播放", size: size) { stepSpeed(-Self.speedStep) }
-                .disabled(rate <= Self.speedRange.lowerBound + 0.001)
+
+            Button { stepSpeed(-Self.speedStep) } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: size * 0.4, weight: .semibold))
+                    .frame(width: size, height: size)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.velaPress)
+            .disabled(rate <= Self.speedRange.lowerBound + 0.001)
+            .opacity(rate <= Self.speedRange.lowerBound + 0.001 ? 0.35 : 1)
+            .accessibilityLabel("减慢播放")
         }
+        .padding(.vertical, 5)
+        .padding(.horizontal, 4)
+        .background(Capsule().fill(Self.buttonFill))
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
+        .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
     }
 
     /// 按步长调整并对齐到 0.05×，消除浮点累加误差。
@@ -495,19 +533,27 @@ struct PlayerControlsView: View {
         let status = controller.engine.status
         let buffering = (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream
         return ZStack {
-            Circle().fill(Self.buttonFill)
+            Circle()
+                .fill(Self.buttonFill)
+                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
             if buffering {
                 ProgressView().controlSize(.large).tint(.white)
             } else {
                 Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 34, weight: .semibold))
+                    .font(.system(size: 32, weight: .semibold))
+                    .offset(x: controller.isPlaying ? 0 : 2)
                     .contentTransition(.symbolEffect(.replace))
             }
         }
-        .frame(width: 76, height: 76)
+        .frame(width: 74, height: 74)
+        .scaleEffect(isPlayButtonPressed ? 0.88 : 1)
+        .animation(VelaTheme.Motion.bouncy, value: isPlayButtonPressed)
         .contentShape(.circle)
         .onTapGesture { controller.togglePlayPause() }
-        .onLongPressGesture(minimumDuration: 0.6) {
+        .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
+            isPlayButtonPressed = pressing
+        }) {
             if controller.preferences.longPressPlayPauseExits { onClose() }
         }
         .accessibilityElement()
@@ -531,7 +577,7 @@ struct PlayerControlsView: View {
 
             HStack(spacing: 12) {
                 PlaybackTimeLabel(controller: controller)
-                PlayerScrubber(controller: controller, chapterStarts: session.chapters.map(\.chapter.start))
+                PlayerScrubber(controller: controller, chapters: session.chapters.map(\.chapter))
                 if landscape {
                     bottomActions.opacity(chrome)
                 }
@@ -635,8 +681,8 @@ struct PlayerControlsView: View {
 
     // MARK: - 通用
 
-    /// 圆形按钮底色，与 Android 版 `OverlayButtonFill` 相同。
-    static let buttonFill = Color.black.opacity(0.36)
+    /// 圆形按钮底色（低 GPU 占用，配合细高光描边保持 iOS 精致通透感）。
+    static let buttonFill = Color.black.opacity(0.40)
 
     /// 顶栏与底栏按钮的直径：iOS 按触控目标取 44pt；macOS 用鼠标操作，取接近系统工具栏控件的 32pt。
     #if os(macOS)
@@ -721,11 +767,16 @@ private struct OverlayCircleButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .frame(width: size, height: size)
-                .background(Circle().fill(PlayerControlsView.buttonFill))
+                .background {
+                    Circle()
+                        .fill(PlayerControlsView.buttonFill)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
+                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                }
                 .contentShape(.circle)
                 .opacity(isEnabled ? 1 : 0.4)
-                .scaleEffect(configuration.isPressed ? 0.9 : 1)
-                .animation(.spring(duration: 0.2), value: configuration.isPressed)
+                .scaleEffect(configuration.isPressed ? 0.88 : 1)
+                .animation(VelaTheme.Motion.bouncy, value: configuration.isPressed)
         }
     }
 }
@@ -755,20 +806,19 @@ private struct PlaybackTimeLabel: View {
 
 // MARK: - 进度条
 
-/// 细进度条：未播放 / 已缓冲 / 已播放三段，拖动时放大滑块，并在上方浮出跟随位置的预览帧。
-/// 不用系统 `Slider`：需要缓冲段，并且预览帧要按滑块的横向位置定位。
-/// 进度条：已播放段为主题色直线，未播放的轨道按章节起点分段并留出间隙（与 Android 一致），滑块为竖条。
+/// 细进度条：未播放 / 已缓冲 / 已播放三段，拖动时轨道加粗、圆形滑块放大，并在上方浮出跟随位置的预览卡。
+/// 不用系统 `Slider`：需要缓冲段，并且预览卡要按滑块的横向位置定位。
 private struct PlayerScrubber: View {
     let controller: PlayerController
-    /// 章节起点（秒），用于把未播放轨道分段；为空时为一整段。
-    var chapterStarts: [TimeInterval] = []
+    /// 章节列表，用于分段显示未播放轨道并在预览卡中展示当前章节名。
+    var chapters: [MediaChapter] = []
 
     private static let segmentGap: CGFloat = 5
-    static let playedTint = VelaTheme.accentLight
+    /// 预览卡底边距进度条顶部的距离：越过手指与次级按钮行，避免遮挡操作区。
+    private static let previewLift: CGFloat = 34
+    private static let height: CGFloat = 32
 
-    /// 预览帧底边距进度条顶部的距离：越过次级按钮行，避免遮挡手指附近的按钮。
-    private static let previewLift: CGFloat = 56
-    private static let height: CGFloat = 28
+    private var chapterStarts: [TimeInterval] { chapters.map(\.start) }
 
     var body: some View {
         GeometryReader { proxy in
@@ -778,45 +828,54 @@ private struct PlayerScrubber: View {
             let progress = fraction(position, of: duration)
             let buffered = controller.engine.pendingSeekPosition == nil
                 ? fraction(controller.engine.bufferedTime, of: duration) : progress
-            let isScrubbing = controller.isScrubbing
+            let isBarScrubbing = controller.isScrubbing && controller.scrubSource == .bar
+            let knobSize: CGFloat = isBarScrubbing ? 18 : 13
 
             Canvas { context, size in
-                draw(in: &context, size: size, progress: progress, buffered: buffered, duration: duration, thick: isScrubbing)
+                draw(in: &context, size: size, progress: progress, buffered: buffered, duration: duration, thick: isBarScrubbing)
             }
-            .frame(height: 8)
+            .frame(height: 10)
             .overlay(alignment: .leading) {
-                Capsule()
+                Circle()
                     .fill(.white)
-                    .frame(width: isScrubbing ? 6 : 4, height: isScrubbing ? 26 : 20)
-                    .offset(x: width * progress - (isScrubbing ? 3 : 2))
+                    .frame(width: knobSize, height: knobSize)
+                    .shadow(color: .black.opacity(0.4), radius: isBarScrubbing ? 6 : 3, y: 1)
+                    .offset(x: min(max(0, width * progress - knobSize / 2), max(0, width - knobSize)))
             }
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
             .overlay(alignment: .bottomLeading) {
-                if isScrubbing, controller.scrubPreview.isEnabled, controller.preferences.scrubPreview == .window {
+                if isBarScrubbing, controller.scrubPreview.isEnabled, controller.preferences.scrubPreview == .window {
                     let size = previewSize(trackWidth: width)
-                    ScrubPreviewFrame(controller: controller, size: size)
-                        .offset(
-                            x: min(max(0, width * progress - size.width / 2), max(0, width - size.width)),
-                            y: -(Self.height + Self.previewLift)
-                        )
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
+                    let cardWidth = size.width + 12
+                    ScrubPreviewFrame(
+                        controller: controller,
+                        size: size,
+                        time: position,
+                        delta: position - controller.scrubOrigin,
+                        chapterTitle: chapterTitle(at: position)
+                    )
+                    .offset(
+                        x: min(max(0, width * progress - cardWidth / 2), max(0, width - cardWidth)),
+                        y: -(Self.height + Self.previewLift)
+                    )
+                    .transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
                 }
             }
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         guard duration > 0 else { return }
-                        if controller.scrubTime == nil { controller.beginScrub() }
+                        if controller.scrubTime == nil { controller.beginScrub(source: .bar) }
                         controller.updateScrub(to: duration * fraction(value.location.x, of: width))
                     }
                     .onEnded { _ in
                         if controller.scrubTime != nil { controller.endScrub() }
                     }
             )
-            .animation(.easeOut(duration: 0.15), value: isScrubbing)
-            .sensoryFeedback(trigger: isScrubbing) { _, _ in
+            .animation(VelaTheme.Motion.interactive, value: isBarScrubbing)
+            .sensoryFeedback(trigger: isBarScrubbing) { _, _ in
                 controller.preferences.hapticScrubBar ? .impact(weight: .light) : nil
             }
         }
@@ -834,35 +893,38 @@ private struct PlayerScrubber: View {
         }
     }
 
-    /// 竖屏手机进度条较窄，预览帧相应缩小。
+    private func chapterTitle(at time: TimeInterval) -> String? {
+        guard !chapters.isEmpty else { return nil }
+        guard let name = chapters.last(where: { $0.start <= time + 0.5 })?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
+    }
+
     private func draw(in context: inout GraphicsContext, size: CGSize, progress: Double, buffered: Double,
                       duration: TimeInterval, thick: Bool) {
         let width = size.width
         let midY = size.height / 2
-        let lineWidth: CGFloat = thick ? 6 : 4
+        let lineWidth: CGFloat = thick ? 7 : 4.5
         let playedX = width * progress
         let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
 
-        // 未播放轨道：章节边界处断开；与已播放段之间也留出间隙，像 Android 一样把滑块两侧分开。
         let bounds = [0] + chapterStarts
             .filter { duration > 0 && $0 > 0 && $0 < duration }
             .map { CGFloat($0 / duration) * width } + [width]
-        // 已缓冲段从间隙之后起算并整体后移间隙宽度：内核默认只预读几十秒，长片中只有一两个点宽，
-        // 按绝对位置画会被滑块后的间隙完全吞掉。
-        let bufferedX = playedX + Self.segmentGap + lineWidth / 2 + max(0, width * buffered - playedX)
+        let bufferedX = min(width, playedX + max(0, width * buffered - playedX))
         for (a, b) in zip(bounds, bounds.dropFirst()) {
-            let start = max(a + (a > 0 ? Self.segmentGap / 2 : 0), playedX + Self.segmentGap + lineWidth / 2)
+            let start = max(a + (a > 0 ? Self.segmentGap / 2 : 0), playedX)
             let end = b - (b < width ? Self.segmentGap / 2 : 0)
             guard end > start else { continue }
             var track = Path()
             track.move(to: CGPoint(x: start, y: midY))
             track.addLine(to: CGPoint(x: end, y: midY))
-            context.stroke(track, with: .color(.white.opacity(0.25)), style: style)
+            context.stroke(track, with: .color(.white.opacity(0.24)), style: style)
             if bufferedX > start {
                 var loaded = Path()
                 loaded.move(to: CGPoint(x: start, y: midY))
                 loaded.addLine(to: CGPoint(x: min(end, bufferedX), y: midY))
-                context.stroke(loaded, with: .color(.white.opacity(0.45)), style: style)
+                context.stroke(loaded, with: .color(.white.opacity(0.52)), style: style)
             }
         }
 
@@ -870,11 +932,19 @@ private struct PlayerScrubber: View {
         var played = Path()
         played.move(to: CGPoint(x: lineWidth / 2, y: midY))
         played.addLine(to: CGPoint(x: playedX, y: midY))
-        context.stroke(played, with: .color(Self.playedTint), style: style)
+        context.stroke(
+            played,
+            with: .linearGradient(
+                Gradient(colors: [VelaTheme.accentDeep, VelaTheme.accentLight]),
+                startPoint: CGPoint(x: 0, y: midY),
+                endPoint: CGPoint(x: max(playedX, 1), y: midY)
+            ),
+            style: style
+        )
     }
 
     private func previewSize(trackWidth: CGFloat) -> CGSize {
-        let width: CGFloat = trackWidth < 400 ? 176 : 240
+        let width: CGFloat = trackWidth < 400 ? 176 : 236
         return CGSize(width: width, height: width * 9 / 16)
     }
 
@@ -884,25 +954,220 @@ private struct PlayerScrubber: View {
     }
 }
 
-/// 预览帧：白色描边圆角框；帧未解码出来时显示加载指示。
+/// 底部进度条拖动预览卡：16:9 缩略图 + 时间与偏移量 + 章节标题，采用 iOS 玻璃卡片质感。
 private struct ScrubPreviewFrame: View {
     let controller: PlayerController
     let size: CGSize
+    let time: TimeInterval
+    let delta: TimeInterval
+    let chapterTitle: String?
 
     var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                Color.black
+                if let image = controller.scrubPreview.image {
+                    // 预览框 2 倍像素即可，再大只是放大低分辨率的预览源。
+                    ScrubPreviewImage(image: image, controller: controller, pixelSize: CGSize(width: size.width * 2, height: size.height * 2))
+                } else {
+                    ProgressView().controlSize(.small).tint(.white)
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(.rect(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(.white.opacity(0.24), lineWidth: 0.75)
+            )
+
+            VStack(spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(PlayerTime.format(time))
+                        .font(.footnote.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    if abs(delta) >= 1 {
+                        Text((delta >= 0 ? "+" : "-") + PlayerTime.format(abs(delta)))
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(VelaTheme.accentLight)
+                    }
+                }
+                if let chapterTitle {
+                    Text(chapterTitle)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: size.width)
+        }
+        .padding(6)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+    }
+}
+
+/// 全场景进度跳转预览浮层（独立于控制层显隐）：
+/// - 屏幕中间横向滑动调节进度：在画面中上方浮出居中玻璃预览卡（小图 + 时间 + 偏移量 + 章节 + 迷你进度条）；
+/// - 快进 / 快退等离散跳转（双击、按钮、快捷键）：在画面上方浮出紧凑小图预览卡，连续点击自动累加偏移量。
+struct PlayerSeekPreviewOverlay: View {
+    let controller: PlayerController
+    var chapters: [MediaChapter] = []
+
+    var body: some View {
+        GeometryReader { proxy in
+            let compact = proxy.size.width < 520
+            ZStack {
+                if controller.isScrubbing, controller.scrubSource == .gesture, let time = controller.scrubTime {
+                    gestureScrubCard(time: time, compact: compact)
+                        .transition(.scale(scale: 0.93).combined(with: .opacity))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, proxy.size.height > proxy.size.width ? proxy.size.height * 0.22 : 42)
+                } else if !controller.isScrubbing, let jump = controller.jumpPreview {
+                    quickJumpCard(jump: jump, compact: compact)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .padding(.top, 50)
+                }
+            }
+            .animation(VelaTheme.Motion.snappy, value: controller.isScrubbing)
+            .animation(VelaTheme.Motion.snappy, value: controller.jumpPreview != nil)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func gestureScrubCard(time: TimeInterval, compact: Bool) -> some View {
+        let duration = controller.engine.duration
+        let delta = time - controller.scrubOrigin
+        let showThumbnail = controller.preferences.scrubPreview == .window && controller.scrubPreview.isEnabled
+        let thumbWidth: CGFloat = compact ? 204 : 244
+        let thumbSize = CGSize(width: thumbWidth, height: thumbWidth * 9 / 16)
+        let progress = duration > 0 ? min(1, max(0, time / duration)) : 0
+        let buffered = duration > 0 ? min(1, max(progress, controller.engine.bufferedTime / duration)) : progress
+
+        VStack(spacing: 8) {
+            if showThumbnail {
+                thumbnailBox(size: thumbSize)
+            }
+            VStack(spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(PlayerTime.format(time))
+                        .font(.headline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    if duration > 0 {
+                        Text("/ \(PlayerTime.format(duration))")
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.68))
+                    }
+                    if abs(delta) >= 1 {
+                        Text((delta >= 0 ? "+" : "-") + PlayerTime.format(abs(delta)))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(VelaTheme.accentLight)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(VelaTheme.accentLight.opacity(0.18), in: .capsule)
+                    }
+                }
+                if let chapter = chapterTitle(at: time) {
+                    Text(chapter)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+                if duration > 0 {
+                    miniProgressBar(width: showThumbnail ? thumbWidth : 196, progress: progress, buffered: buffered)
+                        .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: showThumbnail ? thumbWidth : 240)
+        }
+        .padding(showThumbnail ? 10 : 14)
+        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+    }
+
+    @ViewBuilder
+    private func quickJumpCard(jump: PlayerController.JumpPreview, compact: Bool) -> some View {
+        let showThumbnail = controller.preferences.scrubPreview != .off && controller.scrubPreview.isEnabled
+        let thumbWidth: CGFloat = compact ? 168 : 204
+        let thumbSize = CGSize(width: thumbWidth, height: thumbWidth * 9 / 16)
+        let progress = jump.duration > 0 ? min(1, max(0, jump.targetTime / jump.duration)) : 0
+        let buffered = jump.duration > 0 ? min(1, max(progress, controller.engine.bufferedTime / jump.duration)) : progress
+        let deltaSeconds = Int(jump.delta.rounded())
+
+        VStack(spacing: 7) {
+            if showThumbnail {
+                thumbnailBox(size: thumbSize)
+            }
+            HStack(spacing: 6) {
+                Image(systemName: jump.delta >= 0 ? "goforward" : "gobackward")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(VelaTheme.accentLight)
+                Text("\(deltaSeconds > 0 ? "+" : "")\(deltaSeconds) 秒")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                Text("·")
+                    .foregroundStyle(.white.opacity(0.45))
+                Text(PlayerTime.format(jump.targetTime))
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            if jump.duration > 0 {
+                miniProgressBar(width: showThumbnail ? thumbWidth : 168, progress: progress, buffered: buffered)
+            }
+        }
+        .padding(9)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
+    }
+
+    private func thumbnailBox(size: CGSize) -> some View {
         ZStack {
             Color.black
             if let image = controller.scrubPreview.image {
-                // 预览框 2 倍像素即可，再大只是放大低分辨率的预览源。
-                ScrubPreviewImage(image: image, controller: controller, pixelSize: CGSize(width: size.width * 2, height: size.height * 2))
+                ScrubPreviewImage(
+                    image: image,
+                    controller: controller,
+                    pixelSize: CGSize(width: size.width * 2, height: size.height * 2)
+                )
             } else {
-                ProgressView().tint(.white)
+                ProgressView().controlSize(.small).tint(.white)
             }
         }
         .frame(width: size.width, height: size.height)
-        .clipShape(.rect(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white, lineWidth: 2))
-        .shadow(color: .black.opacity(0.5), radius: 8)
+        .clipShape(.rect(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(.white.opacity(0.24), lineWidth: 0.75)
+        )
+    }
+
+    private func miniProgressBar(width: CGFloat, progress: Double, buffered: Double) -> some View {
+        ZStack(alignment: .leading) {
+            Capsule().fill(.white.opacity(0.24))
+            Capsule()
+                .fill(.white.opacity(0.45))
+                .frame(width: width * buffered)
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [VelaTheme.accentDeep, VelaTheme.accentLight],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: max(4, width * progress))
+        }
+        .frame(width: width, height: 4)
+    }
+
+    private func chapterTitle(at time: TimeInterval) -> String? {
+        guard !chapters.isEmpty else { return nil }
+        guard let name = chapters.last(where: { $0.start <= time + 0.5 })?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
     }
 }
 
@@ -954,7 +1219,7 @@ struct ScrubPreviewImage: View {
     }
 }
 
-/// 拖动时在顶部居中显示：「当前 / 总时长」、迷你进度条、偏移量。不拖动时不占位。
+/// 拖动时在顶部居中显示：「当前 / 总时长」、迷你进度条、偏移量。用于全屏预览或关闭小图时的进度条拖动。
 private struct ScrubTimeIndicator: View {
     let controller: PlayerController
 
@@ -962,65 +1227,115 @@ private struct ScrubTimeIndicator: View {
         if let time = controller.scrubTime {
             let duration = controller.engine.duration
             let offset = time - controller.scrubOrigin
-            VStack(spacing: 4) {
-                Text("\(PlayerTime.format(time)) / \(PlayerTime.format(duration))")
-                    .font(.title2.weight(.semibold).monospacedDigit())
+            VStack(spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(PlayerTime.format(time))
+                        .font(.headline.weight(.bold).monospacedDigit())
+                    if duration > 0 {
+                        Text("/ \(PlayerTime.format(duration))")
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    if abs(offset) >= 1 {
+                        Text((offset >= 0 ? "+" : "-") + PlayerTime.format(abs(offset)))
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(VelaTheme.accentLight)
+                    }
+                }
                 if duration > 0 {
                     Capsule()
-                        .fill(.white.opacity(0.3))
-                        .frame(width: 180, height: 3)
+                        .fill(.white.opacity(0.28))
+                        .frame(width: 176, height: 3.5)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(.white).frame(width: 180 * min(1, max(0, time / duration)), height: 3)
+                            Capsule()
+                                .fill(VelaTheme.accentLight)
+                                .frame(width: 176 * min(1, max(0, time / duration)), height: 3.5)
                         }
                 }
-                Text((offset >= 0 ? "+ " : "- ") + PlayerTime.format(abs(offset)))
-                    .font(.headline.monospacedDigit())
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassEffect(.regular, in: .rect(cornerRadius: 16))
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
     }
 }
 
-/// 手势反馈：亮度、音量、倍速、快进快退与一次性提示。
+/// 手势反馈：亮度、音量（带 iOS 控制中心风格动态液态进度条）、倍速、快进快退与一次性提示。
 struct PlayerHUDView: View {
     let controller: PlayerController
 
     var body: some View {
-        if let hud = controller.hud, !controller.isScrubbing {
-            Label(text(hud), systemImage: symbol(hud))
-                .font(.title3.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                .glassEffect(.regular, in: .capsule)
-                .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                .allowsHitTesting(false)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .padding(.top, 96)
+        ZStack {
+            if let hud = controller.hud, !controller.isScrubbing, controller.jumpPreview == nil {
+                hudContent(hud)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 11)
+                    .glassEffect(.regular, in: .capsule)
+                    .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .allowsHitTesting(false)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 76)
+            }
         }
+        .animation(VelaTheme.Motion.snappy, value: controller.hud)
     }
 
-    private func text(_ hud: PlayerController.HUD) -> String {
+    @ViewBuilder
+    private func hudContent(_ hud: PlayerController.HUD) -> some View {
         switch hud {
-        case .brightness(let value), .volume(let value):
-            "\(Int(value * 100))%"
+        case .brightness(let value):
+            levelMeter(symbol: value < 0.3 ? "sun.min.fill" : "sun.max.fill", value: value, tint: .yellow)
+        case .volume(let value):
+            levelMeter(symbol: volumeSymbol(value), value: value, tint: VelaTheme.accentLight)
         case .speed(let rate):
-            "\(rate.formatted())× 倍速"
+            HStack(spacing: 8) {
+                Image(systemName: "forward.fill")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(VelaTheme.accentLight)
+                Text("\(rate.formatted())× 倍速")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+            }
         case .skip(let seconds):
-            "\(seconds > 0 ? "+" : "")\(Int(seconds)) 秒"
-        case .message(let text, _):
-            text
+            Label("\(seconds > 0 ? "+" : "")\(Int(seconds)) 秒", systemImage: seconds > 0 ? "goforward" : "gobackward")
+                .font(.subheadline.weight(.bold).monospacedDigit())
+        case .message(let text, let symbol):
+            Label(text, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
         }
     }
 
-    private func symbol(_ hud: PlayerController.HUD) -> String {
-        switch hud {
-        case .brightness: "sun.max.fill"
-        case .volume(let value): value <= 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"
-        case .speed: "forward.fill"
-        case .skip(let seconds): seconds > 0 ? "goforward" : "gobackward"
-        case .message(_, let symbol): symbol
+    private func levelMeter(symbol: String, value: Double, tint: Color) -> some View {
+        let clamped = min(1, max(0, value))
+        return HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 22)
+                .contentTransition(.symbolEffect(.replace))
+            Capsule()
+                .fill(.white.opacity(0.24))
+                .frame(width: 108, height: 6)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(.white)
+                        .frame(width: max(6, 108 * clamped), height: 6)
+                }
+            Text("\(Int((clamped * 100).rounded()))%")
+                .font(.caption.weight(.bold).monospacedDigit())
+                .frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    private func volumeSymbol(_ value: Double) -> String {
+        switch value {
+        case ...0.001: "speaker.slash.fill"
+        case ..<0.35: "speaker.wave.1.fill"
+        case ..<0.7: "speaker.wave.2.fill"
+        default: "speaker.wave.3.fill"
         }
     }
 }

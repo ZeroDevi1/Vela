@@ -47,18 +47,24 @@ struct SourceSelectionCard: View {
             .pickerStyle(.menu)
             .labelsHidden()
             .padding(.vertical, 4)
-            .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel))
+            .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+                    .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+            )
         }
     }
 
     private func row<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
         HStack(spacing: VelaTheme.Spacing.m) {
-            Image(systemName: icon).frame(width: 20).foregroundStyle(.secondary)
+            Image(systemName: icon)
+                .frame(width: 22)
+                .foregroundStyle(VelaTheme.accentLight)
             content()
             Spacer(minLength: 0)
         }
         .padding(.horizontal, VelaTheme.Spacing.m)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
     }
 }
 
@@ -220,7 +226,7 @@ struct EpisodeShelf: View {
                                 }
                                 .overlay(alignment: .topTrailing) { PlayedMark(played: episode.isPlayed) }
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.velaCard)
                             .itemContextMenu(episode)
                             .id(episode.id)
                         }
@@ -574,7 +580,7 @@ struct PartsShelf: View {
                     width: isCompact ? 200 : 260
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.velaCard)
         }
     }
 
@@ -687,7 +693,7 @@ struct ChapterShelf: View {
                     LazyHStack(alignment: .top, spacing: VelaTheme.Spacing.m) {
                         ForEach(chapters, id: \.offset) { index, chapter in
                             Button { play(chapter.start) } label: { card(index: index, chapter: chapter) }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.velaCard)
                         }
                     }
                     .velaPageMargin()
@@ -719,7 +725,7 @@ struct ChapterShelf: View {
         .overlay(alignment: .bottomTrailing) {
             Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).padding(10)
         }
-        .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+        .velaArtworkFrame(cornerRadius: VelaTheme.Radius.card)
         .velaCardHover()
         .accessibilityElement(children: .combine)
         .accessibilityHint("从该章节开始播放")
@@ -742,8 +748,8 @@ struct CastShelf: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 RemoteArtwork(url: client?.personImageURL(person, maxWidth: 300), placeholderSymbol: "person.fill")
                                     .frame(width: 104, height: 138)
-                                    .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
-                                Text(person.name).font(.subheadline).lineLimit(1)
+                                    .velaArtworkFrame(cornerRadius: VelaTheme.Radius.card)
+                                Text(person.name).font(.subheadline.weight(.medium)).lineLimit(1)
                                 if let role = person.role, !role.isEmpty {
                                     Text(role).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
@@ -753,7 +759,7 @@ struct CastShelf: View {
                             .accessibilityElement(children: .combine)
                             .contentShape(.rect)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.velaCard)
                         }
                     }
                     .velaPageMargin()

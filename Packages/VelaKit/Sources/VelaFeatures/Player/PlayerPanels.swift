@@ -44,6 +44,7 @@ struct PlayerPanelHost: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
+    @State private var dragOffset: CGFloat = 0
 
     /// iPhone 竖屏时面板从底部弹出、占满宽度；其余情况（横屏、iPad、Mac）贴右侧。
     private var isBottomSheet: Bool {
@@ -66,6 +67,12 @@ struct PlayerPanelHost: View {
 
                 sized(card, in: proxy.size)
                     .glassEffect(.regular, in: .rect(cornerRadius: 28))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 28, style: .continuous)
+                            .strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
+                    )
+                    .offset(x: isBottomSheet ? 0 : dragOffset, y: isBottomSheet ? dragOffset : 0)
+                    .gesture(dismissDrag)
                     .padding(isBottomSheet ? .all : [.vertical, .trailing], 12)
             }
         }
@@ -75,13 +82,38 @@ struct PlayerPanelHost: View {
         .onDisappear { session.controller.pinControls(false) }
     }
 
+    /// iOS 交互式拖拽收起：竖屏下拉、横屏右滑关闭面板，未达阈值时弹性回弹。
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                let raw = isBottomSheet ? value.translation.height : value.translation.width
+                dragOffset = max(0, raw)
+            }
+            .onEnded { value in
+                let raw = isBottomSheet ? value.translation.height : value.translation.width
+                let predicted = isBottomSheet ? value.predictedEndTranslation.height : value.predictedEndTranslation.width
+                if raw > 72 || predicted > 140 {
+                    onClose()
+                } else {
+                    withAnimation(VelaTheme.Motion.bouncy) { dragOffset = 0 }
+                }
+            }
+    }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+            if isBottomSheet {
+                Capsule()
+                    .fill(.white.opacity(0.32))
+                    .frame(width: 38, height: 4.5)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, -4)
+            }
             HStack {
                 if let title = panel.title { Text(title).font(.headline) }
                 Spacer()
                 Button(action: onClose) {
-                    Image(systemName: "xmark").frame(width: 20, height: 20)
+                    Image(systemName: "xmark").font(.subheadline.weight(.semibold)).frame(width: 20, height: 20)
                 }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.circle)
@@ -202,10 +234,17 @@ private struct TrackRow: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(.white.opacity(0.12))
+                }
+            }
             .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.velaPress)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

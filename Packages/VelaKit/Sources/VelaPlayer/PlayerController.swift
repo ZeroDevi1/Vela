@@ -105,17 +105,42 @@ public final class PlayerController {
     /// 用户关闭过的「下一集」提示不再自动弹出，直到切换条目。
     @ObservationIgnored private var upNextDismissed = false
 
+    /// 拖动进度的发起方式：底部进度条拖动 vs 屏幕中间横向滑动。
+    public enum ScrubSource: Equatable, Sendable {
+        case bar
+        case gesture
+    }
+
+    /// 快进 / 快退等离散进度跳转时的临时预览状态（连续操作时累加偏移）。
+    public struct JumpPreview: Equatable, Sendable {
+        public var targetTime: TimeInterval
+        public var delta: TimeInterval
+        public var duration: TimeInterval
+
+        public init(targetTime: TimeInterval, delta: TimeInterval, duration: TimeInterval) {
+            self.targetTime = targetTime
+            self.delta = delta
+            self.duration = duration
+        }
+    }
+
     /// 拖动进度时的预览位置；非 nil 时进度条显示预览值，松手才执行 seek。
     public private(set) var scrubTime: TimeInterval?
     /// 是否处于拖动进度条过程中；供控制层显隐订阅，避免拖动期间 `scrubTime` 120 Hz 触发全树重绘。
     public private(set) var isScrubbing = false
+    /// 本次拖动进度的来源（进度条 / 屏幕中间滑动）。
+    public private(set) var scrubSource: ScrubSource = .bar
     /// 本次拖动开始时的位置，用于显示偏移量。
     public private(set) var scrubOrigin: TimeInterval = 0
+    /// 离散进度跳转（双击 / 快进快退按钮 / 快捷键）的临时预览信息。
+    public private(set) var jumpPreview: JumpPreview?
     /// 拖动时的本地画面预览；预览源由播放会话按播放方式配置。
     public let scrubPreview = ScrubPreviewer()
+    @ObservationIgnored private var controlsVisibleBeforeGestureScrub = false
     @ObservationIgnored private var rateBeforeHold: Float = 1
     @ObservationIgnored private var hideTask: Task<Void, Never>?
     @ObservationIgnored private var scrubSeekTask: Task<Void, Never>?
+    @ObservationIgnored private var jumpPreviewTask: Task<Void, Never>?
     /// 菜单等弹出层打开期间固定显示控制层；自动隐藏会连带关闭菜单。
     @ObservationIgnored private var pinCount = 0
     @ObservationIgnored private var hudTask: Task<Void, Never>?
@@ -137,6 +162,7 @@ public final class PlayerController {
     /// 加载新条目。`resetMetadata` 为 false 时保留片段与字幕（同一条目切换音轨 / 码流时使用）。
     public func load(_ source: PlaybackSource, resetMetadata: Bool = true) {
         scrubSeekTask?.cancel()
+        clearJumpPreview()
         self.source = source
         if resetMetadata {
             // 新条目：识别为 VR 时默认转平面（与 Android 版一致），可在菜单中关闭或改选排布。
@@ -213,6 +239,9 @@ public final class PlayerController {
         onPictureInPictureRestore = nil
         onPictureInPictureStop = nil
         scrubSeekTask?.cancel()
+        jumpPreviewTask?.cancel()
+        jumpPreviewTask = nil
+        jumpPreview = nil
         hideTask?.cancel()
         hudTask?.cancel()
         upNextTask?.cancel()
@@ -363,9 +392,37 @@ public final class PlayerController {
         cancelUpNext()
         let engine = engine
         let origin = engine.pendingSeekPosition ?? engine.currentTime
-        let target = origin + seconds
+        let duration = engine.duration
+        let rawTarget = origin + seconds
+        let target = duration > 0 ? min(max(0, rawTarget), duration) : max(0, rawTarget)
         Task { await engine.seek(to: target) }
-        flashHUD(.skip(seconds: seconds))
+
+        if preferences.scrubPreview != .off, scrubPreview.isEnabled, duration > 0 {
+            let accumulated = (jumpPreview?.delta ?? 0) + seconds
+            jumpPreview = JumpPreview(targetTime: target, delta: accumulated, duration: duration)
+            hudTask?.cancel()
+            if case .skip = hud { hud = nil }
+            scrubPreview.refinesAtRest = false
+            scrubPreview.request(time: target, duration: duration)
+            jumpPreviewTask?.cancel()
+            jumpPreviewTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard !Task.isCancelled, let self, !self.isScrubbing else { return }
+                self.jumpPreview = nil
+                self.scrubPreview.clear()
+            }
+        } else {
+            flashHUD(.skip(seconds: seconds))
+        }
+    }
+
+    private func clearJumpPreview(keepImage: Bool = false) {
+        jumpPreviewTask?.cancel()
+        jumpPreviewTask = nil
+        jumpPreview = nil
+        if !keepImage, !isScrubbing {
+            scrubPreview.clear()
+        }
     }
 
     public func skipBackward() { skip(by: -TimeInterval(preferences.seekBackwardSeconds)) }
@@ -500,13 +557,21 @@ public final class PlayerController {
 
     // MARK: - 拖动进度
 
-    /// 开始拖动：同时显示控制层，预览帧与时间指示都挂在控制层上。
-    public func beginScrub() {
+    /// 开始拖动：`source` 区分底部进度条拖动与屏幕中间横向滑动。
+    /// 屏幕中间滑动时若控制层原本隐藏，保持控制层隐藏，只呈现居中悬浮小图预览卡。
+    public func beginScrub(source: ScrubSource = .bar) {
+        clearJumpPreview(keepImage: true)
         scrubOrigin = engine.pendingSeekPosition ?? engine.currentTime
         scrubTime = scrubOrigin
+        scrubSource = source
         isScrubbing = true
-        controlsVisible = true
         hideTask?.cancel()
+        if source == .bar {
+            controlsVisible = true
+        } else {
+            controlsVisibleBeforeGestureScrub = controlsVisible
+        }
+        requestScrubPreview(at: scrubOrigin)
     }
 
     /// 手势拖动：`offset` 为相对起点的秒数。
@@ -519,7 +584,7 @@ public final class PlayerController {
 
     /// 进度条直接拖动到绝对位置。
     public func updateScrub(to time: TimeInterval) {
-        if scrubTime == nil { beginScrub() }
+        if scrubTime == nil { beginScrub(source: .bar) }
         scrubTime = time
         requestScrubPreview(at: time)
     }
@@ -532,11 +597,17 @@ public final class PlayerController {
     }
 
     public func endScrub(commit: Bool = true) {
+        let endedSource = scrubSource
+        let restoreHidden = endedSource == .gesture && !controlsVisibleBeforeGestureScrub
         defer {
             scrubTime = nil
             isScrubbing = false
             scrubPreview.clear()
-            scheduleAutoHide()
+            if restoreHidden {
+                controlsVisible = false
+            } else {
+                scheduleAutoHide()
+            }
         }
         guard commit, let target = scrubTime else { return }
         cancelUpNext()

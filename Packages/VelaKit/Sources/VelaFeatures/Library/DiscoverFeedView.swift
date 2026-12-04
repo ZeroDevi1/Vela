@@ -26,25 +26,42 @@ enum DiscoverFeed: String, CaseIterable, Hashable, Identifiable {
     }
 }
 
-/// 一行入口按钮，点按进入对应的发现分页。
+/// 一行入口按钮，点按进入对应的发现分页；使用 Liquid Glass 融合容器保留 iOS 原生灵动感。
 struct DiscoverFeedEntries: View {
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: VelaTheme.Spacing.s) {
-                ForEach(DiscoverFeed.allCases) { feed in
-                    NavigationLink(value: feed) {
-                        Label(feed.title, systemImage: feed.symbol)
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .frame(height: 36)
-                            .background(.regularMaterial, in: .capsule)
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: VelaTheme.Spacing.s) {
+                    ForEach(DiscoverFeed.allCases) { feed in
+                        NavigationLink(value: feed) {
+                            HStack(spacing: 6) {
+                                Image(systemName: feed.symbol)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Self.symbolTint(for: feed))
+                                Text(feed.title)
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .glassEffect(.regular.interactive(), in: .capsule)
+                        }
+                        .buttonStyle(.velaPress)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+            .velaPageMargin()
         }
+        .scrollClipDisabled()
         .velaHideHorizontalScrollIndicators()
         .velaHorizontalPaging()
+    }
+
+    private static func symbolTint(for feed: DiscoverFeed) -> Color {
+        switch feed {
+        case .recommendations: .yellow
+        case .watched: VelaTheme.accent
+        case .awards: .orange
+        }
     }
 }
 

@@ -181,7 +181,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 let bytes = 2 * options.maxBufferDuration * bytesPerSecond
                 options.httpSeekCacheSize = Int(min(max(bytes, 128 * 1_048_576), 2 * 1_073_741_824))
             }
-            options.httpPrefetchEnabled = source.allowsBackgroundPrefetch && options.httpSeekCacheSize >= 128 * 1_048_576
+            options.httpPrefetchEnabled = source.allowsBackgroundPrefetch && options.httpSeekCacheSize >= 64 * 1_048_576
         }
         Log.player.info("KSPlayer 缓冲策略：resume=\(options.preferredForwardBufferDuration)s max=\(options.maxBufferDuration)s ramMB=\(options.maxPacketBufferBytes / 1_048_576) diskMB=\(options.httpSeekCacheSize / 1_048_576) prefetch=\(options.httpPrefetchEnabled) fastOpen=\(options.isSecondOpen) bitrate=\(source.bitrate ?? 0)")
         self.options = options
@@ -278,7 +278,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             seekTask = nil
             if finished {
                 currentTime = target
-                bufferedTime = target
+                let playable = player.playableTime
+                bufferedTime = (playable.isFinite && playable >= target) ? playable : target
             }
             if status == .ended { status = .paused }
             if wantsPlay { player.play() } else { player.pause() }

@@ -55,10 +55,10 @@ struct FavoritesView: View {
                         badges: PosterBadges(item)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaCard)
                 .itemContextMenu(item)
             } accessory: {
-                NavigationLink(value: HomeListRoute.favorites) { ShelfViewAllArrow() }.buttonStyle(.plain)
+                NavigationLink(value: HomeListRoute.favorites) { ShelfViewAllArrow() }.buttonStyle(.velaPress)
             }
         }
     }
@@ -76,10 +76,10 @@ struct FavoritesView: View {
                         width: HomeView.landscapeWidth(compact: isCompact)
                     )
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.velaCard)
                 .itemContextMenu(item)
             } accessory: {
-                NavigationLink(value: HomeListRoute.favorites) { ShelfViewAllArrow() }.buttonStyle(.plain)
+                NavigationLink(value: HomeListRoute.favorites) { ShelfViewAllArrow() }.buttonStyle(.velaPress)
             }
         }
     }

@@ -22,9 +22,23 @@ public enum VelaTheme {
 
     public enum Radius {
         /// 海报卡片。
-        public static let card: CGFloat = 12
+        public static let card: CGFloat = 14
         /// 宽幅卡片与面板。
         public static let panel: CGFloat = 20
+        /// 轮播大卡片。
+        public static let hero: CGFloat = 26
+    }
+
+    /// 统一弹簧动效曲线，提供接近 iOS 原生交互的物理阻尼与灵动感。
+    public enum Motion {
+        /// 轻快响应：卡片按压、选项切换、控制层交互。
+        public static let snappy = Animation.spring(response: 0.30, dampingFraction: 0.78)
+        /// 灵动回弹：收藏/已看弹跳、浮层卡片弹出。
+        public static let bouncy = Animation.spring(response: 0.36, dampingFraction: 0.68)
+        /// 柔和过渡：氛围背景融合、页面内容切换。
+        public static let smooth = Animation.spring(response: 0.46, dampingFraction: 0.88)
+        /// 跟手交互：拖动进度条、手势跟随。
+        public static let interactive = Animation.interactiveSpring(response: 0.24, dampingFraction: 0.82)
     }
 
     // 卡片宽度、页面边距等随容器宽度变化的度量见 `VelaLayout`。

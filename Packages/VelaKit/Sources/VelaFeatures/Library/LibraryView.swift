@@ -25,7 +25,7 @@ struct MyMediaView: View {
                                 NavigationLink(value: LibraryRoute(library: library)) {
                                     LibraryCard(library: library, imageURL: app.imageURL(for: library, kind: .primary, maxWidth: 600))
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.velaCard)
                             }
                         }
                         .padding(.vertical, VelaTheme.Spacing.l)
@@ -100,7 +100,8 @@ private struct LibraryCard: View {
                         }
                     }
                 }
-                .clipShape(.rect(cornerRadius: 16))
+                .velaArtworkFrame(cornerRadius: 16)
+                .velaCardHover(cornerRadius: 16)
                 .padding(.bottom, VelaTheme.Spacing.xs)
             Text(library.name)
                 .font(.subheadline.weight(.semibold))

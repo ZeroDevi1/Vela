@@ -291,7 +291,12 @@ public final class PlayerPreferences {
     }
 
     nonisolated static func packetBufferByteLimit(seconds: Int, isMetered: Bool, physicalMemory: UInt64) -> Int {
+        // 大体量持续前向预读由临时磁盘缓存（CachedHTTPInput）承担，未解码内存包队列保持安全水位以防 iOS Jetsam 杀进程。
+        #if os(macOS)
         let cap = Int(min(physicalMemory / 8, 1_073_741_824))
+        #else
+        let cap = Int(min(physicalMemory / 10, 536_870_912))
+        #endif
         return (seconds == 0 && isMetered) ? min(cap, 268_435_456) : cap
     }
 
@@ -317,7 +322,7 @@ public final class PlayerPreferences {
         let reserve: Int64 = 2 * 1_073_741_824
         let usable = max(Int64(0), availableDiskBytes - reserve)
         let safeMax = Int(min(usable / 2, platformMax))
-        guard safeMax >= 128 * 1_048_576 else { return 0 }
+        guard safeMax >= 64 * 1_048_576 else { return 0 }
         if seconds == 0 && isMetered {
             return min(safeMax, 268_435_456)
         }
