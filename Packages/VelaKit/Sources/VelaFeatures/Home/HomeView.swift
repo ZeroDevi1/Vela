@@ -439,15 +439,14 @@ private struct HomeCarousel: View {
                             .buttonStyle(.velaCard)
                             // 非宽屏沉浸模式增加轻盈的横向景深过渡，滑动切换更有空间感与苹果原生质感。
                             .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                if immersive {
-                                    content
-                                } else {
-                                    let amount = min(abs(phase.value), 1)
-                                    content
-                                        .scaleEffect(1 - 0.065 * amount)
-                                        .opacity(1 - 0.18 * amount)
-                                        .offset(y: 6 * amount)
-                                }
+                                let amount: Double = immersive ? 0 : min(abs(phase.value), 1)
+                                let scale = CGFloat(1 - 0.065 * amount)
+                                let opacity = 1 - 0.18 * amount
+                                let yOffset = CGFloat(6 * amount)
+                                return content
+                                    .scaleEffect(scale)
+                                    .opacity(opacity)
+                                    .offset(y: yOffset)
                             }
                         }
                     }
