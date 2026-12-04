@@ -18,11 +18,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.vela.app.ui.screens.dashboard.home.CachedData
+import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.shared.R
-import java.util.concurrent.ConcurrentHashMap
+import java.util.WeakHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -31,7 +36,8 @@ import kotlinx.coroutines.launch
  */
 internal object PrivateServerSession {
     /** 已解锁的服务器 id。进程被系统回收或用户划掉应用后失效。 */
-    private val unlockedServerIds = ConcurrentHashMap.newKeySet<String>()
+    private val unlockedServerIds = MutableStateFlow<Set<String>>(emptySet())
+    val unlockedIds: StateFlow<Set<String>> = unlockedServerIds.asStateFlow()
 
     /**
      * 当前进程里该私密服务器是否已经解锁。
@@ -40,7 +46,7 @@ internal object PrivateServerSession {
      * @return 本进程内验证成功过则为 true。
      */
     fun isUnlocked(serverId: String): Boolean {
-        return serverId.isNotBlank() && serverId in unlockedServerIds
+        return serverId.isNotBlank() && serverId in unlockedServerIds.value
     }
 
     /**
@@ -49,33 +55,62 @@ internal object PrivateServerSession {
      * @param serverId 刚通过系统锁屏验证的服务器 id。
      */
     fun unlock(serverId: String) {
-        if (serverId.isNotBlank()) unlockedServerIds.add(serverId)
+        if (serverId.isNotBlank()) unlockedServerIds.update { it + serverId }
     }
 
     /** 是否有已解锁的私密服务器（设置页「立即锁定」是否可用）。 */
-    fun hasUnlocked(): Boolean = unlockedServerIds.isNotEmpty()
+    fun hasUnlocked(): Boolean = unlockedServerIds.value.isNotEmpty()
 
     /**
      * 清除本进程内全部解锁记录（设置页「立即锁定私密服务器」，与 iOS 版一致）。
      * 只影响之后的进入：已经打开的页面不会被立即遮挡，下次进入私密服务器时重新验证。
      */
     fun lockAll() {
-        unlockedServerIds.clear()
+        unlockedServerIds.value = emptySet()
+    }
+}
+
+/** 同一 Activity 内多个私密路由切换过渡时按引用计数维护 FLAG_SECURE，避免退场页面提前清掉防截屏标志。 */
+private val secureWindowCounts = WeakHashMap<Activity, Int>()
+
+private fun acquireSecureWindow(activity: Activity) {
+    val current = secureWindowCounts[activity] ?: 0
+    if (current == 0) {
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    }
+    secureWindowCounts[activity] = current + 1
+}
+
+private fun releaseSecureWindow(activity: Activity) {
+    val next = ((secureWindowCounts[activity] ?: 0) - 1).coerceAtLeast(0)
+    if (next == 0) {
+        secureWindowCounts.remove(activity)
+        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+        secureWindowCounts[activity] = next
     }
 }
 
 /** 只接受系统返回的验证成功；取消、未设置锁屏或无法启动验证都保持关闭。 */
 @Composable
-internal fun rememberDeviceCredentialConfirmation(onConfirmed: () -> Unit): () -> Unit {
+internal fun rememberDeviceCredentialConfirmation(
+    onCancelled: () -> Unit = {},
+    onConfirmed: () -> Unit
+): () -> Unit {
     val context = LocalContext.current
-    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val currentOnConfirmed by rememberUpdatedState(onConfirmed)
+    val currentOnCancelled by rememberUpdatedState(onCancelled)
+    var inFlight by remember { mutableStateOf(false) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val confirmed = pending
-        pending = null
-        if (result.resultCode == Activity.RESULT_OK) confirmed?.invoke()
+        inFlight = false
+        if (result.resultCode == Activity.RESULT_OK) {
+            currentOnConfirmed()
+        } else {
+            currentOnCancelled()
+        }
     }
     return {
-        if (pending == null) {
+        if (!inFlight) {
             val keyguard = context.getSystemService(KeyguardManager::class.java)
             @Suppress("DEPRECATION")
             val intent = if (keyguard?.isDeviceSecure == true) {
@@ -86,13 +121,15 @@ internal fun rememberDeviceCredentialConfirmation(onConfirmed: () -> Unit): () -
             } else null
             if (intent == null) {
                 Toast.makeText(context, R.string.server_private_no_lock, Toast.LENGTH_LONG).show()
+                currentOnCancelled()
             } else {
                 try {
-                    pending = onConfirmed
+                    inFlight = true
                     launcher.launch(intent)
                 } catch (_: android.content.ActivityNotFoundException) {
-                    pending = null
+                    inFlight = false
                     Toast.makeText(context, R.string.server_private_unavailable, Toast.LENGTH_LONG).show()
+                    currentOnCancelled()
                 }
             }
         }
@@ -100,11 +137,60 @@ internal fun rememberDeviceCredentialConfirmation(onConfirmed: () -> Unit): () -
 }
 
 /**
- * 私密会话解锁前不创建导航内容，避免冷启动恢复页面或展示缓存。
- * 解锁只记在进程内存：应用未退出时再次进入同一服务器不再验证，退出重进后需要重新验证。
+ * 用户主动选择私密服务器（进入、切线路、切换账号、打开配置）时的按需解锁守卫：
+ * - 非私密服务器或本进程内已解锁：直接执行 [onAllowed]；
+ * - 未解锁的私密服务器：先弹系统锁屏/生物识别验证，通过后记录解锁并清理上一会话缓存再继续；
+ *   取消则停留在原页，不切换活动会话。
  */
 @Composable
-internal fun ServerPrivacyGate(activity: Activity, content: @Composable () -> Unit) {
+internal fun rememberPrivateServerGuard(): (AuthRepository.SavedServer, () -> Unit) -> Unit {
+    val context = LocalContext.current
+    val mediaRepository = remember(context) { MediaRepositoryProvider.getInstance(context) }
+    val scope = rememberCoroutineScope()
+    var pendingAction by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    val confirm = rememberDeviceCredentialConfirmation(
+        onCancelled = { pendingAction = null }
+    ) {
+        val pending = pendingAction ?: return@rememberDeviceCredentialConfirmation
+        pendingAction = null
+        val (serverId, action) = pending
+        scope.launch {
+            try {
+                mediaRepository.clearPersistedHomeSnapshot()
+                CachedData.clearAllCache()
+                PrivateServerSession.unlock(serverId)
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Toast.makeText(
+                    context,
+                    failure.message ?: context.getString(R.string.server_private_unavailable),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    return { server, onAllowed ->
+        if (!server.isPrivate || PrivateServerSession.isUnlocked(server.id)) {
+            onAllowed()
+        } else {
+            pendingAction = server.id to onAllowed
+            confirm()
+        }
+    }
+}
+
+/**
+ * 服务器内容路由的私密会话门控：仅在真正进入服务器页面（或进程重建恢复到服务器页面）时生效，
+ * 避免冷启动在选服页前就强制解锁，同时保证私密内容不会在未验证前渲染或被截屏。
+ */
+@Composable
+internal fun ServerPrivacyGate(
+    activity: Activity?,
+    onCancel: () -> Unit = { activity?.finish() },
+    content: @Composable () -> Unit
+) {
     val context = LocalContext.current
     val repository = remember { AuthRepositoryProvider.getInstance(context) }
     val sessions = remember(repository) { repository.observeActiveSession() }
@@ -138,8 +224,7 @@ internal fun ServerPrivacyGate(activity: Activity, content: @Composable () -> Un
         }
     }
     val locked = snapshot != null && active?.isPrivate == true && !unlocked
-    // 切到私密服务器或冷启动停在私密服务器时直接弹系统验证（与 iOS 一致），
-    // 每个服务器只自动弹一次：用户取消后留在锁定页，由「解锁」按钮手动重试。
+    // 进程恢复到私密路由或绕过选服入口直接进入时自动弹一次系统验证，取消后可点「解锁」重试或返回选服页。
     var autoPrompted by remember(active?.id) { mutableStateOf(false) }
     LaunchedEffect(active?.id, locked) {
         if (locked && !autoPrompted) {
@@ -147,14 +232,19 @@ internal fun ServerPrivacyGate(activity: Activity, content: @Composable () -> Un
             confirm()
         }
     }
-    DisposableEffect(active?.isPrivate) {
-        if (active?.isPrivate == true) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    val isPrivate = active?.isPrivate == true
+    DisposableEffect(activity, isPrivate) {
+        if (isPrivate && activity != null) {
+            acquireSecureWindow(activity)
+            onDispose { releaseSecureWindow(activity) }
+        } else {
+            onDispose { }
+        }
     }
     if (snapshot == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     } else if (active?.isPrivate == true && !unlocked) {
-        BackHandler { activity.finish() }
+        BackHandler { onCancel() }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.Center,
@@ -184,7 +274,7 @@ internal fun ServerPrivacyGate(activity: Activity, content: @Composable () -> Un
                     }
                 }) { Text(stringResource(R.string.server_private_use_public, server.displayName())) }
             }
-            TextButton(onClick = { activity.finish() }) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
         }
     } else {
         content()

@@ -95,6 +95,15 @@ data class RemoteImageResult(
     val providers: List<String>? = null
 )
 
+/** 条目支持的远程图片提供方及其可提供的图片类型（`GET Items/{Id}/RemoteImages/Providers`）。 */
+@Serializable
+data class RemoteImageProviderInfo(
+    @SerialName("Name")
+    val name: String? = null,
+    @SerialName("SupportedImages")
+    val supportedImages: List<String>? = null
+)
+
 /**
  * 条目可编辑的图片类型，对应服务端 ImageType。
  */
@@ -105,7 +114,11 @@ enum class RemoteImageType(val apiValue: String) {
     Thumb("Thumb"),
     Banner("Banner"),
     Art("Art"),
-    Disc("Disc")
+    Disc("Disc"),
+    Box("Box"),
+    BoxRear("BoxRear"),
+    Menu("Menu"),
+    Screenshot("Screenshot")
 }
 
 /**

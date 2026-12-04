@@ -549,6 +549,8 @@ internal fun BoxScope.PlayerOverlayHost(
                 resetAutoHideTimer()
             },
             scrubPreviewFrame = viewModel.scrubPreviewFrame,
+            scrubPreviewSupported = viewModel.scrubPreviewSupported,
+            externalScrubbing = uiState.swipeSeekPositionMs != null,
             onScrubPreviewPositionChange = { positionMs ->
                 if (positionMs == null) {
                     viewModel.clearScrubPreview()
@@ -768,7 +770,12 @@ internal fun BoxScope.PlayerOverlayHost(
         seekPosition = uiState.seekPosition,
         seekSide = uiState.seekSide,
         swipeSeekPositionMs = uiState.swipeSeekPositionMs,
+        swipeSeekAnchorMs = uiState.swipeSeekAnchorMs,
         swipeSeekDurationMs = playerState.duration.takeIf { it > 0L } ?: viewModel.getDuration(),
+        bufferedPositionMs = playbackProgress.bufferedMs,
+        scrubPreviewFrame = viewModel.scrubPreviewFrame,
+        scrubPreviewSupported = viewModel.scrubPreviewSupported,
+        chapterMarkers = if (chapterMarkersEnabled) playerState.chapterMarkers else emptyList(),
         holdSpeedLabel = uiState.holdSpeedLabel,
         controlsVisible = uiState.controlsVisible
     )

@@ -25,7 +25,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -128,7 +127,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -170,8 +168,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val ScrubPreviewWidth = 176.dp
-private val ScrubPreviewHeight = 99.dp
+private val ScrubPreviewWidth = 184.dp
 
 /**
  * 中央控制区尺寸。手势层的 ±秒提示与独立加载圈按同一组尺寸定位，
@@ -291,6 +288,8 @@ fun ControlsOverlay(
     onPlayNextEpisode: () -> Unit = {},
     onAutoHideHoldChange: (Boolean) -> Unit = {},
     scrubPreviewFrame: Bitmap? = null,
+    scrubPreviewSupported: Boolean = false,
+    externalScrubbing: Boolean = false,
     onScrubPreviewPositionChange: (Long?) -> Unit = {},
     onEnterPip: () -> Unit = {},
     hardwareDecodingLabel: String? = null,
@@ -327,15 +326,15 @@ fun ControlsOverlay(
     val isScrubbing by remember { derivedStateOf { scrubProgress != null } }
     var moreMenuOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
-    val holdAutoHide = isScrubbing || moreMenuOpen || speedMenuOpen
+    val holdAutoHide = isScrubbing || externalScrubbing || moreMenuOpen || speedMenuOpen
     val currentOnAutoHideHoldChange by rememberUpdatedState(onAutoHideHoldChange)
     LaunchedEffect(holdAutoHide) { currentOnAutoHideHoldChange(holdAutoHide) }
     DisposableEffect(Unit) {
         onDispose { currentOnAutoHideHoldChange(false) }
     }
-    // 拖动进度时淡出其余控件，让预览帧和时间成为唯一焦点；只在 graphicsLayer 中读取，不触发重组。
+    // 拖动进度条或屏幕中间滑屏调进度时淡出其余控件，让预览帧和时间成为唯一焦点；只在 graphicsLayer 中读取，不触发重组。
     val secondaryChromeAlpha = animateFloatAsState(
-        targetValue = if (isScrubbing) 0f else 1f,
+        targetValue = if (isScrubbing || externalScrubbing) 0f else 1f,
         animationSpec = motion.defaultEffectsSpec(),
         label = "secondaryChromeAlpha"
     )
@@ -504,6 +503,7 @@ fun ControlsOverlay(
             scrubProgress = { scrubProgress },
             chapterMarkers = chapterMarkers,
             scrubPreviewFrame = scrubPreviewFrame,
+            scrubPreviewSupported = scrubPreviewSupported,
             landscape = landscape,
             edgeInset = edgeInset,
             accent = accent,
@@ -563,7 +563,7 @@ private fun Modifier.enterExit(
  * 进度条等强调色。浮层永远压在深色 scrim 上，浅色主题的 primary 偏深、对比度不足，此时改用 inversePrimary。
  */
 @Composable
-private fun overlayAccentColor(): Color {
+internal fun overlayAccentColor(): Color {
     val scheme = MaterialTheme.colorScheme
     return if (scheme.primary.luminance() >= 0.35f) scheme.primary else scheme.inversePrimary
 }
@@ -1162,7 +1162,12 @@ private fun OverlayTransportControls(
                 modifier = Modifier.size(32.dp)
             )
         }
-        if (showPlayPause) OverlayCircleButton(onClick = onPlayPause, size = TransportPlayButtonSize, onLongClick = onPlayPauseLongPress) {
+        if (showPlayPause) OverlayCircleButton(
+            onClick = onPlayPause,
+            size = TransportPlayButtonSize,
+            restingCornerRadius = if (isPlaying && !isBuffering) 24.dp else TransportPlayButtonSize / 2,
+            onLongClick = onPlayPauseLongPress
+        ) {
             // 缓冲时加载圈直接占据播放键的位置，与控制层隐藏时的独立加载圈同心同尺寸。
             val centerState = when {
                 isBuffering -> TransportCenterState.Buffering
@@ -1291,6 +1296,7 @@ private fun OverlayBottomSection(
     scrubProgress: () -> Float?,
     chapterMarkers: List<ChapterMarker>,
     scrubPreviewFrame: Bitmap?,
+    scrubPreviewSupported: Boolean,
     landscape: Boolean,
     edgeInset: Dp,
     accent: Color,
@@ -1419,6 +1425,7 @@ private fun OverlayBottomSection(
                 duration = duration,
                 chapterMarkers = chapterMarkers,
                 previewFrame = scrubPreviewFrame,
+                expectThumbnail = scrubPreviewSupported,
                 accent = accent,
                 animateWave = isPlaying,
                 onSeek = onSeek,
@@ -1623,6 +1630,7 @@ private fun OverlayCircleButton(
     size: Dp,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    restingCornerRadius: Dp = size / 2,
     onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
@@ -1635,7 +1643,7 @@ private fun OverlayCircleButton(
         label = "overlayButtonScale"
     )
     val cornerRadius by animateDpAsState(
-        targetValue = if (pressed) size * 0.3f else size / 2,
+        targetValue = if (pressed) size * 0.28f else restingCornerRadius,
         animationSpec = motion.fastSpatialSpec(),
         label = "overlayButtonCorner"
     )
@@ -1697,6 +1705,7 @@ private fun WavySeekBar(
     duration: Long,
     chapterMarkers: List<ChapterMarker>,
     previewFrame: Bitmap?,
+    expectThumbnail: Boolean,
     accent: Color,
     animateWave: Boolean,
     onSeek: (Float) -> Unit,
@@ -1745,8 +1754,9 @@ private fun WavySeekBar(
     }
     val wavePath = remember { Path() }
     val previewWidthPx = with(density) { ScrubPreviewWidth.roundToPx() }
+    val hasPreviewSlot = previewFrame != null || expectThumbnail
     val previewYOffsetPx = with(density) {
-        (if (previewFrame != null) (-152).dp else (-60).dp).roundToPx()
+        (if (hasPreviewSlot) (-164).dp else (-66).dp).roundToPx()
     }
     val renderedProgress: () -> Float = {
         if (dragActive) scrubProgress.coerceIn(0f, 1f) else progress().coerceIn(0f, 1f)
@@ -1831,11 +1841,14 @@ private fun WavySeekBar(
                 .lastOrNull { it.positionMs <= targetMs }
                 ?.label
                 ?.takeIf { it.isNotBlank() }
-            ScrubPreviewBubble(
+            ScrubPreviewCard(
                 frame = previewFrame,
+                expectThumbnail = expectThumbnail,
                 time = formatTime(targetMs),
                 delta = formatSignedOffset(deltaMs),
-                chapterLabel = chapterLabel
+                chapterLabel = chapterLabel,
+                accent = accent,
+                cardWidth = ScrubPreviewWidth
             )
         }
     }
@@ -1843,67 +1856,6 @@ private fun WavySeekBar(
 
 /** 波浪流动速度：每秒推进的相位（弧度），约 1.6 秒流过一个波长。 */
 private const val WavePhaseRadiansPerSecond = (2 * PI / 1.6).toFloat()
-
-@Composable
-private fun ScrubPreviewBubble(
-    frame: Bitmap?,
-    time: String,
-    delta: String,
-    chapterLabel: String?
-) {
-    Surface(
-        color = Color.Black.copy(alpha = 0.86f),
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.width(ScrubPreviewWidth)
-    ) {
-        Column {
-            frame?.let {
-                Image(
-                    bitmap = it.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .padding(4.dp)
-                        .fillMaxWidth()
-                        .height(ScrubPreviewHeight - 8.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 40.dp)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = time,
-                        style = MaterialTheme.typography.titleSmall.merge(TabularNumbers),
-                        color = OverlayContent
-                    )
-                    Text(
-                        text = delta,
-                        style = MaterialTheme.typography.labelMedium.merge(TabularNumbers),
-                        color = OverlayContentMuted
-                    )
-                }
-                chapterLabel?.let {
-                    Text(
-                        text = it,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = OverlayContentMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    }
-}
 
 private val TrackHandle = Color.White
 private val TrackBuffered = Color.White.copy(alpha = 0.45f)
@@ -2033,7 +1985,7 @@ private fun episodeHeadline(seasonEpisodeLabel: String?): String? {
  * @param deltaMs 相对按下位置的偏移，单位毫秒。负数表示往回拖
  * @return 例如 `+01:12` 或 `-00:05`
  */
-private fun formatSignedOffset(deltaMs: Long): String {
+internal fun formatSignedOffset(deltaMs: Long): String {
     val sign = if (deltaMs < 0) "-" else "+"
     return sign + formatTime(abs(deltaMs))
 }

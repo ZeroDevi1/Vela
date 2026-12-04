@@ -601,6 +601,11 @@ internal class MediaServerApiClient(
         queryParameters = listOf("ReplaceAllImages" to replaceAllImages)
     )
 
+    override suspend fun getRemoteImageProviders(
+        itemId: String
+    ): ApiResponse<List<com.vela.data.model.RemoteImageProviderInfo>> =
+        get("Items/$itemId/RemoteImages/Providers")
+
     override suspend fun getRemoteImages(
         itemId: String,
         imageType: String,

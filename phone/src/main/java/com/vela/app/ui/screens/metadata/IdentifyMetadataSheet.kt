@@ -56,7 +56,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.ExternalIdInfo
 import com.vela.data.model.RemoteSearchInfo
@@ -110,6 +109,7 @@ fun IdentifyMetadataSheet(
     var pending by remember { mutableStateOf<RemoteSearchResult?>(null) }
     var replaceImages by remember { mutableStateOf(true) }
     var applying by remember { mutableStateOf(false) }
+    var applyError by remember { mutableStateOf<Throwable?>(null) }
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
 
@@ -160,7 +160,8 @@ fun IdentifyMetadataSheet(
 
     MetadataSheetScaffold(
         title = stringResource(R.string.item_action_identify),
-        onDismiss = onDismiss
+        onDismiss = onDismiss,
+        canDismiss = !applying
     ) {
         LazyColumn(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
@@ -251,7 +252,14 @@ fun IdentifyMetadataSheet(
                     items = results,
                     key = { index, result -> "result:${result.searchProviderName}:$index" }
                 ) { _, result ->
-                    RemoteSearchResultRow(result = result, onClick = { pending = result })
+                    RemoteSearchResultRow(
+                        result = result,
+                        mediaRepository = mediaRepository,
+                        onClick = {
+                            applyError = null
+                            pending = result
+                        }
+                    )
                 }
             }
         }
@@ -259,7 +267,12 @@ fun IdentifyMetadataSheet(
 
     pending?.let { result ->
         AlertDialog(
-            onDismissRequest = { if (!applying) pending = null },
+            onDismissRequest = {
+                if (!applying) {
+                    applyError = null
+                    pending = null
+                }
+            },
             title = { Text(stringResource(R.string.metadata_apply_title)) },
             text = {
                 Column {
@@ -280,12 +293,21 @@ fun IdentifyMetadataSheet(
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.metadata_replace_images))
                     }
+                    applyError?.let { failure ->
+                        Text(
+                            text = errorText(failure),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     enabled = !applying,
                     onClick = {
+                        applyError = null
                         applying = true
                         scope.launch {
                             mediaRepository.applyRemoteMetadata(
@@ -297,12 +319,11 @@ fun IdentifyMetadataSheet(
                                 if (item.id != null && item.id != target.itemId) {
                                     UserDataRefreshSignals.notifyUserDataChanged(item.id)
                                 }
+                                applyError = null
                                 pending = null
                                 onDismiss()
                             }.onFailure {
-                                error = it
-                                state = SheetContentState.Error
-                                pending = null
+                                applyError = it
                             }
                             applying = false
                         }
@@ -316,7 +337,13 @@ fun IdentifyMetadataSheet(
                 }
             },
             dismissButton = {
-                TextButton(enabled = !applying, onClick = { pending = null }) {
+                TextButton(
+                    enabled = !applying,
+                    onClick = {
+                        applyError = null
+                        pending = null
+                    }
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -352,7 +379,11 @@ private fun SearchField(
 }
 
 @Composable
-private fun RemoteSearchResultRow(result: RemoteSearchResult, onClick: () -> Unit) {
+private fun RemoteSearchResultRow(
+    result: RemoteSearchResult,
+    mediaRepository: MediaRepository,
+    onClick: () -> Unit
+) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
@@ -368,8 +399,9 @@ private fun RemoteSearchResultRow(result: RemoteSearchResult, onClick: () -> Uni
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
             ) {
                 if (!result.imageUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = result.imageUrl,
+                    RemotePreviewImage(
+                        rawUrl = result.imageUrl,
+                        mediaRepository = mediaRepository,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()

@@ -29,6 +29,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.vela.app.ui.components.privacy.ServerPrivacyGate
+import com.vela.app.ui.player.findActivity
 import com.vela.app.ui.screens.dashboard.DashboardContainer
 import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.data.network.ServerLineSwitchReason
@@ -134,6 +136,27 @@ private fun PredictiveBackScene(
 }
 
 private val LocalNavBackPreview = staticCompositionLocalOf { NavBackPreview() }
+private val LocalServerPrivacyCancel = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** 归属于当前活动媒体服务器内容的路由；进入或进程恢复到这些路由时受私密服务器门控保护。 */
+private val SERVER_SCOPED_ROUTE_PREFIXES = setOf(
+    "dashboard",
+    "media_library",
+    "player",
+    "detail",
+    "episode",
+    "person",
+    "viewall",
+    "peach_manage",
+    "peach",
+    "peach_web",
+    "server_info"
+)
+
+private fun isServerScopedRoute(route: String): Boolean {
+    val base = route.substringBefore('?').substringBefore('/')
+    return base in SERVER_SCOPED_ROUTE_PREFIXES
+}
 
 private fun NavGraphBuilder.scene(
     route: String,
@@ -155,8 +178,20 @@ private fun NavGraphBuilder.scene(
         popExitTransition = { NavTransitions.popExit() }
     ) { entry ->
         val animatedScope = this
+        val requiresPrivacyGate = isServerScopedRoute(route)
         PredictiveBackScene(entry = entry, backPreview = LocalNavBackPreview.current) {
-            animatedScope.content(entry)
+            if (requiresPrivacyGate) {
+                val activity = LocalContext.current.findActivity()
+                val onCancelPrivacyGate = LocalServerPrivacyCancel.current
+                ServerPrivacyGate(
+                    activity = activity,
+                    onCancel = onCancelPrivacyGate
+                ) {
+                    animatedScope.content(entry)
+                }
+            } else {
+                animatedScope.content(entry)
+            }
         }
     }
 }
@@ -277,7 +312,13 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
     }
 
     val backPreview = remember { NavBackPreview() }
-    CompositionLocalProvider(LocalNavBackPreview provides backPreview) {
+    val cancelServerPrivacyGate = remember(navController) {
+        { navController.openServerPicker() }
+    }
+    CompositionLocalProvider(
+        LocalNavBackPreview provides backPreview,
+        LocalServerPrivacyCancel provides cancelServerPrivacyGate
+    ) {
     Column(modifier = Modifier.fillMaxSize()) {
         val musicState by MusicPlayback.state.collectAsState()
         val currentEntry by navController.currentBackStackEntryAsState()

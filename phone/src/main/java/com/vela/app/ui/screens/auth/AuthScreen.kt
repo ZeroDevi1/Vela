@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vela.shared.R
 import com.vela.app.ui.components.common.amoledAuthFieldColors
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
 import com.vela.shared.ui.theme.velaMotion
 import android.content.Intent
 import android.net.Uri
@@ -116,6 +117,7 @@ fun AuthScreen(
         initial = authRepository.getActiveSessionSnapshot()
     )
     val serverSwitchDialogsState = rememberServerSwitchDialogsState()
+    val guardPrivateServer = rememberPrivateServerGuard()
 
     val login = startAtLogin && !serverUrl.isNullOrBlank()
     val displaySavedServers = preferSavedServers && !login && sessionSnapshot.savedServers.isNotEmpty()
@@ -174,24 +176,26 @@ fun AuthScreen(
                     currentStep = AuthStep.LOGIN
                 },
                 onServerSelected = { savedServer, dismissDialog ->
-                    serverSwitchViewModel.switchServer(
-                        serverId = savedServer.id,
-                        activeServerId = sessionSnapshot.activeServerId,
-                        onSwitchComplete = {
-                            dismissDialog()
-                            onAuthSuccess()
-                        },
-                        onSwitchFailed = { error ->
-                            authViewModel.updateServerUrl(savedServer.serverUrl)
-                            authViewModel.updateUsername(savedServer.username)
-                            authViewModel.updatePassword("")
-                            authViewModel.setLoginError(error)
-                            selectedServerUrl = savedServer.serverUrl
-                            selectedServerName = savedServer.serverName
-                            dismissDialog()
-                            currentStep = AuthStep.LOGIN
-                        }
-                    )
+                    guardPrivateServer(savedServer) {
+                        serverSwitchViewModel.switchServer(
+                            serverId = savedServer.id,
+                            activeServerId = sessionSnapshot.activeServerId,
+                            onSwitchComplete = {
+                                dismissDialog()
+                                onAuthSuccess()
+                            },
+                            onSwitchFailed = { error ->
+                                authViewModel.updateServerUrl(savedServer.serverUrl)
+                                authViewModel.updateUsername(savedServer.username)
+                                authViewModel.updatePassword("")
+                                authViewModel.setLoginError(error)
+                                selectedServerUrl = savedServer.serverUrl
+                                selectedServerName = savedServer.serverName
+                                dismissDialog()
+                                currentStep = AuthStep.LOGIN
+                            }
+                        )
+                    }
                 },
                 showRemoveAction = false,
                 dismissServerDialogOnRequest = false,
@@ -224,20 +228,22 @@ fun AuthScreen(
                                 serverSwitchDialogsState.openUsers(name, users)
                             },
                             onServerSelected = { savedServer ->
-                                serverSwitchViewModel.switchServer(
-                                    serverId = savedServer.id,
-                                    activeServerId = sessionSnapshot.activeServerId,
-                                    onSwitchComplete = onAuthSuccess,
-                                    onSwitchFailed = { error ->
-                                        authViewModel.updateServerUrl(savedServer.serverUrl)
-                                        authViewModel.updateUsername(savedServer.username)
-                                        authViewModel.updatePassword("")
-                                        authViewModel.setLoginError(error)
-                                        selectedServerUrl = savedServer.serverUrl
-                                        selectedServerName = savedServer.serverName
-                                        currentStep = AuthStep.LOGIN
-                                    }
-                                )
+                                guardPrivateServer(savedServer) {
+                                    serverSwitchViewModel.switchServer(
+                                        serverId = savedServer.id,
+                                        activeServerId = sessionSnapshot.activeServerId,
+                                        onSwitchComplete = onAuthSuccess,
+                                        onSwitchFailed = { error ->
+                                            authViewModel.updateServerUrl(savedServer.serverUrl)
+                                            authViewModel.updateUsername(savedServer.username)
+                                            authViewModel.updatePassword("")
+                                            authViewModel.setLoginError(error)
+                                            selectedServerUrl = savedServer.serverUrl
+                                            selectedServerName = savedServer.serverName
+                                            currentStep = AuthStep.LOGIN
+                                        }
+                                    )
+                                }
                             }
                         )
                     }

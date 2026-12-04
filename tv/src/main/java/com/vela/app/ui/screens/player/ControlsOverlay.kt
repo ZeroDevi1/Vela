@@ -1,7 +1,10 @@
 package com.vela.app.ui.screens.player
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -43,10 +46,10 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.vela.shared.R
-import com.vela.app.ui.components.TvAccentGreen
 import com.vela.app.ui.screens.dashboard.media.TvClock
 import android.text.format.DateFormat
 import java.util.Date
@@ -311,9 +314,10 @@ private fun PlaybackBadges(isHdrEnabled: Boolean, isSpatialAudioEnabled: Boolean
             }
         }
         if (isSpatialAudioEnabled) {
+            val colorScheme = MaterialTheme.colorScheme
             Surface(
-                color = TvAccentGreen.copy(alpha = 0.18f),
-                shape = RoundedCornerShape(6.dp)
+                color = colorScheme.primaryContainer.copy(alpha = 0.9f),
+                shape = RoundedCornerShape(8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -322,13 +326,13 @@ private fun PlaybackBadges(isHdrEnabled: Boolean, isSpatialAudioEnabled: Boolean
                     Icon(
                         imageVector = ImageVector.vectorResource(R.drawable.ic_spatial_audio),
                         contentDescription = null,
-                        tint = TvAccentGreen,
+                        tint = colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "Spatial",
-                        color = TvAccentGreen,
+                        color = colorScheme.onPrimaryContainer,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium
                     )
@@ -352,12 +356,26 @@ private fun OsdButton(
     focusRequester: FocusRequester? = null,
     iconModifier: Modifier = Modifier
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (isFocused) 1.1f else 1f, label = "osd_button_scale")
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "osd_button_scale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isFocused) colorScheme.primary else colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+        label = "osd_button_bg"
+    )
+    val ringColor by animateColorAsState(
+        targetValue = if (isFocused) colorScheme.onSurface.copy(alpha = 0.85f) else Color.Transparent,
+        label = "osd_button_ring"
+    )
 
     Box(
         modifier = Modifier
             .size(size)
+            .zIndex(if (isFocused) 1f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -376,8 +394,9 @@ private fun OsdButton(
                 } else false
             }
             .focusable()
+            .border(width = 2.dp, color = ringColor, shape = CircleShape)
             .background(
-                color = if (isFocused) Color.White else Color.White.copy(alpha = 0.12f),
+                color = bgColor,
                 shape = CircleShape
             ),
         contentAlignment = Alignment.Center
@@ -385,7 +404,7 @@ private fun OsdButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (isFocused) Color.Black else Color.White,
+            tint = if (isFocused) colorScheme.onPrimary else colorScheme.onSurface,
             modifier = iconModifier.size(iconSize)
         )
     }
@@ -472,6 +491,8 @@ private fun TvSeekBar(
             .focusable()
     ) {
         val renderedProgress = scrubProgress.coerceIn(0f, 1f)
+        val seekActiveColor = MaterialTheme.colorScheme.primary
+        val seekThumbColor = MaterialTheme.colorScheme.onPrimary
 
         Canvas(
             modifier = Modifier
@@ -500,7 +521,7 @@ private fun TvSeekBar(
             if (renderedProgress > 0f) {
                 val progressX = trackStart.x + (trackEnd.x - trackStart.x) * renderedProgress
                 drawLine(
-                    color = TvAccentGreen,
+                    color = seekActiveColor,
                     start = trackStart,
                     end = Offset(progressX, yOffset),
                     strokeWidth = currentTrackHeight,
@@ -509,7 +530,7 @@ private fun TvSeekBar(
 
                 if (isFocused) {
                     drawCircle(
-                        color = Color.White,
+                        color = seekThumbColor,
                         radius = size.height * 0.65f,
                         center = Offset(progressX, yOffset)
                     )

@@ -24,6 +24,7 @@ import com.vela.data.model.QueryResult
 import com.vela.data.model.QuickConnectDto
 import com.vela.data.model.QuickConnectResult
 import com.vela.data.model.RecommendationDto
+import com.vela.data.model.RemoteImageProviderInfo
 import com.vela.data.model.RemoteImageResult
 import com.vela.data.model.RemoteSearchQuery
 import com.vela.data.model.RemoteSearchResult
@@ -864,6 +865,7 @@ class PeachMediaServerApi(
 
     override suspend fun remoteSearch(searchType: String, query: RemoteSearchQuery): ApiResponse<List<RemoteSearchResult>> = unsupported()
     override suspend fun applyRemoteSearchResult(itemId: String, result: RemoteSearchResult, replaceAllImages: Boolean): ApiResponse<Unit> = unsupported()
+    override suspend fun getRemoteImageProviders(itemId: String): ApiResponse<List<RemoteImageProviderInfo>> = success(emptyList())
     override suspend fun getRemoteImages(
         itemId: String,
         imageType: String,

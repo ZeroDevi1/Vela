@@ -70,6 +70,7 @@ data class PlayerUiState(
     val seekSide: SeekSide = SeekSide.CENTER,
     val seekFeedbackId: Long = 0L,
     val swipeSeekPositionMs: Long? = null,
+    val swipeSeekAnchorMs: Long? = null,
     val holdSpeedLabel: String? = null,
     val videoScale: Float = 1f,
     val videoOffsetX: Float = 0f,
@@ -623,7 +624,20 @@ fun PlayerScreen(
             getPlaybackPosition = { viewModel.getCurrentPosition() },
             getPlaybackDuration = { viewModel.getDuration() },
             onSeekPreview = { previewMs ->
-                uiState = uiState.copy(swipeSeekPositionMs = previewMs)
+                if (previewMs != null) {
+                    val anchor = uiState.swipeSeekAnchorMs ?: playbackProgress.positionMs
+                    uiState = uiState.copy(
+                        swipeSeekPositionMs = previewMs,
+                        swipeSeekAnchorMs = anchor
+                    )
+                    viewModel.requestScrubPreview(previewMs)
+                } else {
+                    uiState = uiState.copy(
+                        swipeSeekPositionMs = null,
+                        swipeSeekAnchorMs = null
+                    )
+                    viewModel.clearScrubPreview()
+                }
             },
             onHoldSpeed = { holding ->
                 if (holding) {

@@ -121,6 +121,8 @@ class PlayerViewModel @Inject constructor(
         private set
     var scrubPreviewFrame: Bitmap? by mutableStateOf(null)
         private set
+    var scrubPreviewSupported: Boolean by mutableStateOf(false)
+        private set
     private var activePlayerEngine: String = PlayerPreferences.DEFAULT_PLAYER_ENGINE
     private var initializationJob: Job? = null
 
@@ -174,6 +176,15 @@ class PlayerViewModel @Inject constructor(
     /** 用户选择「服务器转码为 4K」的条目；只对该条目生效，换集后恢复正常选流。 */
     private var serverDownscaleMediaId: String? = null
     private var cachePolicyJob: Job? = null
+    private var segmentPrefetcher: PlaybackSegmentPrefetcher? = null
+    @Volatile
+    private var mpvReadFrontierBytes: Long = 0L
+    @Volatile
+    private var latestPlaybackPositionMs: Long = 0L
+    @Volatile
+    private var latestPlaybackDurationMs: Long = 0L
+    @Volatile
+    private var scrubInteractionActive: Boolean = false
     private var hasRenderedFirstFrame = false
     private var mpvExternalSubtitleUrls: Map<Int, String> = emptyMap()
     private var remotePlaybackRequestKey: String? = null
@@ -380,6 +391,10 @@ class PlayerViewModel @Inject constructor(
                 audioDiagnosticsSignature = null
                 currentItemDetails = null
                 cancelNextEpisodePrefetch()
+                stopSegmentPrefetcher()
+                mpvReadFrontierBytes = 0L
+                latestPlaybackPositionMs = 0L
+                latestPlaybackDurationMs = 0L
                 playbackReporter.reset()
                 communityPlaybackSegmentsJob?.cancel()
                 communityPlaybackSegmentsJob = null
@@ -746,7 +761,9 @@ class PlayerViewModel @Inject constructor(
                         )
                         val descriptor = if (source != null && sourceSize != null) {
                             try {
-                                MpvPlaybackCache.open(source, sourceSize)
+                                MpvPlaybackCache.open(source, sourceSize) { readEndOffset ->
+                                    mpvReadFrontierBytes = readEndOffset
+                                }
                             } catch (error: Exception) {
                                 Log.w(TAG, "MPV playback cache unavailable: ${error.javaClass.simpleName}")
                                 null
@@ -777,6 +794,14 @@ class PlayerViewModel @Inject constructor(
                             descriptor = descriptor,
                             keepVrGpuNext = vrLayout != null
                         )
+                        if (source != null && descriptor != null && sourceSize != null) {
+                            startSegmentPrefetcher(
+                                context = context,
+                                source = source,
+                                initialSize = sourceSize,
+                                bitrateBps = primaryMediaSource?.bitrate
+                            )
+                        }
                     }
                     observePlaybackCachePolicy(context)
                 } else {
@@ -797,6 +822,21 @@ class PlayerViewModel @Inject constructor(
                         }
 
                         playWhenReady = startPlayback
+                    }
+                    val exoOpticalDisc = isOpticalDiscPlayback(
+                        itemDetails, primaryMediaSource, mediaItem.localConfiguration?.uri
+                    )
+                    val exoSource = scrubPreviewSource?.takeIf {
+                        !exoOpticalDisc && sessionPlayMethod == PlayMethod.DIRECT_PLAY &&
+                            it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
+                    }
+                    if (exoSource != null) {
+                        startSegmentPrefetcher(
+                            context = context,
+                            source = exoSource,
+                            initialSize = null,
+                            bitrateBps = primaryMediaSource?.bitrate
+                        )
                     }
                 }
 
@@ -1231,6 +1271,8 @@ class PlayerViewModel @Inject constructor(
 
     fun seekTo(position: Long, exact: Boolean = true) {
         val target = position.coerceAtLeast(0L)
+        latestPlaybackPositionMs = target
+        segmentPrefetcher?.notifySeek()
         exoPlayer?.let { player ->
             player.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
             player.seekTo(target)
@@ -1509,17 +1551,24 @@ class PlayerViewModel @Inject constructor(
         return (frames - previous) * 1000.0 / elapsed
     }
 
-    fun getCurrentPosition(): Long = exoPlayer?.currentPosition ?: mpvPlayer?.currentPosition ?: 0L
+    fun getCurrentPosition(): Long {
+        val position = exoPlayer?.currentPosition ?: mpvPlayer?.currentPosition ?: 0L
+        latestPlaybackPositionMs = position
+        return position
+    }
 
     fun getBufferedPosition(): Long {
         val duration = getDuration()
+        val position = getCurrentPosition()
         val exo = exoPlayer
-        val raw = if (exo != null) {
-            exo.bufferedPosition.coerceAtLeast(exo.currentPosition)
+        val playerBuffered = if (exo != null) {
+            exo.bufferedPosition.coerceAtLeast(position)
         } else {
             val mpv = mpvPlayer ?: return 0L
-            mpv.bufferedPosition.coerceAtLeast(mpv.currentPosition)
+            mpv.bufferedPosition.coerceAtLeast(position)
         }
+        val diskBuffered = segmentPrefetcher?.estimateContiguousCachedPositionMs(position, duration) ?: position
+        val raw = maxOf(playerBuffered, diskBuffered)
         return if (duration > 0L) raw.coerceAtMost(duration) else raw
     }
 
@@ -1527,8 +1576,44 @@ class PlayerViewModel @Inject constructor(
 
     fun getDuration(): Long {
         val playerDuration = exoPlayer?.duration?.coerceAtLeast(0L) ?: mpvPlayer?.duration ?: 0L
-        if (playerDuration > 0L) return playerDuration
-        return currentItemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000L) ?: 0L
+        val resolved = if (playerDuration > 0L) {
+            playerDuration
+        } else {
+            currentItemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000L) ?: 0L
+        }
+        if (resolved > 0L) latestPlaybackDurationMs = resolved
+        return resolved
+    }
+
+    private fun startSegmentPrefetcher(
+        context: Context,
+        source: ScrubPreviewSource,
+        initialSize: Long?,
+        bitrateBps: Int?
+    ) {
+        stopSegmentPrefetcher()
+        segmentPrefetcher = PlaybackSegmentPrefetcher(
+            context = context.applicationContext,
+            scope = viewModelScope,
+            source = source,
+            initialSize = initialSize,
+            bitrateBps = bitrateBps,
+            hasStartedPlayback = { _playerState.value.hasStartedPlayback },
+            isPlayerLoading = { _playerState.value.isLoading },
+            isScrubbingActive = { scrubPreviewQueued || scrubInteractionActive },
+            currentPositionMs = { mpvPlayer?.currentPosition ?: latestPlaybackPositionMs },
+            durationMs = {
+                mpvPlayer?.duration?.takeIf { it > 0L }
+                    ?: latestPlaybackDurationMs.takeIf { it > 0L }
+                    ?: _playerState.value.duration
+            },
+            readFrontierBytes = { mpvReadFrontierBytes }
+        ).also { it.start() }
+    }
+
+    private fun stopSegmentPrefetcher() {
+        segmentPrefetcher?.stop()
+        segmentPrefetcher = null
     }
 
     fun updateNextEpisodeCache(
@@ -1800,6 +1885,7 @@ class PlayerViewModel @Inject constructor(
             scrubGrabber?.reset()
             scrubPreviewSource = source
         }
+        scrubPreviewSupported = source != null && supportsKeyframeScrub(source.uri)
         if (source != null && supportsKeyframeScrub(source.uri) && allowsSpeculativeScrub()) {
             warmScrubFrames(source, warmPositionMs)
             if (!lowRam) sweepScrubFrames(source)
@@ -1821,6 +1907,7 @@ class PlayerViewModel @Inject constructor(
             scrubPreviewFrame = null
             return
         }
+        scrubInteractionActive = true
         val version = ++scrubPreviewVersion
         cachedScrubFrame(positionMs, exact = false)?.let { scrubPreviewFrame = it }
         if (cachedScrubFrame(positionMs, exact = true) != null) return
@@ -2037,6 +2124,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun clearScrubPreview() {
+        scrubInteractionActive = false
         scrubPreviewVersion++
         scrubPreviewFrame = null
     }
@@ -2047,6 +2135,7 @@ class PlayerViewModel @Inject constructor(
         scrubSweepJob?.cancel()
         scrubSweepJob = null
         scrubPreviewQueued = false
+        scrubPreviewSupported = false
         clearScrubPreview()
         clearScrubFrames()
         synchronized(scrubGrabberLock) {
@@ -2074,6 +2163,8 @@ class PlayerViewModel @Inject constructor(
         initializationJob?.cancel()
         initializationJob = null
         ActivePlayback.setActive(false)
+        stopSegmentPrefetcher()
+        mpvReadFrontierBytes = 0L
         releaseScrubPreview()
         persistPosition()
         playbackReporter.reportPlaybackStopped()

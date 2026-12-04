@@ -1,7 +1,14 @@
 package com.vela.app.ui.screens.dashboard.search
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -53,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,9 +70,14 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.FederatedMediaItem
 import com.vela.shared.R
+import com.vela.shared.ui.components.common.VelaPillTabRow
+import com.vela.shared.ui.components.common.velaPressScale
+import com.vela.shared.ui.theme.velaMotion
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -115,26 +129,38 @@ fun FederatedViewScreen(
                 onSelected = viewModel::selectTab
             )
 
-            when (val content = uiState.content) {
-                FederatedContentUiState.Loading -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                }
-                is FederatedContentUiState.Ready -> FederatedHomeContent(
-                    tab = uiState.selectedTab,
-                    items = content.items,
-                    onItemClick = { result ->
-                        viewModel.openItem(result) { item ->
-                            if (uiState.selectedTab == FederatedHomeTab.LIBRARIES) {
-                                onNavigateToLibrary(item)
-                            } else {
-                                onNavigateToDetail(item)
+            val motion = MaterialTheme.velaMotion
+            AnimatedContent(
+                targetState = uiState.selectedTab to uiState.content,
+                transitionSpec = {
+                    (fadeIn(motion.defaultEffectsSpec()) +
+                        scaleIn(motion.fastSpatialSpec(), initialScale = 0.98f))
+                        .togetherWith(fadeOut(motion.fastEffectsSpec()))
+                },
+                label = "federated_tab_content",
+                modifier = Modifier.weight(1f)
+            ) { (activeTab, content) ->
+                when (content) {
+                    FederatedContentUiState.Loading -> Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                    }
+                    is FederatedContentUiState.Ready -> FederatedHomeContent(
+                        tab = activeTab,
+                        items = content.items,
+                        onItemClick = { result ->
+                            viewModel.openItem(result) { item ->
+                                if (activeTab == FederatedHomeTab.LIBRARIES) {
+                                    onNavigateToLibrary(item)
+                                } else {
+                                    onNavigateToDetail(item)
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
 
@@ -228,37 +254,13 @@ private fun FederatedTabRow(
     selectedTab: FederatedHomeTab,
     onSelected: (FederatedHomeTab) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        FederatedHomeTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            Column(
-                modifier = Modifier
-                    .clickable { onSelected(tab) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = tab.label(),
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 16.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                )
-                Spacer(modifier = Modifier.height(7.dp))
-                Box(
-                    modifier = Modifier
-                        .width(48.dp)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
-                )
-            }
-        }
-    }
+    VelaPillTabRow(
+        tabs = FederatedHomeTab.entries,
+        selectedTab = selectedTab,
+        label = { it.label() },
+        onSelected = onSelected,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+    )
 }
 
 @Composable
@@ -331,54 +333,69 @@ private fun FederatedHomeCard(
     onClick: () -> Unit
 ) {
     val item = result.item
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .velaPressScale(interactionSource, pressedScale = 0.96f),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
+        Surface(
+            onClick = onClick,
+            interactionSource = interactionSource,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(if (tab == FederatedHomeTab.LIBRARIES) 1.55f else 16f / 9f)
-                .clip(RoundedCornerShape(14.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-            contentAlignment = Alignment.Center
         ) {
-            if (result.imageUrl != null) {
-                AsyncImage(
-                    model = result.imageUrl,
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Rounded.Movie,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(32.dp)
-                )
-            }
-            if (tab == FederatedHomeTab.CONTINUE_WATCHING) {
-                val progress = remember(item.runTimeTicks, item.userData?.playbackPositionTicks) {
-                    val runtime = item.runTimeTicks ?: 0L
-                    val position = item.userData?.playbackPositionTicks ?: 0L
-                    if (runtime > 0L) (position.toFloat() / runtime).coerceIn(0f, 1f) else 0f
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                if (result.imageUrl != null) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(result.imageUrl)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(32.dp)
+                    )
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant)
-                ) {
+                if (tab == FederatedHomeTab.CONTINUE_WATCHING) {
+                    val progress = remember(item.runTimeTicks, item.userData?.playbackPositionTicks) {
+                        val runtime = item.runTimeTicks ?: 0L
+                        val position = item.userData?.playbackPositionTicks ?: 0L
+                        if (runtime > 0L) (position.toFloat() / runtime).coerceIn(0f, 1f) else 0f
+                    }
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(progress)
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
                             .height(4.dp)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.65f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .height(4.dp)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
                 }
             }
         }

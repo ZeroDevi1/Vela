@@ -1,8 +1,11 @@
 package com.vela.app.ui.screens.dashboard.home
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -37,6 +40,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vela.app.download.DownloadRepositoryProvider
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
 import com.vela.shared.preferences.Preferences
 import com.vela.shared.util.image.JellyfinPosterImage
 import com.vela.app.cast.CastController
@@ -1200,6 +1204,7 @@ fun Dashboard(
         )
     val trackedDownloads by downloadRepository.observeTrackedDownloads().collectAsState(initial = emptyList())
     val serverSwitchDialogsState = rememberServerSwitchDialogsState()
+    val guardPrivateServer = rememberPrivateServerGuard()
     val userDataRefreshEvent by UserDataRefreshSignals.refreshEvent.collectAsState()
 
     LaunchedEffect(featureCarouselEnabled) {
@@ -2064,11 +2069,13 @@ fun Dashboard(
         onAddServer = onAddServer,
         onAddUser = onAddUser,
         onServerSelected = { server, dismissDialog ->
-            serverSwitchViewModel.switchServer(
-                serverId = server.id,
-                activeServerId = sessionSnapshot.activeServerId,
-                onSwitchComplete = dismissDialog
-            )
+            guardPrivateServer(server) {
+                serverSwitchViewModel.switchServer(
+                    serverId = server.id,
+                    activeServerId = sessionSnapshot.activeServerId,
+                    onSwitchComplete = dismissDialog
+                )
+            }
         },
         onRequestRemoveServer = serverSwitchDialogsState::requestRemoval,
         onRequestRemoveUser = serverSwitchDialogsState::requestRemoval,
@@ -2124,7 +2131,8 @@ private fun BrandHeader(
     onSwitchLine: (String) -> Unit = {}
 ) {
     val displayServerName = serverName?.takeIf { it.isNotBlank() } ?: stringResource(R.string.dashboard_server_fallback)
-    val headerChipShape = RoundedCornerShape(22.dp)
+    val headerChipShape = CircleShape
+    val serverInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -2132,45 +2140,54 @@ private fun BrandHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Surface(
+            shape = headerChipShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            ),
             modifier = Modifier
-                .clip(headerChipShape)
-                .background(Color.White.copy(alpha = 0.14f))
-                .border(
-                    width = 1.dp,
-                    color = Color.White.copy(alpha = 0.10f),
-                    shape = headerChipShape
-                )
                 .then(
                     if (onServerClick != null) {
-                        Modifier.clickable(onClick = onServerClick)
+                        Modifier
+                            .velaPressScale(serverInteraction, pressedScale = 0.95f)
+                            .clip(headerChipShape)
+                            .clickable(
+                                interactionSource = serverInteraction,
+                                indication = LocalIndication.current,
+                                onClick = onServerClick
+                            )
                     } else {
                         Modifier
                     }
                 )
-                .padding(start = 8.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.28f)),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.vela_logo),
-                    contentDescription = stringResource(R.string.app_name),
-                    modifier = Modifier.size(28.dp)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.5f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.vela_logo),
+                        contentDescription = stringResource(R.string.app_name),
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = displayServerName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = displayServerName,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = Color.White
-            )
         }
 
         if (showUserIcon) {
@@ -2321,19 +2338,18 @@ internal fun AccountOverview(
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        scrimColor = Color.Black.copy(alpha = 0.76f),
+        scrimColor = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f),
         dragHandle = {
             BottomSheetDefaults.DragHandle(
-                color = Color.White.copy(alpha = 0.18f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
             )
         }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.Black)
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2348,8 +2364,8 @@ internal fun AccountOverview(
                 Box(
                     modifier = Modifier
                         .size(58.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 ) {
                     ProfileImageLoader(
                         imageUrl = profileImageUrl,
@@ -2365,49 +2381,42 @@ internal fun AccountOverview(
                         text = userName?.takeIf { it.isNotBlank() }
                             ?: stringResource(R.string.settings_unknown_user),
                         style = MaterialTheme.typography.titleLarge,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
                         text = serverName?.takeIf { it.isNotBlank() }
                             ?: stringResource(R.string.settings_unknown_server),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.68f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
             AccountActionRow(
                 icon = Icons.Rounded.Person,
                 label = stringResource(R.string.settings_change_user),
-                tint = Color(0xFF22D3EE),
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                badgeColor = MaterialTheme.colorScheme.secondaryContainer,
                 enabled = canChangeUser,
                 onClick = onChangeUser
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 34.dp),
-                color = Color.White.copy(alpha = 0.08f)
             )
 
             AccountActionRow(
                 icon = Icons.Rounded.VideoLibrary,
                 label = stringResource(R.string.library_manage_title),
-                tint = Color(0xFF5AA9FA),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                badgeColor = MaterialTheme.colorScheme.primaryContainer,
                 onClick = onManageLibraries
-            )
-
-            HorizontalDivider(
-                modifier = Modifier.padding(start = 34.dp),
-                color = Color.White.copy(alpha = 0.08f)
             )
 
             AccountActionRow(
                 icon = Icons.AutoMirrored.Rounded.ExitToApp,
                 label = stringResource(R.string.logout),
-                tint = Color(0xFFFF6B6B),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                badgeColor = MaterialTheme.colorScheme.errorContainer,
                 onClick = onLogout
             )
         }
@@ -2419,35 +2428,49 @@ internal fun AccountActionRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     tint: Color,
+    badgeColor: Color = MaterialTheme.colorScheme.secondaryContainer,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    Row(
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+            .velaPressScale(interactionSource, pressedScale = 0.97f)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (enabled) tint else Color.White.copy(alpha = 0.34f),
-            modifier = Modifier.size(20.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            color = if (enabled) Color.White else Color.White.copy(alpha = 0.34f),
-            modifier = Modifier.weight(1f)
-        )
-        if (!enabled) {
-            Text(
-                text = stringResource(R.string.settings_unavailable),
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.34f)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            VelaTonalIconBadge(
+                icon = icon,
+                containerColor = if (enabled) badgeColor else MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                size = 38.dp,
+                iconSize = 20.dp,
+                cornerRadius = 12.dp
             )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.titleMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.weight(1f)
+            )
+            if (!enabled) {
+                Text(
+                    text = stringResource(R.string.settings_unavailable),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                )
+            }
         }
     }
 }
@@ -2524,14 +2547,10 @@ private fun HomeMyMediaSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Text(
-            text = stringResource(R.string.libraries),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        VelaSectionHeader(
+            title = stringResource(R.string.libraries)
         )
 
         when {
@@ -2590,34 +2609,36 @@ private fun SeerrCatalogSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Text(
             text = title,
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White.copy(alpha = 0.82f),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
         )
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(start = 16.dp, top = 0.dp, end = 16.dp, bottom = 16.dp)
         ) {
             itemsIndexed(
                 items = items,
                 key = { index, item -> "${item.id ?: "genre_${item.name}"}_$index" }
             ) { _, item ->
+                val chipInteraction = remember { MutableInteractionSource() }
                 Surface(
+                    onClick = { onItemClick(item) },
+                    interactionSource = chipInteraction,
                     modifier = Modifier
-                        .size(width = 124.dp, height = 62.dp)
-                        .clickable { onItemClick(item) }
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(12.dp)
-                        ),
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White.copy(alpha = 0.10f)
+                        .size(width = 128.dp, height = 64.dp)
+                        .velaPressScale(chipInteraction, pressedScale = 0.94f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -2666,14 +2687,10 @@ private fun ContinueWatchingSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black) // AMOLED black background
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Text(
-            text = stringResource(titleRes),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        VelaSectionHeader(
+            title = stringResource(titleRes)
         )
 
         when {
@@ -2830,20 +2847,27 @@ private fun ContinueWatchingCard(
         }
     }
 
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = Modifier
-            .width(200.dp)
-            .height(180.dp)
+            .width(204.dp)
+            .height(184.dp)
+            .velaPressScale(cardInteraction, pressedScale = 0.96f)
     ) {
         Card(
             modifier = Modifier
-                .width(200.dp)
-                .height(120.dp),
-            shape = RoundedCornerShape(12.dp),
+                .width(204.dp)
+                .height(122.dp),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f)
+            ),
             colors = CardDefaults.cardColors(
-                containerColor = Color.Transparent
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
             ),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+            interactionSource = cardInteraction,
             onClick = onClick
         ) {
             Box(
@@ -2860,8 +2884,8 @@ private fun ContinueWatchingCard(
                     contentDescription = stableItem.name,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    cornerRadius = 12,
-                    crossfadeMillis = 0,
+                    cornerRadius = 16,
+                    crossfadeMillis = 150,
                     mediaRepository = mediaRepository,
                     imageMetadata = item,
                     itemType = stableItem.type, // Pass item type for proper episode handling
@@ -2875,7 +2899,7 @@ private fun ContinueWatchingCard(
                             .align(Alignment.TopEnd)
                             .padding(
                                 top = if (stableItem.isWatched) 4.5.dp else 8.dp,
-                                end = if (stableItem.isWatched) 28.dp else 4.dp
+                                end = if (stableItem.isWatched) 28.dp else 6.dp
                             )
                     )
                 }
@@ -2884,7 +2908,7 @@ private fun ContinueWatchingCard(
                     WatchedIndicatorBadge(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(4.dp)
+                            .padding(6.dp)
                     )
                 }
 
@@ -2892,14 +2916,28 @@ private fun ContinueWatchingCard(
                     val progress = remember(percentage) {
                         (percentage.toFloat() / 100f).coerceIn(0f, 1f)
                     }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))
+                                )
+                            )
+                    )
                     LinearProgressIndicator(
                         progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                             .height(4.dp)
+                            .clip(CircleShape)
                             .align(Alignment.BottomCenter),
-                        color = Color.Red,
-                        trackColor = Color.White.copy(alpha = 0.3f)
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.White.copy(alpha = 0.28f),
+                        drawStopIndicator = {}
                     )
                 }
 
@@ -2999,42 +3037,20 @@ private fun BurstLibrarySection(
     }
 
     Column {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.dashboard_recently_added, sectionTitle),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                modifier = Modifier.weight(1f)
-            )
-
-            IconButton(
-                onClick = {
-                    val contentType = when (section.collectionType) {
-                        "movies" -> "MOVIES"
-                        "tvshows" -> "SERIES"
-                        "music" -> "MUSIC"
-                        "books" -> "BOOKS"
-                        else -> "ALL"
-                    }
-                    onNavigateToViewAll(contentType, section.libraryId, sectionTitle)
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = stringResource(R.string.dashboard_view_all),
-                    tint = Color.White.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp)
-                )
+        VelaSectionHeader(
+            title = stringResource(R.string.dashboard_recently_added, sectionTitle),
+            actionContentDescription = stringResource(R.string.dashboard_view_all),
+            onActionClick = {
+                val contentType = when (section.collectionType) {
+                    "movies" -> "MOVIES"
+                    "tvshows" -> "SERIES"
+                    "music" -> "MUSIC"
+                    "books" -> "BOOKS"
+                    else -> "ALL"
+                }
+                onNavigateToViewAll(contentType, section.libraryId, sectionTitle)
             }
-        }
+        )
 
         if (section.items.isEmpty()) {
             Box(
@@ -3116,22 +3132,31 @@ internal fun LibraryItemCard(
     val metadataFontSize = 12.sp
     val metadataLineHeight = 13.sp
 
+    val posterInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .width(cardWidth)
             .height(cardHeight)
+            .velaPressScale(posterInteraction, pressedScale = 0.95f)
     ) {
         Card(
             modifier = Modifier
                 .width(cardWidth)
                 .height(imageHeight)
+                .clip(RoundedCornerShape(16.dp))
                 .combinedClickable(
+                    interactionSource = posterInteraction,
+                    indication = LocalIndication.current,
                     onClick = onClick,
                     onLongClick = onLongClick
                 ),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            ),
             colors = CardDefaults.cardColors(
-                containerColor = Color.Transparent
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
             ),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
@@ -3152,8 +3177,8 @@ internal fun LibraryItemCard(
                     contentDescription = item.name,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    cornerRadius = 12,
-                    crossfadeMillis = 0,
+                    cornerRadius = 16,
+                    crossfadeMillis = 150,
                     mediaRepository = mediaRepository,
                     imageMetadata = item,
                     itemType = stableItem.type, // Pass item type for proper episode handling

@@ -1,12 +1,16 @@
 package com.vela.shared.ui.components.common
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,14 +38,18 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vela.data.model.SeerrRequestState
 import com.vela.shared.R
+import com.vela.shared.ui.theme.velaMotion
 
 enum class DetailDownloadActionState {
     Idle,
@@ -69,33 +78,46 @@ fun DetailPlayActionButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cornerRadius = rememberExpressiveCornerRadius(
+        interactionSource = interactionSource,
+        restingRadius = 24.dp,
+        pressedRadius = 14.dp
+    )
+    val scheme = MaterialTheme.colorScheme
+    val motion = MaterialTheme.velaMotion
+    val animatedProgress by animateFloatAsState(
+        targetValue = resumeProgress.coerceIn(0f, 1f),
+        animationSpec = motion.defaultSpatialSpec(),
+        label = "detailResumeProgress"
+    )
+
     Button(
         onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        interactionSource = interactionSource,
+        modifier = modifier.velaPressScale(interactionSource, pressedScale = 0.96f),
+        shape = RoundedCornerShape(cornerRadius),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (isPartiallyWatched) Color(0xFF1F1F24) else Color.White,
-            contentColor = Color.Black
+            containerColor = if (isPartiallyWatched) scheme.surfaceContainerHighest else scheme.primary,
+            contentColor = scheme.onPrimary
         ),
         contentPadding = PaddingValues(0.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            val progressFraction = resumeProgress.coerceIn(0f, 1f)
-
             if (isPartiallyWatched) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .fillMaxWidth(progressFraction)
-                        .background(Color.White)
+                        .fillMaxWidth(animatedProgress)
+                        .background(scheme.primary)
                 )
             }
 
             DetailPlayActionButtonContent(
                 text = text,
                 isPartiallyWatched = isPartiallyWatched,
-                iconTint = if (isPartiallyWatched) Color.White else Color.Black,
-                textColor = if (isPartiallyWatched) Color.White else Color.Black,
+                iconTint = if (isPartiallyWatched) scheme.onSurface else scheme.onPrimary,
+                textColor = if (isPartiallyWatched) scheme.onSurface else scheme.onPrimary,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -103,12 +125,12 @@ fun DetailPlayActionButton(
                 DetailPlayActionButtonContent(
                     text = text,
                     isPartiallyWatched = true,
-                    iconTint = Color.Black,
-                    textColor = Color.Black,
+                    iconTint = scheme.onPrimary,
+                    textColor = scheme.onPrimary,
                     modifier = Modifier
                         .fillMaxSize()
                         .drawWithContent {
-                            clipRect(right = size.width * progressFraction) {
+                            clipRect(right = size.width * animatedProgress) {
                                 this@drawWithContent.drawContent()
                             }
                         }
@@ -149,7 +171,7 @@ private fun DetailPlayActionButtonContent(
         Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = text,
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -166,22 +188,50 @@ fun DetailDownloadActionButton(
     modifier: Modifier = Modifier,
     iconOnly: Boolean = false
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cornerRadius = rememberExpressiveCornerRadius(
+        interactionSource = interactionSource,
+        restingRadius = 24.dp,
+        pressedRadius = 14.dp
+    )
+    val scheme = MaterialTheme.colorScheme
+    val motion = MaterialTheme.velaMotion
+    val containerColor by animateColorAsState(
+        targetValue = when (state) {
+            DetailDownloadActionState.Completed -> scheme.primaryContainer
+            DetailDownloadActionState.Downloading -> scheme.secondaryContainer
+            else -> scheme.surfaceContainerHigh
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "downloadBtnBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when (state) {
+            DetailDownloadActionState.Completed -> scheme.onPrimaryContainer
+            DetailDownloadActionState.Downloading -> scheme.onSecondaryContainer
+            else -> scheme.onSurface
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "downloadBtnFg"
+    )
+
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        interactionSource = interactionSource,
+        modifier = modifier.velaPressScale(interactionSource, pressedScale = 0.95f),
+        shape = RoundedCornerShape(cornerRadius),
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Color(0xFF1F1F24),
-            contentColor = Color.White
+            containerColor = containerColor,
+            contentColor = contentColor
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
     ) {
         AnimatedContent(
             targetState = state,
             transitionSpec = {
-                fadeIn(animationSpec = tween(220)) togetherWith
-                    fadeOut(animationSpec = tween(180))
+                (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.88f)) togetherWith
+                    (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.92f))
             },
             label = "download_button_state"
         ) { targetState ->
@@ -195,13 +245,13 @@ fun DetailDownloadActionButton(
                             progress = { progress.coerceIn(0f, 0.99f) },
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = Color(0xFF03A9F4)
+                            color = scheme.primary
                         )
                         if (!iconOnly) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = "${(progress * 100).toInt()}%",
-                                fontSize = 14.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium
                             )
                         }
@@ -212,6 +262,8 @@ fun DetailDownloadActionButton(
                     DetailDownloadLabelContent(
                         icon = Icons.Rounded.Download,
                         label = stringResource(R.string.downloads_status_queued),
+                        tint = contentColor,
+                        textColor = contentColor,
                         iconOnly = iconOnly
                     )
                 }
@@ -221,8 +273,8 @@ fun DetailDownloadActionButton(
                         icon = Icons.Rounded.CheckCircle,
                         label = stringResource(R.string.downloads_status_downloaded),
                         fontSize = 12.sp,
-                        tint = Color(0xFF4CAF50),
-                        textColor = Color(0xFF4CAF50),
+                        tint = scheme.primary,
+                        textColor = contentColor,
                         iconOnly = iconOnly
                     )
                 }
@@ -231,7 +283,8 @@ fun DetailDownloadActionButton(
                     DetailDownloadLabelContent(
                         icon = Icons.Rounded.PauseCircle,
                         label = stringResource(R.string.downloads_status_paused),
-                        tint = Color(0xFFFFC107),
+                        tint = scheme.tertiary,
+                        textColor = contentColor,
                         iconOnly = iconOnly
                     )
                 }
@@ -240,6 +293,8 @@ fun DetailDownloadActionButton(
                     DetailDownloadLabelContent(
                         icon = Icons.Rounded.Download,
                         label = stringResource(R.string.settings_unavailable),
+                        tint = scheme.onSurfaceVariant,
+                        textColor = scheme.onSurfaceVariant,
                         iconOnly = iconOnly
                     )
                 }
@@ -248,6 +303,8 @@ fun DetailDownloadActionButton(
                     DetailDownloadLabelContent(
                         icon = Icons.Rounded.Download,
                         label = stringResource(R.string.downloads_action_download),
+                        tint = contentColor,
+                        textColor = contentColor,
                         iconOnly = iconOnly
                     )
                 }
@@ -261,7 +318,7 @@ private fun DetailDownloadLabelContent(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     modifier: Modifier = Modifier,
-    iconSize: androidx.compose.ui.unit.Dp = 18.dp,
+    iconSize: Dp = 18.dp,
     fontSize: androidx.compose.ui.unit.TextUnit = 14.sp,
     tint: Color = Color.White,
     textColor: Color = Color.White,
@@ -301,16 +358,24 @@ fun SeerrRequestActionButton(
     modifier: Modifier = Modifier
 ) {
     val isRequested = requestState == SeerrRequestState.REQUESTED
+    val interactionSource = remember { MutableInteractionSource() }
+    val cornerRadius = rememberExpressiveCornerRadius(
+        interactionSource = interactionSource,
+        restingRadius = 24.dp,
+        pressedRadius = 14.dp
+    )
+    val scheme = MaterialTheme.colorScheme
     Button(
         onClick = onClick,
         enabled = !isRequested && !isBusy,
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
+        interactionSource = interactionSource,
+        modifier = modifier.velaPressScale(interactionSource, pressedScale = 0.96f),
+        shape = RoundedCornerShape(cornerRadius),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (isRequested) Color(0xFF1F1F24) else Color.White,
-            contentColor = if (isRequested) Color.White else Color.Black,
-            disabledContainerColor = Color(0xFF1F1F24),
-            disabledContentColor = Color.White.copy(alpha = 0.86f)
+            containerColor = if (isRequested) scheme.surfaceContainerHigh else scheme.primary,
+            contentColor = if (isRequested) scheme.onSurface else scheme.onPrimary,
+            disabledContainerColor = scheme.surfaceContainerHigh,
+            disabledContentColor = scheme.onSurfaceVariant
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
     ) {
@@ -319,13 +384,12 @@ fun SeerrRequestActionButton(
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
-                    color = Color(0xFF03A9F4)
+                    color = scheme.primary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = busyLabel,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -336,13 +400,12 @@ fun SeerrRequestActionButton(
                     imageVector = Icons.Rounded.Schedule,
                     contentDescription = stringResource(R.string.detail_seerr_requested),
                     modifier = Modifier.size(20.dp),
-                    tint = Color(0xFF9CDCFE)
+                    tint = scheme.primary
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.detail_seerr_requested),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -357,8 +420,7 @@ fun SeerrRequestActionButton(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.detail_seerr_request),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -407,14 +469,44 @@ fun FavoriteActionButton(
     modifier: Modifier = Modifier,
     size: Dp = 46.dp
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val motion = MaterialTheme.velaMotion
+    val scheme = MaterialTheme.colorScheme
+    val cornerRadius = rememberExpressiveCornerRadius(
+        interactionSource = interactionSource,
+        restingRadius = if (isFavorite) 16.dp else size / 2,
+        pressedRadius = 12.dp
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isFavorite) scheme.tertiaryContainer else scheme.surfaceContainerHigh,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "favoriteBg"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (isFavorite) Color(0xFFFF5E7E) else scheme.onSurface,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "favoriteTint"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (isFavorite) 1.12f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "favoriteIconScale"
+    )
+
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.size(size),
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(size)
+            .velaPressScale(interactionSource, pressedScale = 0.90f),
+        shape = RoundedCornerShape(cornerRadius),
+        border = BorderStroke(
+            1.dp,
+            if (isFavorite) Color(0xFFFF5E7E).copy(alpha = 0.35f) else scheme.outlineVariant.copy(alpha = 0.6f)
+        ),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Color(0xFF1F1F24),
-            contentColor = Color.White
+            containerColor = containerColor,
+            contentColor = iconTint
         ),
         contentPadding = PaddingValues(0.dp)
     ) {
@@ -425,8 +517,13 @@ fun FavoriteActionButton(
             } else {
                 stringResource(R.string.favorite)
             },
-            modifier = Modifier.size(20.dp),
-            tint = if (isFavorite) Color(0xFFFF4D6D) else Color.White
+            modifier = Modifier
+                .size(20.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+            tint = iconTint
         )
     }
 }
@@ -437,14 +534,24 @@ fun DetailTrailerButton(
     modifier: Modifier = Modifier,
     size: Dp = 46.dp
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cornerRadius = rememberExpressiveCornerRadius(
+        interactionSource = interactionSource,
+        restingRadius = size / 2,
+        pressedRadius = 12.dp
+    )
+    val scheme = MaterialTheme.colorScheme
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.size(size),
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(size)
+            .velaPressScale(interactionSource, pressedScale = 0.92f),
+        shape = RoundedCornerShape(cornerRadius),
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.6f)),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = Color(0xFF1F1F24),
-            contentColor = Color.White
+            containerColor = scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface
         ),
         contentPadding = PaddingValues(0.dp)
     ) {
@@ -452,7 +559,7 @@ fun DetailTrailerButton(
             imageVector = Icons.Rounded.LocalMovies,
             contentDescription = stringResource(R.string.detail_play_trailer),
             modifier = Modifier.size(22.dp),
-            tint = Color.White
+            tint = scheme.onSurface
         )
     }
 }

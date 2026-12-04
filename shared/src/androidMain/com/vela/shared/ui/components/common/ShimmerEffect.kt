@@ -1,5 +1,6 @@
 package com.vela.shared.ui.components.common
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -15,16 +16,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -34,25 +34,26 @@ fun ShimmerEffect(
     cornerRadius: Float = 12f,
     shape: Shape = RoundedCornerShape(cornerRadius.dp)
 ) {
-    val alpha by rememberInfiniteTransition(label = "shimmer").animateFloat(
-        initialValue = 0.3f,
-        targetValue = 0.6f,
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val highlightColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    val shift by rememberInfiniteTransition(label = "shimmer").animateFloat(
+        initialValue = -1.2f,
+        targetValue = 2.2f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2000),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(durationMillis = 1350, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "shimmer_alpha"
+        label = "shimmer_sweep"
     )
 
-    Canvas(
-        modifier = modifier.graphicsLayer(
-            compositingStrategy = CompositingStrategy.Offscreen
+    Canvas(modifier = modifier.clip(shape)) {
+        val width = size.width.coerceAtLeast(1f)
+        val brush = Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(width * (shift - 0.55f), 0f),
+            end = Offset(width * (shift + 0.55f), size.height)
         )
-    ) {
-        drawRoundRect(
-            color = Color(0xFF1A1A1A).copy(alpha = alpha),
-            cornerRadius = CornerRadius(cornerRadius, cornerRadius)
-        )
+        drawRect(brush)
     }
 }
 
@@ -106,7 +107,7 @@ fun ShimmerPosterRail(
                 .padding(start = 16.dp)
                 .width(160.dp)
                 .height(20.dp),
-            cornerRadius = 6f
+            cornerRadius = 8f
         )
         Spacer(modifier = Modifier.height(10.dp))
         LazyRow(

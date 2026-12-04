@@ -1177,7 +1177,7 @@ class MpvPlayerController(
         MPVLib.setOptionString("force-seekable", "yes")
         MPVLib.setOptionString("network-timeout", "20")
         MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5")
-        MPVLib.setOptionString("stream-buffer-size", "512KiB")
+        MPVLib.setOptionString("stream-buffer-size", "2MiB")
         applyCachePolicy(asOptions = true)
         MPVLib.setOptionString("index", "default")
         MPVLib.setOptionString("hr-seek", "yes")

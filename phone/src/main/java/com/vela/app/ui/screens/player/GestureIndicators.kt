@@ -1,33 +1,80 @@
 package com.vela.app.ui.screens.player
 
 import android.content.res.Configuration
-import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.vela.player.core.ChapterMarker
 import com.vela.player.core.PlayerConstants.GESTURE_INDICATOR_PADDING_DP
 import com.vela.shared.ui.theme.velaMotion
+import kotlin.math.max
 
 enum class SeekSide {
     LEFT, CENTER, RIGHT
@@ -41,12 +88,19 @@ fun GestureIndicators(
     seekPosition: String? = null,
     seekSide: SeekSide = SeekSide.CENTER,
     swipeSeekPositionMs: Long? = null,
+    swipeSeekAnchorMs: Long? = null,
     swipeSeekDurationMs: Long = 0L,
+    bufferedPositionMs: Long = 0L,
+    scrubPreviewFrame: Bitmap? = null,
+    scrubPreviewSupported: Boolean = false,
+    chapterMarkers: List<ChapterMarker> = emptyList(),
     holdSpeedLabel: String? = null,
     controlsVisible: Boolean = false
 ) {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val motion = MaterialTheme.velaMotion
+    val accent = overlayAccentColor()
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
             visible = volumeLevel != null,
@@ -57,6 +111,7 @@ fun GestureIndicators(
             volumeLevel?.let { level ->
                 VolumeIndicator(
                     level = level,
+                    accent = accent,
                     modifier = Modifier.padding(end = GESTURE_INDICATOR_PADDING_DP.dp)
                 )
             }
@@ -71,6 +126,7 @@ fun GestureIndicators(
             brightnessLevel?.let { level ->
                 BrightnessIndicator(
                     level = level,
+                    accent = accent,
                     modifier = Modifier.padding(start = GESTURE_INDICATOR_PADDING_DP.dp)
                 )
             }
@@ -102,17 +158,28 @@ fun GestureIndicators(
 
         AnimatedVisibility(
             visible = swipeSeekPositionMs != null && swipeSeekDurationMs > 0L,
-            enter = fadeIn(motion.fastEffectsSpec()),
-            exit = fadeOut(motion.fastEffectsSpec()),
+            enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.92f),
+            exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.95f),
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 12.dp)
+                .align(Alignment.Center)
+                .padding(bottom = if (landscape) 24.dp else 56.dp)
         ) {
             val position = swipeSeekPositionMs ?: 0L
+            val anchor = swipeSeekAnchorMs ?: position
+            val chapterLabel = chapterMarkers
+                .lastOrNull { it.positionMs <= position }
+                ?.label
+                ?.takeIf { it.isNotBlank() }
             SwipeSeekHud(
                 positionMs = position,
-                durationMs = swipeSeekDurationMs
+                anchorMs = anchor,
+                durationMs = swipeSeekDurationMs,
+                bufferedMs = bufferedPositionMs,
+                previewFrame = scrubPreviewFrame,
+                expectThumbnail = scrubPreviewSupported,
+                chapterLabel = chapterLabel,
+                accent = accent,
+                landscape = landscape
             )
         }
 
@@ -122,19 +189,20 @@ fun GestureIndicators(
             exit = fadeOut(motion.fastEffectsSpec()),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = maxHeight * 0.18f)
+                .padding(top = maxHeight * 0.16f)
         ) {
             holdSpeedLabel?.let { label ->
                 GesturePill {
                     Icon(
                         imageVector = Icons.Rounded.FastForward,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = accent,
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
                         text = label,
                         style = MaterialTheme.typography.titleSmall.merge(TabularNumbers),
+                        fontWeight = FontWeight.SemiBold,
                         color = Color.White
                     )
                 }
@@ -143,7 +211,148 @@ fun GestureIndicators(
     }
 }
 
-/** 手势提示统一的半透明胶囊；不使用模糊，避免每帧离屏渲染。 */
+/**
+ * 统一的进度跳转缩略图预览卡片：进度条拖动与屏幕中央横向滑动共用。
+ *
+ * 采用 MD3 Expressive 深色容器 + 微弱描边 + 强调色偏移胶囊；
+ * 在 [expectThumbnail] 为 true 但首帧尚未解码完成时预留 16:9 占位流光，防止卡片高度跳变。
+ */
+@Composable
+internal fun ScrubPreviewCard(
+    frame: Bitmap?,
+    expectThumbnail: Boolean,
+    time: String,
+    delta: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    totalTime: String? = null,
+    chapterLabel: String? = null,
+    cardWidth: Dp = 184.dp
+) {
+    val showThumbnailSlot = frame != null || expectThumbnail
+    Surface(
+        color = PreviewSurfaceFill,
+        contentColor = Color.White,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        shadowElevation = 10.dp,
+        modifier = modifier.width(cardWidth)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (showThumbnailSlot) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 5.dp, end = 5.dp, top = 5.dp)
+                        .fillMaxWidth()
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Color(0xFF15171D))
+                ) {
+                    if (frame != null && !frame.isRecycled) {
+                        Image(
+                            bitmap = frame.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        PreviewFramePlaceholder(modifier = Modifier.fillMaxSize())
+                    }
+                    // 底部轻度暗角，让画面自然过渡到时间栏。
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                                )
+                            )
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = time,
+                        style = MaterialTheme.typography.titleSmall.merge(TabularNumbers),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    if (!totalTime.isNullOrBlank()) {
+                        Text(
+                            text = "/ $totalTime",
+                            style = MaterialTheme.typography.labelMedium.merge(TabularNumbers),
+                            color = Color.White.copy(alpha = 0.62f)
+                        )
+                    }
+                    Surface(
+                        color = accent.copy(alpha = 0.22f),
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = delta,
+                            style = MaterialTheme.typography.labelSmall.merge(TabularNumbers),
+                            fontWeight = FontWeight.SemiBold,
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                chapterLabel?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewFramePlaceholder(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "previewPlaceholder")
+    val shift by transition.animateFloat(
+        initialValue = -1f,
+        targetValue = 2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "previewPlaceholderShift"
+    )
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val brush = Brush.linearGradient(
+            colors = listOf(
+                Color(0xFF171A21),
+                Color(0xFF282D38),
+                Color(0xFF171A21)
+            ),
+            start = Offset(w * (shift - 0.5f), 0f),
+            end = Offset(w * (shift + 0.5f), size.height)
+        )
+        drawRect(brush)
+    }
+}
+
+/** 手势提示统一的半透明 MD3 胶囊；不使用模糊，避免每帧离屏渲染。 */
 @Composable
 private fun GesturePill(
     modifier: Modifier = Modifier,
@@ -153,6 +362,8 @@ private fun GesturePill(
         color = GestureFill,
         contentColor = Color.White,
         shape = CircleShape,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+        shadowElevation = 6.dp,
         modifier = modifier
     ) {
         Row(
@@ -164,35 +375,22 @@ private fun GesturePill(
     }
 }
 
-private val GestureFill = Color.Black.copy(alpha = 0.55f)
+private val GestureFill = Color(0xFF111318).copy(alpha = 0.80f)
+private val PreviewSurfaceFill = Color(0xFF111318).copy(alpha = 0.90f)
 private val GestureTrackHeight = 168.dp
 private val TabularNumbers = TextStyle(fontFeatureSettings = "tnum")
 
 @Composable
-private fun SeekTimeHud(
-    positionMs: Long,
-    durationMs: Long,
-    modifier: Modifier = Modifier
-) {
-    GesturePill(modifier = modifier) {
-        Text(
-            text = formatPlaybackTime(positionMs),
-            style = MaterialTheme.typography.titleLarge.merge(TabularNumbers),
-            fontWeight = FontWeight.SemiBold,
-            color = Color.White
-        )
-        Text(
-            text = "/ " + formatPlaybackTime(durationMs),
-            style = MaterialTheme.typography.titleMedium.merge(TabularNumbers),
-            color = Color.White.copy(alpha = 0.64f)
-        )
-    }
-}
-
-@Composable
 private fun SwipeSeekHud(
     positionMs: Long,
+    anchorMs: Long,
     durationMs: Long,
+    bufferedMs: Long,
+    previewFrame: Bitmap?,
+    expectThumbnail: Boolean,
+    chapterLabel: String?,
+    accent: Color,
+    landscape: Boolean,
     modifier: Modifier = Modifier
 ) {
     val progress = if (durationMs > 0L) {
@@ -200,24 +398,91 @@ private fun SwipeSeekHud(
     } else {
         0f
     }
+    val bufferedProgress = if (durationMs > 0L) {
+        (bufferedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val cardWidth = if (landscape) 220.dp else 196.dp
+    val deltaMs = positionMs - anchorMs
+
     Column(
-        modifier = modifier
-            .widthIn(max = 360.dp)
-            .fillMaxWidth()
-            .padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+        modifier = modifier.widthIn(min = cardWidth, max = 264.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        SeekTimeHud(positionMs = positionMs, durationMs = durationMs)
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-            color = Color.White,
-            trackColor = Color.White.copy(alpha = 0.28f),
-            strokeCap = StrokeCap.Round,
-            drawStopIndicator = {}
+        ScrubPreviewCard(
+            frame = previewFrame,
+            expectThumbnail = expectThumbnail,
+            time = formatPlaybackTime(positionMs),
+            totalTime = formatPlaybackTime(durationMs),
+            delta = formatSignedOffset(deltaMs),
+            chapterLabel = chapterLabel,
+            accent = accent,
+            cardWidth = cardWidth
         )
+
+        // M3 Expressive 滑动进度轨道：同步显示长片段缓冲余量、目标进度与竖向胶囊手柄。
+        Surface(
+            color = GestureFill,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+            modifier = Modifier
+                .width(cardWidth)
+                .height(22.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp)
+            ) {
+                val trackHeight = 5.dp.toPx()
+                val handleWidth = 4.dp.toPx()
+                val handleHeight = 13.dp.toPx()
+                val handleGap = 3.dp.toPx()
+                val centerY = size.height / 2f
+                val start = handleWidth / 2f
+                val end = size.width - handleWidth / 2f
+                val span = (end - start).coerceAtLeast(0f)
+                val handleX = start + span * progress
+                val activeEnd = handleX - handleWidth / 2f - handleGap
+                val inactiveStart = handleX + handleWidth / 2f + handleGap
+                val bufferedX = start + span * bufferedProgress
+                val r = trackHeight / 2f
+
+                if (activeEnd > start) {
+                    drawRoundRect(
+                        color = accent,
+                        topLeft = Offset(start, centerY - r),
+                        size = Size(activeEnd - start, trackHeight),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+                if (bufferedX > inactiveStart) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.44f),
+                        topLeft = Offset(inactiveStart, centerY - r),
+                        size = Size(bufferedX - inactiveStart, trackHeight),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+                val tailStart = max(inactiveStart, bufferedX)
+                if (end > tailStart) {
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.22f),
+                        topLeft = Offset(tailStart, centerY - r),
+                        size = Size(end - tailStart, trackHeight),
+                        cornerRadius = CornerRadius(r, r)
+                    )
+                }
+                drawRoundRect(
+                    color = Color.White,
+                    topLeft = Offset(handleX - handleWidth / 2f, centerY - handleHeight / 2f),
+                    size = Size(handleWidth, handleHeight),
+                    cornerRadius = CornerRadius(handleWidth / 2f, handleWidth / 2f)
+                )
+            }
+        }
     }
 }
 
@@ -236,6 +501,7 @@ internal fun formatPlaybackTime(timeMs: Long): String {
 @Composable
 private fun VolumeIndicator(
     level: Float,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     val volumeIcon = when {
@@ -248,6 +514,7 @@ private fun VolumeIndicator(
         icon = volumeIcon,
         value = "${(level * 100).toInt()}%",
         progress = level,
+        accent = accent,
         modifier = modifier
     )
 }
@@ -255,6 +522,7 @@ private fun VolumeIndicator(
 @Composable
 private fun BrightnessIndicator(
     level: Float,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     val brightnessIcon = when {
@@ -267,6 +535,7 @@ private fun BrightnessIndicator(
         icon = brightnessIcon,
         value = "${(level * 100).toInt()}%",
         progress = level,
+        accent = accent,
         modifier = modifier
     )
 }
@@ -287,19 +556,21 @@ private fun SeekIndicator(
         Text(
             text = position,
             style = MaterialTheme.typography.titleSmall.merge(TabularNumbers),
+            fontWeight = FontWeight.SemiBold,
             color = Color.White
         )
     }
 }
 
 /**
- * 音量/亮度提示：竖向胶囊自下而上填充，图标固定在底部，颜色随是否被填充覆盖切换以保持对比度。
+ * 音量/亮度提示：MD3 Expressive 竖向胶囊自下而上填充，图标固定在底部并随覆盖态切换对比色。
  */
 @Composable
 private fun GestureIndicatorCard(
     icon: ImageVector,
     value: String,
     progress: Float,
+    accent: Color,
     modifier: Modifier = Modifier
 ) {
     val level = progress.coerceIn(0f, 1f)
@@ -314,34 +585,51 @@ private fun GestureIndicatorCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelLarge.merge(TabularNumbers),
-            color = Color.White
-        )
-        Box(
+        Surface(
+            color = GestureFill,
+            shape = CircleShape,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium.merge(TabularNumbers),
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = GestureFill,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+            shadowElevation = 6.dp,
             modifier = Modifier
                 .width(52.dp)
                 .height(GestureTrackHeight)
-                .clip(RoundedCornerShape(26.dp))
-                .background(GestureFill),
-            contentAlignment = Alignment.BottomCenter
         ) {
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(animatedLevel)
-                    .background(Color.White)
-            )
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                // 图标中心距底部 26dp（14dp 边距 + 半个 24dp 图标），填充越过中心后图标落在白底上，改用深色。
-                tint = if (animatedLevel * GestureTrackHeight.value > 26f) Color.Black else Color.White,
-                modifier = Modifier
-                    .padding(bottom = 14.dp)
-                    .size(24.dp)
-            )
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fillMaxHeight(animatedLevel)
+                        .background(accent)
+                )
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (animatedLevel * GestureTrackHeight.value > 26f) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        Color.White
+                    },
+                    modifier = Modifier
+                        .padding(bottom = 14.dp)
+                        .size(24.dp)
+                )
+            }
         }
     }
 }

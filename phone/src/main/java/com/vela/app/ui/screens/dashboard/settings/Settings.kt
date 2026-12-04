@@ -1,7 +1,9 @@
 package com.vela.app.ui.screens.dashboard.settings
 
+import com.vela.shared.ui.components.common.VelaTonalIconBadge
 import com.vela.shared.ui.components.common.bottomContentPadding
 import com.vela.shared.ui.components.common.excludeBottom
+import com.vela.shared.ui.components.common.velaPressScale
 import android.os.Build
 import android.content.Context
 import android.content.Intent
@@ -9,8 +11,10 @@ import android.media.MediaCodecList
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -59,6 +63,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vela.app.BuildConfig
 import com.vela.app.download.DownloadRepositoryProvider
 import com.vela.app.ui.components.privacy.PrivateServerSession
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
 import com.vela.player.preferences.PlayerPreferences
 
 /**
@@ -110,7 +115,9 @@ fun Settings(
     }.collectAsState()
     val playerPreferences = remember(context) { PlayerPreferences(context) }
     var playerEngine by remember { mutableStateOf(playerPreferences.getPlayerEngine()) }
-    var hasUnlockedPrivateServer by remember { mutableStateOf(PrivateServerSession.hasUnlocked()) }
+    val unlockedPrivateServerIds by PrivateServerSession.unlockedIds.collectAsState()
+    val hasUnlockedPrivateServer = unlockedPrivateServerIds.isNotEmpty()
+    val guardPrivateServer = rememberPrivateServerGuard()
     val listState = rememberLazyListState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val serverSwitchDialogsState = rememberServerSwitchDialogsState()
@@ -119,13 +126,12 @@ fun Settings(
     var showNetworkDialog by remember { mutableStateOf(false) }
     var editingNetworkTimeout by remember { mutableStateOf<NetworkTimeoutField?>(null) }
 
-    // 从播放设置返回、或解锁私密服务器后回到本页时刷新这些非响应式的状态。
+    // 从播放设置返回时刷新非响应式的播放器引擎设置。
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 playerEngine = playerPreferences.getPlayerEngine()
-                hasUnlockedPrivateServer = PrivateServerSession.hasUnlocked()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -138,10 +144,12 @@ fun Settings(
 
     /** 当前服务器打开配置；其他服务器切换过去（应用首页切换后进入该服务器）。 */
     fun onServerRowClick(server: AuthRepository.SavedServer) {
-        when {
-            server.id == uiState.activeServerId -> configuringServerId = server.id
-            onServerSwitched != null -> serversViewModel.switchServer(server.id, onServerSwitched)
-            else -> serverSwitchViewModel.switchServer(serverId = server.id, activeServerId = uiState.activeServerId)
+        guardPrivateServer(server) {
+            when {
+                server.id == uiState.activeServerId -> configuringServerId = server.id
+                onServerSwitched != null -> serversViewModel.switchServer(server.id, onServerSwitched)
+                else -> serverSwitchViewModel.switchServer(serverId = server.id, activeServerId = uiState.activeServerId)
+            }
         }
     }
 
@@ -154,7 +162,7 @@ fun Settings(
                 scrollBehavior = scrollBehavior,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.background
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
                 )
             )
         }
@@ -177,7 +185,11 @@ fun Settings(
                                     server = server,
                                     isActive = server.id == uiState.activeServerId,
                                     onClick = { onServerRowClick(server) },
-                                    onConfigure = { configuringServerId = server.id }
+                                    onConfigure = {
+                                        guardPrivateServer(server) {
+                                            configuringServerId = server.id
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -191,7 +203,9 @@ fun Settings(
                             )
                         }
                         val activeServer = uiState.savedServers.firstOrNull { it.id == uiState.activeServerId }
-                        if (activeServer?.serverTypeRaw.equals("PEACH", ignoreCase = true)) {
+                        val activeServerAccessible = activeServer != null &&
+                            (!activeServer.isPrivate || activeServer.id in unlockedPrivateServerIds)
+                        if (activeServerAccessible && activeServer.serverTypeRaw.equals("PEACH", ignoreCase = true)) {
                             add {
                                 SettingsRow(
                                     title = stringResource(R.string.peach_manage_title),
@@ -316,7 +330,6 @@ fun Settings(
                             enabled = hasUnlockedPrivateServer,
                             onClick = {
                                 PrivateServerSession.lockAll()
-                                hasUnlockedPrivateServer = false
                                 Toast.makeText(context, R.string.settings_private_servers_locked, Toast.LENGTH_SHORT).show()
                             }
                         )
@@ -443,11 +456,13 @@ fun Settings(
         onAddServer = onAddServer,
         onAddUser = onAddUser,
         onServerSelected = { server, dismissDialog ->
-            serverSwitchViewModel.switchServer(
-                serverId = server.id,
-                activeServerId = uiState.activeServerId,
-                onSwitchComplete = dismissDialog
-            )
+            guardPrivateServer(server) {
+                serverSwitchViewModel.switchServer(
+                    serverId = server.id,
+                    activeServerId = uiState.activeServerId,
+                    onSwitchComplete = dismissDialog
+                )
+            }
         },
         onRequestRemoveServer = serverSwitchDialogsState::requestRemoval,
         onRequestRemoveUser = serverSwitchDialogsState::requestRemoval,
@@ -462,8 +477,8 @@ fun Settings(
 
 private const val ProjectHomeUrl = "https://github.com/ZeroDevi1/Vela"
 
-/** 带图标的分组里，分隔线从文字起点开始（与 iOS 分组列表一致）。 */
-private val IconDividerInset = 64.dp
+/** 带图标的分组里，分隔线从文字起点开始。 */
+private val IconDividerInset = 72.dp
 
 private fun openAppLanguageSettings(context: Context) {
     val appLanguageIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -520,15 +535,20 @@ internal fun SettingsGroup(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 8.dp)
             )
         } else {
             Spacer(modifier = Modifier.height(28.dp))
         }
         Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 rows.forEachIndexed { index, row ->
@@ -574,22 +594,38 @@ internal fun SettingsRow(
     showChevron: Boolean = onClick != null
 ) {
     val alpha = if (enabled) 1f else 0.38f
+    val interactionSource = remember { MutableInteractionSource() }
+    val clickable = onClick != null && enabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .then(if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .heightIn(min = 54.dp)
+            .then(
+                if (clickable) {
+                    Modifier
+                        .velaPressScale(interactionSource, pressedScale = 0.985f)
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                            onClick = onClick
+                        )
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = alpha),
-                modifier = Modifier.size(24.dp)
+            VelaTonalIconBadge(
+                icon = icon,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = alpha),
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = alpha),
+                size = 38.dp,
+                iconSize = 20.dp,
+                cornerRadius = 12.dp
             )
-            Spacer(modifier = Modifier.width(20.dp))
+            Spacer(modifier = Modifier.width(16.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(

@@ -139,12 +139,12 @@ class PlayerPreferences(context: Context) {
         const val MIN_SUBTITLE_DELAY_MS = -10_000
         const val MAX_SUBTITLE_DELAY_MS = 10_000
         const val SUBTITLE_DELAY_STEP_MS = 100
-        const val DEFAULT_PLAYER_CACHE_SIZE_MB = 200
-        const val MAX_PLAYER_CACHE_SIZE_MB = 500
+        const val DEFAULT_PLAYER_CACHE_SIZE_MB = 500
+        const val MAX_PLAYER_CACHE_SIZE_MB = 2000
         const val MIN_PLAYER_CACHE_SIZE_MB = 50
         const val PLAYER_CACHE_SIZE_STEP_MB = 50
-        const val DEFAULT_PLAYER_CACHE_TIME_SECONDS = 180
-        const val MAX_PLAYER_CACHE_TIME_SECONDS = 900
+        const val DEFAULT_PLAYER_CACHE_TIME_SECONDS = 300
+        const val MAX_PLAYER_CACHE_TIME_SECONDS = 1800
         const val MIN_PLAYER_CACHE_TIME_SECONDS = 30
         const val PLAYER_CACHE_TIME_STEP_SECONDS = 30
         const val DEFAULT_SEEK_INTERVAL_SECONDS = 10

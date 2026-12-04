@@ -1,8 +1,16 @@
 package com.vela.app.ui.screens.dashboard.settings
 
 import com.vela.shared.ui.components.common.excludeBottom
+import com.vela.shared.ui.components.common.velaPressScale
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,7 +46,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Icon
@@ -51,12 +61,13 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +77,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +91,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vela.app.ui.components.common.AmoledDialogFrame
 import com.vela.app.ui.components.common.amoledAuthFieldColors
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
 import com.vela.app.ui.screens.auth.ProfileImageLoader
 import com.vela.app.ui.screens.auth.RemoveServerConfirmDialog
 import com.vela.data.repository.AuthRepository
@@ -105,6 +119,10 @@ fun ServersScreen(
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var serverPendingRemoval by remember { mutableStateOf<AuthRepository.SavedServer?>(null) }
     var configuringServerId by remember { mutableStateOf<String?>(null) }
+    val guardPrivateServer = rememberPrivateServerGuard()
+    val listState = rememberLazyListState()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
 
     LaunchedEffect(uiState.actionError) {
         val error = uiState.actionError ?: return@LaunchedEffect
@@ -114,11 +132,18 @@ fun ServersScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
     Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.settings_server_label)) },
+            LargeTopAppBar(
+                title = {
+                    Text(
+                        stringResource(R.string.settings_server_label),
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                scrollBehavior = scrollBehavior,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
@@ -126,16 +151,22 @@ fun ServersScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            val fabInteraction = remember { MutableInteractionSource() }
+            ExtendedFloatingActionButton(
                 onClick = { showAddDialog = true },
+                expanded = fabExpanded,
+                interactionSource = fabInteraction,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = stringResource(R.string.settings_add_server)
-                )
-            }
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = stringResource(R.string.settings_add_server)
+                    )
+                },
+                text = { Text(stringResource(R.string.settings_add_server)) },
+                modifier = Modifier.velaPressScale(fabInteraction, pressedScale = 0.94f)
+            )
         }
     ) { innerPadding ->
         if (uiState.servers.isEmpty() && musicServers.isEmpty()) {
@@ -154,6 +185,7 @@ fun ServersScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding.excludeBottom()),
@@ -172,34 +204,61 @@ fun ServersScreen(
                         isOnline = server.id in uiState.reachableIds,
                         enabled = !uiState.isBusy,
                         onClick = {
-                            viewModel.switchServer(server.id, onServerSwitched)
+                            guardPrivateServer(server) {
+                                viewModel.switchServer(server.id, onServerSwitched)
+                            }
                         },
-                        onConfigure = { configuringServerId = server.id },
+                        onConfigure = {
+                            guardPrivateServer(server) {
+                                configuringServerId = server.id
+                            }
+                        },
                         onSwitchLine = { lineId ->
-                            viewModel.switchServerLine(server.id, lineId, onServerSwitched)
+                            guardPrivateServer(server) {
+                                viewModel.switchServerLine(server.id, lineId, onServerSwitched)
+                            }
                         },
                         onAddUser = { onAddUser(server.serverUrl, server.displayName()) },
                         onRemove = {
                             serverPendingRemoval = server
-                        }
+                        },
+                        modifier = Modifier.animateItem()
                     )
                 }
                 items(musicServers, key = { it.accountKey }) { server ->
-                    ListItem(
-                        headlineContent = { Text(server.displayName, style = MaterialTheme.typography.titleMedium) },
-                        supportingContent = { Text("Navidrome · ${server.username}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingContent = {
-                            Box(Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondaryContainer),
-                                contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
-                            }
-                        },
-                        trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier.clip(MaterialTheme.shapes.large).clickable(enabled = !uiState.isBusy) {
-                            onNavigateToNavidrome(server.accountKey)
-                        }
-                    )
+                    val musicInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = { onNavigateToNavidrome(server.accountKey) },
+                        enabled = !uiState.isBusy,
+                        interactionSource = musicInteraction,
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        ),
+                        modifier = Modifier
+                            .animateItem()
+                            .velaPressScale(musicInteraction, pressedScale = 0.97f)
+                    ) {
+                        ListItem(
+                            headlineContent = { Text(server.displayName, style = MaterialTheme.typography.titleMedium) },
+                            supportingContent = { Text("Navidrome · ${server.username}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            leadingContent = {
+                                Box(
+                                    Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                }
+                            },
+                            trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+                        )
+                    }
                 }
             }
         }
@@ -318,25 +377,51 @@ private fun ServerAccountRow(
     onConfigure: () -> Unit,
     onSwitchLine: (String) -> Unit,
     onAddUser: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var lineMenuExpanded by remember { mutableStateOf(false) }
     val lines = server.resolvedLines()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pulseAlpha by rememberInfiniteTransition(label = "onlinePulse").animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "onlineDotAlpha"
+    )
 
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isOnline) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            }
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .velaPressScale(interactionSource, pressedScale = 0.97f)
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.large)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             contentAlignment = Alignment.Center
         ) {
@@ -366,6 +451,7 @@ private fun ServerAccountRow(
                 Box(
                     modifier = Modifier
                         .size(8.dp)
+                        .graphicsLayer { alpha = if (isOnline) pulseAlpha else 1f }
                         .clip(CircleShape)
                         .background(
                             if (isOnline) OnlineDotColor
@@ -439,6 +525,7 @@ private fun ServerAccountRow(
                 }
             )
         }
+    }
     }
 }
 

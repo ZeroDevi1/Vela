@@ -300,6 +300,9 @@ interface MediaServerApi {
         replaceAllImages: Boolean
     ): ApiResponse<Unit>
 
+    /** 列出条目支持的远程图片提供方及各自支持的图片类型。 */
+    suspend fun getRemoteImageProviders(itemId: String): ApiResponse<List<com.vela.data.model.RemoteImageProviderInfo>>
+
     /** 列出某类图片的远程候选；[providerName] 为 null 时返回全部提供方。 */
     suspend fun getRemoteImages(
         itemId: String,

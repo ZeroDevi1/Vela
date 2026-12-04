@@ -1,10 +1,14 @@
 package com.vela.app.ui.screens.dashboard
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,14 +20,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,11 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -45,6 +51,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vela.shared.R
@@ -104,6 +111,13 @@ internal fun offlineDestinations(): List<DashboardDestination> = listOf(
     DashboardDestination.Settings
 )
 
+/**
+ * TV 端 MD3 侧边导航栏：
+ * - 失焦收起为 60dp 胶囊图标栏，聚焦时弹性展开至 192dp 显示 10 英尺可读标签；
+ * - 内部采用 `focusGroup()` 并拦截左/顶/底越界方向键，避免遥控器焦点跑丢；
+ * - 选中项使用 MD3 `secondaryContainer` 胶囊，聚焦项使用高对比 `primary` 胶囊与轻微缩放；
+ * - 在已选中的导航项按确认键或右键时直接进入右侧内容区。
+ */
 @Composable
 internal fun TvSidebarRail(
     destinations: List<DashboardDestination>,
@@ -115,55 +129,63 @@ internal fun TvSidebarRail(
     modifier: Modifier = Modifier
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
+    val colorScheme = MaterialTheme.colorScheme
     val railWidth by animateDpAsState(
-        targetValue = if (railHasFocus) 120.dp else 30.dp,
+        targetValue = if (railHasFocus) 192.dp else 60.dp,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
         label = "tv_sidebar_width"
     )
-    val itemSlotHeight = 36.dp
-    val itemSpacing = 12.dp
-    val frameVerticalPadding = 22.dp
-    val railHeight = (itemSlotHeight * destinations.size) +
-        (itemSpacing * destinations.lastIndex.coerceAtLeast(0)) +
-        frameVerticalPadding
+    val containerColor by animateColorAsState(
+        targetValue = if (railHasFocus) {
+            colorScheme.surfaceContainerLow.copy(alpha = 0.96f)
+        } else {
+            colorScheme.surfaceContainerLow.copy(alpha = 0.72f)
+        },
+        label = "tv_sidebar_bg"
+    )
 
-    Box(
-        modifier = modifier
-            .width(railWidth)
-            .height(railHeight)
+    Surface(
+        modifier = modifier.width(railWidth),
+        shape = RoundedCornerShape(24.dp),
+        color = containerColor,
+        tonalElevation = if (railHasFocus) 6.dp else 2.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = colorScheme.outlineVariant.copy(alpha = if (railHasFocus) 0.45f else 0.22f)
+        )
     ) {
         Column(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .width(railWidth)
-                .height(railHeight)
+                .fillMaxWidth()
                 .onFocusChanged {
                     railHasFocus = it.hasFocus
                     onRailFocusChanged(it.hasFocus)
                 }
                 .focusGroup()
-                .padding(vertical = 14.dp),
+                .padding(horizontal = 8.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                destinations.forEach { destination ->
-                    TvSidebarItem(
-                        destination = destination,
-                        isSelected = currentRoute == destination.route,
-                        entryFocusRequester = if (currentRoute == destination.route) {
-                            entryFocusRequester
+            destinations.forEachIndexed { index, destination ->
+                val isSelected = currentRoute == destination.route
+                TvSidebarItem(
+                    destination = destination,
+                    isSelected = isSelected,
+                    isFirst = index == 0,
+                    isLast = index == destinations.lastIndex,
+                    entryFocusRequester = if (isSelected) entryFocusRequester else null,
+                    showLabel = railHasFocus,
+                    onMoveRight = onMoveRight,
+                    onClick = {
+                        if (isSelected) {
+                            if (!onMoveRight()) {
+                                onDestinationSelected(destination)
+                            }
                         } else {
-                            null
-                        },
-                        showLabel = railHasFocus,
-                        onMoveRight = onMoveRight,
-                        onClick = { onDestinationSelected(destination) }
-                    )
-                }
+                            onDestinationSelected(destination)
+                        }
+                    }
+                )
             }
         }
     }
@@ -173,16 +195,46 @@ internal fun TvSidebarRail(
 private fun TvSidebarItem(
     destination: DashboardDestination,
     isSelected: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
     entryFocusRequester: FocusRequester?,
     showLabel: Boolean,
     onMoveRight: () -> Boolean,
     onClick: () -> Unit
 ) {
-    val selectedColor = Color.White
+    val colorScheme = MaterialTheme.colorScheme
     var isFocused by remember(destination.route) { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.03f else 1f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+        label = "tv_sidebar_item_scale"
+    )
+    val pillColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> colorScheme.primary
+            isSelected -> colorScheme.secondaryContainer
+            else -> Color.Transparent
+        },
+        label = "tv_sidebar_item_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> colorScheme.onPrimary
+            isSelected -> colorScheme.onSecondaryContainer
+            else -> colorScheme.onSurfaceVariant
+        },
+        label = "tv_sidebar_item_fg"
+    )
+    val pillShape = RoundedCornerShape(999.dp)
 
     Row(
         modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .then(
                 if (entryFocusRequester != null) {
                     Modifier.focusRequester(entryFocusRequester)
@@ -190,62 +242,42 @@ private fun TvSidebarItem(
                     Modifier
                 }
             )
-            .fillMaxWidth()
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
-                    onMoveRight()
-                } else {
-                    false
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.key) {
+                    Key.DirectionRight -> onMoveRight()
+                    Key.DirectionLeft -> true
+                    Key.DirectionUp -> isFirst
+                    Key.DirectionDown -> isLast
+                    else -> false
                 }
             }
             .onFocusChanged { state ->
                 isFocused = state.isFocused
             }
+            .clip(pillShape)
+            .background(pillColor, pillShape)
             .clickable(onClick = onClick)
-            .focusable()
-            .padding(
-                horizontal = if (showLabel) 6.dp else 2.dp,
-                vertical = 6.dp
-            ),
+            .padding(horizontal = if (showLabel) 14.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (showLabel) Arrangement.Start else Arrangement.Center
     ) {
-        if (showLabel) {
-            Box(
-                modifier = Modifier
-                    .width(if (isSelected || isFocused) 2.dp else 0.dp)
-                    .height(20.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (isSelected || isFocused) {
-                            selectedColor.copy(alpha = if (isFocused) 0.95f else 0.72f)
-                        } else {
-                            Color.Transparent
-                        }
-                    )
-            )
-        }
         Icon(
-            imageVector = if (isSelected) destination.selectedIcon else destination.unselectedIcon,
+            imageVector = if (isSelected || isFocused) destination.selectedIcon else destination.unselectedIcon,
             contentDescription = stringResource(destination.labelRes),
-            tint = when {
-                isSelected -> selectedColor
-                isFocused -> Color.White
-                else -> Color.White.copy(alpha = 0.62f)
-            },
-            modifier = Modifier
-                .padding(start = if (showLabel) 8.dp else 0.dp)
-                .size(18.dp)
+            tint = contentColor,
+            modifier = Modifier.size(22.dp)
         )
         if (showLabel) {
             Text(
                 text = stringResource(destination.labelRes),
-                color = if (isSelected || isFocused) Color.White else Color.White.copy(alpha = 0.54f),
-                style = MaterialTheme.typography.labelSmall,
+                color = contentColor,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
-                fontSize = 11.sp,
+                fontSize = 14.sp,
                 maxLines = 1,
-                modifier = Modifier.padding(start = 8.dp)
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp)
             )
         }
     }

@@ -1,9 +1,14 @@
 package com.vela.app.ui.screens.dashboard.home
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,14 +32,19 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.animation.core.animateFloatAsState
+import com.vela.shared.ui.components.common.ShimmerEffect
+import com.vela.shared.ui.components.common.velaPressScale
+import com.vela.shared.ui.theme.velaMotion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -563,7 +573,7 @@ fun FeatureTab(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Box(
             modifier = Modifier
@@ -674,9 +684,55 @@ fun FeatureTab(
                     )
                 }
             }
+            if (resolvedFeaturedItems.value.size > 1) {
+                val activeDot = centeredCardIndex % resolvedFeaturedItems.value.size
+                HeroPageIndicator(
+                    count = resolvedFeaturedItems.value.size,
+                    activeIndex = activeDot,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 6.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun HeroPageIndicator(
+    count: Int,
+    activeIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    val motion = MaterialTheme.velaMotion
+    val primaryColor = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(count) { index ->
+            val selected = index == activeIndex
+            val width by animateDpAsState(
+                targetValue = if (selected) 20.dp else 6.dp,
+                animationSpec = motion.fastSpatialSpec(),
+                label = "heroIndicatorWidth"
+            )
+            val color by animateColorAsState(
+                targetValue = if (selected) primaryColor else Color.White.copy(alpha = 0.38f),
+                animationSpec = motion.fastEffectsSpec(),
+                label = "heroIndicatorColor"
+            )
+            Box(
+                modifier = Modifier
+                    .width(width)
+                    .height(5.dp)
+                    .clip(CircleShape)
+                    .background(color)
+            )
+        }
     }
 }
 
@@ -699,100 +755,91 @@ private fun CategoryChipMenu(
     onCategorySelected: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val menuOptions = remember(selectedCategory) {
-        HomeCategory.all.filterNot { it == selectedCategory }
-    }
     var expanded by remember { mutableStateOf(false) }
+    val motion = MaterialTheme.velaMotion
+    val interactionSource = remember { MutableInteractionSource() }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
+        animationSpec = motion.fastSpatialSpec(),
         label = "category_arrow"
     )
-    val pillShape = RoundedCornerShape(18.dp)
-    val glassGradient = Brush.horizontalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.12f),
-            Color.White.copy(alpha = 0.05f)
-        )
-    )
-    val glassBorder = Color.White.copy(alpha = 0.22f)
+    val pillShape = CircleShape
 
     Box(modifier = modifier) {
-        Row(
-            modifier = Modifier
-                .clip(pillShape)
-                .background(glassGradient)
-                .border(1.dp, glassBorder, pillShape)
-                .clickable { expanded = true }
-                .padding(horizontal = 12.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Surface(
+            onClick = { expanded = true },
+            interactionSource = interactionSource,
+            shape = pillShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
+            contentColor = Color.White,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            modifier = Modifier.velaPressScale(interactionSource, pressedScale = 0.94f)
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.vela_logo),
-                contentDescription = stringResource(R.string.app_name),
-                modifier = Modifier.size(28.dp),
-                contentScale = ContentScale.Fit
-            )
-            Text(
-                text = stringResource(HomeCategory.titleRes(selectedCategory)),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White
-            )
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier
-                    .size(18.dp)
-                    .graphicsLayer(rotationZ = arrowRotation)
-            )
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.vela_logo),
+                    contentDescription = stringResource(R.string.app_name),
+                    modifier = Modifier.size(26.dp),
+                    contentScale = ContentScale.Fit
+                )
+                Text(
+                    text = stringResource(HomeCategory.titleRes(selectedCategory)),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer(rotationZ = arrowRotation)
+                )
+            }
         }
 
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = Color.Transparent,
-            shadowElevation = 0.dp,
-            tonalElevation = 0.dp,
-            border = null,
-            modifier = Modifier.background(Color.Transparent)
+            shape = RoundedCornerShape(20.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
-            Column(
-                modifier = Modifier.padding(6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                menuOptions.forEach { category ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(pillShape)
-                            .background(glassGradient)
-                            .border(1.dp, glassBorder, pillShape)
-                            .clickable {
-                                expanded = false
-                                onCategorySelected(category)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+            HomeCategory.all.forEach { category ->
+                val isCurrent = category == selectedCategory
+                DropdownMenuItem(
+                    text = {
                         Text(
                             text = stringResource(HomeCategory.titleRes(category)),
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isCurrent) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
                         )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier
-                                .size(16.dp)
-                                .graphicsLayer(rotationZ = -90f)
-                        )
+                    },
+                    trailingIcon = if (isCurrent) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!isCurrent) onCategorySelected(category)
                     }
-                }
+                )
             }
         }
     }
@@ -852,11 +899,16 @@ private fun FeatureHeroCard(
     val contentScale = 1f - (0.05f * scrollInfluence)
     val contentShift = 12f * scrollInfluence
 
+    val heroInteraction = remember { MutableInteractionSource() }
+    val backgroundColor = MaterialTheme.colorScheme.background
+
     Card(
         onClick = onClick,
+        interactionSource = heroInteraction,
         modifier = modifier
             .fillMaxWidth()
-            .height(heroSizing.height),
+            .height(heroSizing.height)
+            .velaPressScale(heroInteraction, pressedScale = 0.985f),
         shape = RoundedCornerShape(heroSizing.cardCornerRadius),
         colors = CardDefaults.cardColors(containerColor = Color.Transparent)
     ) {
@@ -973,9 +1025,9 @@ private fun FeatureHeroCard(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color.Transparent,
-                                0.45f to Color.Black.copy(alpha = heroSizing.bottomEdgeAlpha * 0.22f),
-                                0.78f to Color.Black.copy(alpha = heroSizing.bottomEdgeAlpha * 0.62f),
-                                1.0f to Color.Black.copy(alpha = heroSizing.bottomEdgeAlpha)
+                                0.45f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.28f),
+                                0.78f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.72f),
+                                1.0f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha)
                             )
                         )
                     )
@@ -1077,12 +1129,14 @@ internal fun UserProfileAvatar(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.1f))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        modifier = modifier.velaPressScale(interactionSource, pressedScale = 0.90f)
     ) {
         ProfileImageLoader(
             imageUrl = imageUrl,
@@ -1097,19 +1151,13 @@ private fun FeatureHeroSkeleton(
     heroHeight: Dp,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    ShimmerEffect(
         modifier = modifier
             .fillMaxWidth()
             .height(heroHeight),
-        shape = RoundedCornerShape(0.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        )
-    }
+        cornerRadius = 0f,
+        shape = RoundedCornerShape(0.dp)
+    )
 }
 
 @Composable

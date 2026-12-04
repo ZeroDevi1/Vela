@@ -3,10 +3,14 @@ package com.vela.app.ui.screens.dashboard.media
 import android.text.format.DateFormat
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,10 +90,10 @@ import java.util.Date
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
-/** 选中页签、焦点描边、角标的强调色（Emby TV 的绿色）。 */
+/** 兼容旧引用的强调色常量；组件内部优先使用 `MaterialTheme.colorScheme.primary`。 */
 internal val LibraryAccent = Color(0xFF52B54B)
 
-private val CardCorner = 6.dp
+private val CardCorner = 12.dp
 private val FocusBorderWidth = 3.dp
 
 /** 获得焦点的卡片放大比例：经验值，放大后不压到相邻卡片（网格间距 16dp）。 */
@@ -112,7 +117,11 @@ internal fun LibraryTabRow(
         delay(TAB_SELECT_DELAY_MS)
         onSelect(tab)
     }
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val colorScheme = MaterialTheme.colorScheme
+    Row(
+        modifier = modifier.focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         tabs.forEach { tab ->
             val isSelected = tab == selected
             Box(
@@ -120,15 +129,19 @@ internal fun LibraryTabRow(
                     .onFocusChanged { state ->
                         if (state.isFocused) focusedTab = tab else if (focusedTab == tab) focusedTab = null
                     }
-                    .tvFocusHighlight(RoundedCornerShape(8.dp))
+                    .tvFocusHighlight(CircleShape)
+                    .background(
+                        color = if (isSelected) colorScheme.secondaryContainer else Color.Transparent,
+                        shape = CircleShape
+                    )
                     .clickable { onSelect(tab) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Text(
                     text = stringResource(tab.labelRes(contentType)),
-                    color = if (isSelected) LibraryAccent else Color.White.copy(alpha = 0.85f),
-                    fontSize = 22.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    color = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurface.copy(alpha = 0.85f),
+                    fontSize = 20.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                 )
             }
         }
@@ -179,16 +192,23 @@ internal fun TitleIndexRail(
         // 遥控器在索引栏内移动时由焦点自己滚动，不在这里抢
         if (index >= 0 && !railFocused) listState.animateScrollToItem((index - 3).coerceAtLeast(0))
     }
+    val colorScheme = MaterialTheme.colorScheme
     LazyColumn(
         state = listState,
         modifier = modifier
-            .width(36.dp)
+            .width(38.dp)
+            .focusGroup()
             .onFocusChanged { railFocused = it.hasFocus }
             .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
-                    onEnterGrid()
-                    true
-                } else false
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionRight -> {
+                        onEnterGrid()
+                        true
+                    }
+                    Key.DirectionLeft -> true
+                    else -> false
+                }
             },
         horizontalAlignment = Alignment.CenterHorizontally,
         contentPadding = PaddingValues(vertical = 8.dp)
@@ -197,14 +217,18 @@ internal fun TitleIndexRail(
             val isActive = head == activeHead
             Box(
                 modifier = Modifier
-                    .size(30.dp, 24.dp)
-                    .tvFocusHighlight(RoundedCornerShape(6.dp))
+                    .size(32.dp, 26.dp)
+                    .tvFocusHighlight(RoundedCornerShape(8.dp))
+                    .background(
+                        color = if (isActive) colorScheme.primaryContainer.copy(alpha = 0.55f) else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp)
+                    )
                     .clickable { onSelect(head) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = head,
-                    color = if (isActive) LibraryAccent else Color.White.copy(alpha = 0.6f),
+                    color = if (isActive) colorScheme.primary else colorScheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal
                 )
@@ -224,7 +248,7 @@ internal fun LibraryToolbar(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier.width(48.dp),
+        modifier = modifier.width(52.dp).focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -241,11 +265,29 @@ private fun ToolbarButton(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
-    val background by animateColorAsState(if (focused) Color.White else Color.Transparent, label = "toolbar_bg")
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.1f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "toolbar_scale"
+    )
+    val background by animateColorAsState(
+        targetValue = when {
+            focused -> colorScheme.primary
+            active -> colorScheme.secondaryContainer
+            else -> colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+        },
+        label = "toolbar_bg"
+    )
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(44.dp)
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .onFocusChanged { focused = it.isFocused }
             .clip(CircleShape)
             .background(background)
@@ -256,9 +298,9 @@ private fun ToolbarButton(
             imageVector = icon,
             contentDescription = stringResource(labelRes),
             tint = when {
-                focused -> Color.Black
-                active -> LibraryAccent
-                else -> Color.White.copy(alpha = 0.8f)
+                focused -> colorScheme.onPrimary
+                active -> colorScheme.onSecondaryContainer
+                else -> colorScheme.onSurfaceVariant
             },
             modifier = Modifier.size(22.dp)
         )
@@ -310,9 +352,18 @@ internal fun LibraryGridCard(
     showWatchedState: Boolean = true
 ) {
     val context = LocalContext.current
+    val colorScheme = MaterialTheme.colorScheme
     val imageUrl = rememberItemImageUrl(item, mediaRepository, landscape)
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) FocusedCardScale else 1f, label = "card_scale")
+    val scale by animateFloatAsState(
+        targetValue = if (focused) FocusedCardScale else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "card_scale"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) colorScheme.primary else Color.Transparent,
+        label = "card_border"
+    )
     val unknownTitle = stringResource(R.string.search_result_unknown_title)
     val title = if (landscape && item.type == "Episode") item.seriesName ?: item.name ?: unknownTitle
         else item.name ?: unknownTitle
@@ -333,9 +384,9 @@ internal fun LibraryGridCard(
                     focused = state.isFocused
                     if (state.isFocused) onFocused()
                 }
-                .border(FocusBorderWidth, if (focused) LibraryAccent else Color.Transparent, RoundedCornerShape(CardCorner))
+                .border(FocusBorderWidth, borderColor, RoundedCornerShape(CardCorner))
                 .clip(RoundedCornerShape(CardCorner))
-                .background(Brush.verticalGradient(listOf(Color(0xFF2A2A2E), Color(0xFF1A1A1D))))
+                .background(Brush.verticalGradient(listOf(colorScheme.surfaceContainerHighest, colorScheme.surfaceContainer)))
                 .clickable(onClick = onClick)
         ) {
             // 占位：图片缺失或加载失败时显示标题
@@ -400,16 +451,17 @@ private fun BaseItemDto.cardSubtitle(): String {
 /** 右上角状态：剧集显示未看集数（绿色圆形），已看完的条目显示绿色对勾。 */
 @Composable
 private fun ItemStateBadge(item: BaseItemDto, modifier: Modifier) {
+    val colorScheme = MaterialTheme.colorScheme
     val unplayed = item.userData?.unplayedItemCount
     when {
         item.type == "Series" && unplayed != null && unplayed > 0 -> Surface(
             modifier = modifier.heightIn(min = 22.dp),
             shape = CircleShape,
-            color = LibraryAccent
+            color = colorScheme.primary
         ) {
             Text(
                 text = if (unplayed > 99) "99+" else unplayed.toString(),
-                color = Color.White,
+                color = colorScheme.onPrimary,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -418,9 +470,9 @@ private fun ItemStateBadge(item: BaseItemDto, modifier: Modifier) {
         item.userData?.played == true || (item.type == "Series" && unplayed == 0) -> Surface(
             modifier = modifier.size(22.dp),
             shape = CircleShape,
-            color = LibraryAccent
+            color = colorScheme.primary
         ) {
-            Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.padding(3.dp))
+            Icon(Icons.Filled.Check, contentDescription = null, tint = colorScheme.onPrimary, modifier = Modifier.padding(3.dp))
         }
     }
 }
@@ -514,16 +566,19 @@ internal fun GenreFilterDialog(
 
 @Composable
 private fun DialogPanel(title: String, content: @Composable () -> Unit) {
+    val colorScheme = MaterialTheme.colorScheme
     Surface(
-        color = Color(0xFF1E1E21),
-        shape = RoundedCornerShape(12.dp),
+        color = colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(24.dp),
+        tonalElevation = 6.dp,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.4f)),
         modifier = Modifier.width(DialogWidth)
     ) {
-        Column(modifier = Modifier.padding(vertical = 16.dp)) {
+        Column(modifier = Modifier.padding(vertical = 18.dp)) {
             Text(
                 text = title,
-                color = Color.White,
-                fontSize = 20.sp,
+                color = colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
             )
@@ -531,7 +586,9 @@ private fun DialogPanel(title: String, content: @Composable () -> Unit) {
             Column(
                 modifier = Modifier
                     .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState())
+                    .focusGroup()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) { content() }
         }
     }
@@ -545,30 +602,45 @@ private fun DialogRow(
     modifier: Modifier = Modifier,
     trailingIcon: ImageVector? = null
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
+    val bgColor by animateColorAsState(
+        targetValue = when {
+            focused -> colorScheme.primary
+            selected -> colorScheme.secondaryContainer
+            else -> Color.Transparent
+        },
+        label = "dialog_row_bg"
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .onFocusChanged { focused = it.isFocused }
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (focused) Color.White else Color.Transparent)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             color = when {
-                focused -> Color.Black
-                selected -> LibraryAccent
-                else -> Color.White
+                focused -> colorScheme.onPrimary
+                selected -> colorScheme.onSecondaryContainer
+                else -> colorScheme.onSurface
             },
             fontSize = 16.sp,
+            fontWeight = if (focused || selected) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.weight(1f)
         )
         trailingIcon?.let {
-            Icon(it, contentDescription = null, tint = if (focused) Color.Black else LibraryAccent, modifier = Modifier.size(18.dp))
+            Icon(
+                imageVector = it,
+                contentDescription = null,
+                tint = if (focused) colorScheme.onPrimary else colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

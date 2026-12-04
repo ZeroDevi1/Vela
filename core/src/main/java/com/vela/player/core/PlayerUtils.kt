@@ -29,22 +29,25 @@ import com.vela.player.preferences.PlayerPreferences
 @UnstableApi
 object PlayerUtils {
     private const val MEBIBYTE = 1024 * 1024
-    private const val MAX_PLAYBACK_BUFFER_MS = 900_000
-    private const val WIFI_MAX_PLAYBACK_BUFFER_MS = 3_600_000
-    private const val WIFI_LOW_RAM_CACHE_TIME_SECONDS = 600
-    private const val WIFI_MID_RAM_CACHE_TIME_SECONDS = 1_200
-    private const val WIFI_HIGH_RAM_CACHE_TIME_SECONDS = 1_800
-    private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 128
-    private const val WIFI_MID_RAM_CACHE_SIZE_MB = 256
-    private const val WIFI_HIGH_RAM_CACHE_SIZE_MB = 384
+    private const val MAX_PLAYBACK_BUFFER_MS = 180_000
+    private const val WIFI_MAX_PLAYBACK_BUFFER_MS = 300_000
+    private const val WIFI_LOW_RAM_CACHE_TIME_SECONDS = 900
+    private const val WIFI_MID_RAM_CACHE_TIME_SECONDS = 1_800
+    private const val WIFI_HIGH_RAM_CACHE_TIME_SECONDS = 2_400
+    private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 160
+    private const val WIFI_MID_RAM_CACHE_SIZE_MB = 320
+    private const val WIFI_HIGH_RAM_CACHE_SIZE_MB = 512
+    private const val WIFI_DISK_CACHE_FLOOR_MB = 1024
     private const val LOW_RAM_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L
     private const val MID_RAM_TOTAL_BYTES = 8L * 1024L * 1024L * 1024L
-    private const val ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS = 30_000
-    private const val ASYNC_MIN_PLAYBACK_BUFFER_MS = 15_000
-    private const val BATTERY_MAX_PLAYBACK_BUFFER_MS = 30_000
+    private const val ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS = 60_000
+    private const val BATTERY_MAX_PLAYBACK_BUFFER_MS = 45_000
     private const val BATTERY_MIN_PLAYBACK_BUFFER_MS = 15_000
-    private const val ASYNC_LOW_RAM_TARGET_BUFFER_BYTES = 64 * MEBIBYTE
-    private const val DEFAULT_MIN_PLAYBACK_BUFFER_MS = 15_000
+    private const val LOW_RAM_TARGET_BUFFER_BYTES = 64 * MEBIBYTE
+    private const val MID_RAM_TARGET_BUFFER_BYTES = 160 * MEBIBYTE
+    private const val HIGH_RAM_TARGET_BUFFER_BYTES = 256 * MEBIBYTE
+    private const val DEFAULT_MIN_PLAYBACK_BUFFER_MS = 30_000
+    private const val EXO_BACK_BUFFER_MS = 30_000
     private const val BUFFER_FOR_PLAYBACK_MS = 500
     private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
     private const val MIN_LOADABLE_RETRY_COUNT = 6
@@ -185,13 +188,37 @@ object PlayerUtils {
         }
     }
 
+    /**
+     * 计算播放器共享磁盘缓存预算（MiB），兼顾长片段连续缓存与设备剩余存储安全余量。
+     */
+    fun diskCacheSizeMb(
+        context: Context,
+        playerPreferences: PlayerPreferences = PlayerPreferences(context)
+    ): Int {
+        val appContext = context.applicationContext
+        val userMb = playerPreferences.getPlayerCacheSizeMb()
+        val desiredMb = if (isUnmeteredNetwork(appContext)) {
+            maxOf(userMb, WIFI_DISK_CACHE_FLOOR_MB)
+        } else {
+            userMb
+        }
+        val usableMb = runCatching {
+            (appContext.cacheDir.usableSpace / (1024L * 1024L)).toInt()
+        }.getOrDefault(0)
+        val storageCapMb = if (usableMb > 0) (usableMb / 5).coerceAtLeast(PlayerPreferences.MIN_PLAYER_CACHE_SIZE_MB) else desiredMb
+        return minOf(desiredMb, storageCapMb).coerceIn(
+            PlayerPreferences.MIN_PLAYER_CACHE_SIZE_MB,
+            PlayerPreferences.MAX_PLAYER_CACHE_SIZE_MB
+        )
+    }
+
     @UnstableApi
     fun createStreamingMediaSource(
         context: Context,
         mediaItem: MediaItem,
         requestHeaders: Map<String, String> = emptyMap()
     ): MediaSource {
-        val cacheSizeMb = PlayerPreferences(context).getPlayerCacheSizeMb()
+        val cacheSizeMb = diskCacheSizeMb(context)
         val dataSourceFactory = PlayerCacheManager.createDataSourceFactory(
             context = context,
             cacheSizeMb = cacheSizeMb,
@@ -218,7 +245,7 @@ object PlayerUtils {
         requestHeaders: Map<String, String> = emptyMap(),
         timeoutMs: Int? = null
     ): DataSource.Factory {
-        val cacheSizeMb = PlayerPreferences(context).getPlayerCacheSizeMb()
+        val cacheSizeMb = diskCacheSizeMb(context)
         return PlayerCacheManager.createDataSourceFactory(
             context = context,
             cacheSizeMb = cacheSizeMb,
@@ -245,6 +272,44 @@ object PlayerUtils {
     }
 
     @UnstableApi
+    fun prefetchStreamingRange(
+        context: Context,
+        streamUri: Uri,
+        cacheKey: String?,
+        startPosition: Long,
+        maxBytes: Long,
+        requestHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Int? = null,
+        shouldContinue: () -> Boolean = { true }
+    ): Long {
+        return PlayerCacheManager.prefetchRangeToCache(
+            context = context,
+            uri = streamUri,
+            cacheKey = cacheKey,
+            startPosition = startPosition,
+            maxBytes = maxBytes,
+            defaultRequestHeaders = requestHeaders,
+            timeoutMs = timeoutMs,
+            shouldContinue = shouldContinue
+        )
+    }
+
+    @UnstableApi
+    fun getContiguousCachedBytes(
+        context: Context,
+        cacheKey: String,
+        position: Long,
+        maxLength: Long
+    ): Long {
+        return PlayerCacheManager.getContiguousCachedBytes(
+            context = context,
+            cacheKey = cacheKey,
+            position = position,
+            maxLength = maxLength
+        )
+    }
+
+    @UnstableApi
     private fun createLoadControl(
         context: Context,
         playerPreferences: PlayerPreferences,
@@ -256,24 +321,27 @@ object PlayerUtils {
         val asyncMediaCodecEnabled = playerPreferences.isHardwareAccelerationEnabled() &&
             playerPreferences.isAsyncMediaCodecEnabled()
         val lowRamDevice = context.isLowRamDevice()
+        val totalRam = context.deviceTotalMemoryBytes()
         val maxPlaybackBufferMs = when {
-            unconstrainedCache -> WIFI_MAX_PLAYBACK_BUFFER_MS
             batteryOptimizationEnabled -> BATTERY_MAX_PLAYBACK_BUFFER_MS
-            asyncMediaCodecEnabled && lowRamDevice -> ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS
+            lowRamDevice || (totalRam in 1L..LOW_RAM_TOTAL_BYTES) -> ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS
+            unconstrainedCache -> WIFI_MAX_PLAYBACK_BUFFER_MS
             else -> MAX_PLAYBACK_BUFFER_MS
         }
         val maxBufferMs = when {
-            unconstrainedCache -> WIFI_MAX_PLAYBACK_BUFFER_MS
             bufferOverride != null -> bufferOverride.maxBufferMs
+            unconstrainedCache && !batteryOptimizationEnabled -> maxPlaybackBufferMs
             else -> minOf(requestedCacheTimeMs, maxPlaybackBufferMs)
         }
-        val minPlaybackBufferMs = when {
-            batteryOptimizationEnabled -> BATTERY_MIN_PLAYBACK_BUFFER_MS
-            asyncMediaCodecEnabled -> ASYNC_MIN_PLAYBACK_BUFFER_MS
-            else -> DEFAULT_MIN_PLAYBACK_BUFFER_MS
+        // 持续滑动高水位：非省电模式下把 minBufferMs 抬高至 maxBufferMs 的 2/3，
+        // 避免 DefaultLoadControl 填满后停止拉流、等缓冲掉回 15s 才重新续流导致的锯齿式卡顿。
+        val continuousFloorMs = if (batteryOptimizationEnabled) {
+            BATTERY_MIN_PLAYBACK_BUFFER_MS
+        } else {
+            maxOf(DEFAULT_MIN_PLAYBACK_BUFFER_MS, (maxBufferMs * 2) / 3)
         }
         val minBufferMs = bufferOverride?.minBufferMs?.coerceAtMost(maxBufferMs)
-            ?: minOf(maxBufferMs, minPlaybackBufferMs)
+            ?: minOf(maxBufferMs, continuousFloorMs)
         val playbackBufferMs = bufferOverride?.bufferForPlaybackMs?.coerceAtMost(minBufferMs)
             ?: if (batteryOptimizationEnabled) {
                 minOf(1_500, minBufferMs)
@@ -288,9 +356,11 @@ object PlayerUtils {
                 minOf(BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS, maxBufferMs)
             }
 
+        // 限制 ExoPlayer 内存分配上限防高码率 OOM，长片段持续缓存由共享磁盘缓存接管。
         val targetBufferBytes = when {
-            asyncMediaCodecEnabled && lowRamDevice -> ASYNC_LOW_RAM_TARGET_BUFFER_BYTES
-            else -> C.LENGTH_UNSET
+            lowRamDevice || (totalRam in 1L..LOW_RAM_TOTAL_BYTES) -> LOW_RAM_TARGET_BUFFER_BYTES
+            totalRam == 0L || totalRam <= MID_RAM_TOTAL_BYTES -> MID_RAM_TARGET_BUFFER_BYTES
+            else -> HIGH_RAM_TARGET_BUFFER_BYTES
         }
 
         Log.d(
@@ -309,8 +379,9 @@ object PlayerUtils {
                 playbackBufferMs,
                 rebufferPlaybackMs
             )
+            .setBackBuffer(EXO_BACK_BUFFER_MS, true)
             .setTargetBufferBytes(targetBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
     }
 

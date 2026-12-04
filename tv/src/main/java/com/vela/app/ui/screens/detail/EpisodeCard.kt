@@ -65,7 +65,7 @@ fun EpisodeCard(
             .fillMaxWidth()
             .tvCardFocus(RoundedCornerShape(12.dp)),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF1A1A1A)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
         shape = RoundedCornerShape(12.dp)
     ) {
@@ -146,7 +146,7 @@ fun EpisodeCard(
                             Surface(
                                 modifier = Modifier.size(20.dp),
                                 shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF4CAF50)
+                                color = MaterialTheme.colorScheme.primary
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -155,7 +155,7 @@ fun EpisodeCard(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = "Watched",
-                                        tint = Color.White,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
@@ -243,7 +243,7 @@ fun EpisodeCardSkeleton(
         modifier = modifier.fillMaxWidth(),
         enabled = false,
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF1A1A1A)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
         shape = RoundedCornerShape(12.dp)
     ) {

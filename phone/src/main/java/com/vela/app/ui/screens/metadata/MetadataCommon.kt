@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,9 +35,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.remoteSearchTypeFor
 import com.vela.data.network.HttpStatusException
@@ -214,6 +217,49 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
         text = text,
         style = MaterialTheme.typography.titleMedium,
         color = MaterialTheme.colorScheme.primary,
+        modifier = modifier
+    )
+}
+
+/** 解析远程候选图的预览地址对（主地址 + 回退地址，兼容 Emby 代理与 Jellyfin 直连）。 */
+@Composable
+internal fun rememberRemoteImagePreviewUrls(
+    rawUrl: String?,
+    mediaRepository: MediaRepository
+): Pair<String, String?>? {
+    val resolved by produceState<Pair<String, String?>?>(
+        initialValue = rawUrl?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }?.let { it to null },
+        key1 = rawUrl,
+        key2 = mediaRepository
+    ) {
+        value = mediaRepository.resolveRemoteImagePreviewUrls(rawUrl)
+    }
+    return resolved
+}
+
+/** 加载远程图片预览；主地址加载失败时自动切换到回退地址（代理/直连互备）。 */
+@Composable
+internal fun RemotePreviewImage(
+    rawUrl: String?,
+    mediaRepository: MediaRepository,
+    contentDescription: String?,
+    contentScale: ContentScale,
+    modifier: Modifier = Modifier
+) {
+    val urls = rememberRemoteImagePreviewUrls(rawUrl, mediaRepository) ?: return
+    var useFallback by remember(urls.first, urls.second) { mutableStateOf(false) }
+    val model = if (useFallback && urls.second != null) urls.second else urls.first
+    AsyncImage(
+        model = model,
+        contentDescription = contentDescription,
+        contentScale = contentScale,
+        onError = {
+            if (!useFallback && urls.second != null) {
+                useFallback = true
+            }
+        },
         modifier = modifier
     )
 }

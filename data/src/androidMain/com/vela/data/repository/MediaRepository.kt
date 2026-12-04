@@ -1,6 +1,7 @@
 package com.vela.data.repository
 
 import android.content.Context
+import android.net.Uri
 import kotlin.coroutines.cancellation.CancellationException
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -44,6 +45,7 @@ import com.vela.data.network.HttpStatusException
 import com.vela.data.network.NetworkModule
 import com.vela.data.network.ServerType
 import com.vela.data.network.serverTypeOf
+import com.vela.data.network.tokenQueryParameter
 import com.vela.data.peach.PeachApiException
 import com.vela.data.peach.PeachArtwork
 import com.vela.data.peach.PeachCredential
@@ -90,6 +92,9 @@ class MediaRepository(private val context: Context) {
         private val PROVIDER_KEYS = listOf("Imdb", "Tmdb", "Tvdb")
         private const val DISPLAY_PREFERENCES_CLIENT = "emby"
         private const val STRM_PLAYLIST_PEEK_BYTES = 8_192L
+        /** 同步访问外部刮削源并下载图片（如 RemoteSearch/Apply?ReplaceAllImages=true）的最低超时。 */
+        private const val LONG_METADATA_TIMEOUT_MS = 180_000
+        private const val LONG_METADATA_CONNECT_TIMEOUT_MS = 15_000
         /** Jellyfin 条目 ID 的形态（无连字符 GUID）；Emby 的条目 ID 是纯数字，媒体源 ID 是 `mediasource_N`。 */
         private val JELLYFIN_ITEM_ID = Regex("[0-9a-fA-F]{32}")
     }
@@ -208,6 +213,31 @@ class MediaRepository(private val context: Context) {
     }
 
     private suspend fun getApi(): MediaServerApi? = getApiSession()?.api
+
+    /**
+     * 为同步调用外部元数据/图片/字幕提供方的接口提供延长超时会话。
+     *
+     * Jellyfin（ItemLookupController.ApplySearchCriteria）与 Emby（RemoteSearchService）
+     * 在 `Items/RemoteSearch/Apply?ReplaceAllImages=true` 等接口上会同步完成远程刮削、
+     * 图片下载与落盘后再返回 204，常规 10s socket / 30s call 超时极易触发 `Socket timeout has expired`。
+     */
+    private suspend fun getLongRunningApi(
+        minTimeoutMs: Int = LONG_METADATA_TIMEOUT_MS
+    ): MediaServerApi? {
+        val config = getSessionConfig() ?: return null
+        val longTimeout = NetworkTimeoutConfig(
+            requestTimeoutMs = maxOf(config.timeoutConfig.requestTimeoutMs, minTimeoutMs),
+            connectionTimeoutMs = maxOf(config.timeoutConfig.connectionTimeoutMs, LONG_METADATA_CONNECT_TIMEOUT_MS),
+            socketTimeoutMs = maxOf(config.timeoutConfig.socketTimeoutMs, minTimeoutMs)
+        )
+        return NetworkModule.createMediaServerApi(
+            baseUrl = config.serverUrl,
+            accessToken = config.accessToken,
+            serverType = config.serverType,
+            storageDir = context.filesDir,
+            timeoutConfig = longTimeout
+        )
+    }
 
     private suspend fun getUserId(): String? = getApiSession()?.userId
 
@@ -879,19 +909,24 @@ class MediaRepository(private val context: Context) {
         replaceAllMetadata: Boolean = false
     ): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val response = api.refreshItem(
-                itemId = itemId,
-                recursive = recursive,
-                metadataRefreshMode = metadataRefreshMode,
-                imageRefreshMode = imageRefreshMode,
-                replaceAllMetadata = replaceAllMetadata
-            )
+            val api = getLongRunningApi()
+                ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
+            val response = NetworkModule.withoutLineFailover {
+                api.refreshItem(
+                    itemId = itemId,
+                    recursive = recursive,
+                    metadataRefreshMode = metadataRefreshMode,
+                    imageRefreshMode = imageRefreshMode,
+                    replaceAllMetadata = replaceAllMetadata
+                )
+            }
             if (response.isSuccessful) {
                 Result.success(Unit)
             } else {
                 Result.failure(Exception("Failed to refresh item: ${response.code()} - ${response.message()}"))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -956,21 +991,35 @@ class MediaRepository(private val context: Context) {
         itemId: String,
         searchType: String,
         searchInfo: com.vela.data.model.RemoteSearchInfo
-    ): Result<List<com.vela.data.model.RemoteSearchResult>> = remoteMetadataCall("search metadata") { api ->
+    ): Result<List<com.vela.data.model.RemoteSearchResult>> = remoteMetadataCall(
+        action = "search metadata",
+        longRunning = true
+    ) { api ->
         api.remoteSearch(
             searchType = searchType,
             query = com.vela.data.model.RemoteSearchQuery(itemId = itemId, searchInfo = searchInfo)
         )
     }.map { it.orEmpty() }
 
-    /** 应用识别结果；服务端在返回前已完成元数据刷新。 */
+    /** 应用识别结果；服务端在返回前会同步完成元数据刷新与图片替换。 */
     suspend fun applyRemoteMetadata(
         itemId: String,
         result: com.vela.data.model.RemoteSearchResult,
         replaceAllImages: Boolean
-    ): Result<Unit> = remoteMetadataCall("apply metadata") { api ->
+    ): Result<Unit> = remoteMetadataCall(
+        action = "apply metadata",
+        longRunning = true
+    ) { api ->
         api.applyRemoteSearchResult(itemId, result, replaceAllImages)
     }.map { }
+
+    suspend fun getRemoteImageProviders(itemId: String): Result<List<com.vela.data.model.RemoteImageProviderInfo>> =
+        remoteMetadataCall(
+            action = "load remote image providers",
+            longRunning = true
+        ) { api ->
+            api.getRemoteImageProviders(itemId)
+        }.map { it.orEmpty() }
 
     suspend fun getRemoteImages(
         itemId: String,
@@ -979,7 +1028,10 @@ class MediaRepository(private val context: Context) {
         includeAllLanguages: Boolean = false,
         startIndex: Int? = null,
         limit: Int? = null
-    ): Result<com.vela.data.model.RemoteImageResult> = remoteMetadataCall("load remote images") { api ->
+    ): Result<com.vela.data.model.RemoteImageResult> = remoteMetadataCall(
+        action = "load remote images",
+        longRunning = true
+    ) { api ->
         api.getRemoteImages(
             itemId = itemId,
             imageType = imageType.apiValue,
@@ -997,7 +1049,10 @@ class MediaRepository(private val context: Context) {
     ): Result<Unit> {
         val url = image.url?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalArgumentException("Remote image has no url"))
-        return remoteMetadataCall("download remote image") { api ->
+        return remoteMetadataCall(
+            action = "download remote image",
+            longRunning = true
+        ) { api ->
             api.downloadRemoteImage(
                 itemId = itemId,
                 imageType = imageType.apiValue,
@@ -1039,7 +1094,7 @@ class MediaRepository(private val context: Context) {
         val encoded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         }
-        return remoteMetadataCall("upload image") { api ->
+        return remoteMetadataCall("upload image", longRunning = true) { api ->
             api.uploadItemImage(itemId, imageType, encoded, mimeType)
         }.map { }
     }
@@ -1061,12 +1116,12 @@ class MediaRepository(private val context: Context) {
         language: String,
         mediaSourceId: String?
     ): Result<List<com.vela.data.model.RemoteSubtitleInfo>> =
-        remoteMetadataCall("search subtitles") { api ->
+        remoteMetadataCall("search subtitles", longRunning = true) { api ->
             api.searchRemoteSubtitles(itemId, language, mediaSourceId)
         }.map { it.orEmpty() }
 
     suspend fun downloadRemoteSubtitle(itemId: String, subtitleId: String, mediaSourceId: String?): Result<Unit> =
-        remoteMetadataCall("download subtitle") { api ->
+        remoteMetadataCall("download subtitle", longRunning = true) { api ->
             api.downloadRemoteSubtitle(itemId, subtitleId, mediaSourceId)
         }.map { }
 
@@ -1078,14 +1133,25 @@ class MediaRepository(private val context: Context) {
     suspend fun getCultures(): Result<List<com.vela.data.model.CultureInfo>> =
         remoteMetadataCall("load cultures") { api -> api.getCultures() }.map { it.orEmpty() }
 
-    /** 管理接口的统一包装：非 2xx 转为带状态码的 [HttpStatusException]，便于界面区分无权限。 */
+    /**
+     * 管理接口的统一包装：非 2xx 转为带状态码的 [HttpStatusException]，便于界面区分无权限。
+     *
+     * @param longRunning 涉及服务端同步访问外部元数据/图片/字幕提供方时置为 true，
+     *   使用更长的读写与总超时并抑制线路故障切换，避免外部刮削慢被误判成服务器失联。
+     */
     private suspend inline fun <T> remoteMetadataCall(
         action: String,
+        longRunning: Boolean = false,
         crossinline call: suspend (com.vela.data.api.MediaServerApi) -> com.vela.data.network.ApiResponse<T>
     ): Result<T?> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val response = call(api)
+            val api = (if (longRunning) getLongRunningApi() else getApi())
+                ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
+            val response = if (longRunning) {
+                NetworkModule.withoutLineFailover { call(api) }
+            } else {
+                call(api)
+            }
             if (response.isSuccessful) {
                 Result.success(response.body())
             } else {
@@ -1495,6 +1561,55 @@ class MediaRepository(private val context: Context) {
             queryParams.add("EnableImageEnhancers" to "false")
         }
         return buildServerUrl(baseUrl = serverUrl, encodedPath = "Items/$itemId/Images/$imageType", queryParams = queryParams)
+    }
+
+    /**
+     * 解析远程候选图（`RemoteImageInfo.thumbnailUrl`/`url` 或 `RemoteSearchResult.imageUrl`）的预览地址对：
+     * - 返回 `primaryUrl to fallbackUrl`；
+     * - 相对地址按当前服务器补全并附带认证参数；
+     * - Emby 优先走官方 `Images/Remote` 服务端代理，失败回退直连（解决手机端无法直连 TMDB/Fanart/插件地址）；
+     * - Jellyfin 10.9+ 已移除 `Images/Remote`，优先直连原地址，失败时回退代理以兼容旧版或内网代理。
+     */
+    suspend fun resolveRemoteImagePreviewUrls(rawUrl: String?): Pair<String, String?>? {
+        val trimmed = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val config = getSessionConfig()
+        val baseUrl = config?.serverUrl?.takeIf { it.isNotBlank() }
+        val token = config?.accessToken?.takeIf { it.isNotBlank() }
+        val serverType = config?.serverType
+        val isAbsoluteHttp = trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        if (!isAbsoluteHttp) {
+            val resolved = baseUrl?.let { getServerUrl(it, trimmed) } ?: return null
+            val authed = if (
+                token != null &&
+                !resolved.contains("api_key=", ignoreCase = true) &&
+                !resolved.contains("ApiKey=", ignoreCase = true)
+            ) {
+                Uri.parse(resolved).buildUpon()
+                    .appendQueryParameter(serverType.tokenQueryParameter, token)
+                    .build()
+                    .toString()
+            } else {
+                resolved
+            }
+            return authed to null
+        }
+        if (baseUrl == null || serverType == ServerType.PEACH) {
+            return trimmed to null
+        }
+        val proxyUrl = buildServerUrl(
+            baseUrl = baseUrl,
+            encodedPath = "Images/Remote",
+            queryParams = listOf(
+                "imageUrl" to trimmed,
+                serverType.tokenQueryParameter to token
+            )
+        )
+        return if (serverType == ServerType.EMBY) {
+            proxyUrl to trimmed
+        } else {
+            trimmed to proxyUrl
+        }
     }
 
     /** Peach 没有 Logo；海报、缩略图与背景都取官方封面或预览拼图，背景取大图档。 */

@@ -9,6 +9,7 @@ import android.provider.Settings as AndroidSettings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -353,13 +354,13 @@ private fun UserProfileSection(
             .fillMaxWidth()
             .padding(vertical = 8.dp),
         colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         ),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(24.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
@@ -405,7 +406,7 @@ private fun UserProfileSection(
                 Text(
                     text = stringResource(R.string.settings_administrator),
                     style = MaterialTheme.typography.labelMedium,
-                    color = Color(0xFF4FD06B),
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -415,13 +416,13 @@ private fun UserProfileSection(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(
-                    containerColor = Color.Transparent
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
                 ),
                 border = BorderStroke(
                     width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                 ),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(16.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(8.dp)
@@ -594,16 +595,16 @@ internal fun TvSettingsSection(
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        Column {
+        Column(modifier = Modifier.focusGroup()) {
             content()
         }
     }
@@ -722,24 +723,25 @@ private fun NetworkSettingsDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(24.dp),
         title = { Text(stringResource(R.string.settings_network)) },
         text = {
-            Column {
+            Column(modifier = Modifier.focusGroup()) {
                 NetworkDialogItem(
                     title = stringResource(R.string.settings_request_timeout),
                     value = "$requestTimeoutMs ms",
                     onClick = { onSelectField(NetworkTimeoutField.REQUEST) }
                 )
-                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 NetworkDialogItem(
                     title = stringResource(R.string.settings_connection_timeout),
                     value = "$connectionTimeoutMs ms",
                     onClick = { onSelectField(NetworkTimeoutField.CONNECTION) }
                 )
-                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 NetworkDialogItem(
                     title = stringResource(R.string.settings_socket_timeout),
                     value = "$socketTimeoutMs ms",
@@ -749,7 +751,7 @@ private fun NetworkSettingsDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(CircleShape)) {
-                Text(stringResource(R.string.settings_close), color = Color(0xFF22D3EE))
+                Text(stringResource(R.string.settings_close), color = MaterialTheme.colorScheme.primary)
             }
         }
     )
@@ -802,11 +804,13 @@ private fun TimeoutValueDialog(
         parsedValue in NetworkPreferences.MIN_TIMEOUT_MS..NetworkPreferences.MAX_TIMEOUT_MS
     val hasValidationError = textValue.isNotBlank() && !isValid
 
+    val colorScheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
+        containerColor = colorScheme.surfaceContainerHigh,
+        titleContentColor = colorScheme.onSurface,
+        textContentColor = colorScheme.onSurface,
+        shape = RoundedCornerShape(24.dp),
         title = { Text(stringResource(field.titleRes)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -820,16 +824,16 @@ private fun TimeoutValueDialog(
                     isError = hasValidationError,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = Color.White.copy(alpha = 0.9f),
-                        unfocusedLabelColor = Color.White.copy(alpha = 0.7f),
-                        focusedBorderColor = Color(0xFF22D3EE),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
-                        cursorColor = Color(0xFF22D3EE),
-                        errorBorderColor = Color(0xFFFF6B6B),
-                        errorLabelColor = Color(0xFFFF6B6B),
-                        errorCursorColor = Color(0xFFFF6B6B)
+                        focusedTextColor = colorScheme.onSurface,
+                        unfocusedTextColor = colorScheme.onSurface,
+                        focusedLabelColor = colorScheme.primary,
+                        unfocusedLabelColor = colorScheme.onSurfaceVariant,
+                        focusedBorderColor = colorScheme.primary,
+                        unfocusedBorderColor = colorScheme.outline,
+                        cursorColor = colorScheme.primary,
+                        errorBorderColor = colorScheme.error,
+                        errorLabelColor = colorScheme.error,
+                        errorCursorColor = colorScheme.error
                     )
                 )
                 Text(
@@ -839,13 +843,13 @@ private fun TimeoutValueDialog(
                         NetworkPreferences.MAX_TIMEOUT_MS
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f)
+                    color = colorScheme.onSurfaceVariant
                 )
                 if (hasValidationError) {
                     Text(
                         text = stringResource(R.string.settings_enter_valid_milliseconds),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFF6B6B)
+                        color = colorScheme.error
                     )
                 }
             }
@@ -856,12 +860,12 @@ private fun TimeoutValueDialog(
                 enabled = isValid,
                 onClick = { parsedValue?.let(onSave) }
             ) {
-                Text(stringResource(R.string.settings_apply), color = Color(0xFF22D3EE))
+                Text(stringResource(R.string.settings_apply), color = colorScheme.primary)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.tvFocusHighlight(CircleShape)) {
-                Text(stringResource(R.string.cancel), color = Color.White.copy(alpha = 0.8f))
+                Text(stringResource(R.string.cancel), color = colorScheme.onSurfaceVariant)
             }
         }
     )

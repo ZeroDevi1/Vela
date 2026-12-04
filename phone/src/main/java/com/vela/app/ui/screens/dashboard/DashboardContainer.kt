@@ -93,6 +93,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
 import com.vela.app.ui.navigation.NavTransitions
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -181,6 +182,7 @@ fun DashboardContainer(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
     val context = LocalContext.current
+    val guardPrivateServer = rememberPrivateServerGuard()
     val preferences = remember(context) { Preferences(context) }
     val appContext = remember(context) { context.applicationContext }
     val authRepository = remember(appContext) { AuthRepositoryProvider.getInstance(appContext) }
@@ -442,11 +444,13 @@ fun DashboardContainer(
             },
             onRequestRemoveUser = {},
             onUserSelected = { server ->
-                serverSwitchViewModel.switchServer(
-                    serverId = server.id,
-                    activeServerId = accountSessionSnapshot.activeServerId,
-                    onSwitchComplete = { showUserSwitchDialog = false }
-                )
+                guardPrivateServer(server) {
+                    serverSwitchViewModel.switchServer(
+                        serverId = server.id,
+                        activeServerId = accountSessionSnapshot.activeServerId,
+                        onSwitchComplete = { showUserSwitchDialog = false }
+                    )
+                }
             }
         )
     }
@@ -604,46 +608,67 @@ fun DashboardContainer(
             } else {
                 sideDestinations
             }
-            ShortNavigationBar(
-                // M3 Expressive flexible navigation bar 统一选中态、语义和系统栏 inset；不再维护自绘凹槽与独立触摸逻辑。
-                // 只能限制最大宽度：ShortNavigationBar 的等宽布局会把每项约束回父级 minWidth，
-                // fillMaxWidth/width 会让每一项都撑满整条导航栏，导致后续项被排到屏幕外。
+            val navHaptic = LocalHapticFeedback.current
+            Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .then(if (shouldUseMobileBarWidth) Modifier.widthIn(max = mobileLikeBarWidth) else Modifier)
                     .graphicsLayer {
                         translationY = bottomBarTranslationPx
                         alpha = bottomBarAlpha
-                    },
-                containerColor = MaterialTheme.colorScheme.surfaceContainer
-            ) {
-                navigationDestinations.forEach { destination ->
-                    val isSelected = currentRoute == destination.route
-                    val title = if (destination == DashboardDestination.MyMedia) {
-                        stringResource(
-                            if (useMyMediaTabEnabled) R.string.my_media else R.string.dashboard_discover
-                        )
-                    } else {
-                        stringResource(destination.titleRes)
                     }
-                    val selectedIcon = if (
-                        destination == DashboardDestination.MyMedia && !useMyMediaTabEnabled
-                    ) Icons.Filled.Explore else destination.selectedIcon
-                    val unselectedIcon = if (
-                        destination == DashboardDestination.MyMedia && !useMyMediaTabEnabled
-                    ) Icons.Outlined.Explore else destination.unselectedIcon
-
-                    ShortNavigationBarItem(
-                        selected = isSelected,
-                        onClick = { navigateToDestination(destination) },
-                        icon = {
-                            Icon(
-                                imageVector = if (isSelected) selectedIcon else unselectedIcon,
-                                contentDescription = null
+            ) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+                ShortNavigationBar(
+                    // M3 Expressive flexible navigation bar 统一选中态、语义和系统栏 inset；
+                    // 图标配合 fastSpatialSpec 做轻微弹性放大，兼顾触感与规范。
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                ) {
+                    navigationDestinations.forEach { destination ->
+                        val isSelected = currentRoute == destination.route
+                        val title = if (destination == DashboardDestination.MyMedia) {
+                            stringResource(
+                                if (useMyMediaTabEnabled) R.string.my_media else R.string.dashboard_discover
                             )
-                        },
-                        label = { Text(title, maxLines = 1) }
-                    )
+                        } else {
+                            stringResource(destination.titleRes)
+                        }
+                        val selectedIcon = if (
+                            destination == DashboardDestination.MyMedia && !useMyMediaTabEnabled
+                        ) Icons.Filled.Explore else destination.selectedIcon
+                        val unselectedIcon = if (
+                            destination == DashboardDestination.MyMedia && !useMyMediaTabEnabled
+                        ) Icons.Outlined.Explore else destination.unselectedIcon
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.08f else 1f,
+                            animationSpec = motion.fastSpatialSpec(),
+                            label = "dashboardTabScale"
+                        )
+
+                        ShortNavigationBarItem(
+                            selected = isSelected,
+                            onClick = {
+                                if (!isSelected) {
+                                    navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                navigateToDestination(destination)
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (isSelected) selectedIcon else unselectedIcon,
+                                    contentDescription = null,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                                )
+                            },
+                            label = { Text(title, maxLines = 1) }
+                        )
+                    }
                 }
             }
         }

@@ -22,10 +22,12 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vela.app.ui.components.TvFocusRestoreScope
+import com.vela.app.ui.components.tvFocusHighlight
 import com.vela.app.util.text.TitleIndex
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.MediaRepository
@@ -404,7 +407,7 @@ private fun LibraryContent(
             }
             if (uiState.isLoading) {
                 CircularProgressIndicator(
-                    color = LibraryAccent,
+                    color = MaterialTheme.colorScheme.primary,
                     strokeWidth = 3.dp,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -482,11 +485,16 @@ private fun CenteredMessage(
             if (actionLabel != null) {
                 Button(
                     onClick = onAction,
-                    modifier = Modifier.padding(top = 24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = LibraryAccent),
-                    shape = RoundedCornerShape(8.dp)
+                    modifier = Modifier
+                        .padding(top = 24.dp)
+                        .tvFocusHighlight(CircleShape),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = CircleShape
                 ) {
-                    Text(actionLabel, color = Color.White, fontWeight = FontWeight.Medium)
+                    Text(actionLabel, fontWeight = FontWeight.Medium)
                 }
             }
         }

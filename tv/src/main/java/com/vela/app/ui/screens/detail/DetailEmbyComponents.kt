@@ -2,9 +2,13 @@ package com.vela.app.ui.screens.detail
 
 import android.text.format.DateFormat
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,7 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.vela.app.ui.components.TvAccentGreen
+import androidx.compose.ui.zIndex
 import com.vela.app.ui.components.tvCardFocus
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.MediaRepository
@@ -84,8 +89,8 @@ internal fun DetailPoster(
         modifier = modifier
             .width(if (landscape) DetailLandscapePosterWidth else DetailPosterWidth)
             .aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
-            .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF1C1C1F))
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
         Text(
             text = item.name.orEmpty(),
@@ -127,7 +132,7 @@ internal fun DetailActionRow(
     modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = modifier,
+        modifier = modifier.focusGroup(),
         horizontalArrangement = Arrangement.spacedBy(20.dp),
         verticalAlignment = Alignment.Top
     ) {
@@ -142,21 +147,36 @@ internal fun DetailActionRow(
 
 @Composable
 private fun DetailActionButton(action: DetailAction, modifier: Modifier = Modifier) {
+    val colorScheme = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) 1.1f else 1f, label = "detail_action_scale")
+    val scale by animateFloatAsState(
+        targetValue = if (focused) 1.12f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "detail_action_scale"
+    )
     val background by animateColorAsState(
-        if (focused) Color.White else Color.White.copy(alpha = 0.16f),
+        targetValue = when {
+            focused -> colorScheme.primary
+            action.active -> colorScheme.primaryContainer
+            else -> colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+        },
         label = "detail_action_bg"
     )
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(76.dp)) {
+    val ringColor by animateColorAsState(
+        targetValue = if (focused) colorScheme.onSurface.copy(alpha = 0.85f) else Color.Transparent,
+        label = "detail_action_ring"
+    )
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(80.dp)) {
         Box(
             modifier = modifier
-                .size(54.dp)
+                .size(56.dp)
+                .zIndex(if (focused) 1f else 0f)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
                 }
                 .onFocusChanged { focused = it.isFocused }
+                .border(width = 2.dp, color = ringColor, shape = CircleShape)
                 .clip(CircleShape)
                 .background(background)
                 .clickable(onClick = action.onClick),
@@ -166,17 +186,18 @@ private fun DetailActionButton(action: DetailAction, modifier: Modifier = Modifi
                 imageVector = action.icon,
                 contentDescription = action.label,
                 tint = when {
-                    focused -> Color.Black
-                    action.active -> TvAccentGreen
-                    else -> Color.White
+                    focused -> colorScheme.onPrimary
+                    action.active -> colorScheme.onPrimaryContainer
+                    else -> colorScheme.onSurface
                 },
                 modifier = Modifier.size(26.dp)
             )
         }
         Text(
             text = action.label,
-            color = if (focused) Color.White else Color.White.copy(alpha = 0.7f),
+            color = if (focused) colorScheme.onSurface else colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
+            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
