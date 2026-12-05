@@ -16,11 +16,11 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -148,7 +148,7 @@ fun Discover(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         val activeSections = if (showWatchedTab) watchedSections else sections
         val hasAnySections = sections.isNotEmpty() || watchedSections.isNotEmpty()
@@ -158,12 +158,12 @@ fun Discover(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding(),
-                color = Color.Black
+                color = MaterialTheme.colorScheme.background
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -173,26 +173,26 @@ fun Discover(
                             IconButton(
                                 onClick = awardsOnBack,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .tvFocusHighlight(CircleShape)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = null,
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Spacer(modifier = Modifier.size(8.dp))
                         }
                         Text(
                             text = if (feed == DiscoverFeed.AWARDS) {
-                                awardsHeaderTitle ?: stringResource(R.string.dashboard_discover_awards)
+                                awardsHeaderTitle ?: stringResource(R.string.my_media_awards)
                             } else {
                                 headerTitle
                             },
-                            color = Color.White,
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.SemiBold
+                            color = MaterialTheme.colorScheme.onSurface,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                     UserProfileAvatar(
@@ -392,14 +392,18 @@ private fun DiscoverFeedPills(
         verticalAlignment = Alignment.CenterVertically
     ) {
         listOf(
-            DiscoverFeed.RECOMMENDATIONS to stringResource(R.string.dashboard_discover_recommendations),
-            DiscoverFeed.WATCHED to stringResource(R.string.watched),
-            DiscoverFeed.AWARDS to stringResource(R.string.dashboard_discover_awards)
+            DiscoverFeed.RECOMMENDATIONS to stringResource(R.string.my_media_for_you),
+            DiscoverFeed.WATCHED to stringResource(R.string.my_media_watched),
+            DiscoverFeed.AWARDS to stringResource(R.string.my_media_awards)
         ).forEach { (tab, label) ->
             val selected = feed == tab
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = if (selected) Color.White else Color.White.copy(alpha = 0.12f),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                },
                 modifier = Modifier
                     .tvRestorableFocus("feed:${tab.name}")
                     .tvFocusHighlight(CircleShape)
@@ -407,12 +411,16 @@ private fun DiscoverFeedPills(
             ) {
                 Text(
                     text = label,
-                    color = if (selected) Color.Black else Color.White,
-                    fontSize = 13.sp,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
                 )
             }
         }
@@ -455,8 +463,8 @@ private fun RecommendationRail(
         ) {
             Text(
                 text = section.title,
-                color = Color.White,
-                fontSize = 18.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -465,12 +473,14 @@ private fun RecommendationRail(
             if (isWatchedFeed) {
                 IconButton(
                     onClick = onViewAllClick,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier
+                        .size(36.dp)
+                        .tvFocusHighlight(CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = stringResource(R.string.dashboard_view_all),
-                        tint = Color.White.copy(alpha = 0.72f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -509,27 +519,23 @@ private fun ErrorCard(
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF121212))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Text(
                 text = stringResource(R.string.dashboard_discover_load_error),
-                color = Color.White,
-                fontSize = 20.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = message,
-                color = Color.White.copy(alpha = 0.7f),
-                fontSize = 14.sp,
-                lineHeight = 20.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(16.dp))
-            Button(
-                onClick = onRetry,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE86E2F))
-            ) {
+            Button(onClick = onRetry) {
                 Text(text = stringResource(R.string.try_again))
             }
         }
@@ -543,7 +549,7 @@ private fun EmptyCard() {
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF121212))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(
             modifier = Modifier.padding(24.dp),
@@ -552,22 +558,21 @@ private fun EmptyCard() {
             Icon(
                 imageVector = Icons.Filled.Movie,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.42f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.size(34.dp)
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = stringResource(R.string.dashboard_discover_empty_title),
-                color = Color.White,
-                fontSize = 20.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = stringResource(R.string.dashboard_discover_empty_message),
-                color = Color.White.copy(alpha = 0.64f),
-                fontSize = 14.sp,
-                lineHeight = 20.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
             )
         }
     }

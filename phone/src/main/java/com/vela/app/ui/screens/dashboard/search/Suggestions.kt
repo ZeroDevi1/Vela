@@ -58,8 +58,8 @@ fun SuggestionsStoriesView(
         ) {
             Text(
                 text = stringResource(R.string.suggestions_empty),
-                color = Color.Gray,
-                fontSize = 16.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge
             )
         }
         return
@@ -114,42 +114,47 @@ fun SuggestionsStoriesView(
             cornerRadius = 0
         )
         
+        val baseBackground = MaterialTheme.colorScheme.background
+        val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+
+        // 当前海报铺满背景，叠加随浅/深色主题自适应的径向与垂直遮罩（对齐 iOS SearchView）。
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.3f),
-                            Color.Black.copy(alpha = 0.6f),
-                            Color.Black.copy(alpha = 0.9f)
+                            baseBackground.copy(alpha = 0.30f),
+                            baseBackground.copy(alpha = 0.62f),
+                            baseBackground.copy(alpha = 0.90f)
                         ),
                         radius = 1200f
                     )
                 )
         )
-        
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.2f),
-                            Color.Black.copy(alpha = 0.8f)
+                            baseBackground.copy(alpha = 0.35f),
+                            baseBackground.copy(alpha = 0.18f),
+                            baseBackground.copy(alpha = 0.85f)
                         ),
                         startY = 0f,
                         endY = Float.POSITIVE_INFINITY
                     )
                 )
         )
-        
+
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = pagerBottomPadding),
+                .statusBarsPadding()
+                .padding(top = 96.dp, bottom = pagerBottomPadding),
             contentPadding = PaddingValues(horizontal = horizontalContentPadding),
             pageSpacing = 16.dp,
             pageSize = if (isTablet) PageSize.Fixed(tabletPageWidth) else PageSize.Fill
@@ -175,18 +180,18 @@ fun SuggestionsStoriesView(
             ?: currentItem.premiereDate?.take(4)?.toIntOrNull()
         val displayText = buildAnnotatedString {
             var needsSep = false
-            currentItem.communityRating?.let { rating ->
-                withStyle(SpanStyle(color = Color(0xFFFF4D4F))) { append("★ ") }
+            currentItem.communityRating?.takeIf { it > 0f }?.let { rating ->
+                withStyle(SpanStyle(color = Color(0xFFF5B400))) { append("★ ") }
                 append("%.1f".format(rating))
                 needsSep = true
             }
             yearText?.let {
-                if (needsSep) append("  •  ")
+                if (needsSep) append("  ·  ")
                 append(it.toString())
                 needsSep = true
             }
             if (typeText.isNotBlank()) {
-                if (needsSep) append("  •  ")
+                if (needsSep) append("  ·  ")
                 append(typeText)
             }
         }
@@ -197,25 +202,37 @@ fun SuggestionsStoriesView(
                 ?: mediaRepository.getTmdbLogoUrl(currentItem)
         }
         var logoLoaded by remember(currentItem.id) { mutableStateOf(false) }
-        if (!logoUrl.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = detailsBottomPadding + 40.dp)
-                    .padding(horizontal = 60.dp),
-                contentAlignment = Alignment.Center
-            ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = detailsBottomPadding + 30.dp)
+                .padding(horizontal = 48.dp)
+                .height(42.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!logoUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = logoUrl,
                     contentDescription = currentItem.name,
                     modifier = Modifier
-                        .heightIn(max = 40.dp)
-                        .widthIn(max = 180.dp)
+                        .heightIn(max = 42.dp)
+                        .widthIn(max = 200.dp)
                         .graphicsLayer { alpha = if (logoLoaded) 1f else 0f },
                     contentScale = ContentScale.Fit,
                     onState = { state ->
                         logoLoaded = state is AsyncImagePainter.State.Success
                     }
+                )
+            }
+            if (logoUrl.isNullOrBlank() || !logoLoaded) {
+                Text(
+                    text = currentItem.name.orEmpty(),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = onSurfaceColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
             }
         }
@@ -229,8 +246,8 @@ fun SuggestionsStoriesView(
         ) {
             Text(
                 text = displayText,
-                color = Color.White.copy(alpha = 0.85f),
-                fontSize = 13.sp,
+                color = onSurfaceColor.copy(alpha = 0.85f),
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -286,7 +303,7 @@ fun SuggestionsStoriesView(
                                     .width(dotWidth)
                                     .height(slotHeight)
                                     .background(
-                                        color = Color.White.copy(alpha = dotAlpha),
+                                        color = onSurfaceColor.copy(alpha = dotAlpha),
                                         shape = CircleShape
                                     )
                             )
@@ -380,9 +397,9 @@ private fun SuggestionsCard(
                 .width(280.dp)
                 .aspectRatio(0.67f),
             colors = CardDefaults.cardColors(
-                containerColor = Color.Black
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             elevation = CardDefaults.cardElevation(
                 defaultElevation = if (isActive) 12.dp else 6.dp
             )

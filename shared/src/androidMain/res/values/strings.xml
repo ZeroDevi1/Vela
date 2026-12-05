@@ -1607,4 +1607,23 @@
     <string name="peach_pref_code_patterns">Release code patterns</string>
     <string name="peach_pref_code_patterns_hint">One regular expression per line, used to recognize release codes in file names.</string>
     <string name="auth_server_type">Server type</string>
+    <string name="settings_theme">Appearance</string>
+    <string name="settings_theme_system">Follow System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="interface_feature_carousel_style">Carousel Style</string>
+    <string name="interface_feature_carousel_style_poster">Poster (Portrait)</string>
+    <string name="interface_feature_carousel_style_backdrop">Backdrop (Landscape)</string>
+    <string name="interface_show_my_media_on_home">Show Libraries on Home</string>
+    <string name="interface_show_my_media_on_home_subtitle">Show library shortcut cards on the Home screen.</string>
+    <string name="dashboard_remaining_minutes">%1$d min left</string>
+    <string name="dashboard_remaining_hours_minutes">%1$dh %2$dm left</string>
+    <string name="my_media_for_you">For You</string>
+    <string name="my_media_watched">Watched</string>
+    <string name="my_media_awards">Awards</string>
+    <string name="home_menu_downloads">Downloads</string>
+    <string name="home_menu_add_server">Add Server…</string>
+    <string name="home_menu_account">Account &amp; Libraries</string>
+    <string name="home_menu_switch_server">Switch Server</string>
+    <string name="search_hint_unified">Movies, Shows, Episodes</string>
 </resources>

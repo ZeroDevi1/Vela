@@ -25,7 +25,8 @@ internal data class FeatureHeroSizing(
     val cardCornerRadius: Dp,
     val carouselTopPadding: Dp,
     val carouselHorizontalPadding: Dp,
-    val carouselItemSpacing: Dp
+    val carouselItemSpacing: Dp,
+    val isPortraitPoster: Boolean = false
 )
 
 internal val FeatureHeroSizing.isCompact: Boolean
@@ -38,6 +39,13 @@ private fun FeatureHeroSizing.viewportWidth(screenWidth: Dp): Dp {
 internal fun FeatureHeroSizing.compactCardWidth(screenWidth: Dp): Dp? {
     if (!isCompact) return null
 
+    if (isPortraitPoster) {
+        val maxPortraitWidth = height * (2f / 3f)
+        return (screenWidth * cardWidthFraction)
+            .coerceAtMost(maxPortraitWidth)
+            .coerceIn(180.dp, 310.dp)
+    }
+
     val viewportWidth = viewportWidth(screenWidth)
     return (viewportWidth * cardWidthFraction)
         .coerceAtMost(height * 2.4f)
@@ -45,6 +53,7 @@ internal fun FeatureHeroSizing.compactCardWidth(screenWidth: Dp): Dp? {
 }
 
 internal fun FeatureHeroSizing.initialCarouselIndex(infiniteStartIndex: Int): Int {
+    if (isPortraitPoster) return infiniteStartIndex
     return if (isCompact && infiniteStartIndex > 0) infiniteStartIndex - 1 else infiniteStartIndex
 }
 
@@ -53,6 +62,7 @@ internal fun FeatureHeroSizing.initialCarouselScrollOffsetPx(
     cardWidth: Dp?,
     density: Density
 ): Int {
+    if (isPortraitPoster) return 0
     if (!isCompact || cardWidth == null) return 0
 
     return with(density) {
@@ -71,8 +81,42 @@ internal fun FeatureHeroSizing.initialCarouselScrollOffsetPx(
 
 internal fun featureHeroSizing(
     heightMode: String,
-    screenHeight: Dp
+    screenHeight: Dp,
+    artworkStyle: String = Preferences.FEATURE_CAROUSEL_STYLE_POSTER
 ): FeatureHeroSizing {
+    if (artworkStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER) {
+        val scale = when (heightMode) {
+            Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL -> 0.80f
+            Preferences.FEATURE_CAROUSEL_HEIGHT_MEDIUM -> 0.90f
+            else -> 1.0f
+        }
+        val baseHeight = (screenHeight * 0.44f).coerceIn(330.dp, 420.dp)
+        val posterHeight = baseHeight * scale
+        return FeatureHeroSizing(
+            height = posterHeight,
+            logoHeight = (58.dp * scale).coerceAtLeast(44.dp),
+            logoWidthFraction = 0.78f,
+            logoFallbackHeight = 24.dp,
+            contentHorizontalPadding = 16.dp,
+            contentVerticalPadding = 14.dp,
+            contentSpacing = 6.dp,
+            bottomFadeHeight = 40.dp,
+            lowerGradientAlpha = 0.36f,
+            bottomGradientAlpha = 0.78f,
+            bottomEdgeHeight = 0.dp,
+            bottomEdgeAlpha = 0f,
+            vignetteAlpha = 0.14f,
+            backdropParallaxMultiplier = 0f,
+            backdropScale = 1.0f,
+            cardWidthFraction = 0.64f,
+            cardCornerRadius = 26.dp,
+            carouselTopPadding = 6.dp,
+            carouselHorizontalPadding = 0.dp,
+            carouselItemSpacing = 12.dp,
+            isPortraitPoster = true
+        )
+    }
+
     return when (heightMode) {
         Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL -> FeatureHeroSizing(
             height = (screenHeight * 0.25f).coerceIn(180.dp, 260.dp),
@@ -91,7 +135,7 @@ internal fun featureHeroSizing(
             backdropParallaxMultiplier = 0f,
             backdropScale = 1.03f,
             cardWidthFraction = 0.80f,
-            cardCornerRadius = 28.dp,
+            cardCornerRadius = 26.dp,
             carouselTopPadding = 108.dp,
             carouselHorizontalPadding = 0.dp,
             carouselItemSpacing = 10.dp
@@ -119,7 +163,7 @@ internal fun featureHeroSizing(
             carouselItemSpacing = 0.dp
         )
         else -> FeatureHeroSizing(
-            height = (screenHeight * 0.76f).coerceIn(520.dp, 820.dp),
+            height = (screenHeight * 0.72f).coerceIn(480.dp, 760.dp),
             logoHeight = 96.dp,
             logoWidthFraction = 0.82f,
             logoFallbackHeight = 30.dp,

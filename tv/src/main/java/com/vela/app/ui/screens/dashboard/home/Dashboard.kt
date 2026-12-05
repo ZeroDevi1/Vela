@@ -1192,6 +1192,10 @@ fun Dashboard(
         .collectAsStateWithLifecycle(
             initialValue = preferences.isFeatureCarouselEnabled()
         )
+    val showMyMediaOnHome by preferences.ShowMyMediaOnHomeEnabled()
+        .collectAsStateWithLifecycle(
+            initialValue = preferences.isShowMyMediaOnHomeEnabled()
+        )
     val continueWatchingEnabled by preferences.ContinueWatchingEnabled()
         .collectAsStateWithLifecycle(
             initialValue = preferences.isContinueWatchingEnabled()
@@ -1840,7 +1844,7 @@ fun Dashboard(
                 }
 
                 val ShowMyMediaSection =
-                    selectedCategory == HomeCategory.HOME && (
+                    showMyMediaOnHome && selectedCategory == HomeCategory.HOME && (
                         MyMediaLibraries.isNotEmpty() ||
                             (homeMyMediaLibrariesQuery.isLoading && MyMediaLibraries.isEmpty())
                         )
@@ -2410,9 +2414,9 @@ private fun HomeMyMediaSection(
     ) {
         Text(
             text = stringResource(R.string.libraries),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color.White,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
@@ -2486,13 +2490,32 @@ private fun ContinueWatchingSection(
     Column(
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-            text = stringResource(titleRes),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (items.isNotEmpty()) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Text(
+                        text = items.size.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
 
         when {
             isLoading -> Unit
@@ -2645,15 +2668,24 @@ private fun ContinueWatchingCard(
             else -> ""
         }
     }
-    val remainingText = remember(item.runTimeTicks, item.userData?.playbackPositionTicks) {
+    val remainingMinutes = remember(item.runTimeTicks, item.userData?.playbackPositionTicks) {
         val runtimeTicks = item.runTimeTicks
         val playbackPositionTicks = item.userData?.playbackPositionTicks ?: 0L
         if (runtimeTicks != null && runtimeTicks > 0L && playbackPositionTicks > 0L && playbackPositionTicks < runtimeTicks) {
             val remainingTicks = (runtimeTicks - playbackPositionTicks).coerceAtLeast(0L)
-            "${CodecUtils.formatRuntime(remainingTicks)} left"
+            ((remainingTicks / 600_000_000L).toInt()).coerceAtLeast(1)
         } else {
-            ""
+            null
         }
+    }
+    val remainingText = when {
+        remainingMinutes == null -> ""
+        remainingMinutes >= 60 -> stringResource(
+            R.string.dashboard_remaining_hours_minutes,
+            remainingMinutes / 60,
+            remainingMinutes % 60
+        )
+        else -> stringResource(R.string.dashboard_remaining_minutes, remainingMinutes)
     }
 
     val reportFocus = LocalHomeItemFocus.current
@@ -2726,10 +2758,13 @@ private fun ContinueWatchingCard(
                         progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                             .height(4.dp)
+                            .clip(CircleShape)
                             .align(Alignment.BottomCenter),
-                        color = HomeAccent,
-                        trackColor = Color.White.copy(alpha = 0.3f)
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.White.copy(alpha = 0.28f),
+                        drawStopIndicator = {}
                     )
                 }
 

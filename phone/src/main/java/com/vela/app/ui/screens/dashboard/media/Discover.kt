@@ -11,16 +11,23 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import com.vela.shared.ui.components.common.VelaPillTabRow
+import com.vela.shared.ui.components.common.VelaSectionHeader
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
@@ -90,8 +97,11 @@ private data class RecommendationFeedState(
     val error: String?
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Discover(
+    initialFeed: DiscoverFeed = DiscoverFeed.RECOMMENDATIONS,
+    onBackPressed: (() -> Unit)? = null,
     onItemClick: (BaseItemDto) -> Unit = {},
     onWatchedItemClick: (BaseItemDto) -> Unit = onItemClick,
     onNavigateToViewAll: (ContentType, String?, String) -> Unit = { _, _, _ -> },
@@ -99,7 +109,7 @@ fun Discover(
 ) {
     var sections by remember { mutableStateOf<List<RecommendationSectionUi>>(emptyList()) }
     var watchedSections by remember { mutableStateOf<List<RecommendationSectionUi>>(emptyList()) }
-    var feed by rememberSaveable { mutableStateOf(DiscoverFeed.RECOMMENDATIONS) }
+    var feed by rememberSaveable(initialFeed) { mutableStateOf(initialFeed) }
     var awardsHeaderTitle by remember { mutableStateOf<String?>(null) }
     var awardsBack by remember { mutableStateOf<(() -> Unit)?>(null) }
     val showWatchedTab = feed == DiscoverFeed.WATCHED
@@ -225,25 +235,52 @@ fun Discover(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         val activeSections = if (showWatchedTab) watchedSections else sections
         val hasAnySections = sections.isNotEmpty() || watchedSections.isNotEmpty()
         val showStaticHeader = sections.isEmpty() && watchedSections.isEmpty()
 
         Column(modifier = Modifier.fillMaxSize()) {
-            if (feed == DiscoverFeed.AWARDS) {
-                AwardsCompactHeader(
-                    title = awardsHeaderTitle
-                        ?: stringResource(R.string.dashboard_discover_awards),
-                    onBack = awardsBack
-                ) {
-                    UserProfileAvatar(
-                        imageUrl = profileImageUrl,
-                        serverTypeRaw = sessionSnapshot.serverType,
-                        onClick = onProfileClick,
-                        modifier = Modifier.size(34.dp)
+            if (onBackPressed != null) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = if (feed == DiscoverFeed.AWARDS && awardsHeaderTitle != null) {
+                                awardsHeaderTitle!!
+                            } else {
+                                compactTitle
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = { awardsBack?.invoke() ?: onBackPressed() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back_button)
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
                     )
+                )
+            }
+            if (feed == DiscoverFeed.AWARDS) {
+                if (onBackPressed == null) {
+                    AwardsCompactHeader(
+                        title = awardsHeaderTitle
+                            ?: stringResource(R.string.dashboard_discover_awards),
+                        onBack = awardsBack
+                    ) {
+                        UserProfileAvatar(
+                            imageUrl = profileImageUrl,
+                            serverTypeRaw = sessionSnapshot.serverType,
+                            onClick = onProfileClick,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
                 }
                 if (awardsBack == null) {
                     DiscoverFeedPills(
@@ -266,7 +303,7 @@ fun Discover(
                     }
                 }
             } else {
-            if (showStaticHeader) {
+            if (showStaticHeader && onBackPressed == null) {
                 DiscoverHeader(
                     title = headerTitle,
                     profileImageUrl = profileImageUrl,
@@ -290,13 +327,15 @@ fun Discover(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 110.dp)
                         ) {
-                            item(key = "discover_header") {
-                                DiscoverHeader(
-                                    title = headerTitle,
-                                    profileImageUrl = profileImageUrl,
-                                    serverTypeRaw = sessionSnapshot.serverType,
-                                    onProfileClick = onProfileClick
-                                )
+                            if (onBackPressed == null) {
+                                item(key = "discover_header") {
+                                    DiscoverHeader(
+                                        title = headerTitle,
+                                        profileImageUrl = profileImageUrl,
+                                        serverTypeRaw = sessionSnapshot.serverType,
+                                        onProfileClick = onProfileClick
+                                    )
+                                }
                             }
 
                             item(key = "discover_feed_pills") {
@@ -351,7 +390,7 @@ fun Discover(
             }
         }
 
-        if (feed != DiscoverFeed.AWARDS && (sections.isNotEmpty() || watchedSections.isNotEmpty())) {
+        if (onBackPressed == null && feed != DiscoverFeed.AWARDS && (sections.isNotEmpty() || watchedSections.isNotEmpty())) {
             CompactTopText(
                 text = compactTitle,
                 progress = compactHeaderProgress,
@@ -532,37 +571,23 @@ private fun DiscoverFeedPills(
     feed: DiscoverFeed,
     onFeedChange: (DiscoverFeed) -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        listOf(
-            DiscoverFeed.RECOMMENDATIONS to stringResource(R.string.dashboard_discover_recommendations),
-            DiscoverFeed.WATCHED to stringResource(R.string.watched),
-            DiscoverFeed.AWARDS to stringResource(R.string.dashboard_discover_awards)
-        ).forEach { (tab, label) ->
-            val selected = feed == tab
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = if (selected) Color.White else Color.White.copy(alpha = 0.12f),
-                modifier = Modifier.clickable { onFeedChange(tab) }
-            ) {
-                Text(
-                    text = label,
-                    color = if (selected) Color.Black else Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                )
+    VelaPillTabRow(
+        tabs = listOf(
+            DiscoverFeed.RECOMMENDATIONS,
+            DiscoverFeed.WATCHED,
+            DiscoverFeed.AWARDS
+        ),
+        selectedTab = feed,
+        label = { tab ->
+            when (tab) {
+                DiscoverFeed.RECOMMENDATIONS -> stringResource(R.string.my_media_for_you)
+                DiscoverFeed.WATCHED -> stringResource(R.string.my_media_watched)
+                DiscoverFeed.AWARDS -> stringResource(R.string.my_media_awards)
             }
-        }
-    }
+        },
+        onSelected = onFeedChange,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp)
+    )
 }
 
 @Composable
@@ -595,35 +620,11 @@ private fun RecommendationRail(
             .fillMaxWidth()
             .padding(top = 8.dp, bottom = 8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = section.title,
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            if (isWatchedFeed) {
-                IconButton(
-                    onClick = onViewAllClick,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                        contentDescription = stringResource(R.string.dashboard_view_all),
-                        tint = Color.White.copy(alpha = 0.72f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
+        VelaSectionHeader(
+            title = section.title,
+            actionContentDescription = stringResource(R.string.dashboard_view_all),
+            onActionClick = if (isWatchedFeed) onViewAllClick else null
+        )
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -669,27 +670,23 @@ private fun ErrorCard(
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF121212))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Text(
                 text = stringResource(R.string.dashboard_discover_load_error),
-                color = Color.White,
-                fontSize = 20.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = message,
-                color = Color.White.copy(alpha = 0.7f),
-                fontSize = 14.sp,
-                lineHeight = 20.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
             )
             Spacer(modifier = Modifier.height(16.dp))
-            Button(
-                onClick = onRetry,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE86E2F))
-            ) {
+            Button(onClick = onRetry) {
                 Text(text = stringResource(R.string.try_again))
             }
         }
@@ -703,7 +700,7 @@ private fun EmptyCard() {
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 8.dp),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF121212))
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(
             modifier = Modifier.padding(24.dp),
@@ -712,22 +709,21 @@ private fun EmptyCard() {
             Icon(
                 imageVector = Icons.Filled.Movie,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.42f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.size(34.dp)
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
                 text = stringResource(R.string.dashboard_discover_empty_title),
-                color = Color.White,
-                fontSize = 20.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = stringResource(R.string.dashboard_discover_empty_message),
-                color = Color.White.copy(alpha = 0.64f),
-                fontSize = 14.sp,
-                lineHeight = 20.sp
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
             )
         }
     }

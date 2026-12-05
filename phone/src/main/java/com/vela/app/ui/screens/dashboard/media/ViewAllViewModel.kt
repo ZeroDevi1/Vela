@@ -26,6 +26,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal const val RESUME_VIEW_ALL_PARENT_ID = "__resume__"
+internal const val NEXT_UP_VIEW_ALL_PARENT_ID = "__next_up__"
+
 private val FirstPageSerializer = QueryResult.serializer(BaseItemDto.serializer())
 
 /** 进程内记住的管理员身份：再次进入媒体库时菜单立即可用，后台请求结果到达后再校正。 */
@@ -463,6 +466,14 @@ class ViewAllViewModel @Inject constructor(
                 startIndex = currentPage * pageSize,
                 recursive = false,
                 fields = LIBRARY_ITEM_FIELDS
+            )
+            parentId == RESUME_VIEW_ALL_PARENT_ID -> repo.getResumeItemsPage(
+                limit = pageSize,
+                startIndex = currentPage * pageSize
+            )
+            parentId == NEXT_UP_VIEW_ALL_PARENT_ID -> repo.getNextUpItemsPage(
+                limit = pageSize,
+                startIndex = currentPage * pageSize
             )
             isWatchedRequest -> when (contentType) {
                 ContentType.MOVIES -> repo.loadWatchedItems("Movie")

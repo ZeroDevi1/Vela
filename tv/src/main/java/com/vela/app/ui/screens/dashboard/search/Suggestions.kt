@@ -26,9 +26,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.unit.sp
@@ -103,15 +106,16 @@ fun SuggestionsStoriesView(
             cornerRadius = 0
         )
 
+        val baseBackground = MaterialTheme.colorScheme.background
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = 0.3f),
-                            Color.Black.copy(alpha = 0.6f),
-                            Color.Black.copy(alpha = 0.9f)
+                            baseBackground.copy(alpha = 0.3f),
+                            baseBackground.copy(alpha = 0.62f),
+                            baseBackground.copy(alpha = 0.92f)
                         ),
                         radius = 1200f
                     )
@@ -124,8 +128,8 @@ fun SuggestionsStoriesView(
                     Brush.verticalGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.Black.copy(alpha = 0.2f),
-                            Color.Black.copy(alpha = 0.8f)
+                            baseBackground.copy(alpha = 0.22f),
+                            baseBackground.copy(alpha = 0.85f)
                         )
                     )
                 )
@@ -192,15 +196,26 @@ fun SuggestionsStoriesView(
         }
         val yearText = currentItem.productionYear
             ?: currentItem.premiereDate?.take(4)?.toIntOrNull()
-        val genreText = currentItem.genres?.take(3)?.joinToString(" | ").orEmpty()
-        val displayText = buildString {
-            yearText?.let { append(it) }
+        val genreText = currentItem.genres?.take(3)?.joinToString("/").orEmpty()
+        val displayText = buildAnnotatedString {
+            var needsSep = false
+            currentItem.communityRating?.takeIf { it > 0f }?.let { rating ->
+                withStyle(SpanStyle(color = Color(0xFFF5B400))) { append("★ ") }
+                append("%.1f".format(rating))
+                needsSep = true
+            }
+            yearText?.let {
+                if (needsSep) append("  ·  ")
+                append(it.toString())
+                needsSep = true
+            }
             if (typeText.isNotBlank()) {
-                if (isNotEmpty()) append(" | ")
+                if (needsSep) append("  ·  ")
                 append(typeText)
+                needsSep = true
             }
             if (genreText.isNotBlank()) {
-                if (isNotEmpty()) append(" | ")
+                if (needsSep) append("  ·  ")
                 append(genreText)
             }
         }
@@ -213,8 +228,8 @@ fun SuggestionsStoriesView(
         ) {
             Text(
                 text = displayText,
-                color = Color.White.copy(alpha = 0.8f),
-                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -277,15 +292,10 @@ fun SuggestionsStoriesView(
 
                     Box(
                         modifier = Modifier
-                            .width(16.dp)
+                            .width(18.dp)
                             .height(slotHeight)
                             .background(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color(0xFFFF2D2D),
-                                        Color(0xFFFF0000)
-                                    )
-                                ),
+                                color = MaterialTheme.colorScheme.primary,
                                 shape = CircleShape
                             )
                             .graphicsLayer { shadowElevation = 6.dp.toPx() }

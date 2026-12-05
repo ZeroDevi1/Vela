@@ -14,6 +14,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import com.vela.data.model.SearchMediaType
@@ -257,8 +258,8 @@ private fun SearchSectionHeader(
     ) {
         Text(
             text = title,
-            color = Color.White,
-            fontSize = 20.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.weight(1f)
         )
@@ -266,7 +267,7 @@ private fun SearchSectionHeader(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                 contentDescription = stringResource(R.string.dashboard_view_all),
-                tint = Color.White.copy(alpha = 0.7f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -324,19 +325,18 @@ private fun SearchResultCard(
                 unknownTitle = unknownTitle,
                 unknownEpisode = unknownEpisode
             ),
-            color = Color.White,
-            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 16.sp
+            overflow = TextOverflow.Ellipsis
         )
-        
+
         // Year and Genre
         Text(
             text = item.getYearAndGenre(),
-            color = Color.Gray,
-            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -398,19 +398,19 @@ private fun EpisodeResultCard(
                     unknownTitle = unknownTitle,
                     unknownEpisode = unknownEpisode
                 ),
-                color = Color.White,
-                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            
+
             Spacer(modifier = Modifier.height(4.dp))
-            
+
             Text(
                 text = item.episodeDisplaySubtitle(fallback = unknownEpisode),
-                color = Color.Gray,
-                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -462,12 +462,11 @@ private fun SearchSeerrResultCard(
 
         Text(
             text = item.title,
-            color = Color.White,
-            fontSize = 14.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 16.sp
+            overflow = TextOverflow.Ellipsis
         )
 
         Text(
@@ -475,8 +474,8 @@ private fun SearchSeerrResultCard(
                 ?: item.mediaType.replaceFirstChar { char ->
                     if (char.isLowerCase()) char.titlecase(Locale.US) else char.toString()
                 },
-            color = Color.Gray,
-            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

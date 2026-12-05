@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -109,13 +110,14 @@ fun VelaTonalIconBadge(
 }
 
 /**
- * M3 Expressive 区块标题栏：左侧强调排版，右侧为带弹簧按压反馈的色调胶囊入口。
+ * M3 Expressive 区块标题栏：左侧强调排版，右侧支持数量胶囊（如「81 ›」）或轻量圆形箭头入口。
  */
 @Composable
 fun VelaSectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     actionContentDescription: String? = null,
+    countBadge: Int? = null,
     onActionClick: (() -> Unit)? = null
 ) {
     Row(
@@ -127,7 +129,7 @@ fun VelaSectionHeader(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
@@ -142,23 +144,44 @@ fun VelaSectionHeader(
                 interactionSource = interactionSource,
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                 ),
                 modifier = Modifier
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 32.dp)
                     .velaPressScale(interactionSource, pressedScale = 0.92f)
             ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.padding(
+                        horizontal = if (countBadge != null) 10.dp else 8.dp,
+                        vertical = 5.dp
+                    ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    if (countBadge != null) {
+                        Text(
+                            text = countBadge.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        imageVector = if (countBadge != null) {
+                            Icons.AutoMirrored.Rounded.KeyboardArrowRight
+                        } else {
+                            Icons.AutoMirrored.Rounded.ArrowForward
+                        },
                         contentDescription = actionContentDescription,
-                        modifier = Modifier.size(18.dp)
+                        tint = if (countBadge != null) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

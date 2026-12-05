@@ -1,6 +1,5 @@
 package com.vela.app.ui.screens.dashboard.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
@@ -18,10 +16,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.ViewCarousel
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -50,9 +48,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vela.app.ui.components.tvFocusHighlight
 import com.vela.app.ui.components.tvInitialFocus
+import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.shared.R
 import com.vela.shared.preferences.Preferences
-import com.vela.data.repository.AuthRepositoryProvider
+import com.vela.shared.ui.components.common.VelaTonalIconBadge
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,50 +64,38 @@ fun InterfaceSettingsScreen(
     val currentServerType by authRepository.getServerType().collectAsStateWithLifecycle(initialValue = null)
     val isEmbyServer = currentServerType.equals("EMBY", ignoreCase = true)
     val featureCarouselEnabled by preferences.FeatureCarouselEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isFeatureCarouselEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isFeatureCarouselEnabled())
+    val showMyMediaOnHome by preferences.ShowMyMediaOnHomeEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isShowMyMediaOnHomeEnabled())
     val posterEnhancersEnabled by preferences.PosterEnhancersEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isPosterEnhancersEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isPosterEnhancersEnabled())
     val continueWatchingEnabled by preferences.ContinueWatchingEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isContinueWatchingEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isContinueWatchingEnabled())
     val nextUpEnabled by preferences.NextUpEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isNextUpEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isNextUpEnabled())
     val mergeVersionsEnabled by preferences.MergeVersionsEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isMergeVersionsEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isMergeVersionsEnabled())
 
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
                     Text(
-                        stringResource(R.string.settings_interface),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        stringResource(R.string.settings_library_title),
+                        fontWeight = FontWeight.Bold
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBackPressed, modifier = Modifier.tvFocusHighlight(CircleShape)) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back_button),
-                            tint = Color.White
+                            contentDescription = stringResource(R.string.cd_back_button)
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.background
                 )
             )
         }
@@ -116,11 +103,10 @@ fun InterfaceSettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
                 .padding(paddingValues)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = 24.dp)
                 .tvInitialFocus(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 96.dp)
         ) {
             item {
@@ -130,57 +116,63 @@ fun InterfaceSettingsScreen(
                         title = stringResource(R.string.interface_feature_carousel),
                         subtitle = stringResource(R.string.interface_feature_carousel_subtitle),
                         checked = featureCarouselEnabled,
-                        onCheckedChange = preferences::setFeatureCarouselEnabled,
-                        accentColor = Color(0xFF8B5CF6)
+                        onCheckedChange = preferences::setFeatureCarouselEnabled
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+                    InterfaceSwitchItem(
+                        icon = Icons.Rounded.VideoLibrary,
+                        title = stringResource(R.string.interface_show_my_media_on_home),
+                        subtitle = stringResource(R.string.interface_show_my_media_on_home_subtitle),
+                        checked = showMyMediaOnHome,
+                        onCheckedChange = preferences::setShowMyMediaOnHomeEnabled
+                    )
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
                     InterfaceSwitchItem(
                         icon = Icons.Rounded.Schedule,
                         title = stringResource(R.string.interface_continue_watching),
                         subtitle = stringResource(R.string.interface_continue_watching_subtitle),
                         checked = continueWatchingEnabled,
-                        onCheckedChange = preferences::setContinueWatchingEnabled,
-                        accentColor = Color(0xFFF59E0B)
+                        onCheckedChange = preferences::setContinueWatchingEnabled
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
                     InterfaceSwitchItem(
                         icon = Icons.Rounded.SkipNext,
                         title = stringResource(R.string.interface_next_up),
                         subtitle = stringResource(R.string.interface_next_up_subtitle),
                         checked = nextUpEnabled,
-                        onCheckedChange = preferences::setNextUpEnabled,
-                        accentColor = Color(0xFF3B82F6)
+                        onCheckedChange = preferences::setNextUpEnabled
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
                     InterfaceSwitchItem(
-                        icon = Icons.Rounded.MergeType,
+                        icon = Icons.AutoMirrored.Rounded.MergeType,
                         title = stringResource(R.string.interface_merge_versions),
                         subtitle = stringResource(R.string.interface_merge_versions_subtitle),
                         checked = mergeVersionsEnabled,
-                        onCheckedChange = preferences::setMergeVersionsEnabled,
-                        accentColor = Color(0xFF14B8A6)
+                        onCheckedChange = preferences::setMergeVersionsEnabled
                     )
                     if (isEmbyServer) {
                         HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                         )
                         InterfaceSwitchItem(
                             icon = Icons.Rounded.AutoFixHigh,
                             title = stringResource(R.string.interface_emby_poster_overlays),
                             subtitle = stringResource(R.string.interface_emby_poster_overlays_subtitle),
                             checked = posterEnhancersEnabled,
-                            onCheckedChange = preferences::setPosterEnhancersEnabled,
-                            accentColor = Color(0xFF10B981)
+                            onCheckedChange = preferences::setPosterEnhancersEnabled
                         )
                     }
                 }
@@ -195,12 +187,12 @@ private fun InterfaceSection(
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column {
@@ -215,8 +207,7 @@ private fun InterfaceSwitchItem(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    accentColor: Color
+    onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -227,23 +218,23 @@ private fun InterfaceSwitchItem(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(20.dp)
+        VelaTonalIconBadge(
+            icon = icon,
+            size = 40.dp,
+            iconSize = 20.dp,
+            cornerRadius = 12.dp
         )
         Spacer(modifier = Modifier.width(14.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.72f)
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         Switch(

@@ -1,68 +1,136 @@
 package com.vela.app.ui.screens.dashboard.media
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import coil3.compose.AsyncImage
-import coil3.request.*
-import kotlinx.coroutines.flow.first
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
+import coil3.request.CachePolicy
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
+import com.vela.app.ui.screens.auth.ServerSwitchViewModel
+import com.vela.data.model.BaseItemDto
+import com.vela.data.repository.AuthRepositoryProvider
+import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.shared.R
-import com.vela.app.ui.components.common.CompactPageHeader
-import com.vela.app.ui.components.common.CompactTopText
-import com.vela.app.ui.components.common.rememberCompactProgress
+import com.vela.shared.ui.components.common.excludeBottom
+import com.vela.shared.ui.components.common.velaPressScale
 import com.vela.shared.util.image.disableEmbyPosterEnhancers
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.withContext
 
+private data class MyMediaDiscoverEntry(
+    val feed: DiscoverFeed,
+    val labelRes: Int,
+    val icon: ImageVector,
+    val iconTint: @Composable () -> Color
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MyMedia(
-    onLibraryClick: (com.vela.app.ui.screens.dashboard.media.ContentType, String?, String) -> Unit = { _, _, _ -> }
+    onLibraryClick: (ContentType, String?, String) -> Unit = { _, _, _ -> },
+    onDiscoverFeedClick: (String) -> Unit = {},
+    onAddServer: () -> Unit = {}
 ) {
-    var libraryViews by remember { mutableStateOf<List<com.vela.data.model.BaseItemDto>>(emptyList()) }
+    var libraryViews by remember { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
-    var refreshing by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
-    val mediaRepository = remember { com.vela.data.repository.MediaRepositoryProvider.getInstance(context) }
+    val appContext = remember(context) { context.applicationContext }
+    val mediaRepository = remember(appContext) { MediaRepositoryProvider.getInstance(appContext) }
+    val authRepository = remember(appContext) { AuthRepositoryProvider.getInstance(appContext) }
+    val serverSwitchViewModel: ServerSwitchViewModel = viewModel {
+        ServerSwitchViewModel(appContext as android.app.Application)
+    }
+    val guardPrivateServer = rememberPrivateServerGuard()
+    val sessionSnapshot by authRepository.observeActiveSession()
+        .collectAsStateWithLifecycle(initialValue = authRepository.getActiveSessionSnapshot())
     val gridState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
     val libraryImageUrls = remember { mutableStateMapOf<String, String?>() }
     val disablePosterEnhancers = disableEmbyPosterEnhancers()
-    val compactHeaderProgress = rememberCompactProgress(
-        state = gridState,
-        compactDistance = 92.dp
-    )
-    val headerTitle = stringResource(R.string.my_media)
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+
     val libraryCountText = if (libraryViews.isNotEmpty()) {
         pluralStringResource(
             R.plurals.my_media_libraries_available,
@@ -72,78 +140,66 @@ fun MyMedia(
     } else {
         null
     }
-    val compactHeaderTitle = if (libraryViews.isNotEmpty()) {
-        "$headerTitle (${libraryViews.size})"
-    } else {
-        headerTitle
-    }
 
-    @Composable
-    fun HeaderContent(
-        modifier: Modifier = Modifier,
-        horizontalPadding: Dp = 20.dp
-    ) {
-        CompactPageHeader(
-            title = headerTitle,
-            subtitle = libraryCountText,
-            includeStatusBarsPadding = false,
-            horizontalPadding = horizontalPadding,
-            verticalPadding = 24.dp,
-            titleFontSize = 32.sp,
-            titleFontWeight = FontWeight.Bold,
-            modifier = modifier
+    val discoverEntries = remember {
+        listOf(
+            MyMediaDiscoverEntry(
+                feed = DiscoverFeed.RECOMMENDATIONS,
+                labelRes = R.string.my_media_for_you,
+                icon = Icons.Rounded.AutoAwesome,
+                iconTint = { Color(0xFFF5B400) }
+            ),
+            MyMediaDiscoverEntry(
+                feed = DiscoverFeed.WATCHED,
+                labelRes = R.string.my_media_watched,
+                icon = Icons.Rounded.CheckCircleOutline,
+                iconTint = { MaterialTheme.colorScheme.primary }
+            ),
+            MyMediaDiscoverEntry(
+                feed = DiscoverFeed.AWARDS,
+                labelRes = R.string.my_media_awards,
+                icon = Icons.Rounded.EmojiEvents,
+                iconTint = { Color(0xFFFF8A3D) }
+            )
         )
     }
 
-    LaunchedEffect(disablePosterEnhancers) {
-        libraryImageUrls.clear()
-    }
-
-    // Loading function
-    suspend fun loadLibraries(showRefreshIndicator: Boolean = false) {
-        if (showRefreshIndicator) refreshing = true
-
+    suspend fun loadLibraries() {
+        isLoading = libraryViews.isEmpty()
+        error = null
         try {
-            withContext(Dispatchers.IO) {
-                val result = mediaRepository.getUserViews()
+            val result = withContext(Dispatchers.IO) { mediaRepository.getUserViews() }
+            result.fold(
+                onSuccess = { queryResult ->
+                    val validViews = queryResult.items?.filter {
+                        it.id != null &&
+                            !it.name.isNullOrBlank() &&
+                            it.collectionType != "playlists" &&
+                            it.collectionType != "livetv" &&
+                            it.collectionType != "folders" &&
+                            (it.type == "CollectionFolder" || it.type == "Folder")
+                    } ?: emptyList()
 
-                withContext(Dispatchers.Main) {
-                    result.fold(
-                        onSuccess = { queryResult ->
-                            val validViews = queryResult.items?.filter {
-                                it.id != null &&
-                                !it.name.isNullOrBlank() &&
-                                it.collectionType != "boxsets" &&
-                                it.collectionType != "playlists" &&
-                                it.collectionType != "folders" &&
-                                (it.type == "CollectionFolder" || it.type == "Folder")
-                            } ?: emptyList()
-
-                            libraryViews = validViews
-                            isLoading = false
-                            error = null
-                        },
-                        onFailure = { throwable ->
-                            error = throwable.message ?: context.getString(R.string.my_media_load_error)
-                            isLoading = false
-                        }
-                    )
+                    libraryViews = validViews
+                    isLoading = false
+                    error = null
+                },
+                onFailure = { throwable ->
+                    error = throwable.message ?: context.getString(R.string.my_media_load_error)
+                    isLoading = false
                 }
-            }
+            )
         } catch (e: Exception) {
             error = e.message ?: context.getString(R.string.my_media_unknown_error)
             isLoading = false
-        } finally {
-            refreshing = false
         }
     }
 
-    // Load library views
-    LaunchedEffect(Unit) {
+    LaunchedEffect(sessionSnapshot.activeServerId, disablePosterEnhancers) {
+        libraryImageUrls.clear()
         loadLibraries()
     }
 
-    // Resolve and cache library image URLs once per library id to avoid recycle flicker/jank.
     LaunchedEffect(libraryViews, disablePosterEnhancers) {
         val idsToLoad = libraryViews
             .mapNotNull { it.id }
@@ -156,8 +212,8 @@ fun MyMedia(
                 runCatching {
                     mediaRepository.getImageUrl(
                         itemId = itemId,
-                        width = 400,
-                        height = 300,
+                        width = 600,
+                        height = 500,
                         quality = 90,
                         enableImageEnhancers = !disablePosterEnhancers
                     ).first()
@@ -167,195 +223,345 @@ fun MyMedia(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        Column(
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            LargeTopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = stringResource(R.string.my_media),
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!libraryCountText.isNullOrBlank() && scrollBehavior.state.collapsedFraction < 0.5f) {
+                            Text(
+                                text = libraryCountText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                },
+                actions = {
+                    MyMediaServerSwitcherAction(
+                        savedServers = sessionSnapshot.savedServers,
+                        activeServerId = sessionSnapshot.activeServerId,
+                        onSelectServer = { server ->
+                            guardPrivateServer(server) {
+                                serverSwitchViewModel.switchServer(
+                                    serverId = server.id,
+                                    activeServerId = sessionSnapshot.activeServerId
+                                )
+                            }
+                        },
+                        onAddServer = onAddServer
+                    )
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
+                )
+            )
+        }
+    ) { innerPadding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(innerPadding.excludeBottom())
         ) {
-            if (libraryViews.isEmpty()) {
-                HeaderContent()
-            }
+            when {
+                isLoading -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 112.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            DiscoverEntryChipRow(
+                                entries = discoverEntries,
+                                onEntryClick = { entry -> onDiscoverFeedClick(entry.feed.name) }
+                            )
+                        }
+                        items(6) { index ->
+                            LibraryCardSkeleton(animationDelay = index * 100)
+                        }
+                    }
+                }
 
-            Box(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                when {
-                    isLoading -> {
-                        // Loading state with grid layout
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                            modifier = Modifier.fillMaxSize()
+                error != null -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(32.dp)
                         ) {
-                            items(8) { index ->
-                                LibraryCardSkeleton(
-                                    animationDelay = index * 100
-                                )
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(48.dp)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = stringResource(R.string.my_media_load_error),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center
+                            )
+                            Text(
+                                text = error ?: stringResource(R.string.my_media_unknown_error),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                            Button(
+                                onClick = { coroutineScope.launch { loadLibraries() } },
+                                modifier = Modifier.padding(top = 20.dp)
+                            ) {
+                                Text(stringResource(R.string.try_again))
                             }
                         }
                     }
+                }
 
-                    error != null -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                libraryViews.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(32.dp)
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = Color.Red.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(48.dp)
-                                )
-                                
-                                Spacer(modifier = Modifier.height(16.dp))
-                                
-                                Text(
-                                    text = stringResource(R.string.my_media_load_error),
-                                    color = Color.White,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center
-                                )
-                                
-                                Text(
-                                    text = error ?: stringResource(R.string.my_media_unknown_error),
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(top = 8.dp)
-                                )
-                                
-                                Button(
-                                    onClick = { 
-                                        coroutineScope.launch {
-                                            isLoading = true
-                                            error = null
-                                            loadLibraries()
-                                        }
-                                    },
-                                    modifier = Modifier.padding(top = 24.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF0080FF)
-                                    ),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text(
-                                        stringResource(R.string.try_again),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Medium
+                            Icon(
+                                imageVector = Icons.Rounded.VideoLibrary,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.size(60.dp)
+                            )
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = stringResource(R.string.my_media_empty_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.my_media_empty_message),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        state = gridState,
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(
+                            key = "discover_entries",
+                            span = { GridItemSpan(maxLineSpan) }
+                        ) {
+                            DiscoverEntryChipRow(
+                                entries = discoverEntries,
+                                onEntryClick = { entry -> onDiscoverFeedClick(entry.feed.name) }
+                            )
+                        }
+
+                        itemsIndexed(
+                            items = libraryViews,
+                            key = { index, library ->
+                                "${library.id ?: "${library.name.orEmpty()}_${library.collectionType.orEmpty()}"}_$index"
+                            }
+                        ) { _, library ->
+                            VisualLibraryCard(
+                                library = library,
+                                imageUrl = library.id?.let { id -> libraryImageUrls[id] },
+                                onClick = {
+                                    val contentType = when (library.collectionType) {
+                                        "movies" -> ContentType.MOVIES
+                                        "tvshows" -> ContentType.SERIES
+                                        "music" -> ContentType.MUSIC
+                                        "books" -> ContentType.BOOKS
+                                        else -> ContentType.ALL
+                                    }
+                                    onLibraryClick(
+                                        contentType,
+                                        library.id,
+                                        library.name ?: context.getString(R.string.my_media_library_fallback)
                                     )
                                 }
-                            }
-                        }
-                    }
-
-                    libraryViews.isEmpty() -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.padding(32.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.VideoLibrary,
-                                    contentDescription = null,
-                                    tint = Color.White.copy(alpha = 0.4f),
-                                    modifier = Modifier.size(64.dp)
-                                )
-                                
-                                Spacer(modifier = Modifier.height(16.dp))
-                                
-                                Text(
-                                    text = stringResource(R.string.my_media_empty_title),
-                                    color = Color.White,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                                
-                                Text(
-                                    text = stringResource(R.string.my_media_empty_message),
-                                    color = Color.White.copy(alpha = 0.6f),
-                                    fontSize = 14.sp,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        // Grid layout with visual cards
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(2),
-                            state = gridState,
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 120.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(20.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                HeaderContent(
-                                    horizontalPadding = 0.dp,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-
-                            itemsIndexed(
-                                items = libraryViews,
-                                key = { index, library ->
-                                    "${library.id ?: "${library.name.orEmpty()}_${library.collectionType.orEmpty()}"}_$index"
-                                }
-                            ) { _, library ->
-                                VisualLibraryCard(
-                                    library = library,
-                                    imageUrl = library.id?.let { id -> libraryImageUrls[id] },
-                                    onClick = {
-                                        val contentType = when (library.collectionType) {
-                                            "movies" -> com.vela.app.ui.screens.dashboard.media.ContentType.MOVIES
-                                            "tvshows" -> com.vela.app.ui.screens.dashboard.media.ContentType.SERIES
-                                            "music" -> com.vela.app.ui.screens.dashboard.media.ContentType.MUSIC
-                                            "books" -> com.vela.app.ui.screens.dashboard.media.ContentType.BOOKS
-                                            else -> com.vela.app.ui.screens.dashboard.media.ContentType.ALL
-                                        }
-                                        onLibraryClick(
-                                            contentType,
-                                            library.id,
-                                            library.name ?: context.getString(R.string.my_media_library_fallback)
-                                        )
-                                    }
-                                )
-                            }
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        if (libraryViews.isNotEmpty()) {
-            CompactTopText(
-                text = compactHeaderTitle,
-                progress = compactHeaderProgress,
-                isTablet = false,
-                onClick = {
-                    coroutineScope.launch {
-                        gridState.animateScrollToItem(0)
+@Composable
+private fun MyMediaServerSwitcherAction(
+    savedServers: List<com.vela.data.repository.AuthRepository.SavedServer>,
+    activeServerId: String?,
+    onSelectServer: (com.vela.data.repository.AuthRepository.SavedServer) -> Unit,
+    onAddServer: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(modifier = Modifier.padding(end = 8.dp)) {
+        Surface(
+            onClick = { expanded = true },
+            interactionSource = interactionSource,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            tonalElevation = 2.dp,
+            shadowElevation = 1.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+            modifier = Modifier
+                .size(42.dp)
+                .velaPressScale(interactionSource, pressedScale = 0.92f)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Dns,
+                    contentDescription = stringResource(R.string.home_menu_switch_server),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            savedServers.forEach { server ->
+                val isCurrent = server.id == activeServerId
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = server.displayName(),
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (server.isPrivate) Icons.Rounded.Lock else Icons.Rounded.Dns,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    trailingIcon = if (isCurrent) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!isCurrent) onSelectServer(server)
                     }
+                )
+            }
+            if (savedServers.isNotEmpty()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.home_menu_add_server)) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 },
-                modifier = Modifier.align(Alignment.TopStart)
+                onClick = {
+                    expanded = false
+                    onAddServer()
+                }
             )
+        }
+    }
+}
+
+@Composable
+private fun DiscoverEntryChipRow(
+    entries: List<MyMediaDiscoverEntry>,
+    onEntryClick: (MyMediaDiscoverEntry) -> Unit
+) {
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 4.dp)
+    ) {
+        items(entries, key = { it.feed.name }) { entry ->
+            val interactionSource = remember { MutableInteractionSource() }
+            Surface(
+                onClick = { onEntryClick(entry) },
+                interactionSource = interactionSource,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                tonalElevation = 2.dp,
+                shadowElevation = 1.dp,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                ),
+                modifier = Modifier.velaPressScale(interactionSource, pressedScale = 0.94f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = entry.icon,
+                        contentDescription = null,
+                        tint = entry.iconTint(),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(entry.labelRes),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
@@ -363,11 +569,12 @@ fun MyMedia(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun VisualLibraryCard(
-    library: com.vela.data.model.BaseItemDto,
+    library: BaseItemDto,
     imageUrl: String?,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
 
     val itemCount = when {
         library.childCount != null && library.childCount!! > 0 -> library.childCount!!
@@ -375,22 +582,29 @@ private fun VisualLibraryCard(
         else -> 0
     }
     val cardShape = RoundedCornerShape(16.dp)
-    
+
     Column(
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .velaPressScale(interactionSource, pressedScale = 0.96f)
     ) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1.2f),
             shape = cardShape,
+            border = BorderStroke(
+                width = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            ),
             colors = CardDefaults.cardColors(
-                containerColor = Color.Transparent
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),
             elevation = CardDefaults.cardElevation(
-                defaultElevation = 3.dp,
-                pressedElevation = 5.dp
+                defaultElevation = 2.dp,
+                pressedElevation = 4.dp
             ),
+            interactionSource = interactionSource,
             onClick = onClick
         ) {
             Box(
@@ -415,17 +629,14 @@ private fun VisualLibraryCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                color = Color(0xFF161616),
-                                shape = RoundedCornerShape(16.dp)
-                            ),
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = getLibraryIcon(library.collectionType),
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.45f),
-                            modifier = Modifier.size(30.dp)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
@@ -441,17 +652,17 @@ private fun VisualLibraryCard(
 
         Text(
             text = libraryName,
-            color = Color.White,
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp)
         )
         Text(
             text = subtitle,
-            color = Color.White.copy(alpha = 0.7f),
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp, start = 2.dp, end = 2.dp)
@@ -465,116 +676,54 @@ private fun LibraryCardSkeleton(
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "shimmer")
     val shimmerAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.3f,
-        targetValue = 0.7f,
+        initialValue = 0.35f,
+        targetValue = 0.75f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1200, delayMillis = animationDelay),
+            animation = tween(1100, delayMillis = animationDelay),
             repeatMode = RepeatMode.Reverse
         ),
         label = "shimmerAlpha"
     )
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(1.2f),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Box(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = shimmerAlpha * 0.1f),
-                                Color.White.copy(alpha = shimmerAlpha * 0.15f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    )
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .background(
-                                Color.White.copy(alpha = shimmerAlpha * 0.2f),
-                                RoundedCornerShape(8.dp)
-                            )
-                    )
-                }
-
-                // Bottom text skeleton
-                Column {
-                    // Title skeleton
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.8f)
-                            .height(18.dp)
-                            .background(
-                                Color.White.copy(alpha = shimmerAlpha * 0.25f),
-                                RoundedCornerShape(6.dp)
-                            )
-                    )
-                    
-                    Spacer(modifier = Modifier.height(6.dp))
-                    
-                    // Subtitle skeleton
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.6f)
-                            .height(13.dp)
-                            .background(
-                                Color.White.copy(alpha = shimmerAlpha * 0.15f),
-                                RoundedCornerShape(4.dp)
-                            )
-                    )
-                    
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .width(60.dp)
-                            .height(20.dp)
-                            .background(
-                                Color.White.copy(alpha = shimmerAlpha * 0.12f),
-                                RoundedCornerShape(12.dp)
-                            )
-                    )
-                }
-            }
-        }
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1.2f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(baseColor.copy(alpha = shimmerAlpha))
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.65f)
+                .height(14.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(baseColor.copy(alpha = shimmerAlpha))
+        )
+        Spacer(modifier = Modifier.height(5.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.35f)
+                .height(11.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(baseColor.copy(alpha = shimmerAlpha * 0.8f))
+        )
     }
 }
 
 private fun getLibraryIcon(collectionType: String?): ImageVector {
-    return when (collectionType) {
-        "movies" -> Icons.Filled.Movie
-        "tvshows" -> Icons.Filled.Tv
-        else -> Icons.Filled.VideoLibrary
+    return when (collectionType?.lowercase()) {
+        "movies" -> Icons.Rounded.Movie
+        "tvshows" -> Icons.Rounded.Tv
+        else -> Icons.Rounded.VideoLibrary
     }
 }
 
 @Composable
 private fun getLibraryTypeText(collectionType: String?): String {
-    return when (collectionType) {
+    return when (collectionType?.lowercase()) {
         "movies" -> stringResource(R.string.movies)
         "tvshows" -> stringResource(R.string.tv_shows)
         else -> stringResource(R.string.my_media_library_type_library)

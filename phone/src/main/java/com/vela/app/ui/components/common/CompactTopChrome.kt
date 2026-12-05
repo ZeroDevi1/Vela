@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -124,7 +125,7 @@ fun CompactPageHeader(
         modifier = modifier
             .fillMaxWidth()
             .then(if (includeStatusBarsPadding) Modifier.statusBarsPadding() else Modifier),
-        color = Color.Black
+        color = MaterialTheme.colorScheme.background
     ) {
         Column(
             modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding),
@@ -132,7 +133,7 @@ fun CompactPageHeader(
         ) {
             Text(
                 text = title,
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontSize = titleFontSize,
                 fontWeight = titleFontWeight,
                 textAlign = textAlign,
@@ -143,7 +144,7 @@ fun CompactPageHeader(
             subtitle?.takeIf { it.isNotBlank() }?.let { subtitleText ->
                 Text(
                     text = subtitleText,
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = subtitleFontSize,
                     textAlign = textAlign,
                     maxLines = 1,
@@ -171,7 +172,7 @@ fun CompactTopChip(
     modifier: Modifier = Modifier,
     width: Dp? = null,
     shape: Shape = RoundedCornerShape(10.dp),
-    containerColor: Color = Color.Black.copy(alpha = 0.62f),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -266,7 +267,7 @@ fun CompactTopText(
     alignEnd: Boolean = false,
     maxWidth: Dp? = if (alignEnd) null else if (isTablet) 220.dp else 148.dp,
     fontSize: TextUnit = if (isTablet) 14.sp else 12.sp,
-    color: Color = Color.White.copy(alpha = if (alignEnd) 0.86f else 0.82f),
+    color: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (alignEnd) 0.9f else 0.86f),
     fontWeight: FontWeight = FontWeight.SemiBold
 ) {
     val chipModifier = modifier
@@ -327,7 +328,7 @@ fun AwardsCompactHeader(
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.cd_back_button),
-                    tint = Color.White
+                    tint = MaterialTheme.colorScheme.onSurface
                 )
             }
         }

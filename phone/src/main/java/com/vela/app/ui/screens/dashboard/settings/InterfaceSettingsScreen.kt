@@ -1,69 +1,57 @@
 package com.vela.app.ui.screens.dashboard.settings
 
-import com.vela.shared.ui.components.common.bottomContentPadding
-import com.vela.shared.ui.components.common.excludeBottom
-import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AutoFixHigh
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Business
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.ViewCarousel
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.vela.data.model.MediaVersionPreference
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.vela.shared.R
-import com.vela.shared.preferences.Preferences
+import com.vela.data.model.MediaVersionPreference
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.SeerrRepository
+import com.vela.shared.R
+import com.vela.shared.preferences.Preferences
+import com.vela.shared.ui.components.common.bottomContentPadding
+import com.vela.shared.ui.components.common.excludeBottom
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,75 +66,57 @@ fun InterfaceSettingsScreen(
     val currentServerType by authRepository.getServerType().collectAsStateWithLifecycle(initialValue = null)
     val isEmbyServer = currentServerType.equals("EMBY", ignoreCase = true)
     val isSeerrConnected = seerrRepository.getSavedConnectionInfo(activeServerId)?.isVerified == true
+
     val featureCarouselEnabled by preferences.FeatureCarouselEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isFeatureCarouselEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isFeatureCarouselEnabled())
+    val featureCarouselStyle by preferences.FeatureCarouselStyle()
+        .collectAsStateWithLifecycle(initialValue = preferences.getFeatureCarouselStyle())
     val featureCarouselHeight by preferences.FeatureCarouselHeight()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.getFeatureCarouselHeight()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.getFeatureCarouselHeight())
     val autoplayTrailersEnabled by preferences.autoplayTrailersEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isAutoplayTrailersEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isAutoplayTrailersEnabled())
+    val showMyMediaOnHome by preferences.ShowMyMediaOnHomeEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isShowMyMediaOnHomeEnabled())
     val posterEnhancersEnabled by preferences.PosterEnhancersEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isPosterEnhancersEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isPosterEnhancersEnabled())
     val continueWatchingEnabled by preferences.ContinueWatchingEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isContinueWatchingEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isContinueWatchingEnabled())
     val nextUpEnabled by preferences.NextUpEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isNextUpEnabled()
-        )
-    val useMyMediaTabEnabled by preferences.UseMyMediaTabEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isUseMyMediaTabEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isNextUpEnabled())
     val mergeVersionsEnabled by preferences.MergeVersionsEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isMergeVersionsEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isMergeVersionsEnabled())
     val preferredVersion by preferences.PreferredVersion()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.getPreferredVersion()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.getPreferredVersion())
     val seerrStudiosEnabled by preferences.SeerrStudiosEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isSeerrStudiosEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isSeerrStudiosEnabled())
     val seerrNetworksEnabled by preferences.SeerrNetworksEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isSeerrNetworksEnabled()
-        )
+        .collectAsStateWithLifecycle(initialValue = preferences.isSeerrNetworksEnabled())
+
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
-        containerColor = Color.Black,
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            CenterAlignedTopAppBar(
+            LargeTopAppBar(
                 title = {
                     Text(
-                        stringResource(R.string.settings_library_title),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        text = stringResource(R.string.settings_library_title),
+                        fontWeight = FontWeight.Bold
                     )
                 },
                 navigationIcon = {
                     IconButton(onClick = onBackPressed) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back_button),
-                            tint = Color.White
+                            contentDescription = stringResource(R.string.cd_back_button)
                         )
                     }
                 },
+                scrollBehavior = scrollBehavior,
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
                 )
             )
         }
@@ -154,126 +124,195 @@ fun InterfaceSettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
-                .padding(paddingValues.excludeBottom())
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = paddingValues.bottomContentPadding()
+                .padding(paddingValues.excludeBottom()),
+            contentPadding = PaddingValues(
+                bottom = paddingValues.bottomContentPadding().calculateBottomPadding() + 24.dp
+            )
         ) {
             item {
-                InterfaceSection {
-                    FeatureCarouselSettingsItem(
-                        icon = Icons.Rounded.ViewCarousel,
-                        title = stringResource(R.string.interface_feature_carousel),
-                        subtitle = stringResource(R.string.interface_feature_carousel_subtitle),
-                        checked = featureCarouselEnabled,
-                        onCheckedChange = preferences::setFeatureCarouselEnabled,
-                        selectedHeight = featureCarouselHeight,
-                        onHeightSelected = preferences::setFeatureCarouselHeight,
-                        autoplayTrailersChecked = autoplayTrailersEnabled,
-                        onAutoplayTrailersCheckedChange = preferences::setFeatureCarouselAutoplayTrailersEnabled,
-                        accentColor = Color(0xFF8B5CF6)
-                    )
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                    InterfaceSwitchItem(
-                        icon = Icons.Rounded.Schedule,
-                        title = stringResource(R.string.interface_continue_watching),
-                        subtitle = stringResource(R.string.interface_continue_watching_subtitle),
-                        checked = continueWatchingEnabled,
-                        onCheckedChange = preferences::setContinueWatchingEnabled,
-                        accentColor = Color(0xFFF59E0B)
-                    )
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                    InterfaceSwitchItem(
-                        icon = Icons.Rounded.SkipNext,
-                        title = stringResource(R.string.interface_next_up),
-                        subtitle = stringResource(R.string.interface_next_up_subtitle),
-                        checked = nextUpEnabled,
-                        onCheckedChange = preferences::setNextUpEnabled,
-                        accentColor = Color(0xFF3B82F6)
-                    )
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                    InterfaceSwitchItem(
-                        icon = Icons.Rounded.VideoLibrary,
-                        title = stringResource(R.string.interface_use_my_media_tab),
-                        subtitle = stringResource(R.string.interface_use_my_media_tab_subtitle),
-                        checked = useMyMediaTabEnabled,
-                        onCheckedChange = preferences::setUseMyMediaTabEnabled,
-                        accentColor = Color(0xFFEC4899)
-                    )
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                    InterfaceSwitchItem(
-                        icon = Icons.AutoMirrored.Rounded.MergeType,
-                        title = stringResource(R.string.interface_merge_versions),
-                        subtitle = stringResource(R.string.interface_merge_versions_subtitle),
-                        checked = mergeVersionsEnabled,
-                        onCheckedChange = preferences::setMergeVersionsEnabled,
-                        accentColor = Color(0xFF14B8A6)
-                    )
-                    HorizontalDivider(
-                        thickness = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                    PreferredVersionItem(
-                        selectedId = preferredVersion,
-                        onSelected = preferences::setPreferredVersion,
-                        accentColor = Color(0xFF14B8A6)
-                    )
-                    if (isEmbyServer) {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                        )
-                        InterfaceSwitchItem(
-                            icon = Icons.Rounded.AutoFixHigh,
-                            title = stringResource(R.string.interface_emby_poster_overlays),
-                            subtitle = stringResource(R.string.interface_emby_poster_overlays_subtitle),
-                            checked = posterEnhancersEnabled,
-                            onCheckedChange = preferences::setPosterEnhancersEnabled,
-                            accentColor = Color(0xFF10B981)
-                        )
+                SettingsGroup(
+                    title = stringResource(R.string.home),
+                    dividerInset = 72.dp,
+                    rows = buildList {
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_feature_carousel),
+                                subtitle = stringResource(R.string.interface_feature_carousel_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.ViewCarousel,
+                                trailing = {
+                                    Switch(
+                                        checked = featureCarouselEnabled,
+                                        onCheckedChange = preferences::setFeatureCarouselEnabled
+                                    )
+                                }
+                            )
+                        }
+                        if (featureCarouselEnabled) {
+                            add {
+                                SegmentedSettingRow(
+                                    label = stringResource(R.string.interface_feature_carousel_style),
+                                    options = listOf(
+                                        Preferences.FEATURE_CAROUSEL_STYLE_POSTER to stringResource(R.string.interface_feature_carousel_style_poster),
+                                        Preferences.FEATURE_CAROUSEL_STYLE_BACKDROP to stringResource(R.string.interface_feature_carousel_style_backdrop)
+                                    ),
+                                    selectedKey = featureCarouselStyle,
+                                    onSelect = preferences::setFeatureCarouselStyle
+                                )
+                            }
+                            add {
+                                SegmentedSettingRow(
+                                    label = stringResource(R.string.interface_feature_carousel_height),
+                                    options = listOf(
+                                        Preferences.FEATURE_CAROUSEL_HEIGHT_LARGE to stringResource(R.string.interface_feature_carousel_height_large),
+                                        Preferences.FEATURE_CAROUSEL_HEIGHT_MEDIUM to stringResource(R.string.interface_feature_carousel_height_medium),
+                                        Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL to stringResource(R.string.interface_feature_carousel_height_small)
+                                    ),
+                                    selectedKey = featureCarouselHeight,
+                                    onSelect = preferences::setFeatureCarouselHeight
+                                )
+                            }
+                            add {
+                                SettingsRow(
+                                    title = stringResource(R.string.interface_feature_carousel_autoplay_trailers),
+                                    subtitle = stringResource(R.string.interface_feature_carousel_autoplay_trailers_subtitle),
+                                    subtitleMaxLines = 2,
+                                    trailing = {
+                                        Switch(
+                                            checked = autoplayTrailersEnabled,
+                                            onCheckedChange = preferences::setFeatureCarouselAutoplayTrailersEnabled
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_show_my_media_on_home),
+                                subtitle = stringResource(R.string.interface_show_my_media_on_home_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.VideoLibrary,
+                                trailing = {
+                                    Switch(
+                                        checked = showMyMediaOnHome,
+                                        onCheckedChange = preferences::setShowMyMediaOnHomeEnabled
+                                    )
+                                }
+                            )
+                        }
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_continue_watching),
+                                subtitle = stringResource(R.string.interface_continue_watching_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.Schedule,
+                                trailing = {
+                                    Switch(
+                                        checked = continueWatchingEnabled,
+                                        onCheckedChange = preferences::setContinueWatchingEnabled
+                                    )
+                                }
+                            )
+                        }
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_next_up),
+                                subtitle = stringResource(R.string.interface_next_up_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.SkipNext,
+                                trailing = {
+                                    Switch(
+                                        checked = nextUpEnabled,
+                                        onCheckedChange = preferences::setNextUpEnabled
+                                    )
+                                }
+                            )
+                        }
                     }
-                }
+                )
             }
+
+            item {
+                SettingsGroup(
+                    title = stringResource(R.string.libraries),
+                    dividerInset = 72.dp,
+                    rows = buildList {
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_merge_versions),
+                                subtitle = stringResource(R.string.interface_merge_versions_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.AutoMirrored.Rounded.MergeType,
+                                trailing = {
+                                    Switch(
+                                        checked = mergeVersionsEnabled,
+                                        onCheckedChange = preferences::setMergeVersionsEnabled
+                                    )
+                                }
+                            )
+                        }
+                        add {
+                            PreferredVersionRow(
+                                selectedId = preferredVersion,
+                                onSelected = preferences::setPreferredVersion
+                            )
+                        }
+                        if (isEmbyServer) {
+                            add {
+                                SettingsRow(
+                                    title = stringResource(R.string.interface_emby_poster_overlays),
+                                    subtitle = stringResource(R.string.interface_emby_poster_overlays_subtitle),
+                                    subtitleMaxLines = 2,
+                                    icon = Icons.Rounded.AutoFixHigh,
+                                    trailing = {
+                                        Switch(
+                                            checked = posterEnhancersEnabled,
+                                            onCheckedChange = preferences::setPosterEnhancersEnabled
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+
             if (isSeerrConnected) {
                 item {
-                    SettingsLabel(
-                        text = stringResource(R.string.interface_seerr_settings)
+                    SettingsGroup(
+                        title = stringResource(R.string.interface_seerr_settings),
+                        dividerInset = 72.dp,
+                        rows = listOf(
+                            {
+                                SettingsRow(
+                                    title = stringResource(R.string.interface_seerr_studios),
+                                    subtitle = stringResource(R.string.interface_seerr_studios_subtitle),
+                                    subtitleMaxLines = 2,
+                                    icon = Icons.Rounded.Business,
+                                    trailing = {
+                                        Switch(
+                                            checked = seerrStudiosEnabled,
+                                            onCheckedChange = preferences::setSeerrStudiosEnabled
+                                        )
+                                    }
+                                )
+                            },
+                            {
+                                SettingsRow(
+                                    title = stringResource(R.string.interface_seerr_networks),
+                                    subtitle = stringResource(R.string.interface_seerr_networks_subtitle),
+                                    subtitleMaxLines = 2,
+                                    icon = Icons.Rounded.Tv,
+                                    trailing = {
+                                        Switch(
+                                            checked = seerrNetworksEnabled,
+                                            onCheckedChange = preferences::setSeerrNetworksEnabled
+                                        )
+                                    }
+                                )
+                            }
+                        )
                     )
-                    InterfaceSection {
-                        InterfaceSwitchItem(
-                            icon = Icons.Rounded.Business,
-                            title = stringResource(R.string.interface_seerr_studios),
-                            subtitle = stringResource(R.string.interface_seerr_studios_subtitle),
-                            checked = seerrStudiosEnabled,
-                            onCheckedChange = preferences::setSeerrStudiosEnabled,
-                            accentColor = Color(0xFFF97316)
-                        )
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                        )
-                        InterfaceSwitchItem(
-                            icon = Icons.Rounded.Tv,
-                            title = stringResource(R.string.interface_seerr_networks),
-                            subtitle = stringResource(R.string.interface_seerr_networks_subtitle),
-                            checked = seerrNetworksEnabled,
-                            onCheckedChange = preferences::setSeerrNetworksEnabled,
-                            accentColor = Color(0xFF06B6D4)
-                        )
-                    }
                 }
             }
         }
@@ -281,132 +320,30 @@ fun InterfaceSettingsScreen(
 }
 
 @Composable
-private fun SettingsLabel(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = Color.White.copy(alpha = 0.72f),
-        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
-    )
-}
-
-@Composable
-private fun InterfaceSection(
-    content: @Composable () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        border = BorderStroke(
-            width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-        ),
-        shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun FeatureCarouselSettingsItem(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    selectedHeight: String,
-    onHeightSelected: (String) -> Unit,
-    autoplayTrailersChecked: Boolean,
-    onAutoplayTrailersCheckedChange: (Boolean) -> Unit,
-    accentColor: Color
+private fun SegmentedSettingRow(
+    label: String,
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-            }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = accentColor,
-                    checkedBorderColor = accentColor,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                )
-            )
-        }
-
-        if (checked) {
-            Text(
-                text = stringResource(R.string.interface_feature_carousel_height),
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-            )
-            CarouselHeightSelector(
-                selectedHeight = selectedHeight,
-                onHeightSelected = onHeightSelected,
-                accentColor = accentColor
-            )
-            
-            Text(
-                text = stringResource(R.string.interface_feature_carousel_autoplay_trailers),
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White.copy(alpha = 0.72f),
-                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp)
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.interface_feature_carousel_autoplay_trailers_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(16.dp))
-                Switch(
-                    checked = autoplayTrailersChecked,
-                    onCheckedChange = onAutoplayTrailersCheckedChange,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = accentColor,
-                        checkedBorderColor = accentColor,
-                        uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                    )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, (key, title) ->
+                SegmentedButton(
+                    selected = selectedKey == key,
+                    onClick = { onSelect(key) },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    label = { Text(title, maxLines = 1) }
                 )
             }
         }
@@ -414,65 +351,9 @@ private fun FeatureCarouselSettingsItem(
 }
 
 @Composable
-private fun CarouselHeightSelector(
-    selectedHeight: String,
-    onHeightSelected: (String) -> Unit,
-    accentColor: Color
-) {
-    val options = listOf(
-        Preferences.FEATURE_CAROUSEL_HEIGHT_LARGE to stringResource(R.string.interface_feature_carousel_height_large),
-        Preferences.FEATURE_CAROUSEL_HEIGHT_MEDIUM to stringResource(R.string.interface_feature_carousel_height_medium),
-        Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL to stringResource(R.string.interface_feature_carousel_height_small)
-    )
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .border(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp)
-            )
-    ) {
-        options.forEachIndexed { index, option ->
-            val isSelected = selectedHeight == option.first
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(
-                        color = if (isSelected) accentColor else Color.Transparent
-                    )
-                    .clickable { onHeightSelected(option.first) },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = option.second,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.78f)
-                )
-            }
-            if (index < options.lastIndex) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                )
-            }
-        }
-    }
-}
-
-/** 「视频首选版本」：多版本条目未手动选择时起播哪一个（规则见 [MediaVersionPreference]，与 iOS 版一致）。 */
-@Composable
-private fun PreferredVersionItem(
+private fun PreferredVersionRow(
     selectedId: String,
-    onSelected: (String) -> Unit,
-    accentColor: Color
+    onSelected: (String) -> Unit
 ) {
     val labels = mapOf(
         MediaVersionPreference.DEFAULT to stringResource(R.string.interface_version_default),
@@ -484,47 +365,33 @@ private fun PreferredVersionItem(
         MediaVersionPreference.HD_720 to "720P"
     )
     val selected = MediaVersionPreference.fromId(selectedId)
-    var expanded by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+
     Box {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = true }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
+        SettingsRow(
+            title = stringResource(R.string.interface_preferred_version),
+            subtitle = stringResource(R.string.interface_preferred_version_subtitle),
+            subtitleMaxLines = 2,
+            icon = Icons.AutoMirrored.Rounded.MergeType,
+            value = labels.getValue(selected),
+            onClick = { expanded = true }
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.MergeType,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.interface_preferred_version),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
-                )
-                Text(
-                    text = stringResource(R.string.interface_preferred_version_subtitle),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = labels.getValue(selected),
-                style = MaterialTheme.typography.labelLarge,
-                color = accentColor
-            )
-        }
-        androidx.compose.material3.DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             MediaVersionPreference.entries.forEach { option ->
-                androidx.compose.material3.DropdownMenuItem(
+                DropdownMenuItem(
                     text = { Text(labels.getValue(option)) },
                     trailingIcon = if (option == selected) {
-                        { Icon(Icons.Rounded.Check, contentDescription = null) }
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     } else {
                         null
                     },
@@ -537,53 +404,3 @@ private fun PreferredVersionItem(
         }
     }
 }
-
-@Composable
-private fun InterfaceSwitchItem(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    accentColor: Color
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = accentColor,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.72f)
-            )
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = accentColor,
-                checkedBorderColor = accentColor,
-                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
-            )
-        )
-    }
-}
-

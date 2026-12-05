@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.AllInclusive
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -30,8 +31,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -153,9 +158,14 @@ fun SearchContainer(
 
     val context = LocalContext.current
     val authRepository = remember(context) { AuthRepositoryProvider.getInstance(context) }
-    val activeServerId by authRepository.getActiveServerId().collectAsStateWithLifecycle(
-        initialValue = authRepository.getActiveSessionSnapshot().activeServerId
+    val sessionSnapshot by authRepository.observeActiveSession().collectAsStateWithLifecycle(
+        initialValue = authRepository.getActiveSessionSnapshot()
     )
+    val activeServerId = sessionSnapshot.activeServerId
+    val serverTitle = remember(sessionSnapshot.savedServers, sessionSnapshot.activeServerId, sessionSnapshot.serverName) {
+        sessionSnapshot.savedServers.firstOrNull { it.id == sessionSnapshot.activeServerId }?.displayName()
+            ?: sessionSnapshot.serverName
+    } ?: stringResource(R.string.search)
     val mediaRepository = remember { MediaRepositoryProvider.getInstance(context) }
     val disablePosterEnhancers = disableEmbyPosterEnhancers()
     val focusRequester = remember { FocusRequester() }
@@ -234,7 +244,7 @@ fun SearchContainer(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .padding(top = 120.dp)
+                    .padding(top = 172.dp)
             ) {
                 if (uiState.isSearching) {
                     SearchResultsViewSkeleton()
@@ -275,74 +285,107 @@ fun SearchContainer(
                 onItemClick = { item ->
                     onNavigateToDetail(item.withJellyfinNavigationId())
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 20.dp),
+                modifier = Modifier.fillMaxSize(),
                 discoveryTabs = if (uiState.isSeerrConnected) SearchDiscoveryTab.entries.toList() else listOf(SearchDiscoveryTab.SUGGESTIONS),
                 selectedDiscoveryTab = selectedDiscoveryTab,
-                onDiscoveryTabClick = viewModel::selectDiscoveryTab
+                onDiscoveryTabClick = viewModel::selectDiscoveryTab,
+                discoveryTabsTopPadding = 128.dp
             )
         }
 
-        if (isSearchActive && uiState.isPeach) {
-            // Peach 只有视频作品，类型筛选换成与网页共享的搜索补全。
-            PeachSuggestionChips(
-                suggestions = uiState.peachSuggestions,
-                onSuggestion = { suggestion ->
-                    val itemId = suggestion.itemId
-                    if (itemId != null) {
-                        onNavigateToDetail(
-                            BaseItemDto(
-                                id = itemId,
-                                name = suggestion.value,
-                                type = if (suggestion.kind == "asset") "Movie" else "Person"
-                            )
-                        )
-                    } else {
-                        viewModel.searchFor(suggestion.value)
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(top = 72.dp)
-            )
-        } else if (!isSearchActive && uiState.isPeach && uiState.peachHistory.isNotEmpty()) {
-            PeachHistoryChips(
-                history = uiState.peachHistory,
-                onSearch = viewModel::searchFor,
-                onRemove = viewModel::forgetPeachSearch,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(top = 72.dp)
-            )
-        } else if (isSearchActive) {
-            SearchTypeChips(
-                selectedTypes = selectedSearchTypes,
-                onToggle = viewModel::toggleSearchType,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 16.dp, top = 72.dp, end = 16.dp)
-            )
-        }
-
-        TextButton(onClick = { multiSource = true }, modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) {
-            Text(stringResource(R.string.catalog_source_title))
-        }
-        SearchBar(
-            query = searchQuery,
-            onQueryChange = viewModel::updateSearchQuery,
-            onCancel = onCancel,
-            onSearch = viewModel::executeSearch,
-            focusRequester = focusRequester,
-            keyboardController = keyboardController,
+        Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
+                .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+                .padding(top = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = serverTitle,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    onClick = { multiSource = true },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AllInclusive,
+                        contentDescription = stringResource(R.string.catalog_source_title),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .padding(10.dp)
+                            .size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            SearchBar(
+                query = searchQuery,
+                onQueryChange = viewModel::updateSearchQuery,
+                onCancel = {
+                    if (searchQuery.isNotEmpty()) {
+                        viewModel.updateSearchQuery("")
+                        keyboardController?.hide()
+                    } else {
+                        onCancel()
+                    }
+                },
+                showCancel = isSearchActive,
+                onSearch = viewModel::executeSearch,
+                focusRequester = focusRequester,
+                keyboardController = keyboardController,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+
+            if (isSearchActive && uiState.isPeach) {
+                PeachSuggestionChips(
+                    suggestions = uiState.peachSuggestions,
+                    onSuggestion = { suggestion ->
+                        val itemId = suggestion.itemId
+                        if (itemId != null) {
+                            onNavigateToDetail(
+                                BaseItemDto(
+                                    id = itemId,
+                                    name = suggestion.value,
+                                    type = if (suggestion.kind == "asset") "Movie" else "Person"
+                                )
+                            )
+                        } else {
+                            viewModel.searchFor(suggestion.value)
+                        }
+                    },
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            } else if (!isSearchActive && uiState.isPeach && uiState.peachHistory.isNotEmpty()) {
+                PeachHistoryChips(
+                    history = uiState.peachHistory,
+                    onSearch = viewModel::searchFor,
+                    onRemove = viewModel::forgetPeachSearch,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            } else if (isSearchActive) {
+                SearchTypeChips(
+                    selectedTypes = selectedSearchTypes,
+                    onToggle = viewModel::toggleSearchType,
+                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)
+                )
+            }
+        }
     }
 }
 
@@ -407,6 +450,7 @@ private fun SearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     onCancel: () -> Unit,
+    showCancel: Boolean = false,
     onSearch: () -> Unit,
     focusRequester: FocusRequester,
     keyboardController: SoftwareKeyboardController?,
@@ -417,7 +461,7 @@ private fun SearchBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // M3 InputField 固定单行并把 IME 动作声明为 Search；多行 BasicTextField 会让输入法显示“回车”并插入换行。
+        // M3 InputField 固定单行并把 IME 动作声明为 Search；容器使用半透明表面色以融合推荐背景。
         SearchBarDefaults.InputField(
             query = query,
             onQueryChange = onQueryChange,
@@ -427,7 +471,7 @@ private fun SearchBar(
             },
             expanded = false,
             onExpandedChange = {},
-            placeholder = { Text(stringResource(R.string.search_hint)) },
+            placeholder = { Text(stringResource(R.string.search_hint_unified)) },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Search,
@@ -447,16 +491,18 @@ private fun SearchBar(
                 null
             },
             colors = SearchBarDefaults.inputFieldColors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
             ),
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(focusRequester)
         )
 
-        TextButton(onClick = onCancel) {
-            Text(text = stringResource(R.string.cancel))
+        if (showCancel) {
+            TextButton(onClick = onCancel) {
+                Text(text = stringResource(R.string.cancel))
+            }
         }
     }
 }

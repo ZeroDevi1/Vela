@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vela.data.model.BaseItemDto
@@ -53,7 +54,8 @@ fun ImmersiveSection(
     modifier: Modifier = Modifier,
     discoveryTabs: List<SearchDiscoveryTab> = emptyList(),
     selectedDiscoveryTab: SearchDiscoveryTab? = null,
-    onDiscoveryTabClick: (SearchDiscoveryTab) -> Unit = {}
+    onDiscoveryTabClick: (SearchDiscoveryTab) -> Unit = {},
+    discoveryTabsTopPadding: Dp = 60.dp
 ) {
     val context = LocalContext.current
     val mediaRepository = remember { MediaRepositoryProvider.getInstance(context) }
@@ -182,9 +184,9 @@ fun ImmersiveSection(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
-                    .padding(top = 60.dp),
+                    .padding(top = discoveryTabsTopPadding),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 24.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp)
             ) {
                 items(discoveryTabs) { tab ->
                     DiscoveryTabChip(
@@ -206,21 +208,23 @@ private fun SuggestionsShimmer() {
         animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
         label = "offset"
     )
+    val base = MaterialTheme.colorScheme.surfaceContainer
+    val highlight = MaterialTheme.colorScheme.surfaceContainerHighest
     val brush = Brush.linearGradient(
-        listOf(Color(0xFF111111), Color(0xFF1A1A1A), Color(0xFF222222), Color(0xFF1A1A1A), Color(0xFF111111)),
+        listOf(base, highlight, base),
         start = androidx.compose.ui.geometry.Offset(offset * 1000f, 0f),
         end = androidx.compose.ui.geometry.Offset(offset * 1000f + 600f, 0f)
     )
 
     val navBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
-    Box(Modifier.fillMaxSize().background(Color(0xFF0A0A0A))) {
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(
             Modifier.fillMaxSize().padding(horizontal = 60.dp, vertical = 0.dp).padding(bottom = 72.dp + navBarPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Box(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(0.67f).background(brush, RoundedCornerShape(20.dp)))
+            Box(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(0.67f).background(brush, RoundedCornerShape(22.dp)))
         }
         Box(
             Modifier.align(Alignment.BottomCenter).padding(bottom = 160.dp + navBarPadding),
@@ -248,18 +252,27 @@ private fun DiscoveryTabChip(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    // 选中胶囊与当前主题背景反色（浅色黑底白字、深色白底黑字），与 iOS 搜索页「推荐」标签一致。
     Surface(
         modifier = Modifier.selectable(
             selected = selected,
             onClick = onClick
         ),
-        color = if (selected) Color.White else Color.White.copy(alpha = 0.12f),
-        contentColor = if (selected) Color.Black else Color.White,
+        color = if (selected) {
+            MaterialTheme.colorScheme.inverseSurface
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.inverseOnSurface
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
         shape = MaterialTheme.shapes.extraLarge
     ) {
         Text(
             text = tab.label(),
-            fontSize = 13.sp,
+            style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
         )

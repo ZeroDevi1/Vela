@@ -98,12 +98,13 @@ internal sealed class DashboardDestination(
     )
 }
 
+// 侧边栏 5 项顺序与手机端、iOS 端统一：首页 / 探索 / 收藏 / 设置 / 搜索。
 internal fun onlineDestinations(): List<DashboardDestination> = listOf(
     DashboardDestination.Home,
     DashboardDestination.Library,
-    DashboardDestination.Search,
     DashboardDestination.Favorites,
-    DashboardDestination.Settings
+    DashboardDestination.Settings,
+    DashboardDestination.Search
 )
 
 internal fun offlineDestinations(): List<DashboardDestination> = listOf(

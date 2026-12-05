@@ -1594,4 +1594,23 @@
     <string name="peach_pref_code_patterns">番号识别规则</string>
     <string name="peach_pref_code_patterns_hint">每行一条正则表达式，用于从文件名识别番号。</string>
     <string name="auth_server_type">服务器类型</string>
+    <string name="settings_theme">外观</string>
+    <string name="settings_theme_system">跟随系统</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="interface_feature_carousel_style">轮播样式</string>
+    <string name="interface_feature_carousel_style_poster">海报（竖版）</string>
+    <string name="interface_feature_carousel_style_backdrop">背景图（横版）</string>
+    <string name="interface_show_my_media_on_home">首页显示媒体库</string>
+    <string name="interface_show_my_media_on_home_subtitle">在首页展示媒体库快捷入口卡片。</string>
+    <string name="dashboard_remaining_minutes">剩余 %1$d 分钟</string>
+    <string name="dashboard_remaining_hours_minutes">剩余 %1$d 小时 %2$d 分钟</string>
+    <string name="my_media_for_you">为你推荐</string>
+    <string name="my_media_watched">已观看</string>
+    <string name="my_media_awards">获奖作品</string>
+    <string name="home_menu_downloads">下载</string>
+    <string name="home_menu_add_server">添加服务器…</string>
+    <string name="home_menu_account">账号与媒体库</string>
+    <string name="home_menu_switch_server">切换服务器</string>
+    <string name="search_hint_unified">电影、剧集、单集</string>
 </resources>

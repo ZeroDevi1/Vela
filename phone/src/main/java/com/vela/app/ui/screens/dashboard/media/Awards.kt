@@ -56,7 +56,7 @@ import com.vela.data.model.toSeerDetailItem
 import com.vela.data.repository.AwardsRepository
 import com.vela.shared.R
 
-internal enum class DiscoverFeed { RECOMMENDATIONS, WATCHED, AWARDS }
+enum class DiscoverFeed { RECOMMENDATIONS, WATCHED, AWARDS }
 
 private const val ACCENT = 0xFFE86E2F
 

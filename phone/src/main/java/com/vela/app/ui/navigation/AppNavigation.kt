@@ -40,10 +40,25 @@ import com.vela.shared.R
 import com.vela.app.ui.screens.auth.AuthScreen
 import com.vela.app.ui.screens.detail.DetailScreenContainer
 import com.vela.app.ui.screens.detail.PersonScreenContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import com.vela.app.ui.screens.catalog.CalendarScreen
+import com.vela.app.ui.screens.catalog.CatalogNavigationHost
+import com.vela.app.ui.screens.catalog.CatalogScreen
+import com.vela.app.ui.screens.dashboard.media.Discover
+import com.vela.app.ui.screens.dashboard.media.DiscoverFeed
+import com.vela.app.ui.screens.dashboard.settings.ServersScreen
 import com.vela.app.ui.screens.dashboard.settings.DownloadsScreen
 import com.vela.app.ui.screens.dashboard.settings.CacheSettingsScreen
 import com.vela.app.ui.screens.dashboard.settings.ConnectionsSettingsScreen
-import com.vela.app.ui.screens.home.AppHomeContainer
 import com.vela.app.ui.screens.admin.ServerInfoScreen
 import com.vela.app.ui.screens.peach.PeachBrowsePages
 import com.vela.app.ui.screens.peach.PeachBrowseScreen
@@ -199,7 +214,7 @@ private fun NavGraphBuilder.scene(
 private fun NavController.enterDashboard() {
     navigate("dashboard") {
         launchSingleTop = true
-        popUpTo("servers") { inclusive = false }
+        popUpTo(0) { inclusive = true }
     }
 }
 
@@ -352,9 +367,16 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
             }
         }
 
+    val initialSessionSnapshot = remember(authRepository) { authRepository.getActiveSessionSnapshot() }
+    val initialStartDestination = remember(initialSessionSnapshot) {
+        val hasActiveServer = initialSessionSnapshot.activeServerId != null &&
+            initialSessionSnapshot.savedServers.any { it.id == initialSessionSnapshot.activeServerId }
+        if (hasActiveServer) "dashboard" else "servers"
+    }
+
     NavHost(
         navController = navController,
-        startDestination = "servers",
+        startDestination = initialStartDestination,
         modifier = Modifier.weight(1f).fillMaxWidth(),
         enterTransition = { NavTransitions.enter() },
         exitTransition = { NavTransitions.exit() },
@@ -525,7 +547,29 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
                         navController.navigate("peach_manage")
                     },
                     onAddServer = {
-                        navController.openServerPicker()
+                        navController.navigate("server_connection") {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToDiscover = {
+                        navController.navigate("catalog_discover") {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToCalendar = {
+                        navController.navigate("subscription_calendar") {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToDiscoverFeed = { feed ->
+                        navController.navigate("discover_feed/$feed") {
+                            launchSingleTop = true
+                        }
+                    },
+                    onNavigateToNavidrome = { accountKey ->
+                        val playing = MusicPlayback.state.value.session
+                        if (playing != null && playing.accountKey != accountKey) MusicPlayback.stop()
+                        navController.navigate("navidrome/${android.net.Uri.encode(accountKey)}") { launchSingleTop = true }
                     },
                     onAddUser = { serverUrl, serverName ->
                         val encodedServerUrl = java.net.URLEncoder.encode(serverUrl, "UTF-8")
@@ -881,50 +925,79 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
             }
 
             scene(
+                "catalog_discover",
+                enterTransition = { NavTransitions.enter() },
+                exitTransition = { NavTransitions.exit() }
+            ) {
+                ExploreSubPageScaffold(
+                    title = androidx.compose.ui.res.stringResource(R.string.catalog_discover),
+                    onBack = { navController.popBackStack() }
+                ) { contentModifier ->
+                    CatalogNavigationHost(onLibrary = { item -> navController.openMediaItem(item) }) { openCatalog ->
+                        CatalogScreen(
+                            onLibrary = { item -> navController.openMediaItem(item) },
+                            onCatalog = openCatalog,
+                            modifier = contentModifier
+                        )
+                    }
+                }
+            }
+
+            scene(
+                "subscription_calendar",
+                enterTransition = { NavTransitions.enter() },
+                exitTransition = { NavTransitions.exit() }
+            ) {
+                ExploreSubPageScaffold(
+                    title = androidx.compose.ui.res.stringResource(R.string.settings_subscription_calendar),
+                    onBack = { navController.popBackStack() }
+                ) { contentModifier ->
+                    CatalogNavigationHost(onLibrary = { item -> navController.openMediaItem(item) }) { openCatalog ->
+                        CalendarScreen(
+                            onLibrary = { item -> navController.openMediaItem(item) },
+                            onCatalog = openCatalog,
+                            onConnections = { navController.navigate("connections_settings") },
+                            modifier = contentModifier
+                        )
+                    }
+                }
+            }
+
+            scene(
+                "discover_feed/{feed}",
+                arguments = listOf(navArgument("feed") { type = NavType.StringType }),
+                enterTransition = { NavTransitions.enter() },
+                exitTransition = { NavTransitions.exit() }
+            ) { entry ->
+                val feedName = entry.arguments?.getString("feed").orEmpty()
+                val initialFeed = remember(feedName) {
+                    runCatching { DiscoverFeed.valueOf(feedName) }.getOrDefault(DiscoverFeed.RECOMMENDATIONS)
+                }
+                Discover(
+                    initialFeed = initialFeed,
+                    onBackPressed = { navController.popBackStack() },
+                    onItemClick = { item -> navController.openMediaItem(item) },
+                    onWatchedItemClick = { item -> navController.openMediaItem(item, mergeVersions = true) },
+                    onNavigateToViewAll = { contentType, parentId, title ->
+                        navController.openViewAll(contentType.name, parentId, title)
+                    }
+                )
+            }
+
+            scene(
                 "servers",
                 enterTransition = { NavTransitions.enter() },
                 exitTransition = { NavTransitions.exit() }
             ) {
-                AppHomeContainer(
-                    onNavigateToNavidrome = { accountKey ->
-                        val playing = MusicPlayback.state.value.session
-                        if (playing != null && playing.accountKey != accountKey) MusicPlayback.stop()
-                        navController.navigate("navidrome/${android.net.Uri.encode(accountKey)}") { launchSingleTop = true }
-                    },
+                ServersScreen(
                     onServerSwitched = {
                         if (MusicPlayback.state.value.session is com.vela.data.navidrome.NavidromeSession) MusicPlayback.stop()
                         navController.enterDashboard()
                     },
-                    onNavigateToDetail = { item -> navController.openMediaItem(item) },
-                    onNavigateToViewAll = { contentType, parentId, title ->
-                        navController.openViewAll(contentType, parentId, title)
-                    },
-                    onNavigateToPlayerSettings = { page ->
-                        navController.navigate("player_settings/${page.route}")
-                    },
-                    onNavigateToSubtitleSettings = {
-                        navController.navigate("subtitle_settings")
-                    },
-                    onNavigateToInterfaceSettings = {
-                        navController.navigate("interface_settings")
-                    },
-                    onNavigateToConnections = {
-                        navController.navigate("connections_settings")
-                    },
-                    onNavigateToDownloads = {
-                        navController.navigate("downloads")
-                    },
-                    onNavigateToCacheSettings = {
-                        navController.navigate("cache_settings")
-                    },
-                    onNavigateToAbout = {
-                        navController.navigate("about")
-                    },
-                    onNavigateToServerInfo = {
-                        navController.navigate("server_info")
-                    },
-                    onNavigateToPeach = {
-                        navController.navigate("peach_manage")
+                    onNavigateToNavidrome = { accountKey ->
+                        val playing = MusicPlayback.state.value.session
+                        if (playing != null && playing.accountKey != accountKey) MusicPlayback.stop()
+                        navController.navigate("navidrome/${android.net.Uri.encode(accountKey)}") { launchSingleTop = true }
                     },
                     onAddUser = { serverUrl, serverName ->
                         val encodedServerUrl = java.net.URLEncoder.encode(serverUrl, "UTF-8")
@@ -1048,5 +1121,40 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
             )
         }
     }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExploreSubPageScaffold(
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable (Modifier) -> Unit
+) {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                title = { Text(title) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.cd_back_button)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { innerPadding ->
+        content(
+            Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+        )
     }
 }

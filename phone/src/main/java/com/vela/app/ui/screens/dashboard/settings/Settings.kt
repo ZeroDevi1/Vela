@@ -60,6 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.graphics.luminance
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vela.shared.preferences.Preferences
 import com.vela.app.BuildConfig
 import com.vela.app.download.DownloadRepositoryProvider
 import com.vela.app.ui.components.privacy.PrivateServerSession
@@ -92,6 +95,7 @@ fun Settings(
     onNavigateToAbout: () -> Unit = {},
     onNavigateToServerInfo: () -> Unit = {},
     onNavigateToPeach: () -> Unit = {},
+    onNavigateToNavidrome: (String) -> Unit = {},
     onNavigateToRequestedItem: (BaseItemDto) -> Unit = {},
     onAddServer: () -> Unit = {},
     onAddUser: (serverUrl: String, serverName: String?) -> Unit = { _, _ -> },
@@ -99,6 +103,11 @@ fun Settings(
 ) {
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
+    val preferences = remember(context) { Preferences(context) }
+    val themeMode by preferences.ThemeMode().collectAsStateWithLifecycle(
+        initialValue = preferences.getThemeMode()
+    )
+    var showThemeDialog by remember { mutableStateOf(false) }
     val viewModel: SettingsViewModel = viewModel { SettingsViewModel(context) }
     val serverSwitchViewModel: ServerSwitchViewModel = viewModel {
         ServerSwitchViewModel(context.applicationContext as android.app.Application)
@@ -109,6 +118,7 @@ fun Settings(
     val uiState by viewModel.uiState.collectAsState()
     val serverSwitchUiState by serverSwitchViewModel.uiState.collectAsState()
     val serversUiState by serversViewModel.uiState.collectAsState()
+    val musicServers by serversViewModel.musicServers.collectAsStateWithLifecycle()
     val capabilities = remember(context) { detectVideoCapabilities(context) }
     val downloads by remember(context) {
         DownloadRepositoryProvider.getInstance(context).observeTrackedDownloads()
@@ -172,7 +182,7 @@ fun Settings(
                 .fillMaxSize()
                 .padding(innerPadding.excludeBottom()),
             state = listState,
-            contentPadding = innerPadding.bottomContentPadding()
+            contentPadding = PaddingValues(bottom = 112.dp)
         ) {
             item {
                 SettingsGroup(
@@ -193,13 +203,25 @@ fun Settings(
                                 )
                             }
                         }
+                        musicServers.forEach { musicAccount ->
+                            add {
+                                SettingsRow(
+                                    title = musicAccount.displayName,
+                                    icon = Icons.Rounded.MusicNote,
+                                    subtitle = listOf("Navidrome", musicAccount.username)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" · "),
+                                    onClick = { onNavigateToNavidrome(musicAccount.accountKey) }
+                                )
+                            }
+                        }
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.settings_add_server),
                                 icon = Icons.Rounded.Add,
                                 titleColor = MaterialTheme.colorScheme.primary,
                                 showChevron = false,
-                                onClick = onNavigateToServers ?: serverSwitchDialogsState::openServers
+                                onClick = onNavigateToServers ?: onAddServer
                             )
                         }
                         val activeServer = uiState.savedServers.firstOrNull { it.id == uiState.activeServerId }
@@ -302,9 +324,21 @@ fun Settings(
             }
 
             item {
+                val themeLabel = when (themeMode) {
+                    Preferences.THEME_MODE_LIGHT -> stringResource(R.string.settings_theme_light)
+                    Preferences.THEME_MODE_DARK -> stringResource(R.string.settings_theme_dark)
+                    else -> stringResource(R.string.settings_theme_system)
+                }
                 SettingsGroup(
                     title = stringResource(R.string.settings_general),
                     rows = listOf(
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.settings_theme),
+                                value = themeLabel,
+                                onClick = { showThemeDialog = true }
+                            )
+                        },
                         {
                             SettingsRow(
                                 title = stringResource(R.string.settings_language),
@@ -371,6 +405,17 @@ fun Settings(
         LaunchedEffect(error) {
             viewModel.clearError()
         }
+    }
+
+    if (showThemeDialog) {
+        ThemeModeDialog(
+            selectedMode = themeMode,
+            onDismiss = { showThemeDialog = false },
+            onSelect = { mode ->
+                preferences.setThemeMode(mode)
+                showThemeDialog = false
+            }
+        )
     }
 
     if (showNetworkDialog) {
@@ -477,6 +522,53 @@ fun Settings(
 
 private const val ProjectHomeUrl = "https://github.com/ZeroDevi1/Vela"
 
+@Composable
+private fun ThemeModeDialog(
+    selectedMode: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    val options = listOf(
+        Preferences.THEME_MODE_SYSTEM to stringResource(R.string.settings_theme_system),
+        Preferences.THEME_MODE_LIGHT to stringResource(R.string.settings_theme_light),
+        Preferences.THEME_MODE_DARK to stringResource(R.string.settings_theme_dark)
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings_theme)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                options.forEach { (mode, label) ->
+                    val selected = mode == selectedMode
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(mode) }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = selected,
+                            onClick = { onSelect(mode) }
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
 /** 带图标的分组里，分隔线从文字起点开始。 */
 private val IconDividerInset = 72.dp
 
@@ -536,18 +628,25 @@ internal fun SettingsGroup(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 8.dp)
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, top = 22.dp, bottom = 8.dp)
             )
         } else {
-            Spacer(modifier = Modifier.height(28.dp))
+            Spacer(modifier = Modifier.height(24.dp))
+        }
+        val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val groupContainerColor = if (isLightTheme) {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
         }
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            color = groupContainerColor,
+            tonalElevation = if (isLightTheme) 0.dp else 1.dp,
             border = BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                width = 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isLightTheme) 0.30f else 0.35f)
             )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {

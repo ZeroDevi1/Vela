@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -115,6 +116,7 @@ internal fun HomeFocusBackdrop(
             ).first()
         }.getOrNull()
     }
+    val canvasColor = MaterialTheme.colorScheme.background
     Box(modifier = modifier.fillMaxSize()) {
         Crossfade(targetState = backdropUrl, animationSpec = tween(400), label = "home_backdrop") { url ->
             if (url != null) {
@@ -132,9 +134,9 @@ internal fun HomeFocusBackdrop(
                 .fillMaxSize()
                 .background(
                     Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.92f),
-                        0.55f to Color.Black.copy(alpha = 0.55f),
-                        1f to Color.Black.copy(alpha = 0.25f)
+                        0f to canvasColor.copy(alpha = 0.94f),
+                        0.55f to canvasColor.copy(alpha = 0.58f),
+                        1f to canvasColor.copy(alpha = 0.22f)
                     )
                 )
         )
@@ -144,9 +146,9 @@ internal fun HomeFocusBackdrop(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.3f to Color.Black.copy(alpha = 0.35f),
-                        0.5f to Color.Black.copy(alpha = 0.85f),
-                        1f to Color.Black
+                        0.3f to canvasColor.copy(alpha = 0.35f),
+                        0.52f to canvasColor.copy(alpha = 0.86f),
+                        1f to canvasColor
                     )
                 )
         )

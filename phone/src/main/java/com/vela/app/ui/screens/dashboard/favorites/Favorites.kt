@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -26,13 +24,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,35 +40,32 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.vela.app.ui.components.common.CompactPageHeader
-import com.vela.app.ui.components.common.CompactTopText
-import com.vela.app.ui.components.common.rememberCompactProgress
 import com.vela.app.ui.screens.dashboard.home.LibraryItemCard
 import com.vela.app.ui.screens.dashboard.home.UserProfileAvatar
 import com.vela.app.ui.screens.dashboard.media.ContentType
-import com.vela.shared.R
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepository
 import com.vela.data.repository.MediaRepositoryProvider
+import com.vela.shared.R
+import com.vela.shared.ui.components.common.VelaSectionHeader
+import com.vela.shared.ui.components.common.excludeBottom
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val FAVORITES_VIEW_ALL_PARENT_ID = "__favorites__"
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Favorites(
     onItemClick: (BaseItemDto) -> Unit = {},
@@ -78,30 +75,24 @@ fun Favorites(
     val context = LocalContext.current
     val mediaRepository = remember { MediaRepositoryProvider.getInstance(context) }
     val authRepository = remember { AuthRepositoryProvider.getInstance(context) }
-    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val compactHeaderProgress = rememberCompactProgress(
-        state = listState,
-        compactDistance = 92.dp
-    )
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     val sessionSnapshot by authRepository.observeActiveSession()
         .collectAsState(initial = authRepository.getActiveSessionSnapshot())
     val serverTypeRaw = sessionSnapshot.serverType
-    var profileImageUrl by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    var profileImageUrl by remember(sessionSnapshot.activeServerId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(sessionSnapshot.activeServerId) {
         val url = withContext(Dispatchers.IO) { mediaRepository.getUserProfileImageUrl() }
         if (!url.isNullOrBlank()) profileImageUrl = url
     }
-
-    val headerTitle = stringResource(R.string.favorites)
 
     var favorites by remember { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(refreshKey, sessionSnapshot.activeServerId) {
         isLoading = true
         error = null
         val result = withContext(Dispatchers.IO) { mediaRepository.getFavoriteItems() }
@@ -126,22 +117,46 @@ fun Favorites(
     val showsTitle = stringResource(R.string.search_results_shows)
     val episodesTitle = stringResource(R.string.search_results_episodes)
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        when {
-            isLoading -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    FavoritesHeader(title = headerTitle, profileImageUrl = profileImageUrl, serverTypeRaw = serverTypeRaw, onProfileClick = onProfileClick)
+    Scaffold(
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            LargeTopAppBar(
+                title = {
+                    Text(
+                        text = stringResource(R.string.favorites),
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                actions = {
+                    UserProfileAvatar(
+                        imageUrl = profileImageUrl,
+                        serverTypeRaw = serverTypeRaw,
+                        onClick = onProfileClick,
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .size(38.dp)
+                    )
+                },
+                scrollBehavior = scrollBehavior,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer
+                )
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding.excludeBottom())
+        ) {
+            when {
+                isLoading -> {
                     FavoritesLoadingSkeleton()
                 }
-            }
 
-            error != null -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    FavoritesHeader(title = headerTitle, profileImageUrl = profileImageUrl, serverTypeRaw = serverTypeRaw, onProfileClick = onProfileClick)
+                error != null -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -152,33 +167,29 @@ fun Favorites(
                         ) {
                             Text(
                                 text = stringResource(R.string.favorites_load_failed),
-                                color = Color.White,
-                                fontSize = 20.sp,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 textAlign = TextAlign.Center
                             )
                             Text(
                                 text = error ?: stringResource(R.string.favorites_unknown_error),
-                                color = Color.White.copy(alpha = 0.7f),
-                                fontSize = 14.sp,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                             Button(
                                 onClick = { refreshKey++ },
-                                modifier = Modifier.padding(top = 20.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0080FF))
+                                modifier = Modifier.padding(top = 20.dp)
                             ) {
-                                Text(text = stringResource(R.string.try_again), color = Color.White)
+                                Text(text = stringResource(R.string.try_again))
                             }
                         }
                     }
                 }
-            }
 
-            favorites.isEmpty() -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    FavoritesHeader(title = headerTitle, profileImageUrl = profileImageUrl, serverTypeRaw = serverTypeRaw, onProfileClick = onProfileClick)
+                favorites.isEmpty() -> {
                     Box(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center
@@ -188,121 +199,84 @@ fun Favorites(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                imageVector = Icons.Default.VideoLibrary,
+                                imageVector = Icons.Rounded.FavoriteBorder,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.4f),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.size(60.dp)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = stringResource(R.string.favorites_empty_title),
-                                color = Color.White,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Medium
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = stringResource(R.string.favorites_empty_message),
-                                color = Color.White.copy(alpha = 0.65f),
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
                     }
                 }
-            }
 
-            else -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 120.dp)
-                ) {
-                    item(key = "favorites_header") {
-                        FavoritesHeader(title = headerTitle, profileImageUrl = profileImageUrl, serverTypeRaw = serverTypeRaw, onProfileClick = onProfileClick)
-                    }
-
-                    if (movies.isNotEmpty()) {
-                        item(key = "section_movies") {
-                            FavoriteSection(
-                                title = moviesTitle,
-                                items = movies,
-                                mediaRepository = mediaRepository,
-                                isEpisodes = false,
-                                onViewAllClick = {
-                                    onNavigateToViewAll(ContentType.MOVIES, FAVORITES_VIEW_ALL_PARENT_ID, moviesTitle)
-                                },
-                                onItemClick = onItemClick
-                            )
+                else -> {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        if (movies.isNotEmpty()) {
+                            item(key = "section_movies") {
+                                FavoriteSection(
+                                    title = moviesTitle,
+                                    items = movies,
+                                    mediaRepository = mediaRepository,
+                                    isEpisodes = false,
+                                    onViewAllClick = {
+                                        onNavigateToViewAll(ContentType.MOVIES, FAVORITES_VIEW_ALL_PARENT_ID, moviesTitle)
+                                    },
+                                    onItemClick = onItemClick
+                                )
+                            }
                         }
-                    }
 
-                    if (shows.isNotEmpty()) {
-                        item(key = "section_shows") {
-                            FavoriteSection(
-                                title = showsTitle,
-                                items = shows,
-                                mediaRepository = mediaRepository,
-                                isEpisodes = false,
-                                onViewAllClick = {
-                                    onNavigateToViewAll(ContentType.SERIES, FAVORITES_VIEW_ALL_PARENT_ID, showsTitle)
-                                },
-                                onItemClick = onItemClick
-                            )
+                        if (shows.isNotEmpty()) {
+                            item(key = "section_shows") {
+                                FavoriteSection(
+                                    title = showsTitle,
+                                    items = shows,
+                                    mediaRepository = mediaRepository,
+                                    isEpisodes = false,
+                                    onViewAllClick = {
+                                        onNavigateToViewAll(ContentType.SERIES, FAVORITES_VIEW_ALL_PARENT_ID, showsTitle)
+                                    },
+                                    onItemClick = onItemClick
+                                )
+                            }
                         }
-                    }
 
-                    if (episodes.isNotEmpty()) {
-                        item(key = "section_episodes") {
-                            FavoriteSection(
-                                title = episodesTitle,
-                                items = episodes,
-                                mediaRepository = mediaRepository,
-                                isEpisodes = true,
-                                onViewAllClick = {
-                                    onNavigateToViewAll(ContentType.EPISODES, FAVORITES_VIEW_ALL_PARENT_ID, episodesTitle)
-                                },
-                                onItemClick = onItemClick
-                            )
+                        if (episodes.isNotEmpty()) {
+                            item(key = "section_episodes") {
+                                FavoriteSection(
+                                    title = episodesTitle,
+                                    items = episodes,
+                                    mediaRepository = mediaRepository,
+                                    isEpisodes = true,
+                                    onViewAllClick = {
+                                        onNavigateToViewAll(ContentType.EPISODES, FAVORITES_VIEW_ALL_PARENT_ID, episodesTitle)
+                                    },
+                                    onItemClick = onItemClick
+                                )
+                            }
                         }
                     }
                 }
-
-                CompactTopText(
-                    text = headerTitle,
-                    progress = compactHeaderProgress,
-                    isTablet = false,
-                    onClick = {
-                        scope.launch {
-                            listState.animateScrollToItem(0)
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.TopStart)
-                )
             }
         }
-    }
-}
-
-@Composable
-private fun FavoritesHeader(
-    title: String,
-    profileImageUrl: String?,
-    serverTypeRaw: String?,
-    onProfileClick: () -> Unit = {}
-) {
-    Box(modifier = Modifier.fillMaxWidth()) {
-        CompactPageHeader(title = title)
-        UserProfileAvatar(
-            imageUrl = profileImageUrl,
-            serverTypeRaw = serverTypeRaw,
-            onClick = onProfileClick,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(end = 16.dp, top = 15.dp)
-                .size(34.dp)
-        )
     }
 }
 
@@ -315,42 +289,17 @@ private fun FavoriteSection(
     onViewAllClick: () -> Unit,
     onItemClick: (BaseItemDto) -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp, bottom = 8.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                color = Color.White,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            IconButton(
-                onClick = onViewAllClick,
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = stringResource(R.string.dashboard_view_all),
-                    tint = Color.White.copy(alpha = 0.72f),
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        VelaSectionHeader(
+            title = title,
+            actionContentDescription = stringResource(R.string.dashboard_view_all),
+            countBadge = items.size,
+            onActionClick = onViewAllClick
+        )
 
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
         ) {
             itemsIndexed(
                 items = items,
@@ -374,31 +323,30 @@ private fun FavoriteSection(
 private fun FavoritesLoadingSkeleton() {
     val transition = rememberInfiniteTransition(label = "favorites_skeleton")
     val shimmer by transition.animateFloat(
-        initialValue = 0.2f,
-        targetValue = 0.55f,
+        initialValue = 0.35f,
+        targetValue = 0.75f,
         animationSpec = infiniteRepeatable(
-            animation = tween(900),
+            animation = tween(950),
             repeatMode = RepeatMode.Reverse
         ),
         label = "favorites_skeleton_alpha"
     )
+    val baseColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 120.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         items(3) {
             Column {
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .fillMaxWidth(0.55f)
+                        .padding(horizontal = 16.dp)
+                        .fillMaxWidth(0.35f)
                         .height(22.dp)
-                        .background(
-                            color = Color.White.copy(alpha = shimmer * 0.26f),
-                            shape = RoundedCornerShape(7.dp)
-                        )
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(baseColor.copy(alpha = shimmer))
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 LazyRow(
@@ -411,20 +359,16 @@ private fun FavoritesLoadingSkeleton() {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .aspectRatio(0.68f)
-                                    .background(
-                                        color = Color.White.copy(alpha = shimmer * 0.22f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    )
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(baseColor.copy(alpha = shimmer))
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Box(
                                 modifier = Modifier
-                                    .fillMaxWidth(0.9f)
+                                    .fillMaxWidth(0.85f)
                                     .height(12.dp)
-                                    .background(
-                                        color = Color.White.copy(alpha = shimmer * 0.2f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(baseColor.copy(alpha = shimmer * 0.85f))
                             )
                         }
                     }

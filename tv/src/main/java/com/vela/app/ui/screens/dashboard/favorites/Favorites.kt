@@ -28,13 +28,18 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import com.vela.data.repository.AuthRepositoryProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,13 +80,16 @@ fun Favorites(
 ) {
     val context = LocalContext.current
     val mediaRepository = remember { MediaRepositoryProvider.getInstance(context) }
+    val authRepository = remember { AuthRepositoryProvider.getInstance(context) }
+    val sessionSnapshot by authRepository.observeActiveSession()
+        .collectAsState(initial = authRepository.getActiveSessionSnapshot())
 
     var favorites by remember { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var refreshKey by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(refreshKey, sessionSnapshot.activeServerId) {
         isLoading = true
         error = null
         val result = withContext(Dispatchers.IO) { mediaRepository.getFavoriteItems() }
@@ -106,18 +114,18 @@ fun Favorites(
         modifier = Modifier
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.statusBars)
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = Color.Black
+                color = MaterialTheme.colorScheme.background
             ) {
-                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 22.dp)) {
                     Text(
                         text = stringResource(R.string.favorites),
-                        color = Color.White,
-                        fontSize = 32.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.headlineLarge,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -147,24 +155,23 @@ fun Favorites(
                         ) {
                             Text(
                                 text = stringResource(R.string.favorites_load_failed),
-                                color = Color.White,
-                                fontSize = 20.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
                             )
                             Text(
                                 text = error ?: stringResource(R.string.favorites_unknown_error),
-                                color = Color.White.copy(alpha = 0.7f),
-                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(top = 8.dp)
                             )
                             Button(
                                 onClick = { refreshKey++ },
-                                modifier = Modifier.padding(top = 20.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0080FF))
+                                modifier = Modifier.padding(top = 20.dp)
                             ) {
-                                Text(text = stringResource(R.string.try_again), color = Color.White)
+                                Text(text = stringResource(R.string.try_again))
                             }
                         }
                     }
@@ -180,22 +187,22 @@ fun Favorites(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                imageVector = Icons.Default.VideoLibrary,
+                                imageVector = Icons.Rounded.FavoriteBorder,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.4f),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.size(60.dp)
                             )
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = stringResource(R.string.favorites_empty_title),
-                                color = Color.White,
-                                fontSize = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = stringResource(R.string.favorites_empty_message),
-                                color = Color.White.copy(alpha = 0.65f),
-                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
@@ -283,7 +290,7 @@ private fun FavoriteTierSection(
     onItemClick: (BaseItemDto) -> Unit
 ) {
     Column {
-        RowTitle(title = title)
+        RowTitle(title = title, count = items.size)
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 20.dp),
@@ -310,15 +317,34 @@ private fun FavoriteTierSection(
 
 @Composable
 private fun RowTitle(
-    title: String
+    title: String,
+    count: Int = 0
 ) {
-    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)) {
+    Row(
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Text(
             text = title,
-            color = Color.White,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
         )
+        if (count > 0) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+        }
     }
 }
 

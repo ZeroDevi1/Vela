@@ -67,6 +67,8 @@ import com.vela.app.ui.screens.auth.ServerSwitchDialogsHost
 import com.vela.app.ui.screens.auth.ServerSwitchViewModel
 import com.vela.app.ui.screens.auth.ProfileImageLoader
 import com.vela.app.ui.screens.auth.rememberServerSwitchDialogsState
+import com.vela.app.ui.screens.dashboard.media.NEXT_UP_VIEW_ALL_PARENT_ID
+import com.vela.app.ui.screens.dashboard.media.RESUME_VIEW_ALL_PARENT_ID
 import com.vela.app.ui.screens.dashboard.settings.DownloadsScreen
 import com.vela.app.ui.screens.dashboard.settings.ServerLineSwitchButton
 import com.vela.app.ui.components.common.TopChromeScrim
@@ -1134,6 +1136,13 @@ data class StableBaseItem(
     }
 }
 
+@Stable
+@Immutable
+private data class PagedHomeItems(
+    val items: List<BaseItemDto>,
+    val totalCount: Int
+)
+
 @Composable
 fun Dashboard(
     onLogout: () -> Unit = {},
@@ -1142,6 +1151,7 @@ fun Dashboard(
     /** “最近添加”行的查看全部：与 [onNavigateToViewAll] 相同，但本次固定按添加日期倒序。 */
     onNavigateToRecentlyAdded: (String, String?, String) -> Unit = onNavigateToViewAll,
     onNavigateToPlayer: (String) -> Unit = {},
+    onNavigateToDownloads: () -> Unit = {},
     onAddServer: () -> Unit = {},
     onNavigateToServers: () -> Unit = {},
     onAddUser: (serverUrl: String, serverName: String?) -> Unit = { _, _ -> },
@@ -1177,6 +1187,14 @@ fun Dashboard(
     val featureCarouselHeight by preferences.FeatureCarouselHeight()
         .collectAsStateWithLifecycle(
             initialValue = preferences.getFeatureCarouselHeight()
+        )
+    val featureCarouselStyle by preferences.FeatureCarouselStyle()
+        .collectAsStateWithLifecycle(
+            initialValue = preferences.getFeatureCarouselStyle()
+        )
+    val showMyMediaOnHome by preferences.ShowMyMediaOnHomeEnabled()
+        .collectAsStateWithLifecycle(
+            initialValue = preferences.isShowMyMediaOnHomeEnabled()
         )
     val autoplayTrailersEnabled by preferences.autoplayTrailersEnabled()
         .collectAsStateWithLifecycle(
@@ -1410,7 +1428,7 @@ fun Dashboard(
         }
 
         val continueWatchingQuery = useQuery(
-            key = "continue_watching_resume_api_v2",
+            key = "continue_watching_resume_api_v3",
             config = QueryConfig(
                 staleTime = 60_000L,
                 enabled = isTabActive && selectedCategory == HomeCategory.HOME && isNetworkAvailable && continueWatchingEnabled,
@@ -1419,9 +1437,10 @@ fun Dashboard(
                 requestTimeoutMs = networkRequestTimeoutMs
             )
         ) {
-            val result = mediaRepository.getResumeItems(limit = 24)
+            val result = mediaRepository.getResumeItemsPage(limit = 24)
             result.fold(
-                onSuccess = { items ->
+                onSuccess = { page ->
+                    val items = page.items.orEmpty()
                     val seenKeys = mutableSetOf<String>()
                     val validItems = items.filter { item ->
                         item.id != null && !item.name.isNullOrBlank()
@@ -1453,14 +1472,17 @@ fun Dashboard(
                             priorityCount = minOf(validItems.size, 6)
                         )
                     }
-                    validItems
+                    PagedHomeItems(
+                        items = validItems,
+                        totalCount = (page.totalRecordCount ?: validItems.size).coerceAtLeast(validItems.size)
+                    )
                 },
                 onFailure = { throw it }
             )
         }
 
         val nextUpQuery = useQuery(
-            key = "home_next_up_api_v1",
+            key = "home_next_up_api_v2",
             config = QueryConfig(
                 staleTime = 60_000L,
                 enabled = isTabActive && selectedCategory == HomeCategory.HOME && isNetworkAvailable && nextUpEnabled,
@@ -1469,9 +1491,10 @@ fun Dashboard(
                 requestTimeoutMs = networkRequestTimeoutMs
             )
         ) {
-            val result = mediaRepository.getNextUpItems(limit = 24)
+            val result = mediaRepository.getNextUpItemsPage(limit = 24)
             result.fold(
-                onSuccess = { items ->
+                onSuccess = { page ->
+                    val items = page.items.orEmpty()
                     val seenNextUpKeys = mutableSetOf<String>()
                     val validItems = items
                         .filter { item ->
@@ -1510,7 +1533,10 @@ fun Dashboard(
                             priorityCount = minOf(validItems.size, 6)
                         )
                     }
-                    validItems
+                    PagedHomeItems(
+                        items = validItems,
+                        totalCount = (page.totalRecordCount ?: validItems.size).coerceAtLeast(validItems.size)
+                    )
                 },
                 onFailure = { throw it }
             )
@@ -1593,14 +1619,16 @@ fun Dashboard(
         } else {
             emptyList()
         }
-        val ContinueWatchingItems = continueWatchingQuery.data ?: persistedContinueWatchingItems
+        val ContinueWatchingItems = continueWatchingQuery.data?.items ?: persistedContinueWatchingItems
+        val continueWatchingTotalCount = continueWatchingQuery.data?.totalCount ?: ContinueWatchingItems.size
 
         val persistedNextUpItems = if (selectedCategory == HomeCategory.HOME && isNetworkAvailable && nextUpEnabled) {
             persistedHomeSnapshot?.nextUpItems.orEmpty()
         } else {
             emptyList()
         }
-        val NextUpItems = nextUpQuery.data ?: persistedNextUpItems
+        val NextUpItems = nextUpQuery.data?.items ?: persistedNextUpItems
+        val nextUpTotalCount = nextUpQuery.data?.totalCount ?: NextUpItems.size
 
         val persistedLibrarySections = if (selectedCategory == HomeCategory.HOME && isNetworkAvailable) {
             persistedHomeSnapshot?.homeLibrarySections
@@ -1650,15 +1678,15 @@ fun Dashboard(
                 queryManager.invalidateQuery("home_library_burst")
                 if (continueWatchingEnabled) {
                     val cachedContinueWatching =
-                        queryManager.getQuery<List<BaseItemDto>>("continue_watching_resume_api_v2")
-                    if (cachedContinueWatching.data.isNullOrEmpty()) {
-                        queryManager.invalidateQuery("continue_watching_resume_api_v2")
+                        queryManager.getQuery<PagedHomeItems>("continue_watching_resume_api_v3")
+                    if (cachedContinueWatching.data?.items.isNullOrEmpty()) {
+                        queryManager.invalidateQuery("continue_watching_resume_api_v3")
                     }
                 }
                 if (nextUpEnabled) {
-                    val cachedNextUp = queryManager.getQuery<List<BaseItemDto>>("home_next_up_api_v1")
-                    if (cachedNextUp.data.isNullOrEmpty()) {
-                        queryManager.invalidateQuery("home_next_up_api_v1")
+                    val cachedNextUp = queryManager.getQuery<PagedHomeItems>("home_next_up_api_v2")
+                    if (cachedNextUp.data?.items.isNullOrEmpty()) {
+                        queryManager.invalidateQuery("home_next_up_api_v2")
                     }
                 }
             }
@@ -1672,15 +1700,15 @@ fun Dashboard(
 
             queryManager.invalidateQuery("home_library_burst")
             if (continueWatchingEnabled) {
-                queryManager.invalidateQuery("continue_watching_resume_api_v2")
+                queryManager.invalidateQuery("continue_watching_resume_api_v3")
             }
             if (nextUpEnabled) {
-                queryManager.invalidateQuery("home_next_up_api_v1")
+                queryManager.invalidateQuery("home_next_up_api_v2")
             }
         }
-        LaunchedEffect(continueWatchingQuery.data?.hashCode(), isNetworkAvailable) {
+        LaunchedEffect(continueWatchingQuery.data?.items?.hashCode(), isNetworkAvailable) {
             if (!isNetworkAvailable) return@LaunchedEffect
-            val items = continueWatchingQuery.data ?: return@LaunchedEffect
+            val items = continueWatchingQuery.data?.items ?: return@LaunchedEffect
             mediaRepository.persistHomeSnapshot(continueWatchingItems = items)
             if (items.isEmpty()) return@LaunchedEffect
             ImagePreloader.continueWatchingImages(
@@ -1692,9 +1720,9 @@ fun Dashboard(
             )
         }
 
-        LaunchedEffect(nextUpQuery.data?.hashCode(), isNetworkAvailable) {
+        LaunchedEffect(nextUpQuery.data?.items?.hashCode(), isNetworkAvailable) {
             if (!isNetworkAvailable) return@LaunchedEffect
-            val items = nextUpQuery.data ?: return@LaunchedEffect
+            val items = nextUpQuery.data?.items ?: return@LaunchedEffect
             mediaRepository.persistHomeSnapshot(nextUpItems = items)
             if (items.isEmpty()) return@LaunchedEffect
             ImagePreloader.continueWatchingImages(
@@ -1773,12 +1801,24 @@ fun Dashboard(
         }
 
         if (isNetworkAvailable) {
+            val selectServer: (com.vela.data.repository.AuthRepository.SavedServer) -> Unit = { server ->
+                guardPrivateServer(server) {
+                    serverSwitchViewModel.switchServer(
+                        serverId = server.id,
+                        activeServerId = sessionSnapshot.activeServerId
+                    )
+                }
+            }
+            val continueWatchingTitle = stringResource(R.string.dashboard_continue_watching)
+            val nextUpTitle = stringResource(R.string.dashboard_next_up)
+
             LazyColumn(
                 state = lazyColumnState,
                 modifier = Modifier
-                    .fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-                contentPadding = PaddingValues(bottom = 100.dp)
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 112.dp)
             ) {
                 if (featureCarouselEnabled) {
                     item(key = "feature_tab") {
@@ -1788,7 +1828,13 @@ fun Dashboard(
                             error = featuredQuery.error,
                             selectedCategory = selectedCategory,
                             carouselHeight = featureCarouselHeight,
+                            carouselStyle = featureCarouselStyle,
                             verticalParallaxOffsetPx = featureParallaxOffsetPx,
+                            savedServers = sessionSnapshot.savedServers,
+                            activeServerId = sessionSnapshot.activeServerId,
+                            onSelectServer = selectServer,
+                            onNavigateToDownloads = onNavigateToDownloads,
+                            onAddServer = onAddServer,
                             onItemClick = onNavigateToDetail,
                             onLogout = onLogout,
                             onProfileClick = { showAccountOverview = true },
@@ -1799,13 +1845,9 @@ fun Dashboard(
                     }
                 } else {
                     item(key = "no_carousel_top_header") {
-                        TopHeader(
-                            serverName = currentServerName,
-                            serverTypeRaw = currentServerType,
-                            userName = HeaderUserName,
-                            userImageUrl = noCarouselProfileImageUrl,
-                            onProfileClick = { showAccountOverview = true },
-                            onServerClick = onNavigateToServers,
+                        HomeTopBar(
+                            selectedCategory = selectedCategory,
+                            onCategorySelected = { category -> selectedCategory = category },
                             lines = activeSavedServer?.resolvedLines().orEmpty(),
                             activeLineId = activeSavedServer?.activeLine()?.id,
                             onSwitchLine = { lineId ->
@@ -1818,13 +1860,24 @@ fun Dashboard(
                                         }
                                     }
                                 }
-                            }
+                            },
+                            onCastButtonClick = {},
+                            userProfileImageUrl = currentProfileImageUrl ?: noCarouselProfileImageUrl,
+                            serverTypeRaw = currentServerType,
+                            savedServers = sessionSnapshot.savedServers,
+                            activeServerId = sessionSnapshot.activeServerId,
+                            onSelectServer = selectServer,
+                            onNavigateToDownloads = onNavigateToDownloads,
+                            onAddServer = onAddServer,
+                            onOpenAccountOverview = { showAccountOverview = true },
+                            overArtwork = false,
+                            showCategoryPicker = true
                         )
                     }
                 }
 
                 val ShowMyMediaSection =
-                    selectedCategory == HomeCategory.HOME && (
+                    showMyMediaOnHome && selectedCategory == HomeCategory.HOME && (
                         MyMediaLibraries.isNotEmpty() ||
                             (homeMyMediaLibrariesQuery.isLoading && MyMediaLibraries.isEmpty())
                         )
@@ -1887,18 +1940,16 @@ fun Dashboard(
 
                 if (ShowContinueWatchingSection) {
                     item(key = "continue_watching_section") {
-                        Column(
-                            modifier = Modifier
-                                .padding(top = 0.dp)
-                                .offset(y = if (SeerrStudios.isNotEmpty()) 0.dp else (-12).dp)
-                        ) {
-                            ContinueWatchingSection(
-                                items = ContinueWatchingItems,
-                                isLoading = continueWatchingQuery.isLoading && ContinueWatchingItems.isEmpty(),
-                                error = if (continueWatchingQuery.isError) continueWatchingQuery.error else null,
-                                onItemClick = onNavigateToDetail
-                            )
-                        }
+                        ContinueWatchingSection(
+                            items = ContinueWatchingItems,
+                            totalCount = continueWatchingTotalCount,
+                            isLoading = continueWatchingQuery.isLoading && ContinueWatchingItems.isEmpty(),
+                            error = if (continueWatchingQuery.isError) continueWatchingQuery.error else null,
+                            onViewAllClick = {
+                                onNavigateToViewAll("ALL", RESUME_VIEW_ALL_PARENT_ID, continueWatchingTitle)
+                            },
+                            onItemClick = onNavigateToDetail
+                        )
                     }
                 }
 
@@ -1920,32 +1971,22 @@ fun Dashboard(
 
                 if (ShowNextUpSection) {
                     item(key = "next_up_section") {
-                        Column(
-                            modifier = Modifier
-                                .padding(top = 0.dp)
-                                .offset(y = (-12).dp)
-                        ) {
-                            ContinueWatchingSection(
-                                titleRes = R.string.dashboard_next_up,
-                                errorMessageRes = R.string.dashboard_failed_next_up,
-                                items = NextUpItems,
-                                isLoading = nextUpQuery.isLoading && NextUpItems.isEmpty(),
-                                error = if (nextUpQuery.isError) nextUpQuery.error else null,
-                                onItemClick = onNavigateToDetail
-                            )
-                        }
+                        ContinueWatchingSection(
+                            titleRes = R.string.dashboard_next_up,
+                            errorMessageRes = R.string.dashboard_failed_next_up,
+                            items = NextUpItems,
+                            totalCount = nextUpTotalCount,
+                            isLoading = nextUpQuery.isLoading && NextUpItems.isEmpty(),
+                            error = if (nextUpQuery.isError) nextUpQuery.error else null,
+                            onViewAllClick = {
+                                onNavigateToViewAll("ALL", NEXT_UP_VIEW_ALL_PARENT_ID, nextUpTitle)
+                            },
+                            onItemClick = onNavigateToDetail
+                        )
                     }
                 }
 
                 if (selectedCategory == HomeCategory.HOME) {
-                    val topPadding = if (!ShowMyMediaSection && !ShowContinueWatchingSection && !ShowNextUpSection) 16.dp else 0.dp
-
-                    if (topPadding > 0.dp) {
-                        item(key = "home_libraries_top_padding") {
-                            Spacer(modifier = Modifier.height(topPadding))
-                        }
-                    }
-
                     val libraries = LibrarySections
                     if (homeLibraryBurstQuery.isError && libraries.isEmpty()) {
                         item(key = "home_libraries_error") {
@@ -1956,8 +1997,8 @@ fun Dashboard(
                             ) {
                                 Text(
                                     text = stringResource(R.string.dashboard_failed_load_libraries),
-                                    color = Color.White.copy(alpha = 0.6f),
-                                    fontSize = 13.sp
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall
                                 )
                             }
                         }
@@ -1965,7 +2006,7 @@ fun Dashboard(
                         itemsIndexed(
                             items = libraries,
                             key = { index, section -> section.libraryId.ifBlank { "library_$index" } }
-                        ) { index, section ->
+                        ) { _, section ->
                             BurstLibrarySection(
                                 section = section,
                                 mediaRepository = mediaRepository,
@@ -1973,39 +2014,23 @@ fun Dashboard(
                                 onItemClick = onNavigateToDetail,
                                 onNavigateToViewAll = onNavigateToRecentlyAdded
                             )
-
-                            if (index < libraries.lastIndex) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
                         }
                     }
                 } else if (selectedCategory == HomeCategory.MOVIES) {
-                    val topPadding = if (ContinueWatchingItems.isEmpty() && !continueWatchingQuery.isLoading) 16.dp else 0.dp
-
                     item(key = "movies_genres") {
-                        Column(
-                            modifier = Modifier.padding(top = topPadding)
-                        ) {
-                            MovieGenreSections(
-                                disablePosterEnhancers = disablePosterEnhancers,
-                                onItemClick = onNavigateToDetail,
-                                onNavigateToViewAll = onNavigateToViewAll
-                            )
-                        }
+                        MovieGenreSections(
+                            disablePosterEnhancers = disablePosterEnhancers,
+                            onItemClick = onNavigateToDetail,
+                            onNavigateToViewAll = onNavigateToViewAll
+                        )
                     }
                 } else if (selectedCategory == HomeCategory.TV_SHOWS) {
-                    val topPadding = if (ContinueWatchingItems.isEmpty() && !continueWatchingQuery.isLoading) 16.dp else 0.dp
-
                     item(key = "tv_genres") {
-                        Column(
-                            modifier = Modifier.padding(top = topPadding)
-                        ) {
-                            TVShowGenreSections(
-                                disablePosterEnhancers = disablePosterEnhancers,
-                                onItemClick = onNavigateToDetail,
-                                onNavigateToViewAll = onNavigateToViewAll
-                            )
-                        }
+                        TVShowGenreSections(
+                            disablePosterEnhancers = disablePosterEnhancers,
+                            onItemClick = onNavigateToDetail,
+                            onNavigateToViewAll = onNavigateToViewAll
+                        )
                     }
                 }
             }
@@ -2482,7 +2507,7 @@ private fun OfflineState(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(top = 12.dp, bottom = 70.dp)
@@ -2503,8 +2528,8 @@ private fun OfflineState(
             ) {
                 Text(
                     text = stringResource(R.string.dashboard_offline_empty_title),
-                    color = Color.White,
-                    fontSize = 22.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -2512,9 +2537,8 @@ private fun OfflineState(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = stringResource(R.string.dashboard_offline_empty_message),
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2563,8 +2587,8 @@ private fun HomeMyMediaSection(
                 ) {
                     Text(
                         text = stringResource(R.string.dashboard_failed_load_my_media),
-                        color = Color.White.copy(alpha = 0.6f),
-                        fontSize = 13.sp
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
@@ -2658,8 +2682,8 @@ private fun SeerrCatalogSection(
                         } else {
                             Text(
                                 text = item.name,
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
@@ -2677,8 +2701,10 @@ private fun ContinueWatchingSection(
     titleRes: Int = R.string.dashboard_continue_watching,
     errorMessageRes: Int = R.string.dashboard_failed_continue_watching,
     items: List<BaseItemDto>,
+    totalCount: Int = items.size,
     isLoading: Boolean,
     error: String?,
+    onViewAllClick: (() -> Unit)? = null,
     onItemClick: (BaseItemDto) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -2690,7 +2716,10 @@ private fun ContinueWatchingSection(
             .background(MaterialTheme.colorScheme.background)
     ) {
         VelaSectionHeader(
-            title = stringResource(titleRes)
+            title = stringResource(titleRes),
+            actionContentDescription = stringResource(R.string.dashboard_view_all),
+            countBadge = totalCount.takeIf { it > 0 },
+            onActionClick = if (items.isNotEmpty()) onViewAllClick else null
         )
 
         when {
@@ -2757,8 +2786,8 @@ private fun ContinueWatchingSection(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
-                        .background(Color.Black),
+                        .height(160.dp)
+                        .background(MaterialTheme.colorScheme.background),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -2766,22 +2795,21 @@ private fun ContinueWatchingSection(
                     ) {
                         Text(
                             text = "!",
-                            fontSize = 24.sp,
-                            color = Color.White.copy(alpha = 0.6f)
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = stringResource(errorMessageRes),
-                            color = Color.White.copy(alpha = 0.7f),
-                            fontSize = 14.sp
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = error,
-                            color = Color.White.copy(alpha = 0.5f),
-                            fontSize = 12.sp
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.bodySmall
                         )
-
                     }
                 }
             }
@@ -2836,15 +2864,24 @@ private fun ContinueWatchingCard(
             else -> ""
         }
     }
-    val remainingText = remember(item.runTimeTicks, item.userData?.playbackPositionTicks) {
+    val remainingMinutes = remember(item.runTimeTicks, item.userData?.playbackPositionTicks) {
         val runtimeTicks = item.runTimeTicks
         val playbackPositionTicks = item.userData?.playbackPositionTicks ?: 0L
         if (runtimeTicks != null && runtimeTicks > 0L && playbackPositionTicks > 0L && playbackPositionTicks < runtimeTicks) {
             val remainingTicks = (runtimeTicks - playbackPositionTicks).coerceAtLeast(0L)
-            "${CodecUtils.formatRuntime(remainingTicks)} left"
+            ((remainingTicks / 600_000_000L).toInt()).coerceAtLeast(1)
         } else {
-            ""
+            null
         }
+    }
+    val remainingText = when {
+        remainingMinutes == null -> ""
+        remainingMinutes >= 60 -> stringResource(
+            R.string.dashboard_remaining_hours_minutes,
+            remainingMinutes / 60,
+            remainingMinutes % 60
+        )
+        else -> stringResource(R.string.dashboard_remaining_minutes, remainingMinutes)
     }
 
     val cardInteraction = remember { MutableInteractionSource() }
@@ -2954,22 +2991,21 @@ private fun ContinueWatchingCard(
         ) {
             Text(
                 text = itemName,
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 16.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             if (metadataText.isNotBlank()) {
                 Text(
                     text = metadataText,
-                    color = Color.White.copy(alpha = 0.7f),
-                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -3061,8 +3097,8 @@ private fun BurstLibrarySection(
             ) {
                 Text(
                     text = stringResource(R.string.dashboard_no_items_found),
-                    color = Color.White.copy(alpha = 0.5f),
-                    fontSize = 12.sp
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
                 )
             }
             return
@@ -3239,7 +3275,7 @@ internal fun LibraryItemCard(
             ) {
                 Text(
                     text = displayName,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontSize = titleFontSize,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = titleMaxLines,
@@ -3253,7 +3289,7 @@ internal fun LibraryItemCard(
                 if (metadataText.isNotEmpty()) {
                     Text(
                         text = metadataText,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = metadataFontSize,
                         lineHeight = metadataLineHeight,
                         maxLines = 1,
@@ -3318,7 +3354,7 @@ fun DashboardPreview() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Dashboard()
     }
@@ -3521,7 +3557,7 @@ private fun MovieGenreSections(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         if (isLoading) {
             GenreSectionSkeleton(sectionCount = 6)
@@ -3579,7 +3615,7 @@ private fun TVShowGenreSections(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         if (isLoading) {
             GenreSectionSkeleton(sectionCount = 6)
@@ -3648,36 +3684,15 @@ private fun ProgressiveMovieGenreSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.Start,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = genreTitle,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-
-            IconButton(
-                onClick = {
-                    onNavigateToViewAll("MOVIES_GENRE", genre.id, genreTitle)
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = stringResource(R.string.dashboard_view_all),
-                    tint = Color.White.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp)
-                )
+        VelaSectionHeader(
+            title = genreTitle,
+            actionContentDescription = stringResource(R.string.dashboard_view_all),
+            onActionClick = {
+                onNavigateToViewAll("MOVIES_GENRE", genre.id, genreTitle)
             }
-        }
+        )
 
         when {
             isLoading -> {
@@ -3777,36 +3792,15 @@ private fun ProgressiveTVShowGenreSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.Start,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = genreTitle,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White
-            )
-
-            IconButton(
-                onClick = {
-                    onNavigateToViewAll("TVSHOWS_GENRE", genre.id, genreTitle)
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = stringResource(R.string.dashboard_view_all),
-                    tint = Color.White.copy(alpha = 0.7f),
-                    modifier = Modifier.size(18.dp)
-                )
+        VelaSectionHeader(
+            title = genreTitle,
+            actionContentDescription = stringResource(R.string.dashboard_view_all),
+            onActionClick = {
+                onNavigateToViewAll("TVSHOWS_GENRE", genre.id, genreTitle)
             }
-        }
+        )
 
         when {
             isLoading -> {

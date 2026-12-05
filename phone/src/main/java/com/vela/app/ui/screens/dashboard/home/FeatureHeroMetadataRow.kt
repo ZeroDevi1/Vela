@@ -31,9 +31,10 @@ internal fun FeatureHeroMetadataRow(
     item: BaseItemDto,
     isCompactHero: Boolean,
     metaAlpha: Float,
-    metaOffset: Float
+    metaOffset: Float,
+    isPosterStyle: Boolean = false
 ) {
-    val ratingText = item.communityRating?.let { String.format(Locale.US, "%.1f", it) }
+    val ratingText = item.communityRating?.takeIf { it > 0f }?.let { String.format(Locale.US, "%.1f", it) }
     val resolvedYear = item.productionYear ?: item.premiereDate
         ?.take(4)
         ?.toIntOrNull()
@@ -45,6 +46,64 @@ internal fun FeatureHeroMetadataRow(
         !certificateText.isNullOrBlank()
 
     if (!hasMetaRow) return
+
+    if (isPosterStyle) {
+        // 竖版海报卡底部采用轻盈单行元数据（与 iOS 首页轮播一致），避免重胶囊遮挡海报主体。
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer(
+                    alpha = metaAlpha,
+                    translationY = metaOffset
+                )
+        ) {
+            if (!ratingText.isNullOrBlank()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = Color(0xFFFFCA28),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = ratingText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            if (resolvedYear != null) {
+                Text(
+                    text = resolvedYear.toString(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.92f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            if (genres.isNotEmpty()) {
+                Text(
+                    text = genres.joinToString("/"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+        }
+        return
+    }
 
     val metaSpacing = if (isCompactHero) 6.dp else 8.dp
     val pillBg = Color(0xFF15171D).copy(alpha = 0.66f)
@@ -120,14 +179,12 @@ internal fun FeatureHeroMetadataRow(
                 }
             ) {
                 Text(
-                    text = genres.joinToString(separator = " · "),
+                    text = genres.joinToString("/"),
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.88f),
-                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = 0.90f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
         }
@@ -135,17 +192,16 @@ internal fun FeatureHeroMetadataRow(
             Surface(
                 shape = RoundedCornerShape(6.dp),
                 color = pillBg,
-                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.35f))
+                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.34f))
             ) {
                 Text(
                     text = certificateText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.92f),
+                    color = Color.White.copy(alpha = 0.95f),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Clip,
                     softWrap = false,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                 )
             }
         }

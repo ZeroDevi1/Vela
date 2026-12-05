@@ -60,7 +60,6 @@ import com.vela.app.ui.screens.dashboard.home.ManageLibrariesSheet
 import com.vela.app.ui.screens.dashboard.settings.Settings
 import com.vela.app.ui.screens.dashboard.media.ContentType
 import com.vela.app.ui.screens.dashboard.media.MyMedia
-import com.vela.app.ui.screens.dashboard.media.Discover
 import com.vela.app.ui.screens.dashboard.favorites.Favorites
 import com.vela.app.ui.screens.dashboard.search.SearchContainer
 import androidx.compose.animation.animateColorAsState
@@ -129,15 +128,9 @@ sealed class DashboardDestination(
     )
     object MyMedia : DashboardDestination(
         "my_media",
-        R.string.dashboard_discover,
-        Icons.Filled.PlayArrow,
-        Icons.Outlined.PlayArrow
-    )
-    object Search : DashboardDestination(
-        "search",
-        R.string.search,
-        Icons.Filled.Search,
-        Icons.Outlined.Search
+        R.string.my_media,
+        Icons.Filled.VideoLibrary,
+        Icons.Outlined.VideoLibrary
     )
     object Favorites : DashboardDestination(
         "favorites",
@@ -150,6 +143,12 @@ sealed class DashboardDestination(
         R.string.settings,
         Icons.Filled.Settings,
         Icons.Outlined.Settings
+    )
+    object Search : DashboardDestination(
+        "search",
+        R.string.search,
+        Icons.Filled.Search,
+        Icons.Outlined.Search
     )
 }
 
@@ -174,6 +173,10 @@ fun DashboardContainer(
     onNavigateToServerInfo: () -> Unit = {},
     onNavigateToPeach: () -> Unit = {},
     onAddServer: () -> Unit = {},
+    onNavigateToDiscover: () -> Unit = {},
+    onNavigateToCalendar: () -> Unit = {},
+    onNavigateToDiscoverFeed: (String) -> Unit = {},
+    onNavigateToNavidrome: (String) -> Unit = {},
     onAddUser: (serverUrl: String, serverName: String?) -> Unit = { _, _ -> }
 ) {
     val navController = rememberNavController()
@@ -193,10 +196,6 @@ fun DashboardContainer(
     val isNetworkAvailable by networkAvailabilityFlow.collectAsStateWithLifecycle(
         initialValue = NetworkModule.isInternetAvailable(appContext)
     )
-    val useMyMediaTabEnabled by preferences.UseMyMediaTabEnabled()
-        .collectAsStateWithLifecycle(
-            initialValue = preferences.isUseMyMediaTabEnabled()
-        )
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val bottomBarHeight = 68.dp
@@ -503,6 +502,7 @@ fun DashboardContainer(
                             onNavigateToViewAll = onNavigateToViewAll,
                             onNavigateToRecentlyAdded = onNavigateToRecentlyAdded,
                             onNavigateToPlayer = onNavigateToPlayer,
+                            onNavigateToDownloads = onNavigateToDownloads,
                             onAddServer = onAddServer,
                             onNavigateToServers = onNavigateToServers,
                             onAddUser = onAddUser,
@@ -517,22 +517,13 @@ fun DashboardContainer(
                     exitTransition = { dashboardExitTransition() }
                 ) {
                     ContentWrapper {
-                        if (useMyMediaTabEnabled) {
-                            MyMedia(
-                                onLibraryClick = { contentType, parentId, title ->
-                                    onNavigateToViewAll(contentType.name, parentId, title)
-                                }
-                            )
-                        } else {
-                            Discover(
-                                onItemClick = onNavigateToDetail,
-                                onWatchedItemClick = onNavigateToMergedDetail,
-                                onNavigateToViewAll = { contentType, parentId, title ->
-                                    onNavigateToViewAll(contentType.name, parentId, title)
-                                },
-                                onProfileClick = { showAccountSheet = true }
-                            )
-                        }
+                        MyMedia(
+                            onLibraryClick = { contentType, parentId, title ->
+                                onNavigateToViewAll(contentType.name, parentId, title)
+                            },
+                            onDiscoverFeedClick = onNavigateToDiscoverFeed,
+                            onAddServer = onAddServer
+                        )
                     }
                 }
                 composable(
@@ -584,11 +575,14 @@ fun DashboardContainer(
                             onNavigateToSubtitleSettings = onNavigateToSubtitleSettings,
                             onNavigateToInterfaceSettings = onNavigateToInterfaceSettings,
                             onNavigateToConnections = onNavigateToConnections,
+                            onNavigateToDiscover = onNavigateToDiscover,
+                            onNavigateToCalendar = onNavigateToCalendar,
                             onNavigateToDownloads = onNavigateToDownloads,
                             onNavigateToCacheSettings = onNavigateToCacheSettings,
                             onNavigateToAbout = onNavigateToAbout,
                             onNavigateToServerInfo = onNavigateToServerInfo,
                             onNavigateToPeach = onNavigateToPeach,
+                            onNavigateToNavidrome = onNavigateToNavidrome,
                             onNavigateToRequestedItem = onNavigateToDetail,
                             onAddServer = onAddServer,
                             onAddUser = onAddUser
@@ -597,13 +591,14 @@ fun DashboardContainer(
                 }
             }
 
+            // 底栏 5 项顺序与 iOS 端对齐：首页 / 我的媒体 / 收藏 / 设置 / 搜索（离线仅保留首页与设置）。
             val navigationDestinations = if (isNetworkAvailable) {
                 listOf(
                     DashboardDestination.Home,
                     DashboardDestination.MyMedia,
-                    DashboardDestination.Search,
                     DashboardDestination.Favorites,
-                    DashboardDestination.Settings
+                    DashboardDestination.Settings,
+                    DashboardDestination.Search
                 )
             } else {
                 sideDestinations
@@ -629,19 +624,7 @@ fun DashboardContainer(
                 ) {
                     navigationDestinations.forEach { destination ->
                         val isSelected = currentRoute == destination.route
-                        val title = if (destination == DashboardDestination.MyMedia) {
-                            stringResource(
-                                if (useMyMediaTabEnabled) R.string.my_media else R.string.dashboard_discover
-                            )
-                        } else {
-                            stringResource(destination.titleRes)
-                        }
-                        val selectedIcon = if (
-                            destination == DashboardDestination.MyMedia && !useMyMediaTabEnabled
-                        ) Icons.Filled.Explore else destination.selectedIcon
-                        val unselectedIcon = if (
-                            destination == DashboardDestination.MyMedia && !useMyMediaTabEnabled
-                        ) Icons.Outlined.Explore else destination.unselectedIcon
+                        val title = stringResource(destination.titleRes)
                         val iconScale by animateFloatAsState(
                             targetValue = if (isSelected) 1.08f else 1f,
                             animationSpec = motion.fastSpatialSpec(),
@@ -658,7 +641,7 @@ fun DashboardContainer(
                             },
                             icon = {
                                 Icon(
-                                    imageVector = if (isSelected) selectedIcon else unselectedIcon,
+                                    imageVector = if (isSelected) destination.selectedIcon else destination.unselectedIcon,
                                     contentDescription = null,
                                     modifier = Modifier.graphicsLayer {
                                         scaleX = iconScale

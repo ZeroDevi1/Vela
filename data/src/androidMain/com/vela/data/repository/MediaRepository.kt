@@ -1942,13 +1942,13 @@ class MediaRepository(private val context: Context) {
         }
     }
 
-    suspend fun getResumeItems(
+    suspend fun getResumeItemsPage(
         parentId: String? = null,
         includeItemTypes: String? = "Movie,Series,Episode",
         limit: Int? = null,
         startIndex: Int? = null,
         fields: String? = "ChildCount,RecursiveItemCount,EpisodeCount,SeriesName,SeriesId,ProductionYear,ProviderIds"
-    ): Result<List<BaseItemDto>> {
+    ): Result<QueryResult<BaseItemDto>> {
         return try {
             val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
 
@@ -1965,8 +1965,7 @@ class MediaRepository(private val context: Context) {
             )
 
             if (response.isSuccessful && response.body() != null) {
-                val queryResult = response.body()!!
-                Result.success(queryResult.items ?: emptyList())
+                Result.success(response.body()!!)
             } else {
                 Result.failure(Exception(string(R.string.media_error_fetch_resume_items_failed, response.code(), response.message())))
             }
@@ -1975,13 +1974,29 @@ class MediaRepository(private val context: Context) {
         }
     }
 
-    suspend fun getNextUpItems(
+    suspend fun getResumeItems(
+        parentId: String? = null,
+        includeItemTypes: String? = "Movie,Series,Episode",
+        limit: Int? = null,
+        startIndex: Int? = null,
+        fields: String? = "ChildCount,RecursiveItemCount,EpisodeCount,SeriesName,SeriesId,ProductionYear,ProviderIds"
+    ): Result<List<BaseItemDto>> {
+        return getResumeItemsPage(
+            parentId = parentId,
+            includeItemTypes = includeItemTypes,
+            limit = limit,
+            startIndex = startIndex,
+            fields = fields
+        ).map { it.items ?: emptyList() }
+    }
+
+    suspend fun getNextUpItemsPage(
         seriesId: String? = null,
         parentId: String? = null,
         limit: Int? = null,
         startIndex: Int? = null,
         fields: String? = "Overview,SeriesName,SeriesId,SeasonName,SeasonId,ProviderIds,ProductionYear"
-    ): Result<List<BaseItemDto>> {
+    ): Result<QueryResult<BaseItemDto>> {
         return try {
             val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
             val legacyNextUp = if (session.serverType == ServerType.EMBY) true else null
@@ -1999,14 +2014,29 @@ class MediaRepository(private val context: Context) {
             )
 
             if (response.isSuccessful && response.body() != null) {
-                val queryResult = response.body()!!
-                Result.success(queryResult.items ?: emptyList())
+                Result.success(response.body()!!)
             } else {
                 Result.failure(Exception(string(R.string.media_error_fetch_next_up_items_failed, response.code(), response.message())))
             }
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    suspend fun getNextUpItems(
+        seriesId: String? = null,
+        parentId: String? = null,
+        limit: Int? = null,
+        startIndex: Int? = null,
+        fields: String? = "Overview,SeriesName,SeriesId,SeasonName,SeasonId,ProviderIds,ProductionYear"
+    ): Result<List<BaseItemDto>> {
+        return getNextUpItemsPage(
+            seriesId = seriesId,
+            parentId = parentId,
+            limit = limit,
+            startIndex = startIndex,
+            fields = fields
+        ).map { it.items ?: emptyList() }
     }
 
     suspend fun getSeasons(seriesId: String): Result<List<BaseItemDto>> {

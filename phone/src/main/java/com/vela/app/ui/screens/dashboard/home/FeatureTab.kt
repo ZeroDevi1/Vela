@@ -27,17 +27,25 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -67,6 +75,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +96,7 @@ import com.vela.app.ui.screens.dashboard.settings.ServerLineSwitchButton
 import com.vela.shared.util.image.imageTagFor
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.PersistedHomeSnapshot
+import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepository.ActiveSessionSnapshot
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
@@ -152,7 +162,13 @@ fun FeatureTab(
     error: String? = null,
     selectedCategory: String = HomeCategory.HOME,
     carouselHeight: String = Preferences.FEATURE_CAROUSEL_HEIGHT_LARGE,
+    carouselStyle: String = Preferences.FEATURE_CAROUSEL_STYLE_POSTER,
     verticalParallaxOffsetPx: Float = 0f,
+    savedServers: List<AuthRepository.SavedServer> = emptyList(),
+    activeServerId: String? = null,
+    onSelectServer: (AuthRepository.SavedServer) -> Unit = {},
+    onNavigateToDownloads: () -> Unit = {},
+    onAddServer: () -> Unit = {},
     onItemClick: (BaseItemDto) -> Unit = {},
     onLogout: () -> Unit = {},
     onProfileClick: () -> Unit = {},
@@ -194,19 +210,28 @@ fun FeatureTab(
     }
 
     val configuration = LocalConfiguration.current
+    val isPosterStyle = carouselStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER
     val featuredRowState = remember(
         selectedCategory,
         carouselHeight,
+        carouselStyle,
         configuration.screenWidthDp,
         configuration.screenHeightDp
     ) { LazyListState() }
-    val featuredFlingBehavior = rememberSnapFlingBehavior(lazyListState = featuredRowState)
-    val imageCacheByItemId = remember { mutableStateMapOf<String, FeatureCardImages>() }
-    val preloadedItemIds = remember { mutableStateListOf<String>() }
-    var stableFeaturedItems by remember(selectedCategory) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
-    val metadataQualifiedFeaturedItems = remember(featuredItems) {
+    val featuredFlingBehavior = rememberSnapFlingBehavior(
+        lazyListState = featuredRowState,
+        snapPosition = SnapPosition.Center
+    )
+    val imageCacheByItemId = remember(carouselStyle) { mutableStateMapOf<String, FeatureCardImages>() }
+    val preloadedItemIds = remember(carouselStyle) { mutableStateListOf<String>() }
+    var stableFeaturedItems by remember(selectedCategory, carouselStyle) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
+    val metadataQualifiedFeaturedItems = remember(featuredItems, isPosterStyle) {
         derivedStateOf {
-            featuredItems.filter(::hasFeatureHeroAssets)
+            if (isPosterStyle) {
+                featuredItems.filter { !it.id.isNullOrBlank() && !it.name.isNullOrBlank() }
+            } else {
+                featuredItems.filter(::hasFeatureHeroAssets)
+            }
         }
     }
     val visibleRealIndex by remember(featuredRowState) {
@@ -279,13 +304,15 @@ fun FeatureTab(
     var hasSeededCarousel by remember(
         selectedCategory,
         carouselHeight,
+        carouselStyle,
         configuration.screenWidthDp,
         configuration.screenHeightDp
     ) { mutableStateOf(false) }
-    val heroSizing = remember(configuration.screenHeightDp, carouselHeight) {
+    val heroSizing = remember(configuration.screenHeightDp, carouselHeight, carouselStyle) {
         featureHeroSizing(
             heightMode = carouselHeight,
-            screenHeight = configuration.screenHeightDp.dp
+            screenHeight = configuration.screenHeightDp.dp,
+            artworkStyle = carouselStyle
         )
     }
     val screenWidth = configuration.screenWidthDp.dp
@@ -293,6 +320,13 @@ fun FeatureTab(
     val heroViewportHeight = heroHeight + heroSizing.carouselTopPadding
     val heroCardWidth = remember(screenWidth, heroSizing) {
         heroSizing.compactCardWidth(screenWidth)
+    }
+    val portraitHorizontalPadding = remember(screenWidth, heroCardWidth, heroSizing) {
+        if (heroSizing.isPortraitPoster && heroCardWidth != null) {
+            ((screenWidth - heroCardWidth) / 2f).coerceAtLeast(16.dp)
+        } else {
+            heroSizing.carouselHorizontalPadding
+        }
     }
     val centeredCardIndex by remember(featuredRowState) {
         derivedStateOf {
@@ -379,70 +413,73 @@ fun FeatureTab(
         hasSeededCarousel = true
     }
 
-    LaunchedEffect(metadataQualifiedFeaturedItems.value) {
+    LaunchedEffect(metadataQualifiedFeaturedItems.value, isPosterStyle) {
         if (metadataQualifiedFeaturedItems.value.isEmpty()) return@LaunchedEffect
 
         val imageLoader = context.imageLoader
+        val artImageType = if (isPosterStyle) "Primary" else "Backdrop"
+        val lowWidth = if (isPosterStyle) 300 else 640
+        val lowHeight = if (isPosterStyle) 450 else 360
+        val highWidth = if (isPosterStyle) 800 else 1600
+        val highHeight = if (isPosterStyle) 1200 else 900
+
         coroutineScope {
             metadataQualifiedFeaturedItems.value.forEach { item ->
                 val itemId = item.id ?: return@forEach
+                val artTag = item.imageTagFor(imageType = artImageType, targetItemId = itemId)
+                val logoTag = item.imageTagFor(imageType = "Logo", targetItemId = itemId)
                 val versionKey = listOfNotNull(
-                    item.imageTagFor(imageType = "Backdrop", targetItemId = itemId),
-                    item.imageTagFor(imageType = "Logo", targetItemId = itemId)
-                ).distinct().takeIf { it.isNotEmpty() }?.joinToString("|")
+                    artImageType,
+                    artTag,
+                    logoTag
+                ).distinct().joinToString("|")
                 val cachedImages = imageCacheByItemId[itemId]
                 if (cachedImages != null && cachedImages.versionKey == versionKey) return@forEach
 
                 launch(Dispatchers.IO) {
-                    val backdropTag = item.imageTagFor(
-                        imageType = "Backdrop",
-                        targetItemId = itemId
-                    )
-                    val logoTag = item.imageTagFor(
-                        imageType = "Logo",
-                        targetItemId = itemId
-                    )
-                    val lowBackdropUrl = mediaRepository.getImageUrlString(
+                    val lowArtUrl = mediaRepository.getImageUrlString(
                         itemId = itemId,
-                        imageType = "Backdrop",
-                        width = 640,
-                        height = 360,
-                        quality = 70,
-                        imageTag = backdropTag
+                        imageType = artImageType,
+                        width = lowWidth,
+                        height = lowHeight,
+                        quality = 75,
+                        imageTag = artTag
                     )
-                    val backdropUrl = mediaRepository.getImageUrlString(
+                    val highArtUrl = mediaRepository.getImageUrlString(
                         itemId = itemId,
-                        imageType = "Backdrop",
-                        width = 1600,
-                        height = 900,
+                        imageType = artImageType,
+                        width = highWidth,
+                        height = highHeight,
                         quality = 90,
-                        imageTag = backdropTag
+                        imageTag = artTag
                     )
-                    val logoUrl = mediaRepository.getImageUrlString(
-                        itemId = itemId,
-                        imageType = "Logo",
-                        width = 720,
-                        height = 320,
-                        quality = 90,
-                        imageTag = logoTag
-                    )
+                    val logoUrl = if (logoTag != null || !isPosterStyle) {
+                        mediaRepository.getImageUrlString(
+                            itemId = itemId,
+                            imageType = "Logo",
+                            width = 600,
+                            height = 240,
+                            quality = 90,
+                            imageTag = logoTag
+                        )
+                    } else {
+                        null
+                    }
 
                     withContext(Dispatchers.Main) {
                         imageCacheByItemId[itemId] = FeatureCardImages(
-                            lowBackdropUrl = lowBackdropUrl,
-                            backdropUrl = backdropUrl,
+                            lowBackdropUrl = lowArtUrl,
+                            backdropUrl = highArtUrl,
                             logoUrl = logoUrl,
                             versionKey = versionKey
                         )
                     }
 
-                    var backdropLoaded = lowBackdropUrl.isNullOrBlank()
-                    var logoLoaded = logoUrl.isNullOrBlank()
-
-                    if (!lowBackdropUrl.isNullOrBlank()) {
+                    var artLoaded = lowArtUrl.isNullOrBlank()
+                    if (!lowArtUrl.isNullOrBlank()) {
                         val result = imageLoader.execute(
                             ImageRequest.Builder(context)
-                                .data(lowBackdropUrl)
+                                .data(lowArtUrl)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .diskCachePolicy(CachePolicy.ENABLED)
                                 .networkCachePolicy(CachePolicy.ENABLED)
@@ -451,9 +488,10 @@ fun FeatureTab(
                                 .allowRgb565(true)
                                 .build()
                         )
-                        backdropLoaded = result is SuccessResult
+                        artLoaded = result is SuccessResult
                     }
 
+                    var logoLoaded = isPosterStyle || logoUrl.isNullOrBlank()
                     if (!logoUrl.isNullOrBlank()) {
                         val result = imageLoader.execute(
                             ImageRequest.Builder(context)
@@ -466,10 +504,12 @@ fun FeatureTab(
                                 .allowRgb565(true)
                                 .build()
                         )
-                        logoLoaded = result is SuccessResult
+                        if (!isPosterStyle) {
+                            logoLoaded = result is SuccessResult
+                        }
                     }
 
-                    if (backdropLoaded && logoLoaded) {
+                    if (artLoaded && logoLoaded) {
                         withContext(Dispatchers.Main) {
                             preloadedItemIds.add(itemId)
                         }
@@ -570,11 +610,46 @@ fun FeatureTab(
         }
     }
 
+    val topBarContent: @Composable (Boolean) -> Unit = { overArtwork ->
+        HomeTopBar(
+            selectedCategory = selectedCategory,
+            onCategorySelected = onCategorySelected,
+            lines = activeSavedServer?.resolvedLines().orEmpty(),
+            activeLineId = activeSavedServer?.activeLine()?.id,
+            onSwitchLine = { lineId ->
+                val serverId = activeSavedServer?.id
+                if (!serverId.isNullOrBlank()) {
+                    switchLineScope.launch {
+                        authRepository.switchServerLine(serverId, lineId, force = true).onSuccess {
+                            mediaRepository.clearPersistedHomeSnapshot()
+                            CachedData.clearAllCache()
+                        }
+                    }
+                }
+            },
+            onCastButtonClick = onCastButtonClick,
+            userProfileImageUrl = userProfileImageUrl,
+            serverTypeRaw = sessionSnapshot.serverType,
+            savedServers = savedServers.ifEmpty { sessionSnapshot.savedServers },
+            activeServerId = activeServerId ?: sessionSnapshot.activeServerId,
+            onSelectServer = onSelectServer,
+            onNavigateToDownloads = onNavigateToDownloads,
+            onAddServer = onAddServer,
+            onOpenAccountOverview = onProfileClick,
+            overArtwork = overArtwork
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        if (heroSizing.isPortraitPoster) {
+            // 竖版海报模式：顶部栏位于轮播上方（与 iOS 首页一致），不遮挡海报主体。
+            topBarContent(false)
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -584,12 +659,11 @@ fun FeatureTab(
                 resolvedFeaturedItems.value.isNotEmpty() -> {
                     LazyRow(
                         state = featuredRowState,
-                        modifier = Modifier
-                            .fillMaxSize(),
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
-                            start = heroSizing.carouselHorizontalPadding,
+                            start = portraitHorizontalPadding,
                             top = heroSizing.carouselTopPadding,
-                            end = heroSizing.carouselHorizontalPadding
+                            end = portraitHorizontalPadding
                         ),
                         horizontalArrangement = Arrangement.spacedBy(heroSizing.carouselItemSpacing),
                         flingBehavior = featuredFlingBehavior
@@ -623,6 +697,9 @@ fun FeatureTab(
 
                 isLoading || isFeatureAssets -> FeatureHeroSkeleton(
                     heroHeight = heroHeight,
+                    isPortraitPoster = heroSizing.isPortraitPoster,
+                    cardWidth = heroCardWidth,
+                    cornerRadius = heroSizing.cardCornerRadius,
                     modifier = Modifier.padding(top = heroSizing.carouselTopPadding)
                 )
 
@@ -633,70 +710,262 @@ fun FeatureTab(
                 )
 
                 else -> FeatureHeroError(
-                    error = "No featured content available",
+                    error = stringResource(R.string.dashboard_no_items_found),
                     heroHeight = heroHeight,
                     modifier = Modifier.padding(top = heroSizing.carouselTopPadding)
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .align(Alignment.TopStart),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CategoryChipMenu(
-                    selectedCategory = selectedCategory,
-                    onCategorySelected = onCategorySelected
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ServerLineSwitchButton(
-                        lines = activeSavedServer?.resolvedLines().orEmpty(),
-                        activeLineId = activeSavedServer?.activeLine()?.id,
-                        onSwitchLine = { lineId ->
-                            val serverId = activeSavedServer?.id
-                            if (!serverId.isNullOrBlank()) {
-                                switchLineScope.launch {
-                                    authRepository.switchServerLine(serverId, lineId, force = true).onSuccess {
-                                        mediaRepository.clearPersistedHomeSnapshot()
-                                        CachedData.clearAllCache()
-                                    }
-                                }
-                            }
-                        }
-                    )
-                    ScreenCastButton(
-                        onConnectedClick = onCastButtonClick,
-                        size = 34.dp
-                    )
-                    UserProfileAvatar(
-                        imageUrl = userProfileImageUrl,
-                        serverTypeRaw = sessionSnapshot.serverType,
-                        onClick = onProfileClick,
-                        modifier = Modifier.size(34.dp)
-                    )
+            if (!heroSizing.isPortraitPoster) {
+                Box(modifier = Modifier.align(Alignment.TopStart)) {
+                    topBarContent(true)
                 }
             }
-            if (resolvedFeaturedItems.value.size > 1) {
+
+            if (!heroSizing.isPortraitPoster && resolvedFeaturedItems.value.size > 1) {
                 val activeDot = centeredCardIndex % resolvedFeaturedItems.value.size
                 HeroPageIndicator(
                     count = resolvedFeaturedItems.value.size,
                     activeIndex = activeDot,
+                    onArtwork = true,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 6.dp)
+                        .padding(bottom = 8.dp)
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        if (heroSizing.isPortraitPoster && resolvedFeaturedItems.value.size > 1) {
+            val activeDot = centeredCardIndex % resolvedFeaturedItems.value.size
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                HeroPageIndicator(
+                    count = resolvedFeaturedItems.value.size,
+                    activeIndex = activeDot,
+                    onArtwork = false
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+internal fun HomeTopBar(
+    selectedCategory: String,
+    onCategorySelected: (String) -> Unit,
+    lines: List<AuthRepository.ServerLine>,
+    activeLineId: String?,
+    onSwitchLine: (String) -> Unit,
+    onCastButtonClick: () -> Unit,
+    userProfileImageUrl: String?,
+    serverTypeRaw: String?,
+    savedServers: List<AuthRepository.SavedServer>,
+    activeServerId: String?,
+    onSelectServer: (AuthRepository.SavedServer) -> Unit,
+    onNavigateToDownloads: () -> Unit,
+    onAddServer: () -> Unit,
+    onOpenAccountOverview: () -> Unit,
+    overArtwork: Boolean = false,
+    showCategoryPicker: Boolean = true,
+    serverTitleFallback: String? = null,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (showCategoryPicker) {
+            CategoryChipMenu(
+                selectedCategory = selectedCategory,
+                onCategorySelected = onCategorySelected,
+                overArtwork = overArtwork
+            )
+        } else {
+            Text(
+                text = serverTitleFallback.orEmpty(),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ServerLineSwitchButton(
+                lines = lines,
+                activeLineId = activeLineId,
+                onSwitchLine = onSwitchLine
+            )
+            ScreenCastButton(
+                onConnectedClick = onCastButtonClick,
+                size = 38.dp
+            )
+            ServerQuickMenuButton(
+                imageUrl = userProfileImageUrl,
+                serverTypeRaw = serverTypeRaw,
+                savedServers = savedServers,
+                activeServerId = activeServerId,
+                onSelectServer = onSelectServer,
+                onNavigateToDownloads = onNavigateToDownloads,
+                onAddServer = onAddServer,
+                onOpenAccountOverview = onOpenAccountOverview
+            )
+        }
+    }
+}
+
+@Composable
+private fun ServerQuickMenuButton(
+    imageUrl: String?,
+    serverTypeRaw: String?,
+    savedServers: List<AuthRepository.SavedServer>,
+    activeServerId: String?,
+    onSelectServer: (AuthRepository.SavedServer) -> Unit,
+    onNavigateToDownloads: () -> Unit,
+    onAddServer: () -> Unit,
+    onOpenAccountOverview: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box {
+        UserProfileAvatar(
+            imageUrl = imageUrl,
+            serverTypeRaw = serverTypeRaw,
+            onClick = { expanded = true },
+            modifier = Modifier.size(38.dp)
+        )
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(22.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            savedServers.forEach { server ->
+                val isCurrent = server.id == activeServerId
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = server.displayName(),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (server.isPrivate) Icons.Rounded.Lock else Icons.Rounded.Dns,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    trailingIcon = if (isCurrent) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!isCurrent) onSelectServer(server)
+                    }
+                )
+            }
+
+            if (savedServers.isNotEmpty()) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+            }
+
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.home_menu_downloads),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.DownloadForOffline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onNavigateToDownloads()
+                }
+            )
+
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.home_menu_add_server),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onAddServer()
+                }
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.home_menu_account),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.ManageAccounts,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onOpenAccountOverview()
+                }
+            )
+        }
     }
 }
 
@@ -704,31 +973,43 @@ fun FeatureTab(
 private fun HeroPageIndicator(
     count: Int,
     activeIndex: Int,
+    onArtwork: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val motion = MaterialTheme.velaMotion
-    val primaryColor = MaterialTheme.colorScheme.primary
+    val visibleCount = count.coerceAtMost(10)
+    val mappedActive = if (count > visibleCount) {
+        ((activeIndex.toFloat() / (count - 1).coerceAtLeast(1)) * (visibleCount - 1)).toInt()
+    } else {
+        activeIndex
+    }
+    val activeColor = if (onArtwork) Color.White else MaterialTheme.colorScheme.primary
+    val inactiveColor = if (onArtwork) {
+        Color.White.copy(alpha = 0.40f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+    }
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        repeat(count) { index ->
-            val selected = index == activeIndex
+        repeat(visibleCount) { index ->
+            val selected = index == mappedActive
             val width by animateDpAsState(
                 targetValue = if (selected) 20.dp else 6.dp,
                 animationSpec = motion.fastSpatialSpec(),
                 label = "heroIndicatorWidth"
             )
             val color by animateColorAsState(
-                targetValue = if (selected) primaryColor else Color.White.copy(alpha = 0.38f),
+                targetValue = if (selected) activeColor else inactiveColor,
                 animationSpec = motion.fastEffectsSpec(),
                 label = "heroIndicatorColor"
             )
             Box(
                 modifier = Modifier
                     .width(width)
-                    .height(5.dp)
+                    .height(6.dp)
                     .clip(CircleShape)
                     .background(color)
             )
@@ -753,6 +1034,7 @@ private fun hasFeatureHeroAssets(item: BaseItemDto): Boolean {
 private fun CategoryChipMenu(
     selectedCategory: String,
     onCategorySelected: (String) -> Unit,
+    overArtwork: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -764,38 +1046,51 @@ private fun CategoryChipMenu(
         label = "category_arrow"
     )
     val pillShape = CircleShape
+    val containerColor = if (overArtwork) {
+        Color(0xFF15171D).copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+    val contentColor = if (overArtwork) Color.White else MaterialTheme.colorScheme.onSurface
+    val borderColor = if (overArtwork) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
 
     Box(modifier = modifier) {
         Surface(
             onClick = { expanded = true },
             interactionSource = interactionSource,
             shape = pillShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.82f),
-            contentColor = Color.White,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+            color = containerColor,
+            contentColor = contentColor,
+            tonalElevation = if (overArtwork) 0.dp else 2.dp,
+            shadowElevation = if (overArtwork) 0.dp else 2.dp,
+            border = BorderStroke(1.dp, borderColor),
             modifier = Modifier.velaPressScale(interactionSource, pressedScale = 0.94f)
         ) {
             Row(
-                modifier = Modifier.padding(start = 10.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.vela_logo),
-                    contentDescription = stringResource(R.string.app_name),
-                    modifier = Modifier.size(26.dp),
-                    contentScale = ContentScale.Fit
+                Icon(
+                    imageVector = Icons.Rounded.LiveTv,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
                 )
                 Text(
                     text = stringResource(HomeCategory.titleRes(selectedCategory)),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = contentColor
                 )
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = contentColor.copy(alpha = 0.8f),
                     modifier = Modifier
                         .size(18.dp)
                         .graphicsLayer(rotationZ = arrowRotation)
@@ -884,23 +1179,28 @@ private fun FeatureHeroCard(
         verticalParallaxOffsetPx * heroSizing.backdropParallaxMultiplier
     }
     val isCompactHero = heroSizing.isCompact
-    val pageOffset by remember(listState, itemIndex) {
+    val isPortraitPoster = heroSizing.isPortraitPoster
+    val centerDistanceFraction by remember(listState, itemIndex) {
         derivedStateOf {
-            val visibleItemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
+            val layoutInfo = listState.layoutInfo
+            val visibleItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
             if (visibleItemInfo == null || visibleItemInfo.size == 0) {
                 1f
             } else {
-                visibleItemInfo.offset.toFloat() / visibleItemInfo.size.toFloat()
+                val viewportCenter = layoutInfo.viewportStartOffset + layoutInfo.viewportSize.width / 2f
+                val itemCenter = visibleItemInfo.offset + visibleItemInfo.size / 2f
+                (abs(itemCenter - viewportCenter) / visibleItemInfo.size.toFloat()).coerceIn(0f, 1.2f)
             }
         }
     }
-    val scrollInfluence = if (isCompactHero) 0f else abs(pageOffset).coerceIn(0f, 1f)
+    val scrollInfluence = if (isCompactHero) 0f else centerDistanceFraction.coerceIn(0f, 1f)
     val contentAlpha = 1f - (0.35f * scrollInfluence)
     val contentScale = 1f - (0.05f * scrollInfluence)
     val contentShift = 12f * scrollInfluence
 
     val heroInteraction = remember { MutableInteractionSource() }
     val backgroundColor = MaterialTheme.colorScheme.background
+    val cardElevation = if (isPortraitPoster) 8.dp else 0.dp
 
     Card(
         onClick = onClick,
@@ -908,9 +1208,20 @@ private fun FeatureHeroCard(
         modifier = modifier
             .fillMaxWidth()
             .height(heroSizing.height)
-            .velaPressScale(heroInteraction, pressedScale = 0.985f),
+            .graphicsLayer {
+                if (isPortraitPoster) {
+                    val depth = centerDistanceFraction.coerceIn(0f, 1f)
+                    val s = 1f - 0.065f * depth
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - 0.18f * depth
+                    translationY = 6.dp.toPx() * depth
+                }
+            }
+            .velaPressScale(heroInteraction, pressedScale = 0.975f),
         shape = RoundedCornerShape(heroSizing.cardCornerRadius),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        elevation = CardDefaults.cardElevation(defaultElevation = cardElevation)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (!lowBackdropUrl.isNullOrBlank()) {
@@ -1016,22 +1327,24 @@ private fun FeatureHeroCard(
                         )
                     )
             )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(heroSizing.bottomEdgeHeight)
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.45f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.28f),
-                                0.78f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.72f),
-                                1.0f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha)
+            if (heroSizing.bottomEdgeHeight > 0.dp) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(heroSizing.bottomEdgeHeight)
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.Transparent,
+                                    0.45f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.28f),
+                                    0.78f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.72f),
+                                    1.0f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha)
+                                )
                             )
                         )
-                    )
-            )
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1080,34 +1393,49 @@ private fun FeatureHeroCard(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 if (!logoUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(logoUrl)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .networkCachePolicy(CachePolicy.ENABLED)
-                            .crossfade(false)
-                        .allowHardware(true)
-                        .allowRgb565(false)
-                        .build(),
-                        contentDescription = stringResource(
-                            R.string.feature_logo_content_description,
-                            itemName
-                        ),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .height(heroSizing.logoHeight)
-                            .fillMaxWidth(heroSizing.logoWidthFraction)
-                            .graphicsLayer(
-                                alpha = logoAlpha
-                            )
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.72f)
-                            .height(heroSizing.logoFallbackHeight)
-                            .background(Color.Black, RoundedCornerShape(4.dp))
+                    var logoFailed by remember(logoUrl) { mutableStateOf(false) }
+                    if (!logoFailed) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context)
+                                .data(logoUrl)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .networkCachePolicy(CachePolicy.ENABLED)
+                                .crossfade(false)
+                                .allowHardware(true)
+                                .allowRgb565(false)
+                                .build(),
+                            contentDescription = stringResource(
+                                R.string.feature_logo_content_description,
+                                itemName
+                            ),
+                            contentScale = ContentScale.Fit,
+                            onError = { logoFailed = true },
+                            modifier = Modifier
+                                .height(heroSizing.logoHeight)
+                                .fillMaxWidth(heroSizing.logoWidthFraction)
+                                .graphicsLayer(alpha = logoAlpha)
+                        )
+                    } else if (isPortraitPoster) {
+                        Text(
+                            text = itemName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (isPortraitPoster) {
+                    Text(
+                        text = itemName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -1115,7 +1443,8 @@ private fun FeatureHeroCard(
                     item = item,
                     isCompactHero = isCompactHero,
                     metaAlpha = metaAlpha,
-                    metaOffset = metaOffset
+                    metaOffset = metaOffset,
+                    isPosterStyle = isPortraitPoster
                 )
             }
         }
@@ -1134,8 +1463,10 @@ internal fun UserProfileAvatar(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        tonalElevation = 2.dp,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = modifier.velaPressScale(interactionSource, pressedScale = 0.90f)
     ) {
         ProfileImageLoader(
@@ -1149,15 +1480,35 @@ internal fun UserProfileAvatar(
 @Composable
 private fun FeatureHeroSkeleton(
     heroHeight: Dp,
+    isPortraitPoster: Boolean = false,
+    cardWidth: Dp? = null,
+    cornerRadius: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
-    ShimmerEffect(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(heroHeight),
-        cornerRadius = 0f,
-        shape = RoundedCornerShape(0.dp)
-    )
+    if (isPortraitPoster && cardWidth != null) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(heroHeight),
+            contentAlignment = Alignment.Center
+        ) {
+            ShimmerEffect(
+                modifier = Modifier
+                    .width(cardWidth)
+                    .height(heroHeight),
+                cornerRadius = cornerRadius.value,
+                shape = RoundedCornerShape(cornerRadius)
+            )
+        }
+    } else {
+        ShimmerEffect(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(heroHeight),
+            cornerRadius = cornerRadius.value,
+            shape = RoundedCornerShape(cornerRadius)
+        )
+    }
 }
 
 @Composable
@@ -1169,9 +1520,10 @@ private fun FeatureHeroError(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .height(heroHeight),
-        shape = RoundedCornerShape(0.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF141414))
+            .height(heroHeight)
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -1180,7 +1532,7 @@ private fun FeatureHeroError(
             Text(
                 text = error,
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.76f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp)
             )

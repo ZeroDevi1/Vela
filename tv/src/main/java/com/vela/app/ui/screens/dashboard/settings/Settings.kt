@@ -40,6 +40,7 @@ import com.vela.app.ui.screens.auth.ServerSwitchDialogsHost
 import com.vela.app.ui.screens.auth.ServerSwitchViewModel
 import com.vela.app.ui.screens.auth.rememberServerSwitchDialogsState
 import com.vela.shared.R
+import com.vela.shared.ui.components.common.VelaTonalIconBadge
 import com.vela.data.network.sameServerUrl
 import com.vela.data.preferences.NetworkPreferences
 import com.vela.data.repository.AuthRepository
@@ -89,9 +90,10 @@ fun Settings(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text(stringResource(R.string.settings)) },
+                title = { Text(stringResource(R.string.settings), fontWeight = FontWeight.Bold) },
                 actions = {
                     IconButton(
                         onClick = { openAppLanguageSettings(context) },
@@ -161,40 +163,36 @@ fun Settings(
                         icon = Icons.Rounded.Router,
                         title = stringResource(R.string.settings_server_lines),
                         subtitle = stringResource(R.string.settings_server_lines_subtitle),
-                        accentColor = Color(0xFFF97316),
                         onClick = { showServerLinesDialog = true }
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
+                        thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     TvSettingsItem(
                         icon = Icons.Rounded.DisplaySettings,
-                        title = stringResource(R.string.settings_interface),
+                        title = stringResource(R.string.settings_library_config),
                         subtitle = stringResource(R.string.settings_visual_options),
-                        accentColor = Color(0xFF8B5CF6),
                         onClick = onNavigateToInterfaceSettings
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
+                        thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     TvSettingsItem(
                         icon = Icons.Rounded.SettingsEthernet,
                         title = stringResource(R.string.settings_network),
                         subtitle = stringResource(R.string.settings_network_subtitle),
-                        accentColor = Color(0xFF06B6D4),
                         onClick = { showNetworkDialog = true }
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
+                        thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     TvSettingsItem(
                         icon = Icons.Rounded.Storage,
                         title = stringResource(R.string.settings_cache),
                         subtitle = stringResource(R.string.settings_cache_subtitle),
-                        accentColor = Color(0xFF22D3EE),
                         onClick = onNavigateToCacheSettings
                     )
                 }
@@ -210,11 +208,10 @@ fun Settings(
                             R.string.settings_device_model_value,
                             Build.MANUFACTURER,
                             Build.MODEL
-                        ),
-                        accentColor = Color(0xFF14B8A6)
+                        )
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
+                        thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     TvSettingsItem(
@@ -224,18 +221,16 @@ fun Settings(
                             R.string.settings_android_version_value,
                             Build.VERSION.RELEASE,
                             Build.VERSION.SDK_INT
-                        ),
-                        accentColor = Color(0xFF10B981)
+                        )
                     )
                     HorizontalDivider(
-                        thickness = 1.dp,
+                        thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                     TvSettingsItem(
                         icon = Icons.Rounded.VideoLibrary,
                         title = stringResource(R.string.settings_video_codecs),
-                        subtitle = supportedCodecs,
-                        accentColor = Color(0xFFF59E0B)
+                        subtitle = supportedCodecs
                     )
                 }
             }
@@ -248,8 +243,7 @@ fun Settings(
                         title = stringResource(R.string.logout),
                         subtitle = stringResource(R.string.settings_sign_out_subtitle),
                         onClick = { viewModel.logout(onLogout) },
-                        isDestructive = true,
-                        accentColor = Color(0xFFEF4444)
+                        isDestructive = true
                     )
                 }
             }
@@ -495,7 +489,6 @@ private fun QuickActionsRow(
             icon = Icons.Rounded.PlayArrow,
             title = stringResource(R.string.player_settings_title),
             subtitle = stringResource(R.string.settings_player_settings_subtitle),
-            accentColor = Color(0xFF3B82F6),
             onClick = onNavigateToPlayerSettings
         )
     }
@@ -513,36 +506,29 @@ private fun ActionTile(
     Card(
         modifier = modifier
             .tvRestorableFocus("tile:$title")
-            .tvFocusHighlight(RoundedCornerShape(16.dp))
+            .tvFocusHighlight(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(
             width = 1.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(
-                        color = accentColor.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = accentColor
-                )
-            }
+            VelaTonalIconBadge(
+                icon = icon,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                size = 42.dp,
+                iconSize = 22.dp,
+                cornerRadius = 14.dp
+            )
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
@@ -637,28 +623,22 @@ internal fun TvSettingsItem(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .background(
-                    color = if (isDestructive)
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.1f)
-                    else
-                        accentColor.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(12.dp)
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (isDestructive)
-                    MaterialTheme.colorScheme.error
-                else
-                    accentColor,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+        VelaTonalIconBadge(
+            icon = icon,
+            containerColor = if (isDestructive) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            },
+            contentColor = if (isDestructive) {
+                MaterialTheme.colorScheme.onErrorContainer
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            },
+            size = 40.dp,
+            iconSize = 20.dp,
+            cornerRadius = 12.dp
+        )
 
         Spacer(modifier = Modifier.width(14.dp))
 

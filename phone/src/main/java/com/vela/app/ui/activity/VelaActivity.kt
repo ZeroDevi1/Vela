@@ -12,12 +12,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vela.shared.preferences.Preferences
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -38,6 +41,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @AndroidEntryPoint
 class VelaActivity : ComponentActivity() {
     private var openMusic by mutableStateOf(false)
+    private var currentDarkTheme: Boolean = true
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -79,17 +83,35 @@ class VelaActivity : ComponentActivity() {
             authCheckCompleted.set(true)
         }
 
-        applyEdgeToEdgeSystemBars()
+        val preferences = Preferences(this)
+        val initialThemeMode = preferences.getThemeMode()
+        currentDarkTheme = when (initialThemeMode) {
+            Preferences.THEME_MODE_LIGHT -> false
+            Preferences.THEME_MODE_DARK -> true
+            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        applyEdgeToEdgeSystemBars(currentDarkTheme)
 
         setContent {
-            VelaTheme {
+            val themeMode by preferences.ThemeMode().collectAsStateWithLifecycle(
+                initialValue = initialThemeMode
+            )
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (themeMode) {
+                Preferences.THEME_MODE_LIGHT -> false
+                Preferences.THEME_MODE_DARK -> true
+                else -> systemDark
+            }
+            VelaTheme(darkTheme = darkTheme) {
                 LaunchedEffect(Unit) {
                     withFrameNanos { }
                     firstComposeCommitted.set(true)
                 }
 
                 SideEffect {
-                    applyEdgeToEdgeSystemBars()
+                    currentDarkTheme = darkTheme
+                    applyEdgeToEdgeSystemBars(darkTheme)
                 }
 
                 Surface(
@@ -116,28 +138,33 @@ class VelaActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        applyEdgeToEdgeSystemBars()
-        window.decorView.post(::applyEdgeToEdgeSystemBars)
+        applyEdgeToEdgeSystemBars(currentDarkTheme)
+        window.decorView.post { applyEdgeToEdgeSystemBars(currentDarkTheme) }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applyEdgeToEdgeSystemBars()
+            applyEdgeToEdgeSystemBars(currentDarkTheme)
         }
     }
 
-    private fun applyEdgeToEdgeSystemBars() {
+    private fun applyEdgeToEdgeSystemBars(darkTheme: Boolean) {
+        val barStyle = if (darkTheme) {
+            SystemBarStyle.dark(Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        }
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            statusBarStyle = barStyle,
+            navigationBarStyle = barStyle
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = false
-            isAppearanceLightNavigationBars = false
+            isAppearanceLightStatusBars = !darkTheme
+            isAppearanceLightNavigationBars = !darkTheme
         }
     }
 
