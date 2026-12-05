@@ -1,0 +1,1259 @@
+Dedicated prefetch stream, seek target prebuffering, A/V seek alignment, buffered ranges, and preemptible preview decoding.
+
+diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+--- a/Sources/KSPlayer/AVPlayer/KSOptions.swift
++++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+@@ -198,7 +198,8 @@
+             if capacity.isEndOfFile && capacity.packetCount == 0 {
+                 return true
+             }
+-            guard capacity.frameCount >= 2 else {
++            let minFrames = (isSeek && capacity.mediaType == .video && !syncDecodeVideo) ? 3 : 2
++            guard capacity.frameCount >= minFrames || (capacity.isEndOfFile && capacity.frameCount >= 1) else {
+                 return false
+             }
+             if capacity.isEndOfFile {
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -4,12 +4,15 @@
+ import Libavformat
+ import Libavutil
+ 
+-/// Bounded disk byte cache below the demuxer with single-connection background prefetch.
+-/// Seeks reset decoder queues while keeping previously read and prefetched pages on disk.
++/// Bounded disk byte cache below the demuxer with dedicated-connection background prefetch
++/// (automatically falling back to single-connection shared I/O when servers reject a second stream).
++/// Seeks reset decoder queues while keeping previously read and prefetched pages on disk,
++/// and supports priority target-range prebuffering while current playback keeps running smoothly.
+ final class CachedHTTPInput: @unchecked Sendable {
+     private static let pageSize = 1_048_576
+     private static let avioBufferSize: Int32 = 256 * 1024
+     private static let prefetchChunkSize = 1_048_576
++    private static let rangeMergeGap: Int64 = 256 * 1024
+ 
+     private struct Page {
+         let slot: Int
+@@ -17,15 +20,45 @@
+         var lastAccess: UInt64
+     }
+ 
++    private struct PriorityPrefetch {
++        let id: UInt64
++        let start: Int64
++        let end: Int64
++    }
++
+     // Updated on FFmpeg's read thread and sampled by the player UI.
+     final class NetworkCounter: @unchecked Sendable {
+         private let lock = NSLock()
+-        private var bytes: Int64?
++        private var primaryBytes: Int64 = 0
++        private var prefetchBytes: Int64 = 0
++        private var hasData = false
+ 
+         var value: Int64? {
+-            get { lock.withLock { bytes } }
+-            set { lock.withLock { bytes = newValue } }
++            lock.withLock { hasData ? (primaryBytes + prefetchBytes) : nil }
+         }
++
++        func setPrimary(_ bytes: Int64) {
++            lock.withLock {
++                primaryBytes = max(primaryBytes, bytes)
++                hasData = true
++            }
++        }
++
++        func addPrefetch(_ delta: Int64) {
++            guard delta > 0 else { return }
++            lock.withLock {
++                prefetchBytes += delta
++                hasData = true
++            }
++        }
++
++        func reset() {
++            lock.withLock {
++                primaryBytes = 0
++                prefetchBytes = 0
++                hasData = false
++            }
++        }
+     }
+ 
+     private final class InterruptBridge: @unchecked Sendable {
+@@ -56,7 +89,14 @@
+     private var prefetchDone: DispatchSemaphore?
+     private let interruptBridge: InterruptBridge
+ 
++    private let urlString: String
++    private var prefetchOptions: OpaquePointer?
+     private var upstream: UnsafeMutablePointer<AVIOContext>?
++    private var prefetchUpstream: UnsafeMutablePointer<AVIOContext>?
++    private var prefetchUpstreamOffset: Int64 = 0
++    private var dedicatedPrefetchFailures = 0
++    private var dedicatedPrefetchDisabled = false
++
+     private let length: Int64
+     private let descriptor: Int32
+     private let networkCounter: NetworkCounter
+@@ -77,12 +117,17 @@
+     private var cachedAheadEstimate: Int64 = 0
+     private var aheadEstimateDirty = true
+     private var prefetchCursorHint: Int64 = 0
++    private var priorityPrefetch: PriorityPrefetch?
++    private var nextPriorityID: UInt64 = 0
+ 
+     private(set) var context: UnsafeMutablePointer<AVIOContext>?
+ 
+     var fileLength: Int64 { length }
++    var isPrefetchActive: Bool { prefetchDone != nil }
+ 
+     private init(
++        urlString: String,
++        prefetchOptions: OpaquePointer?,
+         upstream: UnsafeMutablePointer<AVIOContext>,
+         length: Int64,
+         descriptor: Int32,
+@@ -90,6 +135,8 @@
+         networkCounter: NetworkCounter,
+         interruptBridge: InterruptBridge
+     ) {
++        self.urlString = urlString
++        self.prefetchOptions = prefetchOptions
+         self.upstream = upstream
+         self.length = length
+         self.descriptor = descriptor
+@@ -104,10 +151,9 @@
+         } else {
+             pinnedPages = []
+         }
+-        // Leave headroom for pinned container pages plus the active read page and immediate predecessor
+-        // so forward prefetch can fill an unbroken sliding window without evicting its own frontier.
++        // Reserve ~85% of usable pages for forward sequential prefetch while keeping recent history for instant rewind.
+         let usablePages = max(4, pageCount - pinnedPages.count - 2)
+-        backwardPageQuota = min(max(2, usablePages / 5), 128)
++        backwardPageQuota = min(max(2, usablePages / 7), 96)
+         forwardPageBudget = max(4, usablePages - backwardPageQuota)
+         forwardByteBudget = Int64(forwardPageBudget) * Int64(Self.pageSize)
+     }
+@@ -140,16 +186,24 @@
+             return Unmanaged<InterruptBridge>.fromOpaque(opaque).takeUnretainedValue().shouldInterrupt()
+         }
+ 
++        var copiedOptions: OpaquePointer?
++        if let options {
++            av_dict_copy(&copiedOptions, options, 0)
++        }
++
+         var upstream: UnsafeMutablePointer<AVIOContext>?
+         guard avio_open2(&upstream, url, AVIO_FLAG_READ, &bridgeInterrupt, &options) >= 0,
+               let input = upstream, input.pointee.seekable > 0,
+               case let length = avio_size(input), length > 0 else {
++            av_dict_free(&copiedOptions)
+             avio_closep(&upstream)
+             Darwin.close(descriptor)
+             return nil
+         }
+ 
+         let cache = CachedHTTPInput(
++            urlString: url,
++            prefetchOptions: copiedOptions,
+             upstream: input,
+             length: length,
+             descriptor: descriptor,
+@@ -159,6 +213,7 @@
+         )
+         let bufferSize = Self.avioBufferSize
+         guard let buffer = av_malloc(Int(bufferSize))?.assumingMemoryBound(to: UInt8.self) else {
++            av_dict_free(&cache.prefetchOptions)
+             avio_closep(&upstream)
+             Darwin.close(descriptor)
+             return nil
+@@ -174,11 +229,12 @@
+         })
+         guard cache.context != nil else {
+             av_free(buffer)
++            av_dict_free(&cache.prefetchOptions)
+             avio_closep(&upstream)
+             Darwin.close(descriptor)
+             return nil
+         }
+-        networkCounter.value = input.pointee.bytes_read
++        networkCounter.setPrimary(input.pointee.bytes_read)
+         if prefetchEnabled, pageCount >= 8 {
+             cache.startPrefetchThread()
+         }
+@@ -189,6 +245,7 @@
+         let alreadyClosed = metaLock.withLock {
+             let was = closed
+             closed = true
++            priorityPrefetch = nil
+             return was
+         }
+         guard !alreadyClosed else { return }
+@@ -204,7 +261,9 @@
+         close()
+         if let context { av_free(context.pointee.buffer) }
+         avio_context_free(&context)
++        avio_closep(&prefetchUpstream)
+         avio_closep(&upstream)
++        av_dict_free(&prefetchOptions)
+         Darwin.close(descriptor)
+     }
+ 
+@@ -215,9 +274,66 @@
+                 aheadEstimateDirty = false
+             }
+             return cachedAheadEstimate
++        }
++    }
++
++    /// Returns merged contiguous cached byte ranges across the file for progress-bar visualization.
++    func cachedByteRanges() -> [(start: Int64, end: Int64)] {
++        metaLock.withLock {
++            guard !pages.isEmpty else { return [] }
++            let sorted = pages.sorted { $0.key < $1.key }
++            var merged: [(start: Int64, end: Int64)] = []
++            merged.reserveCapacity(8)
++            for (pageNumber, page) in sorted {
++                guard !page.validBytes.isEmpty else { continue }
++                let base = pageNumber * Int64(Self.pageSize)
++                let start = base + Int64(page.validBytes.lowerBound)
++                let end = min(length, base + Int64(page.validBytes.upperBound))
++                guard end > start else { continue }
++                if let last = merged.last, start <= last.end + Self.rangeMergeGap {
++                    merged[merged.count - 1].end = max(last.end, end)
++                } else {
++                    merged.append((start, end))
++                }
++            }
++            return merged
+         }
+     }
+ 
++    /// Starts prioritizing background prefetch around a seek target while current playback continues undisturbed.
++    @discardableResult
++    func beginPriorityPrefetch(start: Int64, end: Int64) -> UInt64 {
++        let clampedStart = min(max(0, start), length)
++        let clampedEnd = min(max(clampedStart, end), length)
++        let id = metaLock.withLock { () -> UInt64 in
++            nextPriorityID &+= 1
++            if clampedEnd > clampedStart {
++                priorityPrefetch = PriorityPrefetch(id: nextPriorityID, start: clampedStart, end: clampedEnd)
++            } else {
++                priorityPrefetch = nil
++            }
++            return nextPriorityID
++        }
++        signalPrefetch()
++        return id
++    }
++
++    func cancelPriorityPrefetch(id: UInt64) {
++        metaLock.withLock {
++            if priorityPrefetch?.id == id {
++                priorityPrefetch = nil
++            }
++        }
++        signalPrefetch()
++    }
++
++    /// Contiguous cached bytes available starting from `offset`, bounded by `limit`.
++    func contiguousCachedBytes(from offset: Int64, limit: Int64) -> Int64 {
++        metaLock.withLock {
++            cachedBytesLocked(from: offset, maxBytes: limit)
++        }
++    }
++
+     func readCachedOnly(at offset: Int64, into buffer: UnsafeMutablePointer<UInt8>, size: Int) -> Int {
+         guard offset >= 0, offset < length, size > 0 else { return 0 }
+         let pageNumber = offset / Int64(Self.pageSize)
+@@ -311,7 +427,9 @@
+         }
+ 
+         let bytesRead = avio_read_partial(upstream, buffer, Int32(maxCount))
+-        networkCounter.value = upstream?.pointee.bytes_read
++        if let total = upstream?.pointee.bytes_read {
++            networkCounter.setPrimary(total)
++        }
+         guard bytesRead > 0 else {
+             return bytesRead == 0 ? AVError.eof.code : bytesRead
+         }
+@@ -417,8 +535,11 @@
+         let currentPage = position / Int64(Self.pageSize)
+         let backwardWindowStart = currentPage - Int64(backwardPageQuota) - 1
+         let forwardWindowEnd = currentPage + Int64(forwardPageBudget)
++        let priorityPages: ClosedRange<Int64>? = priorityPrefetch.map {
++            ($0.start / Int64(Self.pageSize))...(max($0.start, $0.end - 1) / Int64(Self.pageSize))
++        }
+ 
+-        // Priority 1: evict pages strictly outside the active sliding window (stale seek leftovers or old history).
++        // Priority 1: evict pages strictly outside the active sliding window (and outside active priority seek target).
+         var outsideSlot: Int?
+         var outsideDistance: Int64 = -1
+         var outsideTick: UInt64 = .max
+@@ -428,7 +549,7 @@
+         var backwardDistance: Int64 = -1
+         var backwardTick: UInt64 = .max
+ 
+-        // Priority 3: evict farthest forward pages strictly beyond targetPage (or beyond currentPage if targetPage < currentPage).
++        // Priority 3: evict farthest forward pages strictly beyond targetPage.
+         var farForwardSlot: Int?
+         var farForwardDistance: Int64 = -1
+         var farForwardTick: UInt64 = .max
+@@ -436,7 +557,8 @@
+         for slot in 0..<slots.count {
+             guard slotPinCounts[slot] == 0, let pageNumber = slots[slot], !pinnedPages.contains(pageNumber) else { continue }
+             guard let page = pages[pageNumber] else { return slot }
+-            if pageNumber == currentPage || pageNumber == currentPage - 1 { continue }
++            if pageNumber == currentPage || pageNumber == currentPage - 1 || pageNumber == currentPage + 1 { continue }
++            if let priorityPages, priorityPages.contains(pageNumber) { continue }
+ 
+             let distance = abs(pageNumber - currentPage)
+             if pageNumber < backwardWindowStart || pageNumber > forwardWindowEnd {
+@@ -452,7 +574,6 @@
+                     backwardSlot = slot
+                 }
+             } else if pageNumber > currentPage {
+-                // Never evict a closer forward page when caching a farther forward page; doing so breaks contiguity and causes thrashing.
+                 if targetPage >= currentPage && pageNumber <= targetPage { continue }
+                 if distance > farForwardDistance || (distance == farForwardDistance && page.lastAccess < farForwardTick) {
+                     farForwardDistance = distance
+@@ -480,10 +601,14 @@
+     }
+ 
+     private func cachedAheadBytesLocked(from startOffset: Int64) -> Int64 {
+-        guard startOffset < length else { return 0 }
++        cachedBytesLocked(from: startOffset, maxBytes: forwardByteBudget)
++    }
++
++    private func cachedBytesLocked(from startOffset: Int64, maxBytes: Int64) -> Int64 {
++        guard startOffset < length, maxBytes > 0 else { return 0 }
+         var cursor = max(0, startOffset)
+         var total: Int64 = 0
+-        let limit = min(length, cursor + forwardByteBudget)
++        let limit = min(length, cursor + maxBytes)
+         while cursor < limit {
+             let pageNumber = cursor / Int64(Self.pageSize)
+             let pageOffset = Int(cursor % Int64(Self.pageSize))
+@@ -520,7 +645,7 @@
+         return nil
+     }
+ 
+-    // MARK: - Single-connection background prefetch
++    // MARK: - Background prefetch (dedicated connection with single-connection fallback)
+ 
+     private func startPrefetchThread() {
+         let done = DispatchSemaphore(value: 0)
+@@ -541,43 +666,165 @@
+         prefetchCondition.unlock()
+     }
+ 
++    private func ensureDedicatedPrefetchStream() -> UnsafeMutablePointer<AVIOContext>? {
++        if let existing = prefetchUpstream { return existing }
++        guard !dedicatedPrefetchDisabled else { return nil }
++        guard !metaLock.withLock({ closed }) else { return nil }
++
++        var bridgeInterrupt = AVIOInterruptCB()
++        bridgeInterrupt.opaque = Unmanaged.passUnretained(interruptBridge).toOpaque()
++        bridgeInterrupt.callback = { opaque -> Int32 in
++            guard let opaque else { return 0 }
++            return Unmanaged<InterruptBridge>.fromOpaque(opaque).takeUnretainedValue().shouldInterrupt()
++        }
++
++        var opts: OpaquePointer?
++        if let prefetchOptions {
++            av_dict_copy(&opts, prefetchOptions, 0)
++        }
++        var opened: UnsafeMutablePointer<AVIOContext>?
++        let ret = avio_open2(&opened, urlString, AVIO_FLAG_READ, &bridgeInterrupt, &opts)
++        av_dict_free(&opts)
++        guard ret >= 0, let stream = opened, stream.pointee.seekable > 0 else {
++            avio_closep(&opened)
++            dedicatedPrefetchFailures += 1
++            if dedicatedPrefetchFailures >= 2 {
++                dedicatedPrefetchDisabled = true
++            }
++            return nil
++        }
++        prefetchUpstream = stream
++        prefetchUpstreamOffset = 0
++        return stream
++    }
++
++    private func closeDedicatedPrefetchStream() {
++        avio_closep(&prefetchUpstream)
++        prefetchUpstreamOffset = 0
++    }
++
+     private func prefetchLoop(condition: NSCondition) {
+         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.prefetchChunkSize)
+-        defer { buffer.deallocate() }
++        defer {
++            buffer.deallocate()
++            closeDedicatedPrefetchStream()
++        }
+         var consecutiveFailures = 0
+ 
+         while true {
+-            let work = metaLock.withLock { () -> (target: Int64, chunkLimit: Int)? in
+-                guard !closed, urgentDemandCount == 0 else { return nil }
++            let work = metaLock.withLock { () -> (target: Int64, chunkLimit: Int, priorityID: UInt64?)? in
++                guard !closed else { return nil }
++                if let priority = priorityPrefetch {
++                    if let next = nextUncachedOffsetLocked(from: priority.start, limit: priority.end) {
++                        return (next.target, next.chunkLimit, priority.id)
++                    }
++                    // Priority seek target is fully cached; clear it and resume forward prefetch from current position.
++                    priorityPrefetch = nil
++                }
++                if dedicatedPrefetchDisabled && urgentDemandCount > 0 {
++                    return nil
++                }
+                 let windowEnd = min(length, position + forwardByteBudget)
+                 let startOffset = max(position, min(prefetchCursorHint, windowEnd))
+                 if let next = nextUncachedOffsetLocked(from: startOffset, limit: windowEnd) {
+-                    return next
++                    return (next.target, next.chunkLimit, nil)
+                 }
+                 if startOffset > position, let gap = nextUncachedOffsetLocked(from: position, limit: startOffset) {
+-                    return gap
++                    return (gap.target, gap.chunkLimit, nil)
+                 }
+-                // Entire forward window is cached; refresh cachedAheadEstimate once before sleeping.
+                 cachedAheadEstimate = windowEnd - position
+                 aheadEstimateDirty = false
+                 return nil
+             }
+ 
+             guard let work else {
+-                let shouldExit = metaLock.withLock { closed }
+-                if shouldExit { return }
++                if metaLock.withLock({ closed }) { return }
+                 condition.lock()
+-                let exitNow = metaLock.withLock { closed }
+-                if !exitNow {
+-                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.5))
++                if !metaLock.withLock({ closed }) {
++                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.35))
+                 }
+                 condition.unlock()
+                 if metaLock.withLock({ closed }) { return }
+                 continue
+             }
+ 
++            // Prefer dedicated prefetch stream so main playback reads never block and sequential TCP window stays full.
++            if let dedicated = ensureDedicatedPrefetchStream() {
++                if prefetchUpstreamOffset != work.target {
++                    let seekPos = avio_seek(dedicated, work.target, SEEK_SET)
++                    if seekPos != work.target {
++                        closeDedicatedPrefetchStream()
++                        dedicatedPrefetchFailures += 1
++                        if dedicatedPrefetchFailures >= 2 {
++                            dedicatedPrefetchDisabled = true
++                        }
++                        consecutiveFailures += 1
++                        handlePrefetchFailure(consecutiveFailures: consecutiveFailures, condition: condition)
++                        continue
++                    }
++                    prefetchUpstreamOffset = seekPos
++                }
++
++                var totalRead = 0
++                var readFailed = false
++                while totalRead < work.chunkLimit {
++                    let shouldYield = metaLock.withLock { () -> Bool in
++                        if closed { return true }
++                        // Immediately preempt normal forward prefetch if a new seek priority target arrives.
++                        if work.priorityID == nil, priorityPrefetch != nil { return true }
++                        if let pid = work.priorityID, priorityPrefetch?.id != pid { return true }
++                        return false
++                    }
++                    if shouldYield { break }
++                    let remaining = Int32(work.chunkLimit - totalRead)
++                    let n = avio_read_partial(dedicated, buffer.advanced(by: totalRead), remaining)
++                    if n > 0 {
++                        totalRead += Int(n)
++                        prefetchUpstreamOffset += Int64(n)
++                        networkCounter.addPrefetch(Int64(n))
++                    } else if n == 0 {
++                        break
++                    } else {
++                        readFailed = true
++                        break
++                    }
++                }
++
++                var stored = true
++                if totalRead > 0 {
++                    let pageNumber = work.target / Int64(Self.pageSize)
++                    let pageOffset = Int(work.target % Int64(Self.pageSize))
++                    metaLock.withLock {
++                        stored = storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
++                        if stored, work.priorityID == nil {
++                            prefetchCursorHint = max(position, work.target + Int64(totalRead))
++                        }
++                    }
++                    consecutiveFailures = 0
++                    dedicatedPrefetchFailures = 0
++                }
++
++                if readFailed {
++                    closeDedicatedPrefetchStream()
++                    if totalRead == 0 {
++                        consecutiveFailures += 1
++                        handlePrefetchFailure(consecutiveFailures: consecutiveFailures, condition: condition)
++                    }
++                    continue
++                }
++                if !stored {
++                    condition.lock()
++                    if !metaLock.withLock({ closed }) {
++                        _ = condition.wait(until: Date(timeIntervalSinceNow: 0.35))
++                    }
++                    condition.unlock()
++                }
++                continue
++            }
++
++            // Single-connection fallback: share primary upstream under ioLock, always yielding to urgent playback reads.
+             ioLock.lock()
+-            let cancelledBeforeIO = metaLock.withLock { closed || urgentDemandCount > 0 }
++            let cancelledBeforeIO = metaLock.withLock { closed || (work.priorityID == nil && urgentDemandCount > 0) }
+             if cancelledBeforeIO {
+                 ioLock.unlock()
+                 continue
+@@ -598,11 +845,18 @@
+             var totalRead = 0
+             var readFailed = false
+             while totalRead < work.chunkLimit {
+-                let interrupted = metaLock.withLock { closed || urgentDemandCount > 0 }
++                let interrupted = metaLock.withLock { () -> Bool in
++                    if closed || urgentDemandCount > 0 { return true }
++                    if work.priorityID == nil, priorityPrefetch != nil { return true }
++                    if let pid = work.priorityID, priorityPrefetch?.id != pid { return true }
++                    return false
++                }
+                 if interrupted { break }
+                 let remaining = Int32(work.chunkLimit - totalRead)
+                 let n = avio_read_partial(upstream, buffer.advanced(by: totalRead), remaining)
+-                networkCounter.value = upstream?.pointee.bytes_read
++                if let total = upstream?.pointee.bytes_read {
++                    networkCounter.setPrimary(total)
++                }
+                 if n > 0 {
+                     totalRead += Int(n)
+                     upstreamOffset += Int64(n)
+@@ -620,7 +874,7 @@
+                 let pageOffset = Int(work.target % Int64(Self.pageSize))
+                 metaLock.withLock {
+                     stored = storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
+-                    if stored {
++                    if stored, work.priorityID == nil {
+                         prefetchCursorHint = max(position, work.target + Int64(totalRead))
+                     }
+                 }
+@@ -630,9 +884,8 @@
+ 
+             if !stored {
+                 condition.lock()
+-                let exitNow = metaLock.withLock { closed }
+-                if !exitNow {
+-                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.5))
++                if !metaLock.withLock({ closed }) {
++                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.35))
+                 }
+                 condition.unlock()
+                 continue
+@@ -646,12 +899,10 @@
+     }
+ 
+     private func handlePrefetchFailure(consecutiveFailures: Int, condition: NSCondition) {
+-        // Use bounded exponential backoff instead of permanently disabling prefetch so transient drops auto-recover.
+         let exponent = min(5, max(0, consecutiveFailures - 1))
+         let backoff = min(15.0, 0.5 * pow(2.0, Double(exponent)))
+         condition.lock()
+-        let exitNow = metaLock.withLock { closed }
+-        if !exitNow {
++        if !metaLock.withLock({ closed }) {
+             _ = condition.wait(until: Date(timeIntervalSinceNow: backoff))
+         }
+         condition.unlock()
+diff --git a/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift b/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
+@@ -103,9 +103,9 @@
+     private var sequence: UInt64 = 0
+     private var session: DecoderSession?
+ 
+-    private let byteLimit = 32 * 1024 * 1024
+-    private let keyframeLimit = 360
+-    private static let maxKeyframeDistance: TimeInterval = 6.0
++    private let byteLimit = 48 * 1024 * 1024
++    private let keyframeLimit = 900
++    private static let maxKeyframeDistance: TimeInterval = 12.0
+ 
+     /// 由读包线程调用。深拷贝编解码参数，使预览快照不依赖主解封装器的生命周期。
+     func prepare(track: FFmpegAssetTrack, startTime: TimeInterval) {
+diff --git a/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift b/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
+--- a/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
++++ b/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
+@@ -4,20 +4,71 @@
+ import Libavformat
+ 
+ /// 针对本地或直放非原生容器（如 MKV / WebM / TS）的单关键帧高速抽帧器。
+-/// 优先从主播放器共享的 `CachedHTTPInput` 磁盘缓存中只读读取，缓存未命中时再按需通过独立 HTTP Range 拉取单关键帧。
++/// 优先从主播放器共享的 `CachedHTTPInput` 磁盘缓存中只读读取，缓存未命中时再按需通过独立 HTTP Range 拉取单关键帧；
++/// 支持拖动过程中即时中断旧请求、以及零流量的纯磁盘缓存预热抽帧。
+ public final class KSKeyframePreviewGrabber: @unchecked Sendable {
+     private final class InterruptFlag: @unchecked Sendable {
+         private let lock = NSLock()
+         private var closed = false
++        private var activeGeneration: UInt64 = 0
++        private var currentRequestGeneration: UInt64 = 0
++        private var networkAllowed = true
+ 
+         var isClosed: Bool { lock.withLock { closed } }
+ 
++        var isNetworkAllowed: Bool { lock.withLock { networkAllowed } }
++
+         func markClosed() {
+-            lock.withLock { closed = true }
++            lock.withLock {
++                closed = true
++                activeGeneration &+= 1
++            }
+         }
++
++        func bumpGeneration() -> UInt64 {
++            lock.withLock {
++                activeGeneration &+= 1
++                return activeGeneration
++            }
++        }
++
++        func beginRequest(generation: UInt64, allowNetwork: Bool) -> Bool {
++            lock.withLock {
++                guard !closed, generation == activeGeneration else { return false }
++                currentRequestGeneration = generation
++                networkAllowed = allowNetwork
++                return true
++            }
++        }
++
++        func endRequest(generation: UInt64) {
++            lock.withLock {
++                if currentRequestGeneration == generation {
++                    currentRequestGeneration = 0
++                    networkAllowed = true
++                }
++            }
++        }
++
++        func isCancelled(generation: UInt64) -> Bool {
++            lock.withLock { closed || generation != activeGeneration }
++        }
++
++        func shouldInterrupt() -> Int32 {
++            lock.withLock {
++                if closed { return 1 }
++                if currentRequestGeneration != 0 && currentRequestGeneration != activeGeneration {
++                    return 1
++                }
++                return 0
++            }
++        }
+     }
+ 
+     private final class HybridCachedIO {
++        private static let localPageSize = 65_536
++        private static let maxLocalPages = 128 // ~8 MB lightweight memory LRU for micro-scrubbing
++
+         private weak var httpCache: CachedHTTPInput?
+         private let urlString: String
+         private let formatOptions: [String: Any]
+@@ -28,6 +79,8 @@
+         private var upstream: UnsafeMutablePointer<AVIOContext>?
+         private var upstreamOffset: Int64 = 0
+         private var upstreamFailed = false
++        private var localPages: [Int64: (data: Data, tick: UInt64)] = [:]
++        private var localTick: UInt64 = 0
+         private(set) var context: UnsafeMutablePointer<AVIOContext>?
+ 
+         init?(
+@@ -65,6 +118,10 @@
+             avio_closep(&upstream)
+         }
+ 
++        func resetUpstreamAfterInterrupt() {
++            upstreamOffset = -1
++        }
++
+         private func seek(offset: Int64, whence: Int32) -> Int64 {
+             let origin: Int64
+             switch whence & ~AVSEEK_FORCE {
+@@ -81,7 +138,7 @@
+         }
+ 
+         private func read(into buffer: UnsafeMutablePointer<UInt8>, size: Int32) -> Int32 {
+-            guard !interruptFlag.isClosed else { return AVError.exit.code }
++            guard interruptFlag.shouldInterrupt() == 0 else { return AVError.exit.code }
+             guard position < length else { return AVError.eof.code }
+ 
+             if let httpCache {
+@@ -92,7 +149,58 @@
+                 }
+             }
+ 
++            let pageIndex = position / Int64(Self.localPageSize)
++            let pageOffset = Int(position % Int64(Self.localPageSize))
++            if var local = localPages[pageIndex], pageOffset < local.data.count {
++                localTick &+= 1
++                local.tick = localTick
++                localPages[pageIndex] = local
++                let count = min(Int(size), local.data.count - pageOffset)
++                local.data.withUnsafeBytes { raw in
++                    guard let base = raw.baseAddress else { return }
++                    memcpy(buffer, base.advanced(by: pageOffset), count)
++                }
++                position += Int64(count)
++                return Int32(count)
++            }
++
++            guard interruptFlag.isNetworkAllowed else { return -EIO }
+             guard ensureUpstreamOpen(), let upstream else { return -EIO }
++
++            // Fetch a full 64 KB aligned page when possible so adjacent demuxer reads hit local memory cache.
++            let pageStart = pageIndex * Int64(Self.localPageSize)
++            let pageLimit = Int(min(Int64(Self.localPageSize), length - pageStart))
++            if pageOffset == 0, Int(size) <= pageLimit, pageLimit > 0 {
++                if upstreamOffset != pageStart {
++                    let sought = avio_seek(upstream, pageStart, SEEK_SET)
++                    guard sought == pageStart else {
++                        upstreamOffset = -1
++                        return sought < 0 ? Int32(clamping: sought) : -EIO
++                    }
++                    upstreamOffset = sought
++                }
++                var pageData = Data(count: pageLimit)
++                let fetched: Int32 = pageData.withUnsafeMutableBytes { raw in
++                    guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -EIO }
++                    return avio_read_partial(upstream, ptr, Int32(pageLimit))
++                }
++                guard fetched > 0 else {
++                    if fetched < 0 { upstreamOffset = -1 }
++                    return fetched == 0 ? AVError.eof.code : fetched
++                }
++                upstreamOffset += Int64(fetched)
++                if Int(fetched) == pageLimit {
++                    storeLocalPage(pageIndex: pageIndex, data: pageData)
++                }
++                let copyCount = min(Int(size), Int(fetched))
++                pageData.withUnsafeBytes { raw in
++                    guard let base = raw.baseAddress else { return }
++                    memcpy(buffer, base, copyCount)
++                }
++                position += Int64(copyCount)
++                return Int32(copyCount)
++            }
++
+             if upstreamOffset != position {
+                 let sought = avio_seek(upstream, position, SEEK_SET)
+                 guard sought == position else {
+@@ -104,6 +212,7 @@
+ 
+             let read = avio_read_partial(upstream, buffer, size)
+             guard read > 0 else {
++                if read < 0 { upstreamOffset = -1 }
+                 return read == 0 ? AVError.eof.code : read
+             }
+             position += Int64(read)
+@@ -111,15 +220,25 @@
+             return read
+         }
+ 
++        private func storeLocalPage(pageIndex: Int64, data: Data) {
++            localTick &+= 1
++            localPages[pageIndex] = (data, localTick)
++            if localPages.count > Self.maxLocalPages {
++                if let oldest = localPages.min(by: { $0.value.tick < $1.value.tick })?.key {
++                    localPages.removeValue(forKey: oldest)
++                }
++            }
++        }
++
+         private func ensureUpstreamOpen() -> Bool {
+             if upstream != nil { return true }
+-            guard !upstreamFailed, !interruptFlag.isClosed else { return false }
++            guard !upstreamFailed, interruptFlag.shouldInterrupt() == 0 else { return false }
+ 
+             var bridgeInterrupt = AVIOInterruptCB()
+             bridgeInterrupt.opaque = Unmanaged.passUnretained(interruptFlag).toOpaque()
+             bridgeInterrupt.callback = { opaque -> Int32 in
+                 guard let opaque else { return 0 }
+-                return Unmanaged<InterruptFlag>.fromOpaque(opaque).takeUnretainedValue().isClosed ? 1 : 0
++                return Unmanaged<InterruptFlag>.fromOpaque(opaque).takeUnretainedValue().shouldInterrupt()
+             }
+ 
+             var avOptions = formatOptions.avOptions
+@@ -127,7 +246,9 @@
+             let result = avio_open2(&opened, urlString, AVIO_FLAG_READ, &bridgeInterrupt, &avOptions)
+             av_dict_free(&avOptions)
+             guard result >= 0, let opened else {
+-                upstreamFailed = true
++                if interruptFlag.shouldInterrupt() == 0 {
++                    upstreamFailed = true
++                }
+                 return false
+             }
+             upstream = opened
+@@ -160,6 +281,11 @@
+         self.httpHeaders = httpHeaders
+     }
+ 
++    /// 立即中断当前进行中的网络抽帧，供拖动切换目标时快速抢占。
++    public func cancelPending() {
++        _ = interruptFlag.bumpGeneration()
++    }
++
+     public func close() {
+         interruptFlag.markClosed()
+         queue.async { [self] in
+@@ -173,23 +299,48 @@
+     }
+ 
+     public func frame(at time: TimeInterval, width: Int32 = 480) async -> KSCachedVideoPreview? {
++        await requestFrame(at: time, width: width, allowNetwork: true)
++    }
++
++    /// 仅利用主播放器已落盘的 `CachedHTTPInput` 缓存抽取关键帧，零额外网络流量；缓存未命中时立刻返回 nil。
++    public func frameFromCacheOnly(at time: TimeInterval, width: Int32 = 360) async -> KSCachedVideoPreview? {
++        guard url.isFileURL || httpCache != nil else { return nil }
++        return await requestFrame(at: time, width: width, allowNetwork: false)
++    }
++
++    private func requestFrame(at time: TimeInterval, width: Int32, allowNetwork: Bool) async -> KSCachedVideoPreview? {
+         guard time.isFinite, width > 0, !Task.isCancelled, !interruptFlag.isClosed else { return nil }
+-        return await withCheckedContinuation { continuation in
+-            queue.async { [weak self] in
+-                guard let self, !self.interruptFlag.isClosed else {
+-                    continuation.resume(returning: nil)
+-                    return
++        let generation = interruptFlag.bumpGeneration()
++        return await withTaskCancellationHandler {
++            await withCheckedContinuation { continuation in
++                queue.async { [weak self] in
++                    guard let self, self.interruptFlag.beginRequest(generation: generation, allowNetwork: allowNetwork) else {
++                        continuation.resume(returning: nil)
++                        return
++                    }
++                    defer { self.interruptFlag.endRequest(generation: generation) }
++                    let result = self.grabFrame(at: max(0, time), width: width, generation: generation)
++                    if self.interruptFlag.isCancelled(generation: generation) {
++                        self.hybridIO?.resetUpstreamAfterInterrupt()
++                        continuation.resume(returning: nil)
++                    } else {
++                        continuation.resume(returning: result)
++                    }
+                 }
+-                continuation.resume(returning: self.grabFrame(at: max(0, time), width: width))
+             }
++        } onCancel: { [interruptFlag] in
++            if !interruptFlag.isCancelled(generation: generation) {
++                _ = interruptFlag.bumpGeneration()
++            }
+         }
+     }
+ 
+-    private func grabFrame(at time: TimeInterval, width: Int32) -> KSCachedVideoPreview? {
+-        guard ensureOpened(), let formatCtx, let codecCtx, let avFrame, let avPacket,
++    private func grabFrame(at time: TimeInterval, width: Int32, generation: UInt64) -> KSCachedVideoPreview? {
++        guard ensureOpened(generation: generation), let formatCtx, let codecCtx, let avFrame, let avPacket,
+               videoStreamIndex >= 0, secondsPerTick > 0 else {
+             return nil
+         }
++        guard !interruptFlag.isCancelled(generation: generation) else { return nil }
+ 
+         let targetSeconds = startTime + time
+         let seekTarget = Int64((targetSeconds / secondsPerTick).rounded())
+@@ -201,7 +352,7 @@
+ 
+         var packetsScanned = 0
+         var decoded = false
+-        while packetsScanned < 256, !interruptFlag.isClosed, av_read_frame(formatCtx, avPacket) >= 0 {
++        while packetsScanned < 512, !interruptFlag.isCancelled(generation: generation), av_read_frame(formatCtx, avPacket) >= 0 {
+             defer { av_packet_unref(avPacket) }
+             packetsScanned += 1
+             guard avPacket.pointee.stream_index == videoStreamIndex else { continue }
+@@ -219,11 +370,11 @@
+             }
+         }
+ 
+-        guard decoded else { return nil }
++        guard decoded, !interruptFlag.isCancelled(generation: generation) else { return nil }
+         defer { av_frame_unref(avFrame) }
+ 
+         let frame = avFrame.pointee
+-        guard !interruptFlag.isClosed, frame.width > 0, frame.height > 0 else { return nil }
++        guard !interruptFlag.isCancelled(generation: generation), frame.width > 0, frame.height > 0 else { return nil }
+         let dstWidth = min(width, frame.width)
+         let dstHeight = max(1, Int32(Int64(frame.height) * Int64(dstWidth) / Int64(frame.width)))
+         if scaler == nil || scalerWidth != dstWidth || scalerHeight != dstHeight {
+@@ -244,9 +395,9 @@
+         return KSCachedVideoPreview(image: image, time: actualTime.isFinite ? max(0, actualTime) : time)
+     }
+ 
+-    private func ensureOpened() -> Bool {
++    private func ensureOpened(generation: UInt64) -> Bool {
+         if formatCtx != nil, codecCtx != nil { return true }
+-        guard !openFailed, !interruptFlag.isClosed else { return false }
++        guard !openFailed, !interruptFlag.isCancelled(generation: generation) else { return false }
+ 
+         let urlString = url.isFileURL ? url.path : url.absoluteString
+         let options = KSOptions()
+@@ -265,11 +416,12 @@
+         interruptCB.opaque = Unmanaged.passUnretained(interruptFlag).toOpaque()
+         interruptCB.callback = { opaque -> Int32 in
+             guard let opaque else { return 0 }
+-            return Unmanaged<InterruptFlag>.fromOpaque(opaque).takeUnretainedValue().isClosed ? 1 : 0
++            return Unmanaged<InterruptFlag>.fromOpaque(opaque).takeUnretainedValue().shouldInterrupt()
+         }
+         ctx.pointee.interrupt_callback = interruptCB
+         ctx.pointee.probesize = 512 * 1024
+         ctx.pointee.max_analyze_duration = 500_000
++        ctx.pointee.flags |= AVFMT_FLAG_FAST_SEEK
+ 
+         if !url.isFileURL, let httpCache {
+             hybridIO = HybridCachedIO(
+@@ -290,14 +442,19 @@
+             openedCtx?.pointee.interrupt_callback.callback = nil
+             avformat_close_input(&openedCtx)
+             hybridIO = nil
+-            openFailed = true
++            // Do not mark permanently failed if cancelled by a newer scrub target or cache-only probe.
++            if !interruptFlag.isCancelled(generation: generation), interruptFlag.isNetworkAllowed {
++                openFailed = true
++            }
+             return false
+         }
+         formatCtx = openedCtx
+ 
+         guard avformat_find_stream_info(openedCtx, nil) >= 0 else {
+             releaseResources()
+-            openFailed = true
++            if !interruptFlag.isCancelled(generation: generation), interruptFlag.isNetworkAllowed {
++                openFailed = true
++            }
+             return false
+         }
+ 
+diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -69,7 +69,14 @@
+         // swiftlint:enable force_cast
+     }
+ 
++    public struct SeekPrefetchToken: Sendable {
++        let id: UInt64
++        let start: Int64
++        let requiredBytes: Int64
++    }
++
+     public private(set) var playableTime = TimeInterval(0)
++    public private(set) var bufferedTimeRanges: [ClosedRange<TimeInterval>] = []
+     public weak var delegate: MediaPlayerDelegate?
+     public private(set) var isReadyToPlay = false
+     public var allowsExternalPlayback: Bool = false
+@@ -166,6 +173,13 @@
+                 self.audioOutput.pause()
+                 self.videoOutput?.pause()
+             } else {
++                if self.playerItem.consumeNeedsSeekFrameSync() {
++                    self.audioOutput.flush()
++                    if (self.videoOutput as? MetalPlayView)?.isCompressedVideo != true {
++                        self.videoOutput?.readNextFrame()
++                        self.playerItem.alignAudioToDisplayedVideoFrame()
++                    }
++                }
+                 self.playerItem.resetClockReference()
+                 self.audioOutput.play()
+                 self.videoOutput?.play()
+@@ -251,6 +265,13 @@
+             let bufferedAhead = loadingState.loadedTime + playerItem.diskCachedAheadTime
+             let targetPlayable = currentPlaybackTime + bufferedAhead
+             playableTime = duration > 0 ? min(duration, targetPlayable) : targetPlayable
++        }
++        updateBufferedTimeRanges()
++        if playbackState == .paused, playerItem.consumePausedSeekPreviewFrame() {
++            runOnMainThread { [weak self] in
++                guard let self, self.playbackState == .paused else { return }
++                self.videoOutput?.readNextFrame()
++            }
+         }
+         if loadState == .playable {
+             if !loadingState.isEndOfFile, loadingState.frameCount == 0, loadingState.packetCount == 0, options.preferredForwardBufferDuration != 0 {
+@@ -299,6 +320,30 @@
+     func sourceDidChange(oldBitRate: Int64, newBitrate: Int64) {
+         KSLog("oldBitRate \(oldBitRate) change to newBitrate \(newBitrate)")
+     }
++
++    private func updateBufferedTimeRanges() {
++        var ranges = playerItem.diskCachedTimeRanges
++        let current = max(0, currentPlaybackTime)
++        let end = duration > 0 ? min(duration, playableTime) : playableTime
++        if end > current + 0.05 {
++            ranges.append(current...end)
++        }
++        guard !ranges.isEmpty else {
++            if !bufferedTimeRanges.isEmpty { bufferedTimeRanges = [] }
++            return
++        }
++        ranges.sort { $0.lowerBound < $1.lowerBound }
++        var merged: [ClosedRange<TimeInterval>] = []
++        merged.reserveCapacity(ranges.count)
++        for range in ranges {
++            if let last = merged.last, range.lowerBound <= last.upperBound + 1.5 {
++                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
++            } else {
++                merged.append(range)
++            }
++        }
++        bufferedTimeRanges = merged
++    }
+ }
+ 
+ extension KSMEPlayer: MediaPlayerProtocol {
+@@ -389,19 +434,47 @@
+         let grabber = KSKeyframePreviewGrabber(url: url, httpHeaders: httpHeaders)
+         grabber.httpCache = playerItem.activeHTTPCache
+         return grabber
++    }
++
++    public var supportsSeekPrefetch: Bool {
++        playerItem.supportsSeekPrefetch
++    }
++
++    public func isTimeBuffered(_ time: TimeInterval, seconds: TimeInterval = 1.5) -> Bool {
++        if time >= currentPlaybackTime - 0.5, time + min(seconds, 1.0) <= playableTime {
++            return true
++        }
++        return playerItem.isTimeBufferedInDiskCache(time, seconds: seconds)
++    }
++
++    public func startSeekPrefetch(time: TimeInterval, seconds: TimeInterval = 2.0) -> SeekPrefetchToken? {
++        guard let result = playerItem.startSeekPrefetch(time: time, seconds: seconds) else { return nil }
++        return SeekPrefetchToken(id: result.id, start: result.start, requiredBytes: result.requiredBytes)
++    }
++
++    public func isSeekPrefetchReady(_ token: SeekPrefetchToken) -> Bool {
++        playerItem.isSeekPrefetchReady(start: token.start, requiredBytes: token.requiredBytes)
+     }
+ 
++    public func cancelSeekPrefetch(_ token: SeekPrefetchToken) {
++        playerItem.cancelSeekPrefetch(id: token.id)
++    }
++
+     public var dynamicInfo: DynamicInfo? {
+         playerItem.dynamicInfo
+     }
+ 
+     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
+         let time = max(time, 0)
+-        playbackState = .seeking
+-        loadState = .loading
+         runOnMainThread { [weak self] in
+-            self?.bufferingProgress = 0
++            guard let self else { return }
++            self.audioOutput.pause()
++            self.audioOutput.flush()
++            self.videoOutput?.pause()
++            self.bufferingProgress = 0
+         }
++        playbackState = .seeking
++        loadState = .loading
+         let seekTime: TimeInterval
+         if time >= duration, options.isLoopPlay {
+             seekTime = 0
+@@ -455,6 +528,8 @@
+         playbackState = .stopped
+         loadState = .idle
+         isReadyToPlay = false
++        playableTime = 0
++        bufferedTimeRanges = []
+         loopCount = 0
+         playerItem.shutdown()
+         options.prepareTime = 0
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -32,6 +32,8 @@
+     private var videoClock = KSClock()
+     private var isFirst = true
+     private var isSeek = false
++    private var needsSeekFrameSync = false
++    private var needsPausedSeekPreviewFrame = false
+     private var allPlayerItemTracks = [PlayerItemTrackProtocol]()
+     private var maxFrameDuration = 10.0
+     private var videoAudioTracks = [CapacityProtocol]()
+@@ -311,25 +313,124 @@
+         cachedHTTPInput?.close()
+         avformat_close_input(&formatCtx)
+         cachedHTTPInput = nil
+-        cachedHTTPBytesRead.value = nil
++        cachedHTTPBytesRead.reset()
+     }
+ 
+     var diskCachedAheadTime: TimeInterval {
+         guard let cache = cachedHTTPInput else { return 0 }
+         let aheadBytes = cache.cachedAheadBytes()
+         guard aheadBytes > 0 else { return 0 }
+-        let bytesPerSecond: Double
+-        if duration > 0, cache.fileLength > 0 {
+-            bytesPerSecond = Double(cache.fileLength) / duration
+-        } else if duration > 0, fileSize > 0 {
+-            bytesPerSecond = fileSize / duration
+-        } else {
+-            bytesPerSecond = (videoTrack?.bitrate ?? 0) + (audioTrack?.bitrate ?? 0)
+-        }
++        let bytesPerSecond = estimatedBytesPerSecond(cache: cache)
+         guard bytesPerSecond > 0 else { return 0 }
+         return TimeInterval(aheadBytes) / bytesPerSecond
++    }
++
++    var diskCachedTimeRanges: [ClosedRange<TimeInterval>] {
++        guard let cache = cachedHTTPInput, duration > 0, cache.fileLength > 0 else { return [] }
++        let fileLength = Double(cache.fileLength)
++        let tailPinThreshold = max(0, cache.fileLength - 2 * 1_048_576)
++        let current = currentPlaybackTime
++        var result: [ClosedRange<TimeInterval>] = []
++        for range in cache.cachedByteRanges() {
++            // Skip isolated container-trailer pinned pages (e.g. MP4 moov / MKV Cues at EOF) unless playback is near EOF.
++            if range.start >= tailPinThreshold, current < duration - 20 {
++                continue
++            }
++            let start = max(0, min(duration, Double(range.start) / fileLength * duration))
++            let end = max(start, min(duration, Double(range.end) / fileLength * duration))
++            guard end - start >= 0.25 else { continue }
++            result.append(start...end)
++        }
++        return result
++    }
++
++    var supportsSeekPrefetch: Bool {
++        guard let cache = cachedHTTPInput else { return false }
++        return cache.isPrefetchActive && duration > 0 && cache.fileLength > 0
++    }
++
++    func isTimeBufferedInDiskCache(_ time: TimeInterval, seconds: TimeInterval = 1.5) -> Bool {
++        guard let cache = cachedHTTPInput, let target = targetByteRange(for: time, seconds: seconds, cache: cache) else {
++            return false
++        }
++        let needed = max(Int64(512 * 1024), min(target.end - target.start, Int64(1_572_864)))
++        return cache.contiguousCachedBytes(from: target.start, limit: needed) >= needed
++    }
++
++    func startSeekPrefetch(time: TimeInterval, seconds: TimeInterval) -> (id: UInt64, start: Int64, requiredBytes: Int64)? {
++        guard let cache = cachedHTTPInput, cache.isPrefetchActive,
++              let range = targetByteRange(for: time, seconds: seconds, cache: cache) else {
++            return nil
++        }
++        let totalBytes = max(0, range.end - range.start)
++        guard totalBytes > 0 else { return nil }
++        let id = cache.beginPriorityPrefetch(start: range.start, end: range.end)
++        let requiredBytes = min(totalBytes, max(Int64(1_048_576), totalBytes * 3 / 4))
++        return (id, range.start, requiredBytes)
++    }
++
++    func isSeekPrefetchReady(start: Int64, requiredBytes: Int64) -> Bool {
++        guard let cache = cachedHTTPInput else { return true }
++        return cache.contiguousCachedBytes(from: start, limit: requiredBytes) >= requiredBytes
++    }
++
++    func cancelSeekPrefetch(id: UInt64) {
++        cachedHTTPInput?.cancelPriorityPrefetch(id: id)
++    }
++
++    private func estimatedBytesPerSecond(cache: CachedHTTPInput) -> Double {
++        if duration > 0, cache.fileLength > 0 {
++            return Double(cache.fileLength) / duration
++        } else if duration > 0, fileSize > 0 {
++            return fileSize / duration
++        } else {
++            return (videoTrack?.bitrate ?? 0) + (audioTrack?.bitrate ?? 0)
++        }
++    }
++
++    private func targetByteRange(for time: TimeInterval, seconds: TimeInterval, cache: CachedHTTPInput) -> (start: Int64, end: Int64)? {
++        guard duration > 0, cache.fileLength > 0, time.isFinite else { return nil }
++        let clamped = min(max(0, time), duration)
++        let ratio = clamped / duration
++        let approxOffset = Int64(Double(cache.fileLength) * ratio)
++        let leadIn: Int64 = 512 * 1024
++        let start = max(0, approxOffset - leadIn)
++        let bytesPerSecond = max(256_000, estimatedBytesPerSecond(cache: cache))
++        let span = Int64(min(8_388_608, max(2_097_152, bytesPerSecond * max(1.0, seconds))))
++        let end = min(cache.fileLength, start + span)
++        guard end > start else { return nil }
++        return (start, end)
++    }
++
++    func consumeNeedsSeekFrameSync() -> Bool {
++        guard needsSeekFrameSync else { return false }
++        needsSeekFrameSync = false
++        return true
++    }
++
++    func consumePausedSeekPreviewFrame() -> Bool {
++        guard needsPausedSeekPreviewFrame, (videoTrack?.frameCount ?? 0) > 0 else { return false }
++        needsPausedSeekPreviewFrame = false
++        return true
+     }
+ 
++    /// Aligns the audio queue to the first rendered video frame after a seek so audio and video start together
++    /// without freezing the picture while waiting for audio/video clock convergence.
++    func alignAudioToDisplayedVideoFrame() {
++        guard let audioTrack, videoTrack != nil else { return }
++        let videoTime = videoClock.time
++        guard videoTime.isValid, videoTime.seconds.isFinite else { return }
++        var dropped = 0
++        while audioTrack.outputRenderQueue.count > 1, dropped < 120 {
++            let skipped = audioTrack.outputRenderQueue.pop(wait: false) { frame, count in
++                count > 1 && frame.seconds < videoTime.seconds - 0.04
++            }
++            if skipped == nil { break }
++            dropped += 1
++        }
++        audioClock.time = videoTime
++    }
++
+     func startRecord(url: URL) {
+         stopRecord()
+         let filename = url.isFileURL ? url.path : url.absoluteString
+@@ -784,6 +885,9 @@
+     }
+ 
+     public func seek(time: TimeInterval, completion: @escaping ((Bool) -> Void)) {
++        isSeek = true
++        needsSeekFrameSync = true
++        needsPausedSeekPreviewFrame = true
+         if state == .reading || state == .paused {
+             seekTime = time
+             state = .seeking
+@@ -805,6 +909,14 @@
+ 
+ extension MEPlayerItem: CodecCapacityDelegate {
+     func codecDidChangeCapacity() {
++        if state == .seeking {
++            let waitingState = LoadingState(
++                loadedTime: 0, progress: 0, packetCount: 0, frameCount: 0,
++                isEndOfFile: false, isPlayable: false, isFirst: isFirst, isSeek: true
++            )
++            delegate?.sourceDidChange(loadingState: waitingState)
++            return
++        }
+         let loadingState = options.playable(capacitys: videoAudioTracks, isFirst: isFirst, isSeek: isSeek)
+         delegate?.sourceDidChange(loadingState: loadingState)
+         if loadingState.isPlayable {

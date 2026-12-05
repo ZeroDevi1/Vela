@@ -20,7 +20,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
     public private(set) var bufferedTime: TimeInterval = 0
+    public private(set) var bufferedRanges: [ClosedRange<TimeInterval>] = []
     public private(set) var pendingSeekPosition: TimeInterval?
+    public private(set) var isPrebufferingSeek = false
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
@@ -54,6 +56,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored private var options: KSOptions?
     @ObservationIgnored private var seekTask: Task<Void, Never>?
     @ObservationIgnored private var seekAttempt: SeekAttempt?
+    @ObservationIgnored private var seekPrefetchToken: KSMEPlayer.SeekPrefetchToken?
     @ObservationIgnored private var seekRevision = UUID()
     @ObservationIgnored private var pollTimer: Timer?
     /// 起播请求：KSMEPlayer 必须在 `readyToPlay` 之后才能 `play()`。
@@ -82,7 +85,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     public var surface: PlaybackSurface { .view(containerView) }
 
     public var preciseCurrentTime: TimeInterval {
-        guard pendingSeekPosition == nil, let player, player.isReadyToPlay else { return currentTime }
+        guard (pendingSeekPosition == nil || isPrebufferingSeek), let player, player.isReadyToPlay else { return currentTime }
         let time = player.currentPlaybackTime
         return time.isFinite ? time : currentTime
     }
@@ -110,6 +113,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         currentTime = source.startTime
         duration = 0
         bufferedTime = 0
+        bufferedRanges = []
         videoSize = .zero
         mediaInfo = nil
         networkThroughput = nil
@@ -128,10 +132,10 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         options.asynchronousDecompression = configuration.asynchronousDecompression
         options.decoderOptions["threads"] = configuration.decodeThreads > 0 ? String(configuration.decodeThreads) : "auto"
         options.isAccurateSeek = preciseSeeking
-        options.seekForwardBufferDuration = 1.5
+        options.seekForwardBufferDuration = 1.2
         options.startPlayTime = source.startTime
-        // 高码率网络文件先攒够恢复门槛，避免出首帧后立即耗尽；本地 / 普通码率保留快速起播。
-        options.isSecondOpen = source.forwardBufferDuration <= 0 || (source.bitrate ?? 0) < 40_000_000
+        // 常规网络流与本地文件保持秒开；超高码率仅保留紧凑首播门槛，后台独立连接立即满速灌盘。
+        options.isSecondOpen = source.forwardBufferDuration <= 0 || (source.bitrate ?? 0) < 60_000_000
         // 由 Vela 显式选轨后统一渲染文字 / PGS，不让内核按默认轨自动开启。
         options.autoSelectEmbedSubtitle = false
         options.isSeekImageSubtitle = true
@@ -162,14 +166,22 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             }
         }
         if source.forwardBufferDuration > 0 {
-            options.maxBufferDuration = max(source.forwardBufferDuration, options.preferredForwardBufferDuration)
-            options.preferredForwardBufferDuration = PlayerPreferences.rebufferDuration(
+            let effectiveMaxBuffer = source.packetBufferByteLimit > 0
+                ? max(source.forwardBufferDuration, source.isMetered ? 300 : 1200)
+                : source.forwardBufferDuration
+            options.maxBufferDuration = max(effectiveMaxBuffer, options.preferredForwardBufferDuration)
+            let rebuffer = PlayerPreferences.rebufferDuration(
                 bitrate: source.bitrate, maximumDuration: options.maxBufferDuration
             )
+            // 已有磁盘独立预读兜底时，将恢复门槛收紧到 2~4 秒，减少高码率卡顿恢复时的干等。
+            options.preferredForwardBufferDuration = source.diskCacheByteLimit >= 64 * 1_048_576
+                ? min(rebuffer, (source.bitrate ?? 0) >= 40_000_000 ? 4 : 2)
+                : rebuffer
         }
         options.maxPacketBufferBytes = source.packetBufferByteLimit
         options.formatContextOptions["reconnect_delay_max"] = 5
         options.formatContextOptions["rw_timeout"] = 20_000_000
+        options.formatContextOptions["tcp_nodelay"] = 1
         if !source.httpHeaders.isEmpty { options.appendHeader(source.httpHeaders) }
         if source.allowsByteRangeCaching, ["http", "https"].contains(source.url.scheme?.lowercased() ?? ""),
            source.url.pathExtension.lowercased() != "m3u8" {
@@ -216,7 +228,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     public func play() {
         wantsPlay = true
         guard let player, player.isReadyToPlay else { return }
-        if pendingSeekPosition != nil {
+        if pendingSeekPosition != nil, !isPrebufferingSeek {
             updateStatus()
             return
         }
@@ -258,6 +270,27 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         // FFmpeg 同时只保留一个 seek 回调。先等当前跳转返回，再处理最新目标，避免回调被覆盖。
         while let target = pendingSeekPosition, !Task.isCancelled {
             let revision = seekRevision
+            // 正在流畅播放且跳转目标是未缓存的远端位置时：保持当前画面与声音正常播放，
+            // 由后台独立连接优先把目标位置预读进磁盘缓存，落盘就绪后再一瞬间切换，彻底消除「画停声播」。
+            if wantsPlay, player.playbackState == .playing, player.loadState == .playable,
+               player.supportsSeekPrefetch, !player.isTimeBuffered(target, seconds: 1.5),
+               let token = player.startSeekPrefetch(time: target, seconds: 2.2) {
+                seekPrefetchToken = token
+                isPrebufferingSeek = true
+                updateStatus()
+                let deadline = ContinuousClock.now + .milliseconds(3500)
+                while revision == seekRevision, wantsPlay, !Task.isCancelled,
+                      player.playbackState == .playing, ContinuousClock.now < deadline {
+                    if player.isSeekPrefetchReady(token) { break }
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                player.cancelSeekPrefetch(token)
+                seekPrefetchToken = nil
+                isPrebufferingSeek = false
+                guard !Task.isCancelled else { return }
+                guard revision == seekRevision else { continue }
+            }
+
             if isImageSubtitle {
                 activeSubtitleParts = []
                 subtitleImageCache = [:]
@@ -280,6 +313,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 currentTime = target
                 let playable = player.playableTime
                 bufferedTime = (playable.isFinite && playable >= target) ? playable : target
+                bufferedRanges = player.bufferedTimeRanges
             }
             if status == .ended { status = .paused }
             if wantsPlay { player.play() } else { player.pause() }
@@ -291,6 +325,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     private func cancelSeek() {
         seekTask?.cancel()
         seekTask = nil
+        if let token = seekPrefetchToken {
+            player?.cancelSeekPrefetch(token)
+            seekPrefetchToken = nil
+        }
+        isPrebufferingSeek = false
         seekAttempt?.complete(false)
         seekAttempt = nil
         pendingSeekPosition = nil
@@ -539,7 +578,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         let interval: TimeInterval?
         switch status {
         case .playing, .buffering: interval = 0.25
-        case .paused: interval = 1
+        case .paused, .loading: interval = 0.5
         default: interval = nil
         }
         guard pollTimer?.timeInterval != interval else { return }
@@ -559,11 +598,13 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     private func poll(ticksPerSecond: Int) {
         guard let player, player.isReadyToPlay else { return }
         let time = player.currentPlaybackTime
-        if pendingSeekPosition == nil {
+        if pendingSeekPosition == nil || isPrebufferingSeek {
             if time.isFinite, player.playbackState != .seeking, currentTime != time { currentTime = time }
             let playable = player.playableTime
             if playable.isFinite, bufferedTime != playable { bufferedTime = playable }
         }
+        let ranges = player.bufferedTimeRanges
+        if bufferedRanges != ranges { bufferedRanges = ranges }
         // 部分片源打开时还不知道画面尺寸，首帧解码后才有。
         if videoSize == .zero, player.naturalSize != .zero { videoSize = player.naturalSize }
         pollTick += 1
@@ -590,7 +631,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         let playbackState = player.playbackState
         let next: PlaybackStatus
         switch playbackState {
-        case _ where pendingSeekPosition != nil:
+        case _ where pendingSeekPosition != nil && !isPrebufferingSeek:
             next = wantsPlay ? .buffering : .paused
         case .finished:
             next = .ended

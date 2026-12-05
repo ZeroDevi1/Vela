@@ -117,7 +117,7 @@ public struct PlayerScreen: View {
                 if let target = session.controller.engine.pendingSeekPosition, !isMiniWindow, session.controller.jumpPreview == nil {
                     HStack(spacing: 10) {
                         ProgressView().controlSize(.small).tint(.white)
-                        Text("正在跳转到 \(PlayerTime.format(target))").monospacedDigit()
+                        Text("\(session.controller.engine.isPrebufferingSeek ? "正在缓冲" : "正在跳转到") \(PlayerTime.format(target))").monospacedDigit()
                     }
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)

@@ -273,14 +273,15 @@ public final class PlayerPreferences {
         return min(duration, max(30, byteBudget / bytesPerSecond))
     }
 
-    /// AVPlayer 使用苹果原生流式缓冲区（磁盘与系统管理），Wi-Fi 自动或「尽可能多」可放宽至 1 小时。
+    /// AVPlayer 使用苹果原生流式缓冲区（磁盘与系统管理）。设置合理的明确时长（如 300s/600s）
+    /// 比传极大值更稳定，能促使 AVPlayer 在 Wi-Fi 下更积极地持续前向预读。
     public func avPlayerForwardBufferDuration(isMetered: Bool) -> TimeInterval {
         Self.avPlayerForwardBufferDuration(seconds: forwardBufferSeconds, isMetered: isMetered)
     }
 
     nonisolated static func avPlayerForwardBufferDuration(seconds: Int, isMetered: Bool) -> TimeInterval {
-        if seconds < 0 { return 3600 }
-        if seconds == 0 { return isMetered ? 300 : 3600 }
+        if seconds < 0 { return 600 }
+        if seconds == 0 { return isMetered ? 120 : 300 }
         return TimeInterval(seconds)
     }
 
@@ -319,9 +320,9 @@ public final class PlayerPreferences {
         #else
         let platformMax: Int64 = 4 * 1_073_741_824
         #endif
-        let reserve: Int64 = 2 * 1_073_741_824
+        let reserve: Int64 = 1_536 * 1_048_576
         let usable = max(Int64(0), availableDiskBytes - reserve)
-        let safeMax = Int(min(usable / 2, platformMax))
+        let safeMax = Int(min(usable * 3 / 5, platformMax))
         guard safeMax >= 64 * 1_048_576 else { return 0 }
         if seconds == 0 && isMetered {
             return min(safeMax, 268_435_456)

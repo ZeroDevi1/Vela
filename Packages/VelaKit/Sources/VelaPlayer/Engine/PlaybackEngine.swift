@@ -15,8 +15,12 @@ public protocol PlaybackEngine: AnyObject {
     var duration: TimeInterval { get }
     /// 已缓冲到的位置（秒）。
     var bufferedTime: TimeInterval { get }
+    /// 所有已缓存的时间区间（按起点升序且已合并）；用于进度条灰色缓存段展示。
+    var bufferedRanges: [ClosedRange<TimeInterval>] { get }
     /// 正在定位的目标；定位完成前仍用实际播放位置上报进度。
     var pendingSeekPosition: TimeInterval? { get }
+    /// 是否正在「保持原视频继续播放、后台预缓冲目标位置」阶段。
+    var isPrebufferingSeek: Bool { get }
     var rate: Float { get }
     /// 最近测得的下载速度（bit/s）；未知时为 nil。用于「播放信息」判断卡顿是否因网络带宽不足。
     var networkThroughput: Double? { get }
@@ -181,7 +185,12 @@ public protocol MultichannelSpatializationConfigurable: PlaybackEngine {
 }
 
 extension PlaybackEngine {
+    public var bufferedRanges: [ClosedRange<TimeInterval>] {
+        guard bufferedTime.isFinite, currentTime.isFinite, bufferedTime > currentTime + 0.05 else { return [] }
+        return [max(0, currentTime)...bufferedTime]
+    }
     public var pendingSeekPosition: TimeInterval? { nil }
+    public var isPrebufferingSeek: Bool { false }
 
     /// 画面经 `AVPlayerLayer` 输出，可用系统原生画中画（含切后台自动进入）；否则需内核实现 `EnginePictureInPictureProviding`。
     public var supportsLayerPictureInPicture: Bool {

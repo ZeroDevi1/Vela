@@ -117,6 +117,7 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     private var subtitleTimer: Timer?
     private var lastToggleRequest: Int
     private var isStartingPictureInPicture = false
+    private var isVideoDetached = false
     private weak var controller: PlayerController?
     private weak var player: AVPlayer?
 
@@ -129,6 +130,23 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
         case .avPlayer(let player):
             view.player = player
             self.player = player
+            if let avEngine = controller.engine as? AVPlayerEngine {
+                avEngine.canSwapPresentationPlayer = { [weak self] in
+                    guard let self, let controller = self.controller else { return false }
+                    return self.activePictureInPicture == nil
+                        && !self.isStartingPictureInPicture
+                        && !controller.vrEnabled
+                        && !self.isVideoDetached
+                }
+                avEngine.onReplacePresentationPlayer = { [weak self] newPlayer in
+                    guard let self else { return }
+                    self.player = newPlayer
+                    self.subtitleSource?.setPlayer(newPlayer)
+                    if !self.isVideoDetached {
+                        self.view.player = newPlayer
+                    }
+                }
+            }
             guard AVPictureInPictureController.isPictureInPictureSupported() else { break }
             let pip = AVPictureInPictureController(playerLayer: view.activeLayer)
             pip?.delegate = self
@@ -225,6 +243,7 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
 
     /// 后台继续播放声音：系统会暂停仍挂在可见图层上的视频播放器，切后台时先把播放器从图层上摘下，回前台再挂回。
     func setVideoDetached(_ detached: Bool) {
+        isVideoDetached = detached
         guard let player, activePictureInPicture == nil else { return }
         view.player = detached ? nil : player
     }
@@ -349,6 +368,10 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     /// 播放会话结束时释放画中画资源。
     func invalidate() {
         stopSubtitleUpdates()
+        if let avEngine = controller?.engine as? AVPlayerEngine {
+            avEngine.canSwapPresentationPlayer = nil
+            avEngine.onReplacePresentationPlayer = nil
+        }
         for pip in allControllers { pip.delegate = nil }
         subtitleSource?.invalidate()
         subtitleSource = nil

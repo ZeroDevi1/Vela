@@ -787,7 +787,9 @@ private struct PlaybackTimeLabel: View {
     let controller: PlayerController
 
     var body: some View {
-        let position = controller.scrubTime ?? controller.engine.pendingSeekPosition ?? controller.engine.currentTime
+        let prebuffering = controller.engine.isPrebufferingSeek
+        let position = controller.scrubTime
+            ?? (prebuffering ? controller.engine.currentTime : (controller.engine.pendingSeekPosition ?? controller.engine.currentTime))
         let duration = controller.engine.duration
         let remaining = controller.preferences.progressTimeMode == .remaining && duration > 0
         // 时长未知（起播中、直播）时不显示误导性的 0:00。
@@ -808,7 +810,7 @@ private struct PlaybackTimeLabel: View {
 
 /// 细进度条：未播放 / 已缓冲 / 已播放三段，拖动时轨道加粗、圆形滑块放大，并在上方浮出跟随位置的预览卡。
 /// 不用系统 `Slider`：需要缓冲段，并且预览卡要按滑块的横向位置定位。
-private struct PlayerScrubber: View {
+fileprivate struct PlayerScrubber: View {
     let controller: PlayerController
     /// 章节列表，用于分段显示未播放轨道并在预览卡中展示当前章节名。
     var chapters: [MediaChapter] = []
@@ -817,6 +819,9 @@ private struct PlayerScrubber: View {
     /// 预览卡底边距进度条顶部的距离：越过手指与次级按钮行，避免遮挡操作区。
     private static let previewLift: CGFloat = 34
     private static let height: CGFloat = 32
+    /// 未缓存底轨与已缓存进度的分层灰色：对比清晰，在暗/亮画面上都可一眼分辨缓存区段。
+    fileprivate static let unbufferedTrackColor = Color(white: 0.35, opacity: 0.50)
+    fileprivate static let bufferedTrackColor = Color(white: 0.78, opacity: 0.82)
 
     private var chapterStarts: [TimeInterval] { chapters.map(\.start) }
 
@@ -824,15 +829,22 @@ private struct PlayerScrubber: View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let duration = controller.engine.duration
-            let position = controller.scrubTime ?? controller.engine.pendingSeekPosition ?? controller.engine.currentTime
+            let prebufferingTarget = controller.engine.isPrebufferingSeek ? controller.engine.pendingSeekPosition : nil
+            let position = controller.scrubTime
+                ?? (prebufferingTarget != nil ? controller.engine.currentTime : (controller.engine.pendingSeekPosition ?? controller.engine.currentTime))
             let progress = fraction(position, of: duration)
-            let buffered = controller.engine.pendingSeekPosition == nil
-                ? fraction(controller.engine.bufferedTime, of: duration) : progress
+            let buffered = fraction(controller.engine.bufferedTime, of: duration)
+            let bufferedRanges = controller.engine.bufferedRanges
+            let targetFraction = prebufferingTarget.map { fraction($0, of: duration) }
             let isBarScrubbing = controller.isScrubbing && controller.scrubSource == .bar
             let knobSize: CGFloat = isBarScrubbing ? 18 : 13
 
             Canvas { context, size in
-                draw(in: &context, size: size, progress: progress, buffered: buffered, duration: duration, thick: isBarScrubbing)
+                draw(
+                    in: &context, size: size, progress: progress, buffered: buffered,
+                    bufferedRanges: bufferedRanges, targetFraction: targetFraction,
+                    duration: duration, thick: isBarScrubbing
+                )
             }
             .frame(height: 10)
             .overlay(alignment: .leading) {
@@ -900,47 +912,88 @@ private struct PlayerScrubber: View {
         return name
     }
 
-    private func draw(in context: inout GraphicsContext, size: CGSize, progress: Double, buffered: Double,
-                      duration: TimeInterval, thick: Bool) {
+    private func draw(
+        in context: inout GraphicsContext, size: CGSize, progress: Double, buffered: Double,
+        bufferedRanges: [ClosedRange<TimeInterval>], targetFraction: Double?,
+        duration: TimeInterval, thick: Bool
+    ) {
         let width = size.width
         let midY = size.height / 2
         let lineWidth: CGFloat = thick ? 7 : 4.5
+        let halfCap = lineWidth / 2
         let playedX = width * progress
         let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
 
         let bounds = [0] + chapterStarts
             .filter { duration > 0 && $0 > 0 && $0 < duration }
             .map { CGFloat($0 / duration) * width } + [width]
-        let bufferedX = min(width, playedX + max(0, width * buffered - playedX))
-        for (a, b) in zip(bounds, bounds.dropFirst()) {
-            let start = max(a + (a > 0 ? Self.segmentGap / 2 : 0), playedX)
-            let end = b - (b < width ? Self.segmentGap / 2 : 0)
-            guard end > start else { continue }
-            var track = Path()
-            track.move(to: CGPoint(x: start, y: midY))
-            track.addLine(to: CGPoint(x: end, y: midY))
-            context.stroke(track, with: .color(.white.opacity(0.24)), style: style)
-            if bufferedX > start {
-                var loaded = Path()
-                loaded.move(to: CGPoint(x: start, y: midY))
-                loaded.addLine(to: CGPoint(x: min(end, bufferedX), y: midY))
-                context.stroke(loaded, with: .color(.white.opacity(0.52)), style: style)
+
+        var cachedSpans: [(CGFloat, CGFloat)] = []
+        if duration > 0 {
+            cachedSpans.reserveCapacity(bufferedRanges.count + 1)
+            for range in bufferedRanges {
+                let s = CGFloat(fraction(range.lowerBound, of: duration)) * width
+                let e = CGFloat(fraction(range.upperBound, of: duration)) * width
+                if e > s + 0.5 { cachedSpans.append((s, e)) }
+            }
+            let bufferedX = width * buffered
+            if bufferedX > playedX + 0.5 {
+                cachedSpans.append((playedX, bufferedX))
             }
         }
 
-        guard playedX > lineWidth / 2 else { return }
-        var played = Path()
-        played.move(to: CGPoint(x: lineWidth / 2, y: midY))
-        played.addLine(to: CGPoint(x: playedX, y: midY))
-        context.stroke(
-            played,
-            with: .linearGradient(
-                Gradient(colors: [VelaTheme.accentDeep, VelaTheme.accentLight]),
-                startPoint: CGPoint(x: 0, y: midY),
-                endPoint: CGPoint(x: max(playedX, 1), y: midY)
-            ),
-            style: style
-        )
+        // 第一层：未缓存深灰底轨；第二层：所有已缓存区段（清晰亮银灰）。
+        for (a, b) in zip(bounds, bounds.dropFirst()) {
+            let segStart = a + (a > 0 ? Self.segmentGap / 2 : halfCap)
+            let segEnd = b - (b < width ? Self.segmentGap / 2 : halfCap)
+            guard segEnd > segStart else { continue }
+
+            var track = Path()
+            track.move(to: CGPoint(x: segStart, y: midY))
+            track.addLine(to: CGPoint(x: segEnd, y: midY))
+            context.stroke(track, with: .color(Self.unbufferedTrackColor), style: style)
+
+            for (spanStart, spanEnd) in cachedSpans {
+                let clippedStart = max(segStart, spanStart)
+                let clippedEnd = min(segEnd, spanEnd)
+                guard clippedEnd > clippedStart + 0.5 else { continue }
+                var loaded = Path()
+                loaded.move(to: CGPoint(x: clippedStart, y: midY))
+                loaded.addLine(to: CGPoint(x: clippedEnd, y: midY))
+                context.stroke(loaded, with: .color(Self.bufferedTrackColor), style: style)
+            }
+        }
+
+        // 第三层：已播放渐变高亮段。
+        if playedX > halfCap {
+            var played = Path()
+            played.move(to: CGPoint(x: halfCap, y: midY))
+            played.addLine(to: CGPoint(x: min(width - halfCap, playedX), y: midY))
+            context.stroke(
+                played,
+                with: .linearGradient(
+                    Gradient(colors: [VelaTheme.accentDeep, VelaTheme.accentLight]),
+                    startPoint: CGPoint(x: 0, y: midY),
+                    endPoint: CGPoint(x: max(playedX, 1), y: midY)
+                ),
+                style: style
+            )
+        }
+
+        // 后台预缓冲目标位置标记点：提示用户目标正在就绪。
+        if let targetFraction {
+            let targetX = min(max(halfCap, width * targetFraction), width - halfCap)
+            let haloRadius: CGFloat = lineWidth * 0.85
+            let dotRadius: CGFloat = lineWidth * 0.48
+            context.fill(
+                Path(ellipseIn: CGRect(x: targetX - haloRadius, y: midY - haloRadius, width: haloRadius * 2, height: haloRadius * 2)),
+                with: .color(VelaTheme.accentLight.opacity(0.45))
+            )
+            context.fill(
+                Path(ellipseIn: CGRect(x: targetX - dotRadius, y: midY - dotRadius, width: dotRadius * 2, height: dotRadius * 2)),
+                with: .color(.white)
+            )
+        }
     }
 
     private func previewSize(trackWidth: CGFloat) -> CGSize {
@@ -971,6 +1024,16 @@ private struct ScrubPreviewFrame: View {
                     ScrubPreviewImage(image: image, controller: controller, pixelSize: CGSize(width: size.width * 2, height: size.height * 2))
                 } else {
                     ProgressView().controlSize(.small).tint(.white)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if controller.scrubPreview.image != nil, controller.scrubPreview.isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white)
+                        .padding(5)
+                        .background(.black.opacity(0.55), in: .circle)
+                        .padding(6)
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -1136,6 +1199,16 @@ struct PlayerSeekPreviewOverlay: View {
                 ProgressView().controlSize(.small).tint(.white)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if controller.scrubPreview.image != nil, controller.scrubPreview.isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white)
+                    .padding(5)
+                    .background(.black.opacity(0.55), in: .circle)
+                    .padding(6)
+            }
+        }
         .frame(width: size.width, height: size.height)
         .clipShape(.rect(cornerRadius: 11, style: .continuous))
         .overlay(
@@ -1146,9 +1219,9 @@ struct PlayerSeekPreviewOverlay: View {
 
     private func miniProgressBar(width: CGFloat, progress: Double, buffered: Double) -> some View {
         ZStack(alignment: .leading) {
-            Capsule().fill(.white.opacity(0.24))
+            Capsule().fill(PlayerScrubber.unbufferedTrackColor)
             Capsule()
-                .fill(.white.opacity(0.45))
+                .fill(PlayerScrubber.bufferedTrackColor)
                 .frame(width: width * buffered)
             Capsule()
                 .fill(

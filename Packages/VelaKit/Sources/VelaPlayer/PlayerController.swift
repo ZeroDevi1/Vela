@@ -155,7 +155,10 @@ public final class PlayerController {
             if engine.status == .buffering || engine.status == .loading || engine.rate > 1 { return true }
             guard engine.status == .playing, self.source?.url.isFileURL == false, engine.duration > 0,
                   engine.bufferedTime < engine.duration - 0.5 else { return false }
-            return engine.bufferedTime - engine.currentTime < 6
+            return engine.bufferedTime - engine.currentTime < 4
+        }
+        scrubPreview.bufferedRangesProvider = { [weak self] in
+            self?.engine.bufferedRanges ?? []
         }
     }
 
