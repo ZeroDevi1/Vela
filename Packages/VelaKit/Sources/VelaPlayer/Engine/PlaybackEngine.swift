@@ -1,7 +1,75 @@
 import AVFoundation
 import AVKit
+import CoreGraphics
 import Foundation
 import VelaCore
+
+/// 自适应跳转过渡的视觉状态（彻底摒弃纯黑幕布）：
+/// - 快速已缓冲跳转时 `bridgeVisible` 恒为 `false`，直接跳过绘制实现零遮挡、零过度绘制；
+/// - 存在目标邻近关键帧时，以轻度柔焦 + 微幅跟焦缩放铺底，在真实目标帧就绪后平滑溶出；
+/// - 无可用关键帧且解码超时宽限时，仅在渲染表面保留的旧帧上叠加轻度柔暗（24%），保持画面连续感；
+/// - 后台预缓冲超过宽限时长后，通过 `prebufferingTarget` 在控制层隐藏时展示顶部轻量时间胶囊。
+public struct SeekTransitionState: Equatable, @unchecked Sendable {
+    public var bridgeVisible: Bool
+    public var previewFrame: CGImage?
+    public var prebufferingTarget: TimeInterval?
+
+    public init(
+        bridgeVisible: Bool = false,
+        previewFrame: CGImage? = nil,
+        prebufferingTarget: TimeInterval? = nil
+    ) {
+        self.bridgeVisible = bridgeVisible
+        self.previewFrame = previewFrame
+        self.prebufferingTarget = prebufferingTarget
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.bridgeVisible == rhs.bridgeVisible
+            && lhs.prebufferingTarget == rhs.prebufferingTarget
+            && lhs.previewFrame === rhs.previewFrame
+    }
+}
+
+/// 自适应跳转过渡的统一阈值与余弦包络工具（对齐参考端 Vela 的人性化节奏）。
+public enum SeekTransitionPolicy {
+    /// 跳转距离超过该值且目标未缓存时，启用后台预缓冲后再跳转。
+    public static let prebufferMinJump: TimeInterval = 1.5
+    /// 播放中跳转距离超过该值时，启用余弦音频微衰减与自适应视觉衔接，消除切点爆音。
+    public static let audioSoftenMinJump: TimeInterval = 0.6
+    /// 后台预缓冲超过该宽限时再展示轻量目标时间胶囊，快网场景保持零打扰。
+    public static let prebufferHintDelayMs: Int = 350
+    /// 跳转解码耗时超过该宽限时才浮现柔焦/柔暗桥接层，已缓冲快跳全程零遮挡。
+    public static let visualBridgeDelayMs: Int = 160
+    /// 视觉桥接层允许复用的目标邻近关键帧最大时间差（秒）。
+    public static let bridgeFrameMaxDelta: TimeInterval = 6.0
+    /// 跳转音频微衰减谷底增益（约 -28dB，既消爆音又无突兀静音真空感）。
+    public static let audioDuckFloor: Float = 0.04
+    /// 普通快跳音频微衰减时长（毫秒），低于人类响应感知阈值。
+    public static let audioDuckOutFastMs: Int = 45
+    /// 长距离预缓冲后切帧的音频微衰减时长（毫秒）。
+    public static let audioDuckOutLongMs: Int = 60
+    /// 快跳后音频余弦平滑回升时长（毫秒）。
+    public static let audioSwellInFastMs: Int = 120
+    /// 桥接层溶出时音频余弦平滑回升时长（毫秒）。
+    public static let audioSwellInLongMs: Int = 170
+    /// 音频余弦包络步长（毫秒）。
+    public static let audioFadeStepMs: Int = 10
+    /// 等待目标首帧解码完成的最长兜底时间（毫秒）。
+    public static let readyWaitTimeoutMs: Int = 1_500
+    /// 解码等待超过该值时，在撤离桥接层前留出渲染表面提交余量（毫秒）。
+    public static let settleMinWaitMs: Int = 40
+    /// 首帧就绪后等待渲染表面提交呈现的微短余量（毫秒）。
+    public static let postReadySettleMs: Int = 24
+    /// 桥接层淡出完成后回收临时预览帧引用的延时（毫秒）。
+    public static let bridgeFadeOutCleanupMs: Int = 260
+
+    /// 起止斜率为零的余弦 S 曲线（0 → 1），连续打断跳转时不会产生音量跳变或爆音。
+    public static func cosineEase(_ linear: Double) -> Float {
+        let clamped = min(max(linear, 0), 1)
+        return Float(0.5 * (1.0 - cos(.pi * clamped)))
+    }
+}
 
 /// 可替换的播放内核。界面与手势只依赖此协议；AVPlayer 为默认内核，KSPlayer 为备选内核。
 ///
@@ -21,8 +89,12 @@ public protocol PlaybackEngine: AnyObject {
     var pendingSeekPosition: TimeInterval? { get }
     /// 是否正在「保持原视频继续播放、后台预缓冲目标位置」阶段。
     var isPrebufferingSeek: Bool { get }
-    /// 跳转切帧瞬间的轻量暗场过渡遮罩透明度（0 = 正常画面），配合音频平滑淡出/淡入实现电影级无缝过渡。
-    var seekTransitionOpacity: Double { get }
+    /// 自适应跳转过渡状态（柔焦关键帧桥接 / 慢网柔暗 / 顶部轻量预缓冲胶囊）。
+    var seekTransitionState: SeekTransitionState { get }
+    /// 当前是否处于跳转过渡期（用于抑制短暂加载圈闪烁，待稳定超宽限再呈现）。
+    var isSeekTransitionActive: Bool { get }
+    /// 由控制器注入的邻近关键帧只读快照提供器（纯内存查找，不触发额外抽帧 I/O）。
+    var seekBridgeFrameProvider: (@MainActor (TimeInterval) -> CGImage?)? { get set }
     var rate: Float { get }
     /// 最近测得的下载速度（bit/s）；未知时为 nil。用于「播放信息」判断卡顿是否因网络带宽不足。
     var networkThroughput: Double? { get }
@@ -193,7 +265,12 @@ extension PlaybackEngine {
     }
     public var pendingSeekPosition: TimeInterval? { nil }
     public var isPrebufferingSeek: Bool { false }
-    public var seekTransitionOpacity: Double { 0 }
+    public var seekTransitionState: SeekTransitionState { SeekTransitionState() }
+    public var isSeekTransitionActive: Bool { false }
+    public var seekBridgeFrameProvider: (@MainActor (TimeInterval) -> CGImage?)? {
+        get { nil }
+        set {}
+    }
 
     /// 画面经 `AVPlayerLayer` 输出，可用系统原生画中画（含切后台自动进入）；否则需内核实现 `EnginePictureInPictureProviding`。
     public var supportsLayerPictureInPicture: Bool {

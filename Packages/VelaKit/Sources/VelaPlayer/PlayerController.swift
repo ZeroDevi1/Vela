@@ -162,6 +162,22 @@ public final class PlayerController {
         scrubPreview.bufferedRangesProvider = { [weak self] in
             self?.engine.bufferedRanges ?? []
         }
+        bindSeekBridgeProvider(to: engine)
+    }
+
+    private func bindSeekBridgeProvider(to targetEngine: any PlaybackEngine) {
+        targetEngine.seekBridgeFrameProvider = { [weak self] targetTime in
+            self?.snapshotSeekBridgeFrame(for: targetTime)
+        }
+    }
+
+    /// 仅在画面未缩放、未平移、未旋转且非 VR 平面投影时复用目标邻近关键帧，保证桥接帧与真实视频构图严格一致。
+    private func snapshotSeekBridgeFrame(for targetTime: TimeInterval) -> CGImage? {
+        guard !vrEnabled,
+              quarterTurns == 0,
+              zoomScale == 1,
+              zoomOffset == .zero else { return nil }
+        return scrubPreview.cachedFrame(near: targetTime, maxDistance: SeekTransitionPolicy.bridgeFrameMaxDelta)
     }
 
     /// 加载新条目。`resetMetadata` 为 false 时保留片段与字幕（同一条目切换音轨 / 码流时使用）。
@@ -198,6 +214,7 @@ public final class PlayerController {
             scrubPreview.makeKeyframeGrabber = nil
         }
         engine.load(source)
+        bindSeekBridgeProvider(to: engine)
         scheduleAutoHide()
     }
 
@@ -209,6 +226,7 @@ public final class PlayerController {
         let isMuted = engine.isMuted
         engine.stop()
         engine = newEngine
+        bindSeekBridgeProvider(to: newEngine)
         newEngine.setRate(rate)
         newEngine.setMuted(isMuted)
         // 画中画绑定在旧内核的渲染图层上，随旧内核结束。

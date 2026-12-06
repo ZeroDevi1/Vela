@@ -18,7 +18,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public private(set) var bufferedRanges: [ClosedRange<TimeInterval>] = []
     public private(set) var pendingSeekPosition: TimeInterval?
     public let isPrebufferingSeek = false
-    public private(set) var seekTransitionOpacity: Double = 0
+    public private(set) var seekTransitionState = SeekTransitionState()
+    public private(set) var isSeekTransitionActive = false
+    @ObservationIgnored public var seekBridgeFrameProvider: (@MainActor (TimeInterval) -> CGImage?)?
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
@@ -38,6 +40,12 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public let player = AVPlayer()
     @ObservationIgnored private var seekRevision = UUID()
     @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
+    @ObservationIgnored private var bridgeDelayTask: Task<Void, Never>?
+    @ObservationIgnored private var bridgeCleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
+    @ObservationIgnored private var currentAudioGainFactor: Float = 1
+    @ObservationIgnored private var transitionAudioAttenuated = false
+    @ObservationIgnored private var seekStartedAt: ContinuousClock.Instant?
     @ObservationIgnored private var wantsPlay = false
     @ObservationIgnored private var activeSource: PlaybackSource?
     @ObservationIgnored private var timeObserver: Any?
@@ -156,27 +164,71 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         seekRevision = revision
         playingTicks = 0
         pendingSeekPosition = target
-        // 立刻取消在途旧跳转，连续快进 / 点击进度条时直接抢占到最新目标。
+        // 立刻取消在途旧跳转与过渡计时器，连续快进 / 点击进度条时平滑抢占到最新目标。
+        cancelTransitionTimers()
         item.cancelPendingSeeks()
 
         let tolerance: CMTime = preciseSeeking ? .zero : CMTime(value: 1, timescale: 2)
         let isLocalFile = activeSource?.url.isFileURL == true
         let targetBufferEnd = Self.bufferEnd(in: item, at: time)
         let targetAlreadyBuffered = isLocalFile || (targetBufferEnd.map { $0 - target >= 0.5 } ?? false)
+        let alreadyBridged = seekTransitionState.bridgeVisible
+        let alreadyTransitioning = isSeekTransitionActive || alreadyBridged
+        let jumpDistance = abs(target - currentTime)
+        let playingOrTransitioning = wantsPlay && (player.timeControlStatus != .paused || alreadyTransitioning)
+        let shouldUseNaturalTransition = !forMusic
+            && playingOrTransitioning
+            && duration > 0
+            && (!targetAlreadyBuffered || jumpDistance >= SeekTransitionPolicy.audioSoftenMinJump || alreadyTransitioning)
 
-        // 未缓冲的网络跳转先做 75ms 音频与画面微淡出再同步暂停，消除生硬断音与画停声播；
-        // 已在缓冲区内或本地文件直接热跳转，不暂停管线，达到毫秒级响应。
+        if !shouldUseNaturalTransition, alreadyTransitioning || transitionAudioAttenuated {
+            restoreTransitionImmediately()
+        }
+
+        // 未缓冲的网络跳转在余弦微衰减后同步暂停，消除生硬断音与画停声播；
+        // 已在缓冲区内或本地文件直接热跳转，且 160ms 内就绪时全程零遮挡。
         let pausedForColdSeek = !targetAlreadyBuffered && wantsPlay && player.timeControlStatus != .paused
-        if pausedForColdSeek {
-            if !forMusic {
-                seekTransitionOpacity = 0.82
-                await rampAudioVolume(to: 0, durationMs: 75, revision: revision)
-                guard seekRevision == revision, !Task.isCancelled else { return }
+        if shouldUseNaturalTransition {
+            isSeekTransitionActive = true
+            let proactiveBridgeFrame = (pausedForColdSeek || alreadyBridged)
+                ? seekBridgeFrameProvider?(target)
+                : nil
+            if proactiveBridgeFrame != nil || alreadyBridged {
+                seekTransitionState = SeekTransitionState(
+                    bridgeVisible: true,
+                    previewFrame: proactiveBridgeFrame ?? seekTransitionState.previewFrame,
+                    prebufferingTarget: nil
+                )
             }
+            await fadeAudioGain(
+                to: SeekTransitionPolicy.audioDuckFloor,
+                durationMs: pausedForColdSeek
+                    ? SeekTransitionPolicy.audioDuckOutLongMs
+                    : SeekTransitionPolicy.audioDuckOutFastMs,
+                revision: revision
+            )
+            guard seekRevision == revision, !Task.isCancelled else { return }
+
+            if !seekTransitionState.bridgeVisible {
+                bridgeDelayTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.visualBridgeDelayMs))
+                    guard !Task.isCancelled, let self, self.seekRevision == revision,
+                          !self.seekTransitionState.bridgeVisible else { return }
+                    let delayedFrame = self.seekBridgeFrameProvider?(target)
+                    self.seekTransitionState = SeekTransitionState(
+                        bridgeVisible: true,
+                        previewFrame: delayedFrame,
+                        prebufferingTarget: nil
+                    )
+                }
+            }
+        }
+        if pausedForColdSeek {
             player.pause()
             status = .buffering
         }
 
+        seekStartedAt = ContinuousClock.now
         let finished = await player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance)
         guard seekRevision == revision else { return }
 
@@ -199,8 +251,8 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             if pausedForColdSeek || player.timeControlStatus == .paused {
                 player.play()
             }
-            if pausedForColdSeek, player.timeControlStatus == .playing {
-                finishSeekFadeIn(revision: revision)
+            if player.timeControlStatus == .playing {
+                scheduleSeekTransitionCompletion(revision: revision)
             }
         } else {
             restoreTransitionImmediately()
@@ -209,53 +261,107 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         apply(timeControlStatus: player.timeControlStatus)
     }
 
-    private func rampAudioVolume(to target: Float, durationMs: Int, revision: UUID) async {
+    private func cancelTransitionTimers() {
+        bridgeDelayTask?.cancel()
+        bridgeDelayTask = nil
+        bridgeCleanupTask?.cancel()
+        bridgeCleanupTask = nil
+        settleTask?.cancel()
+        settleTask = nil
         audioFadeTask?.cancel()
         audioFadeTask = nil
-        let start = player.volume
-        guard abs(start - target) > 0.01, !isMuted else {
-            player.volume = target
-            return
-        }
-        let steps = 5
-        let stepNs = max(10, durationMs / steps)
-        for i in 1...steps {
-            try? await Task.sleep(for: .milliseconds(stepNs))
-            guard seekRevision == revision, !Task.isCancelled else { return }
-            let t = Float(i) / Float(steps)
-            player.volume = start + (target - start) * t
-        }
-        player.volume = target
     }
 
-    private func finishSeekFadeIn(revision: UUID? = nil) {
-        guard seekTransitionOpacity > 0 || player.volume < 0.99 else { return }
-        seekTransitionOpacity = 0
-        let targetRevision = revision ?? seekRevision
+    private func fadeAudioGain(to targetFactor: Float, durationMs: Int, revision: UUID) async {
         audioFadeTask?.cancel()
-        audioFadeTask = Task { [weak self] in
-            guard let self else { return }
-            let start = self.player.volume
-            if self.isMuted || start >= 0.99 {
-                self.player.volume = 1
-                return
+        audioFadeTask = nil
+        let clampedTarget = min(max(targetFactor, 0), 1)
+        let startFactor = min(max(currentAudioGainFactor, 0), 1)
+        let delta = abs(clampedTarget - startFactor)
+        if isMuted || delta < 0.005 {
+            currentAudioGainFactor = clampedTarget
+            transitionAudioAttenuated = clampedTarget < 0.995
+            if !isMuted { player.volume = clampedTarget }
+            return
+        }
+        let stepMs = SeekTransitionPolicy.audioFadeStepMs
+        let scaledDurationMs = max(stepMs, Int(Double(durationMs) * Double(delta)))
+        let steps = max(1, scaledDurationMs / stepMs)
+        transitionAudioAttenuated = clampedTarget < 0.995 || startFactor < 0.995
+        for step in 1...steps {
+            let linear = Double(step) / Double(steps)
+            let eased = SeekTransitionPolicy.cosineEase(linear)
+            let factor = min(max(startFactor + (clampedTarget - startFactor) * eased, 0), 1)
+            currentAudioGainFactor = factor
+            player.volume = factor
+            if step < steps {
+                try? await Task.sleep(for: .milliseconds(stepMs))
+                guard !Task.isCancelled, seekRevision == revision else { return }
             }
-            let steps = 6
-            for i in 1...steps {
-                try? await Task.sleep(for: .milliseconds(20))
-                guard !Task.isCancelled, self.seekRevision == targetRevision else { return }
-                let t = Float(i) / Float(steps)
-                self.player.volume = start + (1 - start) * t
+        }
+        currentAudioGainFactor = clampedTarget
+        transitionAudioAttenuated = clampedTarget < 0.995
+        player.volume = clampedTarget
+    }
+
+    private func scheduleSeekTransitionCompletion(revision: UUID? = nil) {
+        guard settleTask == nil,
+              isSeekTransitionActive || seekTransitionState.bridgeVisible || transitionAudioAttenuated || bridgeDelayTask != nil else { return }
+        let targetRevision = revision ?? seekRevision
+        bridgeDelayTask?.cancel()
+        bridgeDelayTask = nil
+
+        let waitedEnough = seekStartedAt.map { (ContinuousClock.now - $0) >= .milliseconds(SeekTransitionPolicy.settleMinWaitMs) } ?? false
+        seekStartedAt = nil
+        let bridgeWasShown = seekTransitionState.bridgeVisible
+        let needsSettle = bridgeWasShown || waitedEnough
+
+        settleTask = Task { [weak self] in
+            if needsSettle {
+                try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.postReadySettleMs))
             }
-            self.player.volume = 1
+            guard !Task.isCancelled, let self, self.seekRevision == targetRevision else { return }
+            self.settleTask = nil
+            if bridgeWasShown {
+                self.seekTransitionState = SeekTransitionState(
+                    bridgeVisible: false,
+                    previewFrame: self.seekTransitionState.previewFrame,
+                    prebufferingTarget: nil
+                )
+            }
+            self.isSeekTransitionActive = false
+
+            let swellDurationMs = bridgeWasShown
+                ? SeekTransitionPolicy.audioSwellInLongMs
+                : SeekTransitionPolicy.audioSwellInFastMs
+            self.audioFadeTask?.cancel()
+            self.audioFadeTask = Task { [weak self] in
+                guard let self else { return }
+                await self.fadeAudioGain(to: 1, durationMs: swellDurationMs, revision: targetRevision)
+            }
+
+            if bridgeWasShown, self.seekTransitionState.previewFrame != nil {
+                self.bridgeCleanupTask?.cancel()
+                self.bridgeCleanupTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.bridgeFadeOutCleanupMs))
+                    guard !Task.isCancelled, let self, self.seekRevision == targetRevision,
+                          !self.seekTransitionState.bridgeVisible else { return }
+                    self.seekTransitionState.previewFrame = nil
+                }
+            }
         }
     }
 
     private func restoreTransitionImmediately() {
-        audioFadeTask?.cancel()
-        audioFadeTask = nil
-        seekTransitionOpacity = 0
-        if player.volume != 1 { player.volume = 1 }
+        cancelTransitionTimers()
+        seekStartedAt = nil
+        seekTransitionState = SeekTransitionState()
+        isSeekTransitionActive = false
+        currentAudioGainFactor = 1
+        if transitionAudioAttenuated || player.volume != 1 {
+            transitionAudioAttenuated = false
+            player.volume = 1
+        }
     }
 
     private func cancelSeek() {
@@ -588,7 +694,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         switch timeControlStatus {
         case .playing:
             status = .playing
-            finishSeekFadeIn()
+            scheduleSeekTransitionCompletion()
         case .waitingToPlayAtSpecifiedRate: status = .buffering
         case .paused:
             if pendingSeekPosition == nil { restoreTransitionImmediately() }

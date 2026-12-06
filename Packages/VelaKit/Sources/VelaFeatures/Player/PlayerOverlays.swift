@@ -167,15 +167,37 @@ struct SkipSegmentButton: View {
     }
 }
 
-/// 独立订阅跳转 / 缓冲 / 播放错误状态的浮层，避免 `engine.status` 与 `pendingSeekPosition` 变化重建整页 `PlayerScreen`。
+/// 独立订阅跳转预缓冲 / 缓冲 / 播放错误状态的浮层，避免 `engine.status` 与跳转过渡状态变化重建整页 `PlayerScreen`。
 struct PlaybackStateOverlay: View {
     let session: PlayerSession
     let isMiniWindow: Bool
     let onClose: () -> Void
+    @State private var showBufferingOverlay = false
+
+    private struct BufferingTrigger: Equatable {
+        var needsBuffering: Bool
+        var immediate: Bool
+        var seekTransitionActive: Bool
+    }
 
     var body: some View {
         let controller = session.controller
         let engine = controller.engine
+        let prebufferTarget = engine.seekTransitionState.prebufferingTarget
+        let needsBuffering = session.isSwitchingStream || engine.status == .buffering || engine.status == .loading
+        let bufferingTrigger = BufferingTrigger(
+            needsBuffering: needsBuffering,
+            immediate: session.isSwitchingStream,
+            seekTransitionActive: engine.isSeekTransitionActive || engine.pendingSeekPosition != nil
+        )
+        let shouldShowBuffering = showBufferingOverlay
+            && (!controller.controlsVisible || controller.isLocked || isMiniWindow)
+        let shouldShowPrebufferPill = prebufferTarget != nil
+            && !controller.controlsVisible
+            && !isMiniWindow
+            && controller.jumpPreview == nil
+            && !shouldShowBuffering
+
         ZStack {
             if case .failed(let message) = engine.status {
                 ContentUnavailableView {
@@ -193,40 +215,41 @@ struct PlaybackStateOverlay: View {
                         .buttonStyle(.glass)
                 }
                 .foregroundStyle(.white)
-            } else if let target = engine.pendingSeekPosition, !isMiniWindow, controller.jumpPreview == nil {
-                HStack(spacing: 9) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(VelaTheme.accentLight)
-                    Text(engine.isPrebufferingSeek ? "预缓冲至" : "跳转至")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.82))
-                        .lineLimit(1)
-                    Text(PlayerTime.format(target))
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .contentTransition(.numericText())
+            } else {
+                if shouldShowBuffering {
+                    bufferingBadge(throughput: engine.networkThroughput)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .allowsHitTesting(false)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 9)
-                .glassEffect(.regular, in: .capsule)
-                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-                .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .padding(.top, 56)
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
-                .allowsHitTesting(false)
-            } else if !controller.controlsVisible || controller.isLocked || isMiniWindow,
-                      session.isSwitchingStream || engine.status == .buffering || engine.status == .loading {
-                bufferingBadge(throughput: engine.networkThroughput)
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-                    .allowsHitTesting(false)
+
+                // 后台预缓冲跳转且控制层隐藏、预缓冲超过 350ms 宽限期时，在顶部展示轻量胶囊提示目标时间戳，
+                // 保持原画面流畅播放的同时温和反馈，快网场景零打扰。
+                if shouldShowPrebufferPill, let target = prebufferTarget {
+                    SeekPrebufferPill(target: target)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .padding(.top, 20)
+                        .transition(.scale(scale: 0.92).combined(with: .opacity))
+                        .allowsHitTesting(false)
+                }
             }
         }
-        .animation(VelaTheme.Motion.snappy, value: engine.pendingSeekPosition != nil)
-        .animation(VelaTheme.Motion.snappy, value: engine.status == .buffering)
+        .animation(VelaTheme.Motion.snappy, value: shouldShowPrebufferPill)
+        .animation(VelaTheme.Motion.snappy, value: shouldShowBuffering)
+        .task(id: bufferingTrigger) {
+            guard bufferingTrigger.needsBuffering else {
+                showBufferingOverlay = false
+                return
+            }
+            if bufferingTrigger.immediate {
+                showBufferingOverlay = true
+                return
+            }
+            // 跳转过渡期放宽至 550ms 抑制短暂加载圈闪烁，常规缓冲 280ms 后再呈现。
+            let delayMs = bufferingTrigger.seekTransitionActive ? 550 : 280
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled else { return }
+            showBufferingOverlay = true
+        }
     }
 
     @ViewBuilder
@@ -268,6 +291,32 @@ struct PlaybackStateOverlay: View {
         bytesPerSecond >= 1_000_000
             ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
             : String(format: "%.0f KB/s", bytesPerSecond / 1000)
+    }
+}
+
+/// 后台预缓冲跳转时的轻量胶囊提示：仅在控制层隐藏且预缓冲超过宽限时长后出现，
+/// 保持原画面流畅播放的同时温和反馈目标时间点。
+private struct SeekPrebufferPill: View {
+    let target: TimeInterval
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.mini)
+                .tint(VelaTheme.accentLight)
+            Text("→ \(PlayerTime.format(target))")
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+                .contentTransition(.numericText())
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 7)
+        .background(Color.black.opacity(0.56), in: .capsule)
+        .glassEffect(.regular, in: .capsule)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.30), radius: 10, y: 4)
     }
 }
 

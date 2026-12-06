@@ -822,7 +822,8 @@ private struct PlayPauseControl: View {
     var body: some View {
         let controller = session.controller
         let status = controller.engine.status
-        let buffering = (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream
+        let suppressingSeekSpinner = controller.engine.pendingSeekPosition != nil || controller.engine.isSeekTransitionActive
+        let buffering = (status == .buffering && !suppressingSeekSpinner) || status == .loading || session.isSwitchingStream
         ZStack {
             Circle()
                 .fill(PlayerControlsView.buttonFill)
@@ -862,7 +863,8 @@ private struct MacPlayPauseControl: View {
     var body: some View {
         let controller = session.controller
         let status = controller.engine.status
-        if (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream {
+        let suppressingSeekSpinner = controller.engine.pendingSeekPosition != nil || controller.engine.isSeekTransitionActive
+        if (status == .buffering && !suppressingSeekSpinner) || status == .loading || session.isSwitchingStream {
             ProgressView().controlSize(.small).tint(.white)
                 .frame(width: 40, height: 40)
         } else {

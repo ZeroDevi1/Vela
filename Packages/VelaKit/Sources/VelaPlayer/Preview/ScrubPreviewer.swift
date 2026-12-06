@@ -174,6 +174,20 @@ public final class ScrubPreviewer {
         }
     }
 
+    /// 读取目标位置邻近的已缓存关键帧（纯内存查找，不触发新的抽帧 I/O），供自适应跳转桥接层柔焦溶入。
+    public func cachedFrame(near time: TimeInterval, maxDistance: TimeInterval = SeekTransitionPolicy.bridgeFrameMaxDelta) -> CGImage? {
+        guard time.isFinite else { return nil }
+        let clamped = max(0, time)
+        if let sample = cache.exact(clamped, maxDistance: maxDistance)
+            ?? cache.nearest(clamped, maxDistance: maxDistance) {
+            return sample.image
+        }
+        if let displayed = displayedFrame, abs(displayed.time - clamped) <= maxDistance {
+            return displayed.image
+        }
+        return nil
+    }
+
     public func reset() {
         stopSweep()
         sweepQueue.removeAll()

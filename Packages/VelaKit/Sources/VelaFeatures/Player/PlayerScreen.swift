@@ -55,8 +55,8 @@ public struct PlayerScreen: View {
                     .allowsHitTesting(false)
             }
 
-            // 跳转切帧瞬间的电影级暗场微过渡层（独立订阅，仅操作单层 GPU 透明度，零视图树重绘）。
-            SeekTransitionVeil(controller: session.controller)
+            // 自适应跳转过渡桥接层：快速已缓冲跳转零遮挡、零绘制；慢网/预缓冲切帧时优先柔焦溶入目标邻近关键帧，否则轻度柔暗呼吸。
+            SeekTransitionLayer(controller: session.controller)
 
             // 「进度条预览：全屏模式」：拖动时预览帧铺满画面，提取为独立子视图以免 `scrubPreview.image` 刷新整页。
             if session.controller.isScrubbing, app.playerPreferences.scrubPreview == .fullscreen {
@@ -534,17 +534,76 @@ private struct PlayerWindowReader: NSViewRepresentable {
 }
 #endif
 
-/// 独立订阅 `engine.seekTransitionOpacity`，在跳转切帧瞬间以轻量 GPU 暗场淡出/淡入掩盖切解码器的静帧。
-private struct SeekTransitionVeil: View {
+/// 自适应跳转过渡桥接层（彻底摒弃纯黑幕布）：
+/// - 快速已缓冲跳转时 `bridgeVisible` 恒为 false，直接跳过绘制实现零遮挡、零过度绘制；
+/// - 存在目标邻近关键帧时，以 10pt 轻度柔焦 + 1.024→1.0 微幅跟焦缩放铺底，在真实目标帧就绪后 220ms 平滑溶出；
+/// - 无可用关键帧且解码超时宽限时，仅在渲染表面保留的旧帧上叠加 24% 轻度柔暗呼吸，保持画面连续感。
+private struct SeekTransitionLayer: View {
     let controller: PlayerController
+    @State private var displayOpacity: Double = 0
+    @State private var displayScale: CGFloat = 1
+
+    private static let enterAnimation = Animation.timingCurve(0.4, 0.0, 1.0, 1.0, duration: 0.12)
+    private static let exitAnimation = Animation.timingCurve(0.0, 0.0, 0.2, 1.0, duration: 0.22)
 
     var body: some View {
-        let opacity = controller.engine.seekTransitionOpacity
-        Color.black
-            .opacity(opacity)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-            .animation(opacity > 0 ? .easeIn(duration: 0.085) : .easeOut(duration: 0.17), value: opacity)
+        let state = controller.engine.seekTransitionState
+        let previewFrame = state.previewFrame
+        let hasPreview = previewFrame != nil
+
+        ZStack {
+            // 保留单层零成本纯色底用于无关键帧时 24% 柔暗呼吸的平滑 220ms 淡出，opacity == 0 时系统自动跳过合成。
+            Color.black
+                .opacity(hasPreview ? 0 : displayOpacity)
+
+            if let previewFrame {
+                bridgeFrameView(previewFrame)
+                    .overlay(Color.black.opacity(0.14))
+                    .scaleEffect(displayScale)
+                    .opacity(displayOpacity)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .onChange(of: state.bridgeVisible, initial: true) { _, visible in
+            applyTransition(visible: visible, hasPreview: state.previewFrame != nil)
+        }
+        .onChange(of: hasPreview) { _, nowHasPreview in
+            if state.bridgeVisible {
+                applyTransition(visible: true, hasPreview: nowHasPreview)
+            }
+        }
+    }
+
+    private func applyTransition(visible: Bool, hasPreview: Bool) {
+        let targetOpacity: Double = visible ? (hasPreview ? 1.0 : 0.24) : 0.0
+        let targetScale: CGFloat = (visible && hasPreview) ? 1.024 : 1.0
+        withAnimation(visible ? Self.enterAnimation : Self.exitAnimation) {
+            displayOpacity = targetOpacity
+        }
+        withAnimation(Self.exitAnimation) {
+            displayScale = targetScale
+        }
+    }
+
+    @ViewBuilder
+    private func bridgeFrameView(_ frame: CGImage) -> some View {
+        GeometryReader { proxy in
+            let image = Image(decorative: frame, scale: 1).resizable()
+            Group {
+                switch controller.videoGravity {
+                case .fit:
+                    image.scaledToFit()
+                case .fill:
+                    image.scaledToFill()
+                case .stretch:
+                    image
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .blur(radius: 10)
+            .clipped()
+        }
     }
 }
 
