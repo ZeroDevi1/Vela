@@ -1,12 +1,16 @@
 package com.vela.app.ui.activity
 
+import android.animation.ObjectAnimator
 import android.Manifest
 import android.content.Intent
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -21,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vela.shared.preferences.Preferences
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -28,6 +33,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import com.vela.app.locale.AppLanguageManager
+import com.vela.app.theme.AppThemeManager
 import com.vela.shared.ui.theme.VelaTheme
 import com.vela.app.ui.navigation.AppNavigation
 import com.vela.app.ui.splash.SplashScreen
@@ -44,6 +50,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class VelaActivity : ComponentActivity() {
     private var openMusic by mutableStateOf(false)
     private var currentDarkTheme: Boolean = true
+    private var appliedWindowBackgroundDarkTheme: Boolean? = null
     private var startupSessionLoaded by mutableStateOf(false)
 
     override fun onNewIntent(intent: Intent) {
@@ -67,6 +74,19 @@ class VelaActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
+        splashScreen.setOnExitAnimationListener { splashScreenView ->
+            // 系统冷启动屏平滑淡出，避免与首屏内容之间硬切跳变；doOnEnd 覆盖正常结束与取消两条路径。
+            runCatching {
+                ObjectAnimator.ofFloat(splashScreenView.view, View.ALPHA, 1f, 0f).apply {
+                    duration = 180L
+                    interpolator = DecelerateInterpolator()
+                    doOnEnd { splashScreenView.remove() }
+                    start()
+                }
+            }.onFailure {
+                splashScreenView.remove()
+            }
+        }
 
         super.onCreate(savedInstanceState)
         openMusic = intent.action == com.vela.app.ui.screens.music.MusicPlaybackService.ACTION_OPEN_MUSIC
@@ -102,12 +122,8 @@ class VelaActivity : ComponentActivity() {
 
         val preferences = Preferences(this)
         val initialThemeMode = preferences.getThemeMode()
-        currentDarkTheme = when (initialThemeMode) {
-            Preferences.THEME_MODE_LIGHT -> false
-            Preferences.THEME_MODE_DARK -> true
-            else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
-        }
+        currentDarkTheme = AppThemeManager.resolveDarkTheme(this, initialThemeMode)
+        applyWindowSurfaceBackground(currentDarkTheme)
         applyEdgeToEdgeSystemBars(currentDarkTheme)
 
         setContent {
@@ -130,6 +146,7 @@ class VelaActivity : ComponentActivity() {
 
                 SideEffect {
                     currentDarkTheme = darkTheme
+                    applyWindowSurfaceBackground(darkTheme)
                     applyEdgeToEdgeSystemBars(darkTheme)
                 }
 
@@ -168,6 +185,14 @@ class VelaActivity : ComponentActivity() {
         if (hasFocus) {
             applyEdgeToEdgeSystemBars(currentDarkTheme)
         }
+    }
+
+    private fun applyWindowSurfaceBackground(darkTheme: Boolean) {
+        if (appliedWindowBackgroundDarkTheme == darkTheme) return
+        appliedWindowBackgroundDarkTheme = darkTheme
+        window.setBackgroundDrawable(
+            ColorDrawable(AppThemeManager.windowBackgroundColorInt(darkTheme))
+        )
     }
 
     private fun applyEdgeToEdgeSystemBars(darkTheme: Boolean) {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 电视端固定采用深色影院外观，覆盖 shared 的日间浅色默认值 -->
+    <color name="vela_window_background">#0A0C12</color>
+    <color name="splash_background">#0A0C12</color>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 Color.kt 的 VelaDarkBackground 对齐，深色冷启动平滑衔接 -->
+    <color name="vela_window_background">#0A0C12</color>
+    <color name="splash_background">#0A0C12</color>
+    <color name="splash_icon_background">@android:color/transparent</color>
+</resources>

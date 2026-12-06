@@ -61,7 +61,7 @@
             android:theme="@style/Theme.Vela.Splash"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|colorMode">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|colorMode|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -71,7 +71,7 @@
         <activity
             android:name=".ui.activity.PlayerActivity"
             android:exported="false"
-            android:theme="@style/Theme.Vela"
+            android:theme="@style/Theme.Vela.Player"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"

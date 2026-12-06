@@ -14,6 +14,9 @@ import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,11 +29,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -499,11 +505,11 @@ internal fun BoxScope.PlayerOverlayHost(
         onWatchNextEpisode()
     }
 
-    // 短暂加载（<280ms）或跳转柔光过渡期内（<1150ms）不出加载圈，避免每次 seek 闪现转圈打断观感。
+    // 短暂加载（<280ms）或跳转过渡宽限期内（<550ms）不出加载圈，既避免普通 seek 闪圈，又能在真弱网时及时反馈。
     var showLoadingOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(playerState.isLoading, viewModel.isSeekTransitionActive) {
         if (playerState.isLoading) {
-            delay(if (viewModel.isSeekTransitionActive) 1_150L else 280L)
+            delay(if (viewModel.isSeekTransitionActive) 550L else 280L)
             showLoadingOverlay = true
         } else {
             showLoadingOverlay = false
@@ -813,6 +819,61 @@ internal fun BoxScope.PlayerOverlayHost(
         modifier = Modifier.fillMaxSize()
     ) {
         BufferingIndicator()
+    }
+
+    // 后台预缓冲跳转且控制层隐藏时，在顶部展示轻量胶囊提示目标时间戳，让用户知晓正在平滑准备跳转。
+    val prebufferTargetMs = viewModel.seekTransitionUiState.prebufferingTargetMs
+    AnimatedVisibility(
+        visible = prebufferTargetMs != null && !uiState.controlsVisible && !showLoadingOverlay,
+        enter = fadeIn(controlsMotion.fastEffectsSpec()) + scaleIn(
+            controlsMotion.fastSpatialSpec(),
+            initialScale = 0.92f
+        ),
+        exit = fadeOut(controlsMotion.fastEffectsSpec()) + scaleOut(
+            controlsMotion.fastEffectsSpec(),
+            targetScale = 0.95f
+        ),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .statusBarsPadding()
+            .padding(top = 18.dp)
+    ) {
+        prebufferTargetMs?.let { targetMs ->
+            SeekPrebufferPill(targetMs = targetMs)
+        }
+    }
+}
+
+/**
+ * 后台预缓冲跳转时的轻量胶囊提示：仅在控制层隐藏且预缓冲超过宽限时长后出现，
+ * 保持原画面流畅播放的同时温和反馈目标时间点。
+ */
+@Composable
+private fun SeekPrebufferPill(targetMs: Long) {
+    Surface(
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.56f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.8.dp,
+                color = overlayAccentColor(),
+                trackColor = Color.White.copy(alpha = 0.18f)
+            )
+            Text(
+                text = "→ ${formatPlaybackTime(targetMs)}",
+                style = MaterialTheme.typography.labelMedium.merge(
+                    TextStyle(fontFeatureSettings = "tnum")
+                ),
+                color = Color.White.copy(alpha = 0.92f)
+            )
+        }
     }
 }
 

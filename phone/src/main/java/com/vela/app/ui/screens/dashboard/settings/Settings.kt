@@ -46,6 +46,7 @@ import com.vela.app.ui.screens.auth.rememberServerSwitchDialogsState
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.SeerrItemIds
 import com.vela.data.model.SeerrRequestedItem
+import com.vela.app.theme.AppThemeManager
 import com.vela.shared.R
 import com.vela.data.network.sameServerUrl
 import com.vela.data.preferences.NetworkPreferences
@@ -413,6 +414,7 @@ fun Settings(
             onDismiss = { showThemeDialog = false },
             onSelect = { mode ->
                 preferences.setThemeMode(mode)
+                AppThemeManager.applyThemeMode(context, mode)
                 showThemeDialog = false
             }
         )

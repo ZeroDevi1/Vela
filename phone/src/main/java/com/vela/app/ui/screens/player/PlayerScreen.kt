@@ -3,6 +3,7 @@ package com.vela.app.ui.screens.player
 import android.content.res.Configuration
 import android.content.Context
 import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
@@ -13,6 +14,7 @@ import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -27,8 +29,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -43,6 +48,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import android.widget.Toast
 import com.vela.shared.R
 import com.vela.app.ui.player.PictureInPictureHost
@@ -64,30 +70,90 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
- * 跳转音画无缝过渡时的柔黑幕布，独立重组避免牵动整页播放界面；
- * 静止隐藏时直接跳过绘制，保持正常播放零过度绘制开销。
+ * 自适应跳转过渡桥接层：彻底摒弃纯黑幕布。
+ * - 快速已缓冲跳转时 [SeekTransitionUiState.bridgeVisible] 恒为 false，直接跳过绘制实现零遮挡、零过度绘制；
+ * - 存在目标邻近关键帧时，以轻度柔焦 + 微幅跟焦缩放铺底，在真实目标帧就绪后平滑溶出；
+ * - 无可用关键帧且解码超时宽限时，仅在 Surface 保留的旧帧上叠加轻度柔暗（24%），保持画面连续感。
  */
+@UnstableApi
 @Composable
-private fun SeekTransitionVeil(
-    visible: () -> Boolean
+private fun SeekTransitionLayer(
+    stateProvider: () -> SeekTransitionUiState,
+    resizeMode: Int
 ) {
-    val targetVisible = visible()
+    val state = stateProvider()
+    val bridgeVisible = state.bridgeVisible
+    val previewBitmap = state.previewFrame?.takeIf { !it.isRecycled }
+    val imageBitmap = remember(previewBitmap) { previewBitmap?.asImageBitmap() }
+    val hasPreviewFrame = imageBitmap != null
+    val targetAlpha = when {
+        !bridgeVisible -> 0f
+        hasPreviewFrame -> 1f
+        else -> 0.24f
+    }
     val alpha by animateFloatAsState(
-        targetValue = if (targetVisible) 0.96f else 0f,
-        animationSpec = if (targetVisible) {
-            tween(durationMillis = 130, easing = FastOutLinearInEasing)
+        targetValue = targetAlpha,
+        animationSpec = if (bridgeVisible) {
+            tween(durationMillis = 120, easing = FastOutLinearInEasing)
         } else {
             tween(durationMillis = 220, easing = LinearOutSlowInEasing)
         },
-        label = "seekTransitionVeilAlpha"
+        label = "seekTransitionBridgeAlpha"
+    )
+    val opticalScale by animateFloatAsState(
+        targetValue = if (bridgeVisible && hasPreviewFrame) 1.024f else 1f,
+        animationSpec = tween(durationMillis = 220, easing = LinearOutSlowInEasing),
+        label = "seekTransitionOpticalScale"
     )
     if (alpha <= 0.002f) return
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { this.alpha = alpha }
-            .background(Color.Black)
-    )
+
+    if (imageBitmap != null) {
+        val contentScale = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
+            ContentScale.Crop
+        } else {
+            ContentScale.Fit
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    this.alpha = alpha
+                    scaleX = opticalScale
+                    scaleY = opticalScale
+                }
+        ) {
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Modifier.blur(10.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Color.Black.copy(
+                            alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.14f else 0.22f
+                        )
+                    )
+            )
+        }
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { this.alpha = alpha }
+                .background(Color.Black)
+        )
+    }
 }
 
 /**
@@ -603,9 +669,10 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 跳转柔光过渡遮罩：位于视频画面之上、控制层之下，淡出隐藏切帧停顿、首帧就绪后平滑淡入。
-        SeekTransitionVeil(
-            visible = { viewModel.isSeekTransitionVeilVisible }
+        // 自适应跳转桥接层：位于视频画面之上、控制层之下；快跳零遮挡，慢跳以目标帧柔焦溶入或轻度柔暗衔接。
+        SeekTransitionLayer(
+            stateProvider = { viewModel.seekTransitionUiState },
+            resizeMode = viewModel.getCurrentResizeMode()
         )
 
         PlayerGestureLayer(

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Splash Screen Colors -->
-    <color name="splash_background">#000000</color>
+    <!-- 与 Color.kt 的 VelaLightBackground 对齐，浅色冷启动无闪黑 -->
+    <color name="vela_window_background">#F5F7FB</color>
+    <color name="splash_background">#F5F7FB</color>
     <color name="splash_icon_background">@android:color/transparent</color>
 </resources>
