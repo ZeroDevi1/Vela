@@ -6,8 +6,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,13 +19,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -93,19 +94,19 @@ private fun detailCardBorder(): BorderStroke {
 
 internal fun metadataAggregationTags(item: BaseItemDto): List<String> {
     val seen = LinkedHashSet<String>()
-    item.tags.orEmpty().forEach { tag ->
-        tag.trim().takeIf { it.isNotEmpty() }?.let(seen::add)
-    }
+    // 对齐 iOS 详情页顺序：优先展示类型，再展示制片方与其余标签，确保首屏单行横向胶囊先露出核心分类。
     item.genres.orEmpty().forEach { genre ->
         genre.trim().takeIf { it.isNotEmpty() }?.let(seen::add)
     }
     item.studios.orEmpty().forEach { studio ->
         studio.name?.trim()?.takeIf { it.isNotEmpty() }?.let(seen::add)
     }
+    item.tags.orEmpty().forEach { tag ->
+        tag.trim().takeIf { it.isNotEmpty() }?.let(seen::add)
+    }
     return seen.toList()
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MetadataTagSection(
     tags: List<String>,
@@ -114,24 +115,38 @@ internal fun MetadataTagSection(
 ) {
     if (tags.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
-    FlowRow(
+    LazyRow(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        contentPadding = PaddingValues(0.dp)
     ) {
-        tags.forEach { tag ->
+        items(items = tags, key = { it }) { tag ->
             Surface(
-                color = scheme.secondaryContainer,
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.clickable { onTagClick(tag) }
+                onClick = { onTagClick(tag) },
+                color = detailCardContainerColor(),
+                shape = CircleShape,
+                border = detailCardBorder()
             ) {
-                Text(
-                    text = tag,
-                    color = scheme.onSecondaryContainer,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp)
+                ) {
+                    Text(
+                        text = tag,
+                        color = scheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = scheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
         }
     }

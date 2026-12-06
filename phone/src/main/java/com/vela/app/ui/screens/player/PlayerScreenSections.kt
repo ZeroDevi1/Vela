@@ -821,7 +821,10 @@ internal fun BoxScope.PlayerOverlayHost(
         exit = fadeOut(controlsMotion.fastEffectsSpec()),
         modifier = Modifier.fillMaxSize()
     ) {
-        BufferingIndicator()
+        BufferingIndicator(
+            cushionProgressProvider = viewModel::getBufferingCushionProgress,
+            playerSpeedProvider = viewModel::getPlayerNetworkSpeedBytesPerSec
+        )
     }
 
     // 后台预缓冲跳转时在顶部展示轻量胶囊提示目标时间戳与缓冲进度，让用户知晓正在平滑准备跳转。
@@ -835,6 +838,43 @@ internal fun BoxScope.PlayerOverlayHost(
         isLandscape -> 24.dp
         else -> 52.dp
     }
+    var dismissedWeakNetworkHint by remember(playerState.mediaTitle, playerState.seasonEpisodeLabel) {
+        mutableStateOf(false)
+    }
+    val showWeakNetworkQualityPill = viewModel.weakNetworkStallLevel >= 2 &&
+        playerState.isVideoTranscodingAllowed &&
+        viewModel.isHighBitrateSource() &&
+        !dismissedWeakNetworkHint &&
+        prebufferTargetMs == null &&
+        !playerState.isLocked &&
+        playerState.error == null
+
+    AnimatedVisibility(
+        visible = showWeakNetworkQualityPill,
+        enter = fadeIn(controlsMotion.fastEffectsSpec()) + scaleIn(
+            controlsMotion.fastSpatialSpec(),
+            initialScale = 0.92f
+        ),
+        exit = fadeOut(controlsMotion.fastEffectsSpec()) + scaleOut(
+            controlsMotion.fastEffectsSpec(),
+            targetScale = 0.95f
+        ),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .displayCutoutPadding()
+            .statusBarsPadding()
+            .padding(top = pillTopPadding)
+    ) {
+        WeakNetworkQualityPill(
+            onLowerQuality = {
+                dismissedWeakNetworkHint = true
+                resetAutoHideTimer()
+                onShowStreamingQualityDialog()
+            },
+            onDismiss = { dismissedWeakNetworkHint = true }
+        )
+    }
+
     AnimatedVisibility(
         visible = prebufferTargetMs != null && !showLoadingOverlay,
         enter = fadeIn(controlsMotion.fastEffectsSpec()) + scaleIn(
@@ -970,30 +1010,84 @@ private fun PlayerErrorCard(
 }
 
 /**
- * 缓冲指示：只在加载超过 280ms 后出现，并附带当前下行速率，帮助判断是网络慢还是解码慢。
- * 速率取设备总下行流量（TrafficStats），包含其他应用流量，只作参考。
+ * 弱网下高码率片源反复缓冲时的轻量提示胶囊：允许用户一键打开画质选择降低码率，也可直接关闭不打扰观看。
  */
 @Composable
-private fun BufferingIndicator() {
-    var speedLabel by remember { mutableStateOf<String?>(null) }
+private fun WeakNetworkQualityPill(
+    onLowerQuality: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.64f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.player_weak_network_lower_quality),
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.94f),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onLowerQuality)
+                    .padding(vertical = 2.dp)
+            )
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "×",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.68f)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 缓冲指示：只在加载超过 280ms 后出现，附带蓄水进度百分比与实时下行速率，
+ * 优先显示播放器真实码流速率，回退到设备总下行流量（TrafficStats）。
+ */
+@Composable
+private fun BufferingIndicator(
+    cushionProgressProvider: () -> Float? = { null },
+    playerSpeedProvider: () -> Double? = { null }
+) {
+    var statusLabel by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         var lastRx = TrafficStats.getTotalRxBytes()
         var lastTime = SystemClock.elapsedRealtime()
         while (true) {
-            delay(1_000)
+            delay(500)
             val now = SystemClock.elapsedRealtime()
             val rx = TrafficStats.getTotalRxBytes()
-            speedLabel = if (rx >= 0L && lastRx >= 0L) {
-                val bytesPerSecond = (rx - lastRx).coerceAtLeast(0L) * 1000.0 / (now - lastTime).coerceAtLeast(1L)
-                formatTransferRate(bytesPerSecond)
+            val streamSpeed = playerSpeedProvider()?.takeIf { it > 0.0 }
+            val fallbackSpeed = if (rx >= 0L && lastRx >= 0L) {
+                (rx - lastRx).coerceAtLeast(0L) * 1000.0 / (now - lastTime).coerceAtLeast(1L)
             } else {
                 null
+            }
+            val speedText = (streamSpeed ?: fallbackSpeed)?.let(::formatTransferRate)
+            val cushionPercent = cushionProgressProvider()?.let { (it * 100f).toInt().coerceIn(0, 99) }
+            statusLabel = when {
+                cushionPercent != null && speedText != null -> "$cushionPercent% · $speedText"
+                cushionPercent != null -> "$cushionPercent%"
+                else -> speedText
             }
             lastRx = rx
             lastTime = now
         }
     }
-    // 加载圈与播放键同尺寸、同在屏幕正中；速率文字只做偏移绘制，不参与居中计算。
+    // 加载圈与播放键同尺寸、同在屏幕正中；速率与蓄水进度文字只做偏移绘制，不参与居中计算。
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(
             modifier = Modifier
@@ -1004,9 +1098,9 @@ private fun BufferingIndicator() {
             BufferingSpinner()
         }
         Text(
-            text = speedLabel.orEmpty(),
+            text = statusLabel.orEmpty(),
             style = MaterialTheme.typography.labelMedium.merge(TextStyle(fontFeatureSettings = "tnum")),
-            color = Color.White.copy(alpha = 0.8f),
+            color = Color.White.copy(alpha = 0.85f),
             modifier = Modifier.offset(y = TransportPlayButtonSize / 2 + 18.dp)
         )
     }

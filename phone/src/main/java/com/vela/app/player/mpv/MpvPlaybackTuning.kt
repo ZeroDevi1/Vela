@@ -5,24 +5,83 @@ internal object MpvPlaybackTuning {
     private const val HIGH_SPEED_EPSILON = 0.01
     private const val SKIP_LOOP_FILTER_SPEED = 2.0
     private const val MAX_SURFACE_FRAME_RATE = 240.0
+    const val MAX_WEAK_NETWORK_STALL_LEVEL = 3
 
-    /** 高码率文件耗尽缓存后按码率分档攒够一段再恢复，避免 1 秒微缓存导致频繁碎片卡顿；有磁盘缓存时收紧恢复门槛。 */
-    fun cachePauseWaitSeconds(bitrate: Int?, cacheTimeSeconds: Int, hasDiskCache: Boolean = false): Int {
+    /**
+     * 高码率与弱网下的重缓冲蓄水时长（秒）：
+     * - 初次欠载按片源码率与是否有共享磁盘缓存选择温和门槛；
+     * - 若短时间内反复触发欠载（[stallLevel] 升高），逐级拉高蓄水门槛，
+     *   用一次稍长的缓冲换取更长的连续播放，避免蓝光 / VR 大体积片源每隔几秒就弹窗 loading；
+     * - 受 [cacheTimeSeconds] 与内存前向缓冲容量 [forwardCacheMb] 双重约束，避免超过 RAM 上限死等。
+     */
+    fun cachePauseWaitSeconds(
+        bitrate: Int?,
+        cacheTimeSeconds: Int,
+        hasDiskCache: Boolean = false,
+        stallLevel: Int = 0,
+        forwardCacheMb: Int? = null
+    ): Int {
         val bps = bitrate ?: 0
-        val requested = if (hasDiskCache) {
-            when {
-                bps >= 40_000_000 -> 4
-                bps >= 15_000_000 -> 2
-                else -> 1
+        val level = stallLevel.coerceIn(0, MAX_WEAK_NETWORK_STALL_LEVEL)
+        val requested = when (level) {
+            0 -> if (hasDiskCache) {
+                when {
+                    bps >= 80_000_000 -> 6
+                    bps >= 40_000_000 -> 4
+                    bps >= 15_000_000 -> 2
+                    else -> 1
+                }
+            } else {
+                when {
+                    bps >= 80_000_000 -> 8
+                    bps >= 40_000_000 -> 6
+                    bps >= 15_000_000 -> 3
+                    else -> 1
+                }
             }
-        } else {
-            when {
-                bps >= 40_000_000 -> 6
-                bps >= 15_000_000 -> 3
-                else -> 1
+            1 -> when {
+                bps >= 80_000_000 -> 12
+                bps >= 40_000_000 -> 10
+                bps >= 15_000_000 -> 6
+                else -> 4
+            }
+            2 -> when {
+                bps >= 80_000_000 -> 18
+                bps >= 40_000_000 -> 15
+                bps >= 15_000_000 -> 10
+                else -> 6
+            }
+            else -> when {
+                bps >= 80_000_000 -> 25
+                bps >= 40_000_000 -> 20
+                bps >= 15_000_000 -> 14
+                else -> 8
             }
         }
-        return requested.coerceAtMost(cacheTimeSeconds.coerceAtLeast(1))
+        val timeBounded = requested.coerceAtMost(cacheTimeSeconds.coerceAtLeast(1))
+        if (forwardCacheMb == null || forwardCacheMb <= 0 || bps <= 0) {
+            return timeBounded
+        }
+        // 留出 25% 内存余量给音轨、字幕与容器开销，确保蓄水目标始终在 demuxer-max-bytes 可达范围内。
+        val bytesPerSec = (bps.toLong() / 8L).coerceAtLeast(1L)
+        val safeForwardBytes = (forwardCacheMb.toLong() * 1024L * 1024L * 3L) / 4L
+        val maxSecondsByMemory = (safeForwardBytes / bytesPerSec).toInt().coerceAtLeast(2)
+        return timeBounded.coerceAtMost(maxSecondsByMemory)
+    }
+
+    /** 根据滚动窗口内欠载次数及实时速率判定弱网蓄水档位（0..3）。 */
+    fun weakNetworkStallLevel(
+        recentStallCount: Int,
+        sourceBitrateBps: Int?,
+        observedSpeedBytesPerSec: Double?
+    ): Int {
+        val baseLevel = (recentStallCount - 1).coerceIn(0, MAX_WEAK_NETWORK_STALL_LEVEL)
+        val bps = sourceBitrateBps ?: 0
+        val speedBps = observedSpeedBytesPerSec?.takeIf { it > 0.0 }?.times(8.0)
+        // 高码率流首次欠载若实测下行已明显低于码率，直接升一档避免很快二次卡顿。
+        val speedBelowBitrate = bps >= 40_000_000 && speedBps != null && speedBps < bps * 0.9
+        return (if (speedBelowBitrate) maxOf(baseLevel, 1) else baseLevel)
+            .coerceIn(0, MAX_WEAK_NETWORK_STALL_LEVEL)
     }
 
     /** 超高码率片源起播前预攒缓存，避免开播即欠载；中高码率保持秒开，仅在欠载重缓冲时拉高恢复门槛。 */

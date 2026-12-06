@@ -1626,4 +1626,5 @@
     <string name="home_menu_account">Account &amp; Libraries</string>
     <string name="home_menu_switch_server">Switch Server</string>
     <string name="search_hint_unified">Movies, Shows, Episodes</string>
+    <string name="player_weak_network_lower_quality">Slow network · Lower quality</string>
 </resources>

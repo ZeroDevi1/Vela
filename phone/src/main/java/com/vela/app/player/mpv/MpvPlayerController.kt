@@ -47,6 +47,13 @@ class MpvPlayerController(
         private const val HEALTH_SAMPLE_INTERVAL_MS = 1_500L
         private const val PERFORMANCE_LOG_TAG = "Vela-Playback"
         private const val PERFORMANCE_LOG_INTERVAL_MS = 15_000L
+        /** 起播或 seek 后的宽限期（毫秒），期间触发的缓冲不计入弱网欠载升级。 */
+        private const val STALL_SEEK_GRACE_MS = 2_500L
+        /** 弱网重复欠载统计的滚动时间窗口（120 秒）。 */
+        private const val WEAK_NETWORK_STALL_WINDOW_MS = 120_000L
+        /** 连续流畅播放且缓存充裕超过该时长后，逐步回落弱网蓄水档位。 */
+        private const val WEAK_NETWORK_RECOVERY_MS = 75_000L
+        private const val WEAK_NETWORK_RECOVERY_BUFFER_MS = 20_000L
 
         /**
          * mpv 是进程级单例（[MPVLib] 持有唯一句柄）。创建要初始化 GPU 上下文，销毁要等解码/网络线程退出，
@@ -65,6 +72,8 @@ class MpvPlayerController(
         fun onBuffering()
         fun onReady()
         fun onEnded()
+        /** 播放中因弱网反复欠载触发蓄水档位变化时回调（0..3）。 */
+        fun onWeakNetworkStall(stallLevel: Int) = Unit
     }
 
     private val appContext = context.applicationContext
@@ -74,6 +83,17 @@ class MpvPlayerController(
     private var ready = false
     @Volatile
     private var pausedForCache = false
+    private val stallStateLock = Any()
+    private val recentStallTimestamps = ArrayDeque<Long>()
+    @Volatile
+    var weakNetworkStallLevel: Int = 0
+        private set
+    @Volatile
+    var activeCachePauseWaitSeconds: Int = 1
+        private set
+    @Volatile
+    private var stallSeekGraceUntilMs = 0L
+    private var lastStallOrRecoveryAtMs = 0L
     private var restartStartedAtMs = 0L
     // 只在 mpv 事件线程读写；按单调时钟限流，seek 不会触发日志风暴。
     private var lastPerformanceLogMs = 0L
@@ -203,6 +223,26 @@ class MpvPlayerController(
     val bufferedPosition: Long
         get() = (positionMs + cacheAheadMs).coerceAtLeast(positionMs)
 
+    val bufferAheadMs: Long
+        get() = cacheAheadMs
+
+    val isPausedForCache: Boolean
+        get() = pausedForCache
+
+    /** 弱网蓄水重缓冲期间返回当前缓冲蓄水进度（0..1）；非蓄水状态返回 null。 */
+    fun bufferingCushionProgress(): Float? {
+        if (released || !pausedForCache) return null
+        val waitSecs = activeCachePauseWaitSeconds
+        if (waitSecs <= 1) return null
+        return (cacheAheadMs.toFloat() / (waitSecs * 1_000f)).coerceIn(0f, 0.99f)
+    }
+
+    /** mpv 当前解复用器读取速率（字节/秒），不可用时返回 null。 */
+    fun currentCacheSpeedBytesPerSec(): Double? {
+        if (released) return null
+        return MPVLib.getPropertyDouble("cache-speed")?.takeIf { it >= 0.0 }
+    }
+
     init {
         MPVLib.create(appContext)
         configureMpv()
@@ -246,6 +286,7 @@ class MpvPlayerController(
         sourceBitrate = bitrate
         ready = false
         pausedForCache = false
+        resetWeakNetworkStallState()
         positionMs = startPositionMs?.coerceAtLeast(0L) ?: 0L
         cacheAheadMs = 0L
         restartStartedAtMs = SystemClock.elapsedRealtime()
@@ -440,6 +481,7 @@ class MpvPlayerController(
         this.positionMs = targetMs
         cacheAheadMs = 0L
         restartStartedAtMs = SystemClock.elapsedRealtime()
+        stallSeekGraceUntilMs = restartStartedAtMs + STALL_SEEK_GRACE_MS
         listener.onBuffering()
         val flags = MpvPlaybackTuning.seekFlags(exact, preferFastSeek)
         // 先暂停输出再执行跳转，等 MPV_EVENT_PLAYBACK_RESTART 音画帧完全对齐后再恢复，
@@ -938,6 +980,7 @@ class MpvPlayerController(
                 // 回溯期间会读到目标之前的 PTS，不能把它作为续播进度写回服务器。
                 if (ready) positionMs = (value * 1000.0).toLong().coerceAtLeast(0L)
                 evaluatePlaybackHealth()
+                maybeDecayWeakNetworkStallLevel()
                 logPlaybackPerformance()
             }
             "duration" -> durationMs = (value * 1000.0).toLong().coerceAtLeast(0L)
@@ -1104,8 +1147,9 @@ class MpvPlayerController(
         when (property) {
             "paused-for-cache" -> {
                 pausedForCache = value
-                Log.i(PERFORMANCE_LOG_TAG, "paused-for-cache=$value bufferMs=$cacheAheadMs")
+                Log.i(PERFORMANCE_LOG_TAG, "paused-for-cache=$value bufferMs=$cacheAheadMs stallLevel=$weakNetworkStallLevel")
                 if (value) {
+                    onPausedForCacheEntered()
                     listener.onBuffering()
                 } else if (ready && MPVLib.getPropertyBoolean("seeking") != true) {
                     listener.onReady()
@@ -1161,7 +1205,9 @@ class MpvPlayerController(
                 logSubtitleTracks("FILE_LOADED")
             }
             MpvEvent.MPV_EVENT_SEEK -> {
-                if (ready) restartStartedAtMs = SystemClock.elapsedRealtime()
+                val now = SystemClock.elapsedRealtime()
+                if (ready) restartStartedAtMs = now
+                stallSeekGraceUntilMs = now + STALL_SEEK_GRACE_MS
                 ready = false
                 cacheAheadMs = 0L
                 synchronized(brokenPtsDetector) {
@@ -1271,9 +1317,9 @@ class MpvPlayerController(
         MPVLib.setOptionString("keep-open", "no")
         MPVLib.setOptionString("cache", "yes")
         MPVLib.setOptionString("force-seekable", "yes")
-        MPVLib.setOptionString("network-timeout", "20")
-        MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5")
-        MPVLib.setOptionString("stream-buffer-size", "4MiB")
+        MPVLib.setOptionString("network-timeout", "30")
+        MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=10")
+        MPVLib.setOptionString("stream-buffer-size", if (deviceTier == MpvDeviceTier.LOW) "4MiB" else "8MiB")
         applyCachePolicy(asOptions = true)
         MPVLib.setOptionString("index", "default")
         MPVLib.setOptionString("hr-seek", "yes")
@@ -1399,16 +1445,74 @@ class MpvPlayerController(
         setMpv("http-header-fields", MPVPlayer.httpHeaderFields(requestHeaders).orEmpty())
     }
 
+    private fun resetWeakNetworkStallState() {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(stallStateLock) {
+            recentStallTimestamps.clear()
+            weakNetworkStallLevel = 0
+            stallSeekGraceUntilMs = now + STALL_SEEK_GRACE_MS
+            lastStallOrRecoveryAtMs = now
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun onPausedForCacheEntered() {
+        if (released || !ready || !playWhenReady) return
+        val now = SystemClock.elapsedRealtime()
+        if (now < stallSeekGraceUntilMs || MPVLib.getPropertyBoolean("seeking") == true) return
+        val observedSpeed = MPVLib.getPropertyDouble("cache-speed")
+        val nextLevel = synchronized(stallStateLock) {
+            while (recentStallTimestamps.isNotEmpty() && now - recentStallTimestamps.first() > WEAK_NETWORK_STALL_WINDOW_MS) {
+                recentStallTimestamps.removeFirst()
+            }
+            recentStallTimestamps.addLast(now)
+            lastStallOrRecoveryAtMs = now
+            val computed = MpvPlaybackTuning.weakNetworkStallLevel(
+                recentStallCount = recentStallTimestamps.size,
+                sourceBitrateBps = sourceBitrate,
+                observedSpeedBytesPerSec = observedSpeed
+            )
+            weakNetworkStallLevel = maxOf(weakNetworkStallLevel, computed)
+            weakNetworkStallLevel
+        }
+        applyCachePolicy(asOptions = false, initialLoad = false)
+        listener.onWeakNetworkStall(nextLevel)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun maybeDecayWeakNetworkStallLevel() {
+        if (released || weakNetworkStallLevel <= 0 || pausedForCache || !ready || !playWhenReady) return
+        if (cacheAheadMs < WEAK_NETWORK_RECOVERY_BUFFER_MS) return
+        val now = SystemClock.elapsedRealtime()
+        val decayed = synchronized(stallStateLock) {
+            if (weakNetworkStallLevel <= 0 || now - lastStallOrRecoveryAtMs < WEAK_NETWORK_RECOVERY_MS) {
+                return
+            }
+            weakNetworkStallLevel = (weakNetworkStallLevel - 1).coerceAtLeast(0)
+            lastStallOrRecoveryAtMs = now
+            if (weakNetworkStallLevel == 0) {
+                recentStallTimestamps.clear()
+            }
+            weakNetworkStallLevel
+        }
+        applyCachePolicy(asOptions = false, initialLoad = false)
+        listener.onWeakNetworkStall(decayed)
+    }
+
     @OptIn(UnstableApi::class)
     private fun applyCachePolicy(asOptions: Boolean, initialLoad: Boolean = false) {
         val budget = PlayerUtils.playbackCacheBudget(appContext, playerPreferences)
         val cacheTimeSeconds = budget.cacheTimeSeconds.toString()
         val hasDiskCache = playbackDescriptor != null
+        val stallLevel = weakNetworkStallLevel
         val pauseWait = MpvPlaybackTuning.cachePauseWaitSeconds(
             bitrate = sourceBitrate,
             cacheTimeSeconds = budget.cacheTimeSeconds,
-            hasDiskCache = hasDiskCache
+            hasDiskCache = hasDiskCache,
+            stallLevel = stallLevel,
+            forwardCacheMb = budget.cacheSizeMb
         )
+        activeCachePauseWaitSeconds = pauseWait
         val cacheSize = "${budget.cacheSizeMb}MiB"
         val backCacheMb = MpvPlaybackTuning.demuxerBackCacheMb(
             forwardCacheMb = budget.cacheSizeMb,
@@ -1434,7 +1538,11 @@ class MpvPlayerController(
                 )
             }
         }
-        Log.i(PERFORMANCE_LOG_TAG, "cachePolicy maxMiB=${budget.cacheSizeMb} backMiB=$backCacheMb resumeSeconds=$pauseWait bitrate=$sourceBitrate")
+        Log.i(
+            PERFORMANCE_LOG_TAG,
+            "cachePolicy maxMiB=${budget.cacheSizeMb} backMiB=$backCacheMb resumeSeconds=$pauseWait " +
+                "stallLevel=$stallLevel bitrate=$sourceBitrate"
+        )
     }
 
     private fun addSubtitleTrack(url: String, flags: String) {

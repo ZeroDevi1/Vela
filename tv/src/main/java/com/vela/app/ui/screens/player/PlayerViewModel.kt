@@ -337,7 +337,11 @@ class PlayerViewModel @Inject constructor(
                 }
 
                 val factory = HardwareAcceleration(context)
-                exoPlayer = PlayerUtils.createPlayer(context = context, renderersFactory = factory)
+                exoPlayer = PlayerUtils.createPlayer(
+                    context = context,
+                    renderersFactory = factory,
+                    sourceBitrateBps = primaryMediaSource?.bitrate
+                )
                 renderersFactory = factory
                 playbackSession = PlaybackSessionContext(
                     mediaId = mediaId,

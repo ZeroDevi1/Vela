@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -165,17 +164,22 @@ fun ImmersiveSection(
         }
     }
 
+    val topContentPadding = if (discoveryTabs.isNotEmpty()) {
+        discoveryTabsTopPadding + 44.dp
+    } else {
+        96.dp
+    }
+
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(LocalConfiguration.current.screenHeightDp.dp)
+        modifier = modifier.fillMaxSize()
     ) {
         if (isLoading || !isFirstImageReady) {
-            SuggestionsShimmer()
+            SuggestionsShimmer(topContentPadding = topContentPadding)
         } else {
             SuggestionsStoriesView(
                 suggestions = movies,
-                onItemClick = onItemClick
+                onItemClick = onItemClick,
+                topContentPadding = topContentPadding
             )
         }
 
@@ -201,7 +205,9 @@ fun ImmersiveSection(
 }
 
 @Composable
-private fun SuggestionsShimmer() {
+private fun SuggestionsShimmer(
+    topContentPadding: Dp = 172.dp
+) {
     val transition = rememberInfiniteTransition(label = "shimmer")
     val offset by transition.animateFloat(
         initialValue = -1f, targetValue = 2f,
@@ -220,22 +226,34 @@ private fun SuggestionsShimmer() {
 
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 60.dp, vertical = 0.dp).padding(bottom = 72.dp + navBarPadding),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(top = topContentPadding, bottom = 104.dp + navBarPadding),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(0.67f).background(brush, RoundedCornerShape(22.dp)))
-        }
-        Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 160.dp + navBarPadding),
-            contentAlignment = Alignment.Center
-        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 60.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val posterAspect = 0.67f
+                val cardWidth = minOf(maxWidth, 280.dp, maxHeight * posterAspect).coerceAtLeast(1.dp)
+                val cardHeight = cardWidth / posterAspect
+                Box(
+                    Modifier
+                        .width(cardWidth)
+                        .height(cardHeight)
+                        .background(brush, RoundedCornerShape(22.dp))
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.width(160.dp).height(28.dp).background(brush, RoundedCornerShape(8.dp)))
+            Spacer(Modifier.height(14.dp))
             Box(Modifier.width(180.dp).height(12.dp).background(brush, RoundedCornerShape(6.dp)))
-        }
-        Box(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 118.dp + navBarPadding),
-            contentAlignment = Alignment.Center
-        ) {
+            Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                 repeat(5) { i ->
                     val w = if (i == 2) 16.dp else if (i == 1 || i == 3) 8.dp else 6.dp

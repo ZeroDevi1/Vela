@@ -1612,4 +1612,5 @@
     <string name="home_menu_account">账号与媒体库</string>
     <string name="home_menu_switch_server">切换服务器</string>
     <string name="search_hint_unified">电影、剧集、单集</string>
+    <string name="player_weak_network_lower_quality">弱网频繁缓冲 · 降低画质</string>
 </resources>

@@ -141,6 +141,9 @@ class PlayerViewModel @Inject constructor(
     /** 是否处于跳转过渡期间（期间抑制短暂加载圈闪烁）。 */
     var isSeekTransitionActive: Boolean by mutableStateOf(false)
         private set
+    /** 当前弱网欠载升级档位（0..3）；连续卡顿时升高，流畅后自动回落。 */
+    var weakNetworkStallLevel: Int by mutableIntStateOf(0)
+        private set
     private var pendingSeekJob: Job? = null
     @Volatile
     private var pendingSeekReadySignal: CompletableDeferred<Unit>? = null
@@ -206,6 +209,8 @@ class PlayerViewModel @Inject constructor(
     private var latestPlaybackPositionMs: Long = 0L
     @Volatile
     private var latestPlaybackDurationMs: Long = 0L
+    @Volatile
+    private var latestExoBufferAheadMs: Long = 0L
     @Volatile
     private var scrubInteractionActive: Boolean = false
     private var hasRenderedFirstFrame = false
@@ -426,6 +431,8 @@ class PlayerViewModel @Inject constructor(
                 mpvReadFrontierBytes = 0L
                 latestPlaybackPositionMs = 0L
                 latestPlaybackDurationMs = 0L
+                latestExoBufferAheadMs = 0L
+                weakNetworkStallLevel = 0
                 playbackReporter.reset()
                 communityPlaybackSegmentsJob?.cancel()
                 communityPlaybackSegmentsJob = null
@@ -821,6 +828,19 @@ class PlayerViewModel @Inject constructor(
                         } else {
                             null
                         }
+                        val estimatedBitrateFromSize = if (sourceSize != null && sourceSize > 0L) {
+                            val durationSec = itemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000_000L)
+                            if (durationSec != null && durationSec > 0L) {
+                                ((sourceSize * 8L) / durationSec).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        val resolvedBitrateBps = primaryMediaSource?.bitrate?.takeIf { it > 0 }
+                            ?: sourceVideoStream?.bitRate?.takeIf { it > 0 }
+                            ?: estimatedBitrateFromSize
                         player.load(
                             url = mediaItem.localConfiguration?.uri?.toString().orEmpty(),
                             requestHeaders = playbackRequest?.requestHeaders.orEmpty(),
@@ -840,7 +860,7 @@ class PlayerViewModel @Inject constructor(
                             opticalDiscPlayback = opticalDisc,
                             startPlayback = startPlayback,
                             remoteHttpPlayback = MPVPlayer.isRemoteHttpPlayback(primaryMediaSource),
-                            bitrate = primaryMediaSource?.bitrate,
+                            bitrate = resolvedBitrateBps,
                             descriptor = descriptor,
                             keepVrGpuNext = vrLayout != null
                         )
@@ -849,13 +869,16 @@ class PlayerViewModel @Inject constructor(
                                 context = context,
                                 source = source,
                                 initialSize = sourceSize,
-                                bitrateBps = primaryMediaSource?.bitrate
+                                bitrateBps = resolvedBitrateBps
                             )
                         }
                     }
                     observePlaybackCachePolicy(context)
                 } else {
-                    exoPlayer = PlayerUtils.createPlayer(context)
+                    exoPlayer = PlayerUtils.createPlayer(
+                        context = context,
+                        sourceBitrateBps = primaryMediaSource?.bitrate
+                    )
                     ActivePlayback.setActive(true)
                     exoPlayer?.apply {
                         addListener(playerListener)
@@ -1922,7 +1945,9 @@ class PlayerViewModel @Inject constructor(
         val position = getCurrentPosition()
         val exo = exoPlayer
         val playerBuffered = if (exo != null) {
-            exo.bufferedPosition.coerceAtLeast(position)
+            val buffered = exo.bufferedPosition.coerceAtLeast(position)
+            latestExoBufferAheadMs = (buffered - position).coerceAtLeast(0L)
+            buffered
         } else {
             val mpv = mpvPlayer ?: return 0L
             mpv.bufferedPosition.coerceAtLeast(position)
@@ -1985,7 +2010,11 @@ class PlayerViewModel @Inject constructor(
                     ?: latestPlaybackDurationMs.takeIf { it > 0L }
                     ?: _playerState.value.duration
             },
-            readFrontierBytes = { mpvReadFrontierBytes }
+            readFrontierBytes = { mpvReadFrontierBytes },
+            playerBufferAheadMs = {
+                mpvPlayer?.bufferAheadMs ?: latestExoBufferAheadMs
+            },
+            isPlayerPaused = { !_playerState.value.playWhenReady }
         ).also { it.start() }
     }
 
@@ -2562,6 +2591,8 @@ class PlayerViewModel @Inject constructor(
         ActivePlayback.setActive(false)
         stopSegmentPrefetcher()
         mpvReadFrontierBytes = 0L
+        latestExoBufferAheadMs = 0L
+        weakNetworkStallLevel = 0
         releaseScrubPreview()
         persistPosition()
         playbackReporter.reportPlaybackStopped()
@@ -2776,8 +2807,24 @@ class PlayerViewModel @Inject constructor(
                 )
                 handlePlaybackCompleted()
             }
+
+            override fun onWeakNetworkStall(stallLevel: Int) {
+                viewModelScope.launch {
+                    weakNetworkStallLevel = stallLevel
+                }
+            }
         }
     }
+
+    /** MPV 弱网蓄水重缓冲进度（0..1）；常规加载或 ExoPlayer 下返回 null。 */
+    fun getBufferingCushionProgress(): Float? = mpvPlayer?.bufferingCushionProgress()
+
+    /** 播放器当前码流读取速率（字节/秒）；不可用时返回 null。 */
+    fun getPlayerNetworkSpeedBytesPerSec(): Double? = mpvPlayer?.currentCacheSpeedBytesPerSec()
+
+    /** 当前片源是否属于高码率或超高像素流（蓝光 / VR 等），用于决定是否提示降画质。 */
+    fun isHighBitrateSource(): Boolean =
+        (playbackSession.mediaSourceBitrateKbps ?: 0) >= 25_000 || isHeavySource()
 
     /**
      * Select audio track by ID

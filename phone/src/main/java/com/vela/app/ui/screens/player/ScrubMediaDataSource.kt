@@ -152,13 +152,24 @@ internal class ScrubMediaDataSource(
                 }
                 val delayMs = RETRY_DELAYS_MS[attempt.coerceAtMost(RETRY_DELAYS_MS.lastIndex)]
                 attempt++
-                try {
-                    Thread.sleep(delayMs)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw error
-                }
+                sleepRetryDelay(delayMs, error)
             }
+        }
+    }
+
+    /** 分片休眠等待重试，确保关闭播放器或取消读取时百毫秒内退出，不阻塞释放流程。 */
+    private fun sleepRetryDelay(delayMs: Long, originalError: IOException) {
+        var remaining = delayMs
+        while (remaining > 0L) {
+            checkCancelled()
+            val slice = minOf(remaining, RETRY_SLEEP_SLICE_MS)
+            try {
+                Thread.sleep(slice)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw originalError
+            }
+            remaining -= slice
         }
     }
 
@@ -260,6 +271,7 @@ internal class ScrubMediaDataSource(
         private const val MAX_RECYCLED_BLOCKS = 4
         /** 索引定位观测合并邻近读取簇的最大间距（4 MiB），用于排除远处容器索引并保留完整关键帧起点。 */
         private const val TRACK_CLUSTER_MERGE_WINDOW_BYTES = 4L * 1024L * 1024L
-        private val RETRY_DELAYS_MS = longArrayOf(150L, 400L)
+        private const val RETRY_SLEEP_SLICE_MS = 100L
+        private val RETRY_DELAYS_MS = longArrayOf(200L, 500L, 1_000L, 1_500L, 2_500L, 3_500L)
     }
 }

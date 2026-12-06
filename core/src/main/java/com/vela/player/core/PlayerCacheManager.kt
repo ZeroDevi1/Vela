@@ -8,14 +8,18 @@ import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.vela.data.network.ServerTrust.applyServerTrust
 import com.vela.player.preferences.PlayerPreferences
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
 
 @UnstableApi
 internal object PlayerCacheManager {
@@ -35,6 +39,22 @@ internal object PlayerCacheManager {
     /** 复用 256 KiB 预取缓冲，避免每次 4 MiB 预取向 ART 大对象区（LOS）分配大数组触发上百毫秒 GC 停顿。 */
     private val prefetchBufferPool = ConcurrentLinkedQueue<ByteArray>()
 
+    /**
+     * 共享流媒体 OkHttp 客户端：复用 TCP/TLS 连接池与 HTTP/2 多路复用，并开启断链自动重试，
+     * 避免弱网高 RTT 下每次 Range 分片重新建连握手引发抖动。
+     */
+    private val streamingHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .applyServerTrust()
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(MEDIA_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(MEDIA_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     @Synchronized
     fun createDataSourceFactory(
         context: Context,
@@ -43,10 +63,15 @@ internal object PlayerCacheManager {
         timeoutMs: Int? = null
     ): DataSource.Factory {
         val appContext = context.applicationContext
-        val httpDataSource = DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(timeoutMs ?: MEDIA_CONNECT_TIMEOUT_MS)
-            .setReadTimeoutMs(timeoutMs ?: MEDIA_READ_TIMEOUT_MS)
-            .setAllowCrossProtocolRedirects(true)
+        val client = if (timeoutMs != null) {
+            streamingHttpClient.newBuilder()
+                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            streamingHttpClient
+        }
+        val httpDataSource = OkHttpDataSource.Factory(client)
         if (defaultRequestHeaders.isNotEmpty()) {
             httpDataSource.setDefaultRequestProperties(defaultRequestHeaders)
         }

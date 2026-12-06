@@ -49,8 +49,12 @@ object PlayerUtils {
     private const val DEFAULT_MIN_PLAYBACK_BUFFER_MS = 30_000
     private const val EXO_BACK_BUFFER_MS = 30_000
     private const val BUFFER_FOR_PLAYBACK_MS = 400
-    private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_200
-    private const val MIN_LOADABLE_RETRY_COUNT = 6
+    private const val HIGH_BITRATE_BUFFER_FOR_PLAYBACK_MS = 1_500
+    private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
+    private const val MID_BITRATE_REBUFFER_MS = 3_500
+    private const val HIGH_BITRATE_REBUFFER_MS = 6_000
+    private const val ULTRA_HIGH_BITRATE_REBUFFER_MS = 10_000
+    private const val MIN_LOADABLE_RETRY_COUNT = 8
 
     private fun buildTrackId(
         prefix: String,
@@ -77,7 +81,8 @@ object PlayerUtils {
     fun createPlayer(
         context: Context,
         bufferOverride: PlaybackBufferOverride? = null,
-        renderersFactory: HardwareAcceleration? = null
+        renderersFactory: HardwareAcceleration? = null,
+        sourceBitrateBps: Int? = null
     ): ExoPlayer {
         val playerPreferences = PlayerPreferences(context)
 
@@ -96,7 +101,8 @@ object PlayerUtils {
                 context = context,
                 playerPreferences = playerPreferences,
                 bufferOverride = bufferOverride,
-                unconstrainedCache = isUnmeteredNetwork(context)
+                unconstrainedCache = isUnmeteredNetwork(context),
+                sourceBitrateBps = sourceBitrateBps
             )
             
             val playerBuilder = ExoPlayer.Builder(context)
@@ -329,7 +335,8 @@ object PlayerUtils {
         context: Context,
         playerPreferences: PlayerPreferences,
         bufferOverride: PlaybackBufferOverride? = null,
-        unconstrainedCache: Boolean = false
+        unconstrainedCache: Boolean = false,
+        sourceBitrateBps: Int? = null
     ): DefaultLoadControl {
         val requestedCacheTimeMs = playerPreferences.getPlayerCacheTimeSeconds() * 1000
         val batteryOptimizationEnabled = playerPreferences.isBatteryOptimizationEnabled()
@@ -337,6 +344,7 @@ object PlayerUtils {
             playerPreferences.isAsyncMediaCodecEnabled()
         val lowRamDevice = context.isLowRamDevice()
         val totalRam = context.deviceTotalMemoryBytes()
+        val bitrate = sourceBitrateBps ?: 0
         val maxPlaybackBufferMs = when {
             batteryOptimizationEnabled -> BATTERY_MAX_PLAYBACK_BUFFER_MS
             lowRamDevice || (totalRam in 1L..LOW_RAM_TOTAL_BYTES) -> ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS
@@ -357,19 +365,24 @@ object PlayerUtils {
         }
         val minBufferMs = bufferOverride?.minBufferMs?.coerceAtMost(maxBufferMs)
             ?: minOf(maxBufferMs, continuousFloorMs)
+        val defaultStartBufferMs = when {
+            batteryOptimizationEnabled -> 1_500
+            bitrate >= 40_000_000 -> HIGH_BITRATE_BUFFER_FOR_PLAYBACK_MS
+            else -> BUFFER_FOR_PLAYBACK_MS
+        }
         val playbackBufferMs = bufferOverride?.bufferForPlaybackMs?.coerceAtMost(minBufferMs)
-            ?: if (batteryOptimizationEnabled) {
-                minOf(1_500, minBufferMs)
-            } else {
-                minOf(BUFFER_FOR_PLAYBACK_MS, minBufferMs)
-            }
+            ?: minOf(defaultStartBufferMs, minBufferMs)
+        // 高码率片源（蓝光 / VR）欠载后拉高恢复蓄水门槛，减少弱网下每隔几秒反复 loading。
+        val defaultRebufferMs = when {
+            bitrate >= 80_000_000 -> ULTRA_HIGH_BITRATE_REBUFFER_MS
+            bitrate >= 40_000_000 -> HIGH_BITRATE_REBUFFER_MS
+            bitrate >= 15_000_000 -> MID_BITRATE_REBUFFER_MS
+            batteryOptimizationEnabled -> 5_000
+            else -> BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+        }
         val rebufferPlaybackMs = bufferOverride?.bufferForPlaybackAfterRebufferMs
-            ?.coerceAtMost(maxBufferMs)
-            ?: if (batteryOptimizationEnabled) {
-                minOf(5_000, maxBufferMs)
-            } else {
-                minOf(BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS, maxBufferMs)
-            }
+            ?.coerceAtMost(minBufferMs)
+            ?: minOf(defaultRebufferMs, minBufferMs)
 
         // 限制 ExoPlayer 内存分配上限防高码率 OOM，长片段持续缓存由共享磁盘缓存接管。
         val targetBufferBytes = when {

@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.sp
@@ -46,7 +47,8 @@ import com.vela.app.ui.screens.detail.logoImage
 @Composable
 fun SuggestionsStoriesView(
     suggestions: List<BaseItemDto>,
-    onItemClick: (BaseItemDto) -> Unit
+    onItemClick: (BaseItemDto) -> Unit,
+    topContentPadding: Dp = 172.dp
 ) {
     val context = LocalContext.current
     val mediaRepository = remember { MediaRepositoryProvider.getInstance(context) }
@@ -90,9 +92,8 @@ fun SuggestionsStoriesView(
     } else {
         60.dp
     }
-    val pagerBottomPadding = 72.dp + navigationBarInset
-    val detailsBottomPadding = 160.dp + navigationBarInset
-    val indicatorBottomPadding = 118.dp + navigationBarInset
+    val bottomContentPadding = 104.dp + navigationBarInset
+    val maxCardWidth = if (isTablet) tabletPageWidth else 280.dp
 
     Box(
         modifier = Modifier.fillMaxSize()
@@ -149,28 +150,6 @@ fun SuggestionsStoriesView(
                 )
         )
 
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(top = 96.dp, bottom = pagerBottomPadding),
-            contentPadding = PaddingValues(horizontal = horizontalContentPadding),
-            pageSpacing = 16.dp,
-            pageSize = if (isTablet) PageSize.Fixed(tabletPageWidth) else PageSize.Fill
-        ) { page ->
-            val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-            val itemIndex = ((page % itemCount) + itemCount) % itemCount
-
-            SuggestionsCard(
-                item = suggestions[itemIndex],
-                isActive = itemIndex == currentItemIndex,
-                pageOffset = pageOffset,
-                onItemClick = { onItemClick(suggestions[itemIndex]) },
-                mediaRepository = mediaRepository
-            )
-        }
-
         val typeText = when (currentItem.type) {
             "Movie" -> stringResource(R.string.suggestions_type_movie)
             "Series" -> stringResource(R.string.suggestions_type_tv_series)
@@ -202,130 +181,166 @@ fun SuggestionsStoriesView(
                 ?: mediaRepository.getTmdbLogoUrl(currentItem)
         }
         var logoLoaded by remember(currentItem.id) { mutableStateOf(false) }
-        Box(
+
+        // 海报轮播与底部 Logo、评分及指示点采用纵向流式排布，避免小屏或长海报压盖标题区。
+        Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = detailsBottomPadding + 30.dp)
-                .padding(horizontal = 48.dp)
-                .height(42.dp),
-            contentAlignment = Alignment.Center
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(top = topContentPadding, bottom = bottomContentPadding),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (!logoUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = logoUrl,
-                    contentDescription = currentItem.name,
-                    modifier = Modifier
-                        .heightIn(max = 42.dp)
-                        .widthIn(max = 200.dp)
-                        .graphicsLayer { alpha = if (logoLoaded) 1f else 0f },
-                    contentScale = ContentScale.Fit,
-                    onState = { state ->
-                        logoLoaded = state is AsyncImagePainter.State.Success
-                    }
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(horizontal = horizontalContentPadding),
+                pageSpacing = 16.dp,
+                pageSize = if (isTablet) PageSize.Fixed(tabletPageWidth) else PageSize.Fill
+            ) { page ->
+                val pageOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                val itemIndex = ((page % itemCount) + itemCount) % itemCount
+
+                SuggestionsCard(
+                    item = suggestions[itemIndex],
+                    isActive = itemIndex == currentItemIndex,
+                    pageOffset = pageOffset,
+                    maxCardWidth = maxCardWidth,
+                    onItemClick = { onItemClick(suggestions[itemIndex]) },
+                    mediaRepository = mediaRepository
                 )
             }
-            if (logoUrl.isNullOrBlank() || !logoLoaded) {
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 40.dp)
+                    .height(42.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!logoUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = logoUrl,
+                        contentDescription = currentItem.name,
+                        modifier = Modifier
+                            .heightIn(max = 42.dp)
+                            .widthIn(max = 200.dp)
+                            .graphicsLayer { alpha = if (logoLoaded) 1f else 0f },
+                        contentScale = ContentScale.Fit,
+                        onState = { state ->
+                            logoLoaded = state is AsyncImagePainter.State.Success
+                        }
+                    )
+                }
+                if (logoUrl.isNullOrBlank() || !logoLoaded) {
+                    Text(
+                        text = currentItem.name.orEmpty(),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = onSurfaceColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = currentItem.name.orEmpty(),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = onSurfaceColor,
+                    text = displayText,
+                    color = onSurfaceColor.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center
                 )
             }
-        }
 
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(horizontal = 32.dp)
-                .padding(bottom = detailsBottomPadding),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = displayText,
-                color = onSurfaceColor.copy(alpha = 0.85f),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
+            Spacer(modifier = Modifier.height(14.dp))
 
-        if (suggestions.size > 1) {
-            val totalPages = itemCount
-            val maxVisibleDots = 7
-            val visibleCount = minOf(totalPages, maxVisibleDots)
-            val centerSlot = visibleCount / 2
+            if (suggestions.size > 1) {
+                val totalPages = itemCount
+                val maxVisibleDots = 7
+                val visibleCount = minOf(totalPages, maxVisibleDots)
+                val centerSlot = visibleCount / 2
 
-            val slotWidth = 10.dp
-            val slotHeight = 6.dp
-            val slotSpacing = 7.dp
-            val step = slotWidth + slotSpacing
-            val offsetFraction = pagerState.currentPageOffsetFraction.coerceIn(-1f, 1f)
-            val trackOffset = step * (-offsetFraction)
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = indicatorBottomPadding),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    modifier = Modifier.offset(x = trackOffset),
-                    horizontalArrangement = Arrangement.spacedBy(slotSpacing)
-                ) {
-                    repeat(visibleCount) { slot ->
-                        val relative = slot - centerSlot
-                        val distanceFromCenter = kotlin.math.abs(relative + offsetFraction)
-                        val dotWidth = when {
-                            distanceFromCenter < 0.6f -> 10.dp
-                            distanceFromCenter < 1.6f -> 8.dp
-                            else -> 6.dp
-                        }
-                        val dotAlpha = when {
-                            distanceFromCenter < 0.6f -> 0.40f
-                            distanceFromCenter < 1.6f -> 0.32f
-                            else -> 0.24f
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .width(slotWidth)
-                                .height(slotHeight)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .width(dotWidth)
-                                    .height(slotHeight)
-                                    .background(
-                                        color = onSurfaceColor.copy(alpha = dotAlpha),
-                                        shape = CircleShape
-                                    )
-                            )
-                        }
-                    }
-                }
+                val slotWidth = 10.dp
+                val slotHeight = 6.dp
+                val slotSpacing = 7.dp
+                val step = slotWidth + slotSpacing
+                val offsetFraction = pagerState.currentPageOffsetFraction.coerceIn(-1f, 1f)
+                val trackOffset = step * (-offsetFraction)
 
                 Box(
-                    modifier = Modifier
-                        .width(16.dp)
-                        .height(slotHeight)
-                        .background(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color(0xFFFF2D2D),
-                                    Color(0xFFFF0000)
+                    modifier = Modifier.height(slotHeight),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        modifier = Modifier.offset(x = trackOffset),
+                        horizontalArrangement = Arrangement.spacedBy(slotSpacing)
+                    ) {
+                        repeat(visibleCount) { slot ->
+                            val relative = slot - centerSlot
+                            val distanceFromCenter = kotlin.math.abs(relative + offsetFraction)
+                            val dotWidth = when {
+                                distanceFromCenter < 0.6f -> 10.dp
+                                distanceFromCenter < 1.6f -> 8.dp
+                                else -> 6.dp
+                            }
+                            val dotAlpha = when {
+                                distanceFromCenter < 0.6f -> 0.40f
+                                distanceFromCenter < 1.6f -> 0.32f
+                                else -> 0.24f
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .width(slotWidth)
+                                    .height(slotHeight)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.Center)
+                                        .width(dotWidth)
+                                        .height(slotHeight)
+                                        .background(
+                                            color = onSurfaceColor.copy(alpha = dotAlpha),
+                                            shape = CircleShape
+                                        )
                                 )
-                            ),
-                            shape = CircleShape
-                        )
-                        .graphicsLayer { shadowElevation = 6.dp.toPx() }
-                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .width(16.dp)
+                            .height(slotHeight)
+                            .background(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color(0xFFFF2D2D),
+                                        Color(0xFFFF0000)
+                                    )
+                                ),
+                                shape = CircleShape
+                            )
+                            .graphicsLayer { shadowElevation = 6.dp.toPx() }
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
@@ -336,6 +351,7 @@ private fun SuggestionsCard(
     item: BaseItemDto,
     isActive: Boolean,
     pageOffset: Float,
+    maxCardWidth: Dp,
     onItemClick: () -> Unit,
     mediaRepository: MediaRepository
 ) {
@@ -363,9 +379,10 @@ private fun SuggestionsCard(
         label = "alpha"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .padding(vertical = 12.dp)
             .graphicsLayer {
                 val rotation = pageOffset * 25f
                 val translationX = pageOffset * 50f
@@ -392,10 +409,13 @@ private fun SuggestionsCard(
             },
         contentAlignment = Alignment.Center
     ) {
+        val posterAspect = 0.67f
+        val fittedWidth = minOf(maxWidth, maxCardWidth, maxHeight * posterAspect).coerceAtLeast(1.dp)
+        val fittedHeight = fittedWidth / posterAspect
         Card(
             modifier = Modifier
-                .width(280.dp)
-                .aspectRatio(0.67f),
+                .width(fittedWidth)
+                .height(fittedHeight),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),

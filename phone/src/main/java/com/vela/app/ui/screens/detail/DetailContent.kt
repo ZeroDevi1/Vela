@@ -692,11 +692,6 @@ fun DetailContent(
         remember(effectiveMediaStreams) { buildSubtitleOptions(effectiveMediaStreams) }
     val defaultSubtitleOption =
         remember(effectiveMediaStreams) { buildDefaultSubtitleOption(effectiveMediaStreams) }
-    val codecBadges = CodecBadges(
-        streams = effectiveMediaStreams,
-        selectedVideo = displayedSelectedVideo,
-        selectedAudio = selectedAudio
-    )
     val alternateVersionRequestState = versionRequestState(
         item = item,
         isSeerDetail = isSeerDetail,
@@ -1225,73 +1220,6 @@ fun DetailContent(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                }
-                            }
-                        }
-
-                        if (codecBadges.hasAnyBadges) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 10.dp)
-                            ) {
-                                if (codecBadges.has4K) {
-                                    item {
-                                        CapabilityBadge(text = "4K")
-                                    }
-                                }
-
-                                if (codecBadges.hdrBadgeText.isNotBlank()) {
-                                    item {
-                                        CapabilityBadge(
-                                            text = codecBadges.hdrBadgeText,
-                                            icon = if (codecBadges.hdrBadgeText.equals(
-                                                    "Dolby Vision",
-                                                    ignoreCase = true
-                                                )
-                                            ) null else Icons.Rounded.HdrOn,
-                                            customIcon = if (codecBadges.hdrBadgeText.equals(
-                                                    "Dolby Vision",
-                                                    ignoreCase = true
-                                                )
-                                            ) R.drawable.ic_dolby_logo else null,
-                                            iconTintUnspecified = codecBadges.hdrBadgeText.equals(
-                                                "Dolby Vision",
-                                                ignoreCase = true
-                                            )
-                                        )
-                                    }
-                                }
-
-                                if (codecBadges.hasSpatialAudio) {
-                                    item {
-                                        CapabilityBadge(
-                                            text = "Spatial Audio",
-                                            customIcon = R.drawable.ic_spatial_audio,
-                                            customIconTint = if (isLightTheme) Color(0xFF0B875B) else Color(0xFF8DFFB3)
-                                        )
-                                    }
-                                }
-
-                                if (codecBadges.dolbyAudioBadgeText.isNotBlank()) {
-                                    item {
-                                        CapabilityBadge(
-                                            text = codecBadges.dolbyAudioBadgeText,
-                                            customIcon = if (codecBadges.hasDolbyAtmos) R.drawable.ic_dolby_atmos else R.drawable.ic_dolby_logo,
-                                            iconTintUnspecified = true
-                                        )
-                                    }
-                                }
-
-                                if (codecBadges.audioChannelBadgeText.isNotBlank()) {
-                                    item {
-                                        CapabilityBadge(
-                                            text = codecBadges.audioChannelBadgeText
-                                        )
-                                    }
                                 }
                             }
                         }

@@ -13,6 +13,7 @@ import com.vela.data.network.ServerTrust.applyServerTrust
 import com.vela.player.core.PlayerUtils
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import okhttp3.OkHttpClient
@@ -31,14 +32,16 @@ internal object MpvPlaybackCache {
     private const val PLAYBACK_BLOCK_SIZE = 512 * 1024
     private const val PLAYBACK_MAX_BLOCKS = 32
     private const val PLAYBACK_FORWARD_SKIP_LIMIT = 4L * 1024L * 1024L
-    private const val PLAYBACK_MAX_READ_RETRIES = 2
+    /** 弱网瞬断容错：最多重试 6 次（累计约 9 秒），避免短暂丢包直接 EIO 触发整片重载。 */
+    private const val PLAYBACK_MAX_READ_RETRIES = 6
     private const val PLAYBACK_DATA_SOURCE_TIMEOUT_MS = 30_000
 
     private val rangeProbe = OkHttpClient.Builder()
         .applyServerTrust()
-        .connectTimeout(2, TimeUnit.SECONDS)
-        .readTimeout(3, TimeUnit.SECONDS)
-        .callTimeout(3, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(6, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
     private val contentRange = Regex("bytes 0-0/([1-9][0-9]*)", RegexOption.IGNORE_CASE)
 
@@ -76,6 +79,7 @@ internal object MpvPlaybackCache {
         size: Long,
         onReadOffset: ((Long) -> Unit)? = null
     ): ParcelFileDescriptor {
+        val closed = AtomicBoolean(false)
         val playbackFactory = PlayerUtils.createCachedDataSourceFactory(
             source.context, source.requestHeaders, timeoutMs = PLAYBACK_DATA_SOURCE_TIMEOUT_MS
         )
@@ -87,12 +91,16 @@ internal object MpvPlaybackCache {
             blockSize = PLAYBACK_BLOCK_SIZE,
             maxBlocks = PLAYBACK_MAX_BLOCKS,
             forwardSkipLimit = PLAYBACK_FORWARD_SKIP_LIMIT,
-            maxReadRetries = PLAYBACK_MAX_READ_RETRIES
+            maxReadRetries = PLAYBACK_MAX_READ_RETRIES,
+            shouldCancel = { closed.get() }
         )
         val thread = HandlerThread("mpv-cache-reader").apply { start() }
         val appContext = source.context.applicationContext
         val cacheKey = source.cacheKey?.takeIf { it.isNotBlank() } ?: source.uri.toString()
+        val tailProbeThreshold = (size * 95L) / 100L
+        val nearEndThreshold = (size * 85L) / 100L
         var lastReadEndOffset = -1L
+        var lastSequentialFrontier = 0L
         val callback = object : ProxyFileDescriptorCallback() {
             override fun onGetSize(): Long = size
 
@@ -111,8 +119,15 @@ internal object MpvPlaybackCache {
                 }
                 val read = reader.readAt(offset, data, 0, size).coerceAtLeast(0)
                 if (read > 0) {
-                    lastReadEndOffset = offset + read
-                    onReadOffset?.invoke(lastReadEndOffset)
+                    val readEnd = offset + read
+                    lastReadEndOffset = readEnd
+                    // 忽略开播或跳转初期对文件末尾索引（MKV Cues / MP4 moov）的远跳探针，
+                    // 避免把顺序播放前沿误推至片尾导致预取器失锚。
+                    val isTailIndexProbe = offset >= tailProbeThreshold && lastSequentialFrontier < nearEndThreshold
+                    if (!isTailIndexProbe) {
+                        lastSequentialFrontier = readEnd
+                        onReadOffset?.invoke(readEnd)
+                    }
                 }
                 read
             } catch (error: Exception) {
@@ -121,6 +136,8 @@ internal object MpvPlaybackCache {
             }
 
             override fun onRelease() {
+                closed.set(true)
+                thread.interrupt()
                 reader.close()
                 thread.quitSafely()
             }
