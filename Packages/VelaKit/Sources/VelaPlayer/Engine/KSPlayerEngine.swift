@@ -98,6 +98,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     /// （它自带的字幕界面也是取出后自行保留），所以这里必须保留：否则每条字幕只在第一次查询时出现一帧。
     /// 全部保留而不只是当前条目：往回拖动时已播放过的字幕可以立即显示，不必等解码器重新读到。
     @ObservationIgnored private var activeSubtitleParts: [SubtitlePart] = []
+    @ObservationIgnored private var seenSubtitlePartIDs: Set<ObjectIdentifier> = []
     @ObservationIgnored private var isImageSubtitle = false
     @ObservationIgnored private var subtitleImageCache: [ObjectIdentifier: CGImage] = [:]
     /// 起播前选择的字幕序号：轨道在 `readyToPlay` 后才可用，届时再应用。
@@ -152,6 +153,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         isLocalMedia = source.url.isFileURL
         embeddedSubtitle = nil
         activeSubtitleParts = []
+        seenSubtitlePartIDs = []
         subtitleImageCache = [:]
         pendingSubtitleOrdinal = selectedSubtitleOrdinal
         activateAudioSession()
@@ -200,7 +202,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         options.cachesVideoPreviewPackets = cachesVideoPreviewPackets
         options.hardwareDecode = configuration.hardwareDecoding
         options.asynchronousDecompression = configuration.asynchronousDecompression
-        options.decoderOptions["threads"] = configuration.decodeThreads > 0 ? String(configuration.decodeThreads) : "auto"
+        let autoThreads = DevicePerformanceProfile.current.recommendedSoftwareDecodeThreads
+        let effectiveThreads = configuration.decodeThreads > 0 ? configuration.decodeThreads : autoThreads
+        options.decoderOptions["threads"] = effectiveThreads > 0 ? String(effectiveThreads) : "auto"
         options.isAccurateSeek = preciseSeeking
         options.seekForwardBufferDuration = source.url.isFileURL ? 0.25 : 0.8
         options.startPlayTime = startTime
@@ -369,6 +373,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             let shouldUseShadowDecoder: Bool = {
                 guard !isLocalMedia,
                       !shadowPrebufferDisabledForSource,
+                      !DevicePerformanceProfile.current.isConstrained,
                       pictureInPictureBurner == nil,
                       let source = activeSource,
                       source.allowsByteRangeCaching,
@@ -574,6 +579,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
 
             if isImageSubtitle {
                 activeSubtitleParts = []
+                seenSubtitlePartIDs = []
                 subtitleImageCache = [:]
             }
             let seekStartedAt = ContinuousClock.now
@@ -794,6 +800,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         self.options = shadowOptions
         if isImageSubtitle {
             activeSubtitleParts = []
+            seenSubtitlePartIDs = []
             subtitleImageCache = [:]
         }
         refreshPromotedMetadata(from: shadow)
@@ -1082,6 +1089,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         tracks.forEach { $0.isEnabled = false }
         embeddedSubtitle = nil
         activeSubtitleParts = []
+        seenSubtitlePartIDs = []
         subtitleImageCache = [:]
         isImageSubtitle = false
         guard let ordinal, tracks.indices.contains(ordinal) else {
@@ -1096,19 +1104,41 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
 
     private func subtitleParts(at time: TimeInterval) -> [SubtitlePart] {
         guard let embeddedSubtitle else { return [] }
-        let found = embeddedSubtitle.search(for: time).filter { part in !activeSubtitleParts.contains { $0 === part } }
+        let found = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
         if !found.isEmpty {
+            let needsSort = (activeSubtitleParts.last?.start ?? -.infinity) > (found.first?.start ?? .infinity) || found.count > 1
             activeSubtitleParts.append(contentsOf: found)
-            activeSubtitleParts.sort { $0.start < $1.start }
+            if needsSort {
+                activeSubtitleParts.sort { $0.start < $1.start }
+            }
             // PGS 通过新的显示集（包括空白清除包）结束上一幅图，end 常为 infinity。
             // 只保留最新显示集，避免字幕叠影以及整部电影的位图常驻内存。
             if isImageSubtitle, let latest = activeSubtitleParts.last?.start {
                 activeSubtitleParts.removeAll { $0.start < latest }
                 let ids = Set(activeSubtitleParts.map(ObjectIdentifier.init))
+                seenSubtitlePartIDs = ids
                 subtitleImageCache = subtitleImageCache.filter { ids.contains($0.key) }
             }
         }
-        return activeSubtitleParts.filter { $0 == time }
+        guard !activeSubtitleParts.isEmpty else { return [] }
+        if isImageSubtitle {
+            return activeSubtitleParts.filter { $0 == time }
+        }
+        // 二分查找起点不晚于 `time` 的位置，最多回看 12 条（兼容重叠多行字幕），避免长片主线程 O(N) 全表扫描。
+        var low = 0
+        var high = activeSubtitleParts.count
+        while low < high {
+            let mid = (low + high) / 2
+            if activeSubtitleParts[mid].start <= time { low = mid + 1 } else { high = mid }
+        }
+        var active: [SubtitlePart] = []
+        var index = low - 1
+        while index >= 0, low - index <= 12 {
+            let part = activeSubtitleParts[index]
+            if part == time { active.insert(part, at: 0) }
+            index -= 1
+        }
+        return active
     }
 
     public func embeddedSubtitleText(at time: TimeInterval) -> String? {
@@ -1216,6 +1246,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         player?.delegate = nil
         embeddedSubtitle = nil
         activeSubtitleParts = []
+        seenSubtitlePartIDs = []
         subtitleImageCache = [:]
         hasEmbeddedSubtitle = false
         mediaInfo = nil

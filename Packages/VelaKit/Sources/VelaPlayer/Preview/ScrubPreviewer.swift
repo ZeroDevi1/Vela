@@ -66,7 +66,9 @@ public final class ScrubPreviewer {
     @ObservationIgnored private var sweepFailures = 0
     @ObservationIgnored private var duration: TimeInterval = 0
     @ObservationIgnored private var cache = ScrubFrameCache<ScrubPreviewFrameSample>(
-        costLimit: ProcessInfo.processInfo.physicalMemory >= 6 * 1_073_741_824 ? 96 * 1024 * 1024 : 64 * 1024 * 1024
+        costLimit: DevicePerformanceProfile.current.isLowMemoryDevice
+            ? 24 * 1024 * 1024
+            : (ProcessInfo.processInfo.physicalMemory >= 6 * 1_073_741_824 ? 96 * 1024 * 1024 : 64 * 1024 * 1024)
     )
 
     private static let maxPixelWidth: CGFloat = 480
@@ -117,6 +119,8 @@ public final class ScrubPreviewer {
             guard let self else { return }
             let hasServerIndex = await self.serverPreload?(currentTime) ?? false
             guard !Task.isCancelled, !hasServerIndex, self.target == nil else { return }
+            // 低端机 / 低电量 / 高热状态下跳过后台扫片预解码，避免抢占主播放的 VideoToolbox 与内存（拖动时仍即时按需解码）。
+            guard !DevicePerformanceProfile.current.isConstrained else { return }
             if self.allowsSweep, self.supportsLocalSweep {
                 self.startSweep()
             } else if self.supportsCachedNetworkSweep {
@@ -167,6 +171,7 @@ public final class ScrubPreviewer {
         isLoading = false
         cancelWorker()
         cancelRefinement()
+        guard !DevicePerformanceProfile.current.isConstrained else { return }
         if allowsSweep, supportsLocalSweep {
             startSweep()
         } else if supportsCachedNetworkSweep {

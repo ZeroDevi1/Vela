@@ -41,18 +41,22 @@ struct SubtitleOverlay: View {
                 // 只在暂停时订阅进度，播放中由时间线驱动，避免两路同时刷新。
                 let pausedTime = isPlaying ? nil : controller.engine.currentTime
                 let bottomPad = anchor == nil ? bottomPadding(in: proxy, scale: scale) : 0
-                TimelineView(.animation(minimumInterval: 0.05, paused: !isPlaying)) { _ in
+                let interval: TimeInterval = DevicePerformanceProfile.current.isConstrained ? 0.125 : 0.08
+                TimelineView(.animation(minimumInterval: interval, paused: !isPlaying)) { _ in
                     let time = pausedTime ?? controller.engine.preciseCurrentTime
                     let images = track == nil ? embedded?.embeddedSubtitleImages(at: time) ?? [] : []
                     if !images.isEmpty {
                         pictureSubtitles(images, in: proxy.size)
                     } else {
-                        if let text = track?.text(at: time) ?? embedded?.embeddedSubtitleText(at: time) {
-                            subtitleText(text, scale: scale)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor == nil ? .bottom : .top)
-                                .padding(.top, anchor ?? 0)
-                                .padding(.bottom, bottomPad)
-                        }
+                        let text = track?.text(at: time) ?? embedded?.embeddedSubtitleText(at: time)
+                        RenderedSubtitleText(
+                            text: text,
+                            fontSize: 20 * preferences.subtitleScale * scale,
+                            horizontalPadding: 32 * scale,
+                            topAnchor: anchor,
+                            bottomPadding: bottomPad
+                        )
+                        .equatable()
                     }
                 }
             }
@@ -62,14 +66,27 @@ struct SubtitleOverlay: View {
         }
     }
 
-    private func subtitleText(_ text: String, scale: CGFloat) -> some View {
-        Text(text)
-            .font(.system(size: 20 * preferences.subtitleScale * scale, weight: .semibold))
-            .multilineTextAlignment(.center)
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.9), radius: 2, x: 0, y: 1)
-            .shadow(color: .black.opacity(0.6), radius: 6)
-            .padding(.horizontal, 32 * scale)
+    /// 按字幕内容与排版参数做值比较，文本未变化时跳过 SwiftUI 排版与文字阴影离屏栅格化。
+    private struct RenderedSubtitleText: View, Equatable {
+        let text: String?
+        let fontSize: CGFloat
+        let horizontalPadding: CGFloat
+        let topAnchor: CGFloat?
+        let bottomPadding: CGFloat
+
+        var body: some View {
+            if let text {
+                Text(text)
+                    .font(.system(size: fontSize, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.88), radius: 2.5, x: 0, y: 1)
+                    .padding(.horizontal, horizontalPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: topAnchor == nil ? .bottom : .top)
+                    .padding(.top, topAnchor ?? 0)
+                    .padding(.bottom, bottomPadding)
+            }
+        }
     }
 
     /// PGS 保留排版及特效位置，使用字幕画布映射到视频显示矩形，不按文本字号缩放或抬高。

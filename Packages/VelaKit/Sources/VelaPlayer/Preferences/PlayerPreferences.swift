@@ -2,6 +2,48 @@ import Foundation
 import Observation
 import VelaCore
 
+/// 运行时设备性能档位：依据物理内存、低电量模式与热状态动态识别低端或受限环境，
+/// 为 VR 渲染分辨率、字幕轮询频率、解码线程、缓存水位与后台预览提供统一保护。
+public struct DevicePerformanceProfile: Sendable {
+    public let physicalMemory: UInt64
+    public let isLowPowerMode: Bool
+    public let thermalState: ProcessInfo.ThermalState
+    public let processorCount: Int
+
+    public static var current: DevicePerformanceProfile {
+        let info = ProcessInfo.processInfo
+        return DevicePerformanceProfile(
+            physicalMemory: info.physicalMemory,
+            isLowPowerMode: info.isLowPowerModeEnabled,
+            thermalState: info.thermalState,
+            processorCount: info.activeProcessorCount
+        )
+    }
+
+    /// iOS ≤ 4 GB（如 iPhone SE / 11 / 12 / 13 / 老款 iPad）或 macOS ≤ 8 GB 归入低内存档。
+    public var isLowMemoryDevice: Bool {
+        #if os(macOS)
+        physicalMemory <= 8 * 1_073_741_824
+        #else
+        physicalMemory <= 4 * 1_073_741_824
+        #endif
+    }
+
+    public var isPowerOrThermalConstrained: Bool {
+        isLowPowerMode || thermalState == .serious || thermalState == .critical
+    }
+
+    public var isConstrained: Bool {
+        isLowMemoryDevice || isPowerOrThermalConstrained
+    }
+
+    /// 受限设备上为软解预留 2 个核心给主线程、音频输出与合成器，避免全核打满导致音画卡顿。
+    public var recommendedSoftwareDecodeThreads: Int {
+        guard isConstrained else { return 0 }
+        return min(max(2, processorCount - 2), 4)
+    }
+}
+
 /// 播放偏好，持久化在 UserDefaults。修改即时保存；播放器直接引用本对象，多数选项在播放中即时生效，
 /// 涉及选流 / 内核参数的选项（解码、缓存、音频能力）在下次起播时生效。
 @MainActor
@@ -280,9 +322,16 @@ public final class PlayerPreferences {
     }
 
     nonisolated static func avPlayerForwardBufferDuration(seconds: Int, isMetered: Bool) -> TimeInterval {
-        if seconds < 0 { return 600 }
-        if seconds == 0 { return isMetered ? 120 : 300 }
-        return TimeInterval(seconds)
+        let profile = DevicePerformanceProfile.current
+        if seconds < 0 {
+            return profile.isConstrained ? 120 : 600
+        }
+        if seconds == 0 {
+            if profile.isPowerOrThermalConstrained { return 45 }
+            if profile.isLowMemoryDevice { return isMetered ? 45 : 90 }
+            return isMetered ? 120 : 300
+        }
+        return profile.isLowMemoryDevice ? min(TimeInterval(seconds), 120) : TimeInterval(seconds)
     }
 
     /// KSPlayer 未解码包队列内存预算（防止大缓存触发 Jetsam OOM）。
@@ -292,11 +341,17 @@ public final class PlayerPreferences {
     }
 
     nonisolated static func packetBufferByteLimit(seconds: Int, isMetered: Bool, physicalMemory: UInt64) -> Int {
-        // 大体量持续前向预读由临时磁盘缓存（CachedHTTPInput）承担，未解码内存包队列保持安全水位以防 iOS Jetsam 杀进程。
+        // 大体量持续前向预读由临时磁盘缓存（CachedHTTPInput）承担，未解码内存包队列保持安全水位以防低端机 Jetsam 杀进程。
         #if os(macOS)
         let cap = Int(min(physicalMemory / 8, 1_073_741_824))
         #else
-        let cap = Int(min(physicalMemory / 10, 536_870_912))
+        let cap: Int
+        if physicalMemory <= 4 * 1_073_741_824 {
+            // 3–4 GB 内存机型为解码表面与系统留足余量，未解码包队列收紧至 ≤ 128 MB（仍由磁盘缓存保障流畅预读）。
+            cap = min(Int(physicalMemory / 24), 134_217_728)
+        } else {
+            cap = Int(min(physicalMemory / 10, 536_870_912))
+        }
         #endif
         return (seconds == 0 && isMetered) ? min(cap, 268_435_456) : cap
     }

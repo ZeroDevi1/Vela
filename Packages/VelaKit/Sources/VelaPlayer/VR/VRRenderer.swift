@@ -13,7 +13,13 @@ protocol VRFrameSource: AnyObject {
     var isPlaying: Bool { get }
     /// 长时间没有画面时的附加诊断（条目错误、画面尺寸、解码能力等）。
     func diagnosis() -> [String]
+    /// 控制是否抑制底层常规播放视图的重复渲染（系统画中画期间需恢复底层渲染）。
+    func setSuppressesPlayerRendering(_ suppressed: Bool)
     func detach()
+}
+
+extension VRFrameSource {
+    func setSuppressesPlayerRendering(_ suppressed: Bool) {}
 }
 
 /// 系统内核：给当前 `AVPlayerItem` 挂视频输出；条目替换（切集、切换码流）时迁移到新条目。
@@ -26,6 +32,7 @@ final class AVPlayerVRFrameSource: VRFrameSource {
     private var output: AVPlayerItemVideoOutput?
     private weak var attachedItem: AVPlayerItem?
     private var itemObservation: NSKeyValueObservation?
+    private var suppressesRendering = true
 
     /// 必须声明 Metal 兼容（IOSurface 支持），否则 `CVMetalTextureCacheCreateTextureFromImage` 失败、画面全黑。
     nonisolated static var attributes: [String: Any] {
@@ -81,6 +88,12 @@ final class AVPlayerVRFrameSource: VRFrameSource {
         return parts
     }
 
+    func setSuppressesPlayerRendering(_ suppressed: Bool) {
+        guard suppressesRendering != suppressed else { return }
+        suppressesRendering = suppressed
+        output?.suppressesPlayerRendering = suppressed
+    }
+
     func detach() {
         itemObservation = nil
         attachOutput(to: nil)
@@ -88,11 +101,16 @@ final class AVPlayerVRFrameSource: VRFrameSource {
     }
 
     private func attachOutput(to item: AVPlayerItem?) {
-        if let attachedItem, let output { attachedItem.remove(output) }
+        if let attachedItem, let output {
+            output.suppressesPlayerRendering = false
+            attachedItem.remove(output)
+        }
         attachedItem = nil
         output = nil
         guard let item else { return }
         let output = AVPlayerItemVideoOutput(outputSettings: Self.outputSettings)
+        // VR Metal 视图完全接管画面：关闭底层隐藏 AVPlayerLayer 的重复送帧与 8K 合成，直接省掉一半 GPU 带宽。
+        output.suppressesPlayerRendering = suppressesRendering
         item.add(output)
         self.output = output
         attachedItem = item
@@ -155,12 +173,25 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         var meta: SIMD4<Float>
     }
 
+    private struct PipelineKey: Hashable {
+        var deviceID: UInt64
+        var isFisheye: Bool
+        var pixelMode: Int32
+    }
+
+    /// 按设备缓存已编译的 Metal 着色器库与编译期特化管线，避免每次切换 VR 或换内核在主线程重复编译卡顿。
+    private static var libraryCache: [UInt64: MTLLibrary] = [:]
+    private static var pipelineCache: [PipelineKey: MTLRenderPipelineState] = [:]
+
     private let device: MTLDevice
     private let queue: MTLCommandQueue
-    private let pipeline: MTLRenderPipelineState
+    private let library: MTLLibrary
     private var textureCache: CVMetalTextureCache?
     /// 最近一帧的纹理；GPU 使用期间必须保持 CVMetalTexture 存活。
     private var currentFrame: VRFrameTextures?
+    private weak var hostedView: MTKView?
+    private var lastInteractiveMotionAt: CFTimeInterval = 0
+    private var lastThermalCheckAt: CFTimeInterval = 0
 
     private var source: VRFrameSource?
     private var loggedTextureFailure = false
@@ -177,22 +208,48 @@ final class VRRenderer: NSObject, MTKViewDelegate {
 
     init?(layout: VRLayout) {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
-        do {
-            let library = try device.makeLibrary(source: Self.shaderSource, options: nil)
-            let descriptor = MTLRenderPipelineDescriptor()
-            descriptor.vertexFunction = library.makeFunction(name: "vr_vertex")
-            descriptor.fragmentFunction = library.makeFunction(name: "vr_fragment")
-            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
-            pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
-        } catch {
-            Log.player.error("VR 着色器编译失败：\(error.localizedDescription, privacy: .public)")
-            return nil
+        let library: MTLLibrary
+        if let cached = Self.libraryCache[device.registryID] {
+            library = cached
+        } else {
+            do {
+                let compiled = try device.makeLibrary(source: Self.shaderSource, options: nil)
+                Self.libraryCache[device.registryID] = compiled
+                library = compiled
+            } catch {
+                Log.player.error("VR 着色器编译失败：\(error.localizedDescription, privacy: .public)")
+                return nil
+            }
         }
         self.device = device
         self.queue = queue
+        self.library = library
         self.layout = layout
         super.init()
         CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
+    }
+
+    /// 编译期特化管线：通过 Function Constants 消除片元着色器中每像素的投影与像素格式动态分支。
+    private func pipeline(isFisheye: Bool, pixelMode: Int32) -> MTLRenderPipelineState? {
+        let key = PipelineKey(deviceID: device.registryID, isFisheye: isFisheye, pixelMode: pixelMode)
+        if let cached = Self.pipelineCache[key] { return cached }
+        let constants = MTLFunctionConstantValues()
+        var fisheye = isFisheye
+        var mode = pixelMode
+        constants.setConstantValue(&fisheye, type: .bool, index: 0)
+        constants.setConstantValue(&mode, type: .int, index: 1)
+        do {
+            let descriptor = MTLRenderPipelineDescriptor()
+            descriptor.vertexFunction = library.makeFunction(name: "vr_vertex")
+            descriptor.fragmentFunction = try library.makeFunction(name: "vr_fragment", constantValues: constants)
+            descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+            let built = try device.makeRenderPipelineState(descriptor: descriptor)
+            Self.pipelineCache[key] = built
+            return built
+        } catch {
+            Log.player.error("VR 特化管线编译失败：\(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     func makeView() -> MTKView {
@@ -202,7 +259,65 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         view.preferredFramesPerSecond = 60
         view.clearColor = MTLClearColorMake(0, 0, 0, 1)
         view.delegate = self
+        hostedView = view
+        applyAdaptiveRenderScale(to: view)
         return view
+    }
+
+    /// 视角交互（拖动 / 陀螺仪）时短暂拉高刷新率至 60fps，静止后回落匹配片源帧率，大幅降低低端机功耗与发热。
+    func noteInteractiveMotion() {
+        lastInteractiveMotionAt = CACurrentMediaTime()
+        if let hostedView, hostedView.preferredFramesPerSecond < 60 {
+            hostedView.preferredFramesPerSecond = 60
+        }
+    }
+
+    /// 按设备内存、低电量与热状态自适应控制渲染分辨率，避免低端 3x 屏或 5K Mac 在 VR 下过度填充导致掉帧发烫。
+    func applyAdaptiveRenderScale(to view: MTKView) {
+        let profile = DevicePerformanceProfile.current
+        #if os(iOS)
+        let nativeScale = view.window?.windowScene?.screen.scale ?? 2.0
+        let targetScale: CGFloat
+        if profile.isPowerOrThermalConstrained {
+            targetScale = min(nativeScale, 1.5)
+        } else if profile.isLowMemoryDevice {
+            targetScale = min(nativeScale, 2.0)
+        } else {
+            targetScale = min(nativeScale, 2.5)
+        }
+        if abs(view.contentScaleFactor - targetScale) > 0.05 {
+            view.contentScaleFactor = targetScale
+        }
+        #else
+        let nativeScale = view.window?.backingScaleFactor ?? 2.0
+        let maxLongEdge: CGFloat = profile.isPowerOrThermalConstrained ? 1920 : (profile.isLowMemoryDevice ? 2240 : 2560)
+        let boundsLongEdge = max(view.bounds.width, view.bounds.height, 1)
+        let capScale = max(1.0, min(nativeScale, maxLongEdge / boundsLongEdge))
+        if let layer = view.layer, abs(layer.contentsScale - capScale) > 0.05 {
+            layer.contentsScale = capScale
+        }
+        #endif
+    }
+
+    func updatePreferredFrameRate(videoFPS: Double?, gyroActive: Bool, in view: MTKView) {
+        let now = CACurrentMediaTime()
+        let recentlyMoved = gyroActive || (now - lastInteractiveMotionAt < 1.2)
+        let desired: Int
+        if recentlyMoved {
+            desired = 60
+        } else if let fps = videoFPS, fps > 0 {
+            // 24/25/30fps 片源按 30fps 驱动渲染循环即可，省掉一半无效 GPU 唤醒；高帧率片源（>36fps）保持 60fps。
+            desired = fps <= 36 ? 30 : 60
+        } else {
+            desired = DevicePerformanceProfile.current.isConstrained ? 30 : 60
+        }
+        if view.preferredFramesPerSecond != desired {
+            view.preferredFramesPerSecond = desired
+        }
+    }
+
+    func setSuppressesPlayerRendering(_ suppressed: Bool) {
+        source?.setSuppressesPlayerRendering(suppressed)
     }
 
     func requestRender() {
@@ -241,18 +356,29 @@ final class VRRenderer: NSObject, MTKViewDelegate {
     }
 
     private func render(in view: MTKView) {
+        let now = CACurrentMediaTime()
+        if now - lastThermalCheckAt >= 3.0 {
+            lastThermalCheckAt = now
+            applyAdaptiveRenderScale(to: view)
+        }
         let hasNewFrame = updateTexture()
         diagnose()
         guard hasNewFrame || needsRender || !hasPresentedOnce else { return }
         guard let descriptor = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let buffer = queue.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
-        if let currentFrame, let luma = CVMetalTextureGetTexture(currentFrame.luma) {
+              let buffer = queue.makeCommandBuffer() else { return }
+        // 有视频帧时全屏三角形覆盖 100% 像素，loadAction 设为 .dontCare 省掉 Apple Silicon TBDR 每帧全屏清屏带宽。
+        if currentFrame != nil {
+            descriptor.colorAttachments[0].loadAction = .dontCare
+        }
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+        if let currentFrame,
+           let luma = CVMetalTextureGetTexture(currentFrame.luma),
+           let statePipeline = pipeline(isFisheye: layout.projection == .fisheye, pixelMode: Int32(currentFrame.mode.rounded())) {
             let chroma = currentFrame.chroma.flatMap(CVMetalTextureGetTexture) ?? luma
             let chromaRed = currentFrame.chromaRed.flatMap(CVMetalTextureGetTexture) ?? chroma
             var params = uniforms(viewSize: view.drawableSize, mode: currentFrame.mode)
-            encoder.setRenderPipelineState(pipeline)
+            encoder.setRenderPipelineState(statePipeline)
             encoder.setVertexBytes(&params, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.setFragmentTexture(luma, index: 0)
             encoder.setFragmentTexture(chroma, index: 1)
@@ -443,10 +569,13 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         )
     }
 
-    /// 与 `VRProjection.sourceUV` 相同的公式（该 Swift 版本有单测）。
+    /// 与 `VRProjection.sourceUV` 相同的公式（该 Swift 版本有单测）；通过 Function Constants 编译期特化消除每像素分支。
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+
+    constant bool kIsFisheye [[function_constant(0)]];
+    constant int kPixelMode [[function_constant(1)]];
 
     struct Params {
         float4 col0;
@@ -469,25 +598,25 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         return out;
     }
 
-    // BT.709 YCbCr → RGB（FP16）。mode：0 / 1 双平面（视频范围 / 全范围），2 纹理本身为 RGB，3 / 4 三平面（视频范围 / 全范围）。
-    static half4 sample_rgb(texture2d<half> luma, texture2d<half> chroma, texture2d<half> chromaRed, sampler s, float2 uv, float mode) {
-        if (mode > 1.5f && mode < 2.5f) { return half4(luma.sample(s, uv).rgb, 1.0h); }
-        half y;
+    // BT.709 YCbCr → RGB（FP16，编译期消除分支）。kPixelMode：0/1 双平面（视频/全范围），2 RGB，3/4 三平面（视频/全范围）。
+    static inline half4 sample_rgb(texture2d<half> luma, texture2d<half> chroma, texture2d<half> chromaRed, sampler s, float2 uv) {
+        if (kPixelMode == 2) {
+            return half4(luma.sample(s, uv).rgb, 1.0h);
+        }
+        half y = luma.sample(s, uv).r;
         half2 c;
-        if (mode > 2.5f) {
+        if (kPixelMode >= 3) {
             half2 raw = half2(chroma.sample(s, uv).r, chromaRed.sample(s, uv).r);
-            if (mode > 3.5f) {
-                y = luma.sample(s, uv).r;
+            if (kPixelMode == 4) {
                 c = raw - 0.5h;
             } else {
-                y = (luma.sample(s, uv).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+                y = (y - half(16.0 / 255.0)) * half(255.0 / 219.0);
                 c = (raw - half(128.0 / 255.0)) * half(255.0 / 224.0);
             }
-        } else if (mode > 0.5f) {
-            y = luma.sample(s, uv).r;
+        } else if (kPixelMode == 1) {
             c = chroma.sample(s, uv).rg - 0.5h;
         } else {
-            y = (luma.sample(s, uv).r - half(16.0 / 255.0)) * half(255.0 / 219.0);
+            y = (y - half(16.0 / 255.0)) * half(255.0 / 219.0);
             c = (chroma.sample(s, uv).rg - half(128.0 / 255.0)) * half(255.0 / 224.0);
         }
         half3 rgb = half3(y + 1.5748h * c.y, y - 0.1873h * c.x - 0.4681h * c.y, y + 1.8556h * c.x);
@@ -500,13 +629,13 @@ final class VRRenderer: NSObject, MTKViewDelegate {
                                texture2d<half> chromaRed [[texture(2)]],
                                constant Params &p [[buffer(0)]]) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
-        float3 look = normalize(in.ray);
+        float3 look = fast::normalize(in.ray);
 
         float2 uv;
-        if (p.meta.x > 1.5f) {
+        if (kIsFisheye) {
             float theta = acos(clamp(look.z, -1.0f, 1.0f));
             float r = theta * p.col0.w;
-            float mag = length(look.xy);
+            float mag = fast::length(look.xy);
             float2 n = mag > 1e-6f ? look.xy / mag : float2(0.0f);
             uv = n * r + 0.5f;
             uv.y = 1.0f - uv.y;
@@ -515,9 +644,9 @@ final class VRRenderer: NSObject, MTKViewDelegate {
             float lat = asin(clamp(look.y, -1.0f, 1.0f));
             uv = float2(lon * p.col0.w + 0.5f, 0.5f - lat * p.col1.w);
         }
-        if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) { return half4(0, 0, 0, 1); }
+        if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) { return half4(0.0h, 0.0h, 0.0h, 1.0h); }
         uv *= p.meta.yz;
-        return sample_rgb(luma, chroma, chromaRed, s, uv, p.meta.w);
+        return sample_rgb(luma, chroma, chromaRed, s, uv);
     }
     """
 }
@@ -566,13 +695,26 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
 
     @MainActor
     private func update(_ view: PlayerPlatformView, context: Context) {
-        context.coordinator.renderer?.layout = layout
-        context.coordinator.renderer?.state = controller.vrState
+        if let renderer = context.coordinator.renderer {
+            renderer.layout = layout
+            renderer.setSuppressesPlayerRendering(!controller.isPictureInPictureActive && controller.vrIssue == nil)
+            if renderer.state != controller.vrState {
+                renderer.state = controller.vrState
+                renderer.noteInteractiveMotion()
+            }
+        }
         updateMotion(context.coordinator.motion)
         guard let view = view as? MTKView else { return }
         let playing = controller.engine.status == .playing
-        // 播放中按屏幕刷新连续绘制；暂停 / 缓冲时改为按需绘制：只在视角变化或定位后重绘，
-        // 省掉静止画面上每秒数十次的全屏反投影（GPU 与电量）。
+        if let renderer = context.coordinator.renderer {
+            renderer.applyAdaptiveRenderScale(to: view)
+            renderer.updatePreferredFrameRate(
+                videoFPS: controller.engine.currentFrameRate(),
+                gyroActive: context.coordinator.motion?.isRunning == true,
+                in: view
+            )
+        }
+        // 播放中按片源帧率与交互状态动态驱动绘制；暂停 / 缓冲时按需绘制，省掉静止画面 GPU 功耗。
         view.isPaused = !playing
         view.enableSetNeedsDisplay = !playing
         if playing {

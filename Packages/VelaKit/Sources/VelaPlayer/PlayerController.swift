@@ -150,9 +150,10 @@ public final class PlayerController {
 
     public init(engine: any PlaybackEngine = AVPlayerEngine()) {
         self.engine = engine
-        // 主播放缓冲或倍速时让出解码器；网络片源还需要留出足够的连续缓冲。
+        // 主播放缓冲、倍速、低电量或高热时让出预览解码器；网络片源还需要留出足够的连续缓冲。
         scrubPreview.shouldYield = { [weak self] in
             guard let self else { return true }
+            if DevicePerformanceProfile.current.isPowerOrThermalConstrained { return true }
             let engine = self.engine
             if engine.pendingSeekPosition != nil { return true }
             if engine.status == .buffering || engine.status == .loading || engine.rate > 1 { return true }
@@ -204,7 +205,8 @@ public final class PlayerController {
         }
         engine.preciseSeeking = preferences.preciseSeek
         if let player = engine as? KSPlayerEngine, preferences.scrubPreview != .off {
-            player.cachesVideoPreviewPackets = true
+            // 低内存 / 低电量 / 高热机型不在内存中常驻压缩预览视频包，省下几十 MB 内存优先保障主播放。
+            player.cachesVideoPreviewPackets = !DevicePerformanceProfile.current.isConstrained
             scrubPreview.bufferedFrame = { [weak player] in await player?.cachedScrubFrame(at: $0) }
             scrubPreview.makeKeyframeGrabber = { [weak player] url, headers in
                 player?.makeScrubKeyframeGrabber(url: url, httpHeaders: headers) ?? KSKeyframePreviewGrabber(url: url, httpHeaders: headers)
