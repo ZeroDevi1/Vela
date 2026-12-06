@@ -20,7 +20,9 @@ fun CastActionButton(
     modifier: Modifier = Modifier,
     isConnected: Boolean,
     onClick: () -> Unit,
-    size: Dp = 42.dp
+    size: Dp = 42.dp,
+    disconnectedTint: Color = Color.White.copy(alpha = 0.92f),
+    connectedTint: Color = Color(0xFF62FFB6)
 ) {
     val iconSize = if (size <= 34.dp) 20.dp else 24.dp
 
@@ -33,7 +35,7 @@ fun CastActionButton(
         Icon(
             imageVector = Icons.Rounded.Cast,
             contentDescription = stringResource(id = R.string.cast_to_device),
-            tint = if (isConnected) Color(0xFF62FFB6) else Color.White.copy(alpha = 0.92f),
+            tint = if (isConnected) connectedTint else disconnectedTint,
             modifier = Modifier.size(iconSize)
         )
     }

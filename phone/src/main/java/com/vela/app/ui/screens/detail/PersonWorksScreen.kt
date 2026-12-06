@@ -38,6 +38,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -64,10 +65,6 @@ import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.MediaRepository
 import com.vela.shared.R
 import kotlin.random.Random
-
-private val SheetBackground = Color(0xFF1C1C1E)
-private val AccentBlue = Color(0xFF7EB8FF)
-private val ToolbarIconTint = Color.White.copy(alpha = 0.92f)
 
 private enum class PersonWorksSort(
     val key: String,
@@ -159,10 +156,11 @@ internal fun PersonWorksScreen(
         !selectedType.isNullOrBlank() ||
         selectedYear != null
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(scheme.background)
     ) {
         Row(
             modifier = Modifier
@@ -175,12 +173,12 @@ internal fun PersonWorksScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = null,
-                    tint = Color.White
+                    tint = scheme.onSurface
                 )
             }
             Text(
                 text = title,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -229,7 +227,7 @@ internal fun PersonWorksScreen(
             ) {
                 Text(
                     text = stringResource(R.string.person_works_empty),
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 32.dp)
@@ -299,6 +297,8 @@ private fun PersonWorksToolbar(
     onShuffleClick: () -> Unit,
     itemCount: Int
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val toolbarTint = scheme.onSurface.copy(alpha = 0.88f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -316,13 +316,13 @@ private fun PersonWorksToolbar(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Sort,
                     contentDescription = stringResource(R.string.view_all_sort),
-                    tint = ToolbarIconTint,
+                    tint = toolbarTint,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = sortLabel,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1
@@ -331,8 +331,8 @@ private fun PersonWorksToolbar(
             DropdownMenu(
                 expanded = sortMenuExpanded,
                 onDismissRequest = onDismissSort,
-                containerColor = Color(0xE61C1C1E),
-                shape = RoundedCornerShape(12.dp)
+                containerColor = scheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(14.dp)
             ) {
                 PersonWorksSort.entries.forEach { field ->
                     val selected = field == selectedSort
@@ -344,7 +344,8 @@ private fun PersonWorksToolbar(
                                     selected = selected,
                                     descending = sortDescending
                                 ),
-                                color = if (selected) AccentBlue else Color.White,
+                                color = if (selected) scheme.primary else scheme.onSurface,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                 fontSize = 15.sp
                             )
                         },
@@ -360,14 +361,14 @@ private fun PersonWorksToolbar(
             Icon(
                 imageVector = Icons.Rounded.GridView,
                 contentDescription = stringResource(R.string.person_works_poster_layout),
-                tint = if (landscapePosters) AccentBlue else ToolbarIconTint
+                tint = if (landscapePosters) scheme.primary else toolbarTint
             )
         }
         IconButton(onClick = onFilterClick) {
             Icon(
                 imageVector = Icons.Rounded.FilterAlt,
                 contentDescription = stringResource(R.string.person_works_filter),
-                tint = if (filtersActive) AccentBlue else ToolbarIconTint
+                tint = if (filtersActive) scheme.primary else toolbarTint
             )
         }
         IconButton(
@@ -377,12 +378,12 @@ private fun PersonWorksToolbar(
             Icon(
                 imageVector = Icons.Rounded.Shuffle,
                 contentDescription = stringResource(R.string.person_works_shuffle),
-                tint = if (shuffleEnabled) ToolbarIconTint else ToolbarIconTint.copy(alpha = 0.35f)
+                tint = if (shuffleEnabled) toolbarTint else toolbarTint.copy(alpha = 0.35f)
             )
         }
         Text(
             text = stringResource(R.string.person_works_items, itemCount),
-            color = Color.White.copy(alpha = 0.72f),
+            color = scheme.onSurfaceVariant,
             fontSize = 12.sp,
             modifier = Modifier.padding(start = 2.dp)
         )
@@ -406,6 +407,7 @@ private fun PersonWorksFilterSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val anyLabel = stringResource(R.string.person_works_any)
+    val scheme = MaterialTheme.colorScheme
     var playStatusMenu by remember { mutableStateOf(false) }
     var typeMenu by remember { mutableStateOf(false) }
     var yearMenu by remember { mutableStateOf(false) }
@@ -413,9 +415,9 @@ private fun PersonWorksFilterSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = SheetBackground,
-        scrimColor = Color.Black.copy(alpha = 0.62f),
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        containerColor = scheme.surfaceContainerLow,
+        scrimColor = Color.Black.copy(alpha = 0.50f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
         Column(
             modifier = Modifier
@@ -425,7 +427,7 @@ private fun PersonWorksFilterSheet(
         ) {
             Text(
                 text = stringResource(R.string.person_works_filter),
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
@@ -443,7 +445,7 @@ private fun PersonWorksFilterSheet(
                 PlayStatusFilter.entries.forEach { status ->
                     DropdownMenuItem(
                         text = {
-                            Text(playStatusLabel(status), color = Color.White)
+                            Text(playStatusLabel(status), color = scheme.onSurface)
                         },
                         onClick = {
                             onPlayStatusChange(status)
@@ -455,7 +457,7 @@ private fun PersonWorksFilterSheet(
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 4.dp),
-                color = Color.White.copy(alpha = 0.08f)
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
             )
 
             Row(
@@ -467,7 +469,7 @@ private fun PersonWorksFilterSheet(
             ) {
                 Text(
                     text = stringResource(R.string.favorites),
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontSize = 15.sp,
                     modifier = Modifier.weight(1f)
                 )
@@ -475,15 +477,15 @@ private fun PersonWorksFilterSheet(
                     checked = favoritesOnly,
                     onCheckedChange = onFavoritesOnlyChange,
                     colors = CheckboxDefaults.colors(
-                        checkedColor = AccentBlue,
-                        uncheckedColor = Color.White.copy(alpha = 0.55f)
+                        checkedColor = scheme.primary,
+                        uncheckedColor = scheme.onSurfaceVariant
                     )
                 )
             }
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 4.dp),
-                color = Color.White.copy(alpha = 0.08f)
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
             )
 
             FilterSelectRow(
@@ -494,7 +496,7 @@ private fun PersonWorksFilterSheet(
                 onDismiss = { typeMenu = false }
             ) {
                 DropdownMenuItem(
-                    text = { Text(anyLabel, color = Color.White) },
+                    text = { Text(anyLabel, color = scheme.onSurface) },
                     onClick = {
                         onTypeChange(null)
                         typeMenu = false
@@ -502,7 +504,7 @@ private fun PersonWorksFilterSheet(
                 )
                 typeOptions.forEach { type ->
                     DropdownMenuItem(
-                        text = { Text(personWorksTypeLabel(type), color = Color.White) },
+                        text = { Text(personWorksTypeLabel(type), color = scheme.onSurface) },
                         onClick = {
                             onTypeChange(type)
                             typeMenu = false
@@ -513,7 +515,7 @@ private fun PersonWorksFilterSheet(
 
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 4.dp),
-                color = Color.White.copy(alpha = 0.08f)
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
             )
 
             FilterSelectRow(
@@ -524,7 +526,7 @@ private fun PersonWorksFilterSheet(
                 onDismiss = { yearMenu = false }
             ) {
                 DropdownMenuItem(
-                    text = { Text(anyLabel, color = Color.White) },
+                    text = { Text(anyLabel, color = scheme.onSurface) },
                     onClick = {
                         onYearChange(null)
                         yearMenu = false
@@ -532,7 +534,7 @@ private fun PersonWorksFilterSheet(
                 )
                 yearOptions.forEach { year ->
                     DropdownMenuItem(
-                        text = { Text(year.toString(), color = Color.White) },
+                        text = { Text(year.toString(), color = scheme.onSurface) },
                         onClick = {
                             onYearChange(year)
                             yearMenu = false
@@ -553,6 +555,7 @@ private fun FilterSelectRow(
     onDismiss: () -> Unit,
     menuContent: @Composable () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Box {
         Row(
             modifier = Modifier
@@ -563,25 +566,25 @@ private fun FilterSelectRow(
         ) {
             Text(
                 text = label,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 15.sp,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = value,
-                color = Color.White.copy(alpha = 0.78f),
+                color = scheme.onSurfaceVariant,
                 fontSize = 15.sp
             )
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.7f)
+                tint = scheme.onSurfaceVariant
             )
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismiss,
-            containerColor = Color(0xFF2A2A2E)
+            containerColor = scheme.surfaceContainerHigh
         ) {
             menuContent()
         }
@@ -607,6 +610,7 @@ private fun PersonWorksCard(
         else -> item.productionYear?.toString()
     }
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -620,7 +624,7 @@ private fun PersonWorksCard(
                 .fillMaxWidth()
                 .aspectRatio(if (landscape) 16f / 9f else 2f / 3f)
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF242734)),
+                .background(scheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
             ImageLoader(
@@ -646,7 +650,7 @@ private fun PersonWorksCard(
                         Icons.Rounded.Movie
                     },
                     contentDescription = item.name,
-                    tint = Color.White.copy(alpha = 0.42f),
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -654,7 +658,7 @@ private fun PersonWorksCard(
 
         Text(
             text = item.name ?: stringResource(R.string.detail_person_unknown),
-            color = Color.White,
+            color = scheme.onSurface,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -669,7 +673,7 @@ private fun PersonWorksCard(
         if (!subtitle.isNullOrBlank()) {
             Text(
                 text = subtitle,
-                color = Color.White.copy(alpha = 0.62f),
+                color = scheme.onSurfaceVariant,
                 fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

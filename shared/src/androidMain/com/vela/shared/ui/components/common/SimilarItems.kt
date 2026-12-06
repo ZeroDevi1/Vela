@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,6 +72,7 @@ fun SimilarItemsSection(
     if (similarItems.isEmpty() && seerrItems.isEmpty()) return
     val sectionTitle = title ?: stringResource(R.string.detail_similar_items_title)
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = modifier.padding(top = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -79,7 +81,7 @@ fun SimilarItemsSection(
             text = sectionTitle,
             fontSize = 21.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White
+            color = scheme.onSurface
         )
 
         LazyRow(
@@ -160,6 +162,7 @@ private fun SimilarTitleCard(
         mediaRepository = mediaRepository
     )
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .width(116.dp)
@@ -173,9 +176,9 @@ private fun SimilarTitleCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(166.dp),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(
-                containerColor = Color(0xFF2A2A2A)
+                containerColor = scheme.surfaceContainerHigh
             )
         ) {
             Box(
@@ -194,7 +197,7 @@ private fun SimilarTitleCard(
                     Icon(
                         imageVector = Icons.Rounded.Movie,
                         contentDescription = item.name,
-                        tint = Color.White.copy(alpha = 0.4f),
+                        tint = scheme.onSurfaceVariant.copy(alpha = 0.45f),
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -206,7 +209,7 @@ private fun SimilarTitleCard(
         Text(
             text = item.name ?: stringResource(R.string.detail_similar_item_unknown),
             fontSize = 12.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
@@ -220,7 +223,7 @@ private fun SimilarTitleCard(
             Text(
                 text = subtitle,
                 fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.62f),
+                color = scheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 1.dp)
@@ -237,6 +240,7 @@ private fun SeerrRecommendationCard(
 ) {
     val posterUrl = remember(item.posterUrl) { item.posterUrl?.takeIf { it.isNotBlank() } }
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = modifier
             .width(116.dp)
@@ -246,9 +250,9 @@ private fun SeerrRecommendationCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(166.dp),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             colors = CardDefaults.cardColors(
-                containerColor = Color(0xFF23232A)
+                containerColor = scheme.surfaceContainerHigh
             )
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -269,7 +273,7 @@ private fun SeerrRecommendationCard(
                         Icon(
                             imageVector = Icons.Rounded.Movie,
                             contentDescription = item.title,
-                            tint = Color.White.copy(alpha = 0.75f),
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.65f),
                             modifier = Modifier.size(30.dp)
                         )
                     }
@@ -315,7 +319,7 @@ private fun SeerrRecommendationCard(
         Text(
             text = item.title,
             fontSize = 12.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
@@ -333,7 +337,7 @@ private fun SeerrRecommendationCard(
             Text(
                 text = subtitle,
                 fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.62f),
+                color = scheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 1.dp)

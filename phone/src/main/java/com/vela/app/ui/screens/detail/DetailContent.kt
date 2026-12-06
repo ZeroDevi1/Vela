@@ -25,8 +25,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -797,10 +799,18 @@ fun DetailContent(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
+    val useLightCinemaStage = isLightTheme && !useTabletBackdropLayout
+    val heroStageShape = remember { RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) }
+    val darkHeroBottomFade = remember(scheme.background) { heroBottomFadeGradient(scheme.background) }
+    val primaryTextColor = scheme.onSurface
+    val secondaryTextColor = scheme.onSurfaceVariant
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(scheme.background)
     ) {
         if (useTabletBackdropLayout) {
             DetailBackdropHero(
@@ -818,7 +828,7 @@ fun DetailContent(
             state = detailListState,
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (useTabletBackdropLayout) Color.Transparent else Color.Black),
+                .background(if (useTabletBackdropLayout) Color.Transparent else scheme.background),
             verticalArrangement = Arrangement.spacedBy(0.dp),
             contentPadding = PaddingValues(bottom = 24.dp)
         ) {
@@ -836,13 +846,27 @@ fun DetailContent(
                 }
             } else {
                 item {
+                    val heroContainerModifier = if (useLightCinemaStage) {
+                        Modifier
+                            .fillMaxWidth()
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = heroStageShape,
+                                ambientColor = Color(0xFF0A1628).copy(alpha = 0.24f),
+                                spotColor = Color(0xFF0A1628).copy(alpha = 0.28f)
+                            )
+                            .clip(heroStageShape)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
                     DetailBackdropHero(
                         imageUrl = backdropImageUrl,
                         contentDescription = item.name,
-                        heroHeight = layout.heroHeight,
-                        bottomFadeHeight = 156.dp,
-                        overlayGradient = heroOverlayGradient,
-                        bottomFadeGradient = heroBottomFadeGradient,
+                        heroHeight = if (useLightCinemaStage) 346.dp else layout.heroHeight,
+                        modifier = heroContainerModifier,
+                        bottomFadeHeight = if (useLightCinemaStage) 152.dp else 156.dp,
+                        overlayGradient = if (useLightCinemaStage) lightStageHeroOverlayGradient else heroOverlayGradient,
+                        bottomFadeGradient = if (useLightCinemaStage) lightStageHeroBottomFadeGradient else darkHeroBottomFade,
                         onErrorStateChange = onBackdropLoadError,
                         onImageClick = openHero
                     ) {
@@ -854,6 +878,71 @@ fun DetailContent(
                                 onCastButtonClick = onCastButtonClick
                             )
                         }
+
+                        // 浅色模式下将 ClearLogo / 标题与分集副标题锚定在圆角影院舞台内，
+                        // 既保证白色透明 Logo 清晰立体，又让下方整页保持通透浅色画布。
+                        if (useLightCinemaStage) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = layout.horizontalPadding, vertical = 18.dp)
+                            ) {
+                                if (reserveLogoSpace || showTitleFallback) {
+                                    Box(
+                                        modifier = Modifier
+                                            .height(layout.logoContainerHeight)
+                                            .fillMaxWidth()
+                                            .then(overviewModifier)
+                                    ) {
+                                        if (!logoImageUrl.isNullOrBlank() && !logoLoadError) {
+                                            JellyfinPosterImage(
+                                                imageUrl = logoImageUrl,
+                                                contentDescription = item.name,
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.92f)
+                                                    .height(layout.logoContainerHeight)
+                                                    .align(Alignment.BottomStart)
+                                                    .compactHeaderLogo(detailLogoCompactProgress.value),
+                                                context = context,
+                                                contentScale = ContentScale.Fit,
+                                                alignment = Alignment.BottomStart,
+                                                onErrorStateChange = { hasError ->
+                                                    logoLoadError = hasError
+                                                }
+                                            )
+                                        } else if (showTitleFallback) {
+                                            Text(
+                                                text = logoFallbackTitle,
+                                                fontSize = 26.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                lineHeight = 30.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isEpisode) {
+                                    episodeHeaderText?.let { header ->
+                                        Text(
+                                            text = header,
+                                            fontSize = 14.sp,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .padding(top = 6.dp)
+                                                .then(overviewModifier)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -863,7 +952,13 @@ fun DetailContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = layout.horizontalPadding)
-                        .offset(y = layout.headerOffset)
+                        .then(
+                            if (useLightCinemaStage) {
+                                Modifier.padding(top = 16.dp)
+                            } else {
+                                Modifier.offset(y = layout.headerOffset)
+                            }
+                        )
                 ) {
                     Column(
                         modifier = if (layout.contentMaxWidth != null) {
@@ -874,7 +969,7 @@ fun DetailContent(
                             Modifier.fillMaxWidth()
                         }
                     ) {
-                        if (reserveLogoSpace || showTitleFallback) {
+                        if (!useLightCinemaStage && (reserveLogoSpace || showTitleFallback)) {
                             Box(
                                 modifier = Modifier
                                     .height(layout.logoContainerHeight)
@@ -882,27 +977,53 @@ fun DetailContent(
                                     .then(overviewModifier)
                             ) {
                                 if (!logoImageUrl.isNullOrBlank() && !logoLoadError) {
-                                    JellyfinPosterImage(
-                                        imageUrl = logoImageUrl,
-                                        contentDescription = item.name,
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.94f)
-                                            .height(layout.logoContainerHeight)
-                                            .align(Alignment.CenterStart)
-                                            .compactHeaderLogo(detailLogoCompactProgress.value),
-                                        context = context,
-                                        contentScale = ContentScale.Fit,
-                                        alignment = Alignment.CenterStart,
-                                        onErrorStateChange = { hasError ->
-                                            logoLoadError = hasError
+                                    if (isLightTheme) {
+                                        // 平板浅色模式下为透明白色 ClearLogo 提供深曜石磨砂底衬，防止融合消失。
+                                        Surface(
+                                            color = Color(0xFF171B26).copy(alpha = 0.86f),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.CenterStart)
+                                                .compactHeaderLogo(detailLogoCompactProgress.value)
+                                        ) {
+                                            JellyfinPosterImage(
+                                                imageUrl = logoImageUrl,
+                                                contentDescription = item.name,
+                                                modifier = Modifier
+                                                    .widthIn(max = 320.dp)
+                                                    .height(layout.logoContainerHeight - 8.dp)
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                                context = context,
+                                                contentScale = ContentScale.Fit,
+                                                alignment = Alignment.CenterStart,
+                                                onErrorStateChange = { hasError ->
+                                                    logoLoadError = hasError
+                                                }
+                                            )
                                         }
-                                    )
+                                    } else {
+                                        JellyfinPosterImage(
+                                            imageUrl = logoImageUrl,
+                                            contentDescription = item.name,
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.94f)
+                                                .height(layout.logoContainerHeight)
+                                                .align(Alignment.CenterStart)
+                                                .compactHeaderLogo(detailLogoCompactProgress.value),
+                                            context = context,
+                                            contentScale = ContentScale.Fit,
+                                            alignment = Alignment.CenterStart,
+                                            onErrorStateChange = { hasError ->
+                                                logoLoadError = hasError
+                                            }
+                                        )
+                                    }
                                 } else if (showTitleFallback) {
                                     Text(
                                         text = logoFallbackTitle,
                                         fontSize = 26.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White,
+                                        color = primaryTextColor,
                                         lineHeight = 30.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -914,12 +1035,12 @@ fun DetailContent(
                             }
                         }
 
-                        if (isEpisode) {
+                        if (!useLightCinemaStage && isEpisode) {
                             episodeHeaderText?.let { header ->
                                 Text(
                                     text = header,
                                     fontSize = 14.sp,
-                                    color = Color.White.copy(alpha = 0.88f),
+                                    color = primaryTextColor.copy(alpha = 0.88f),
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -927,7 +1048,9 @@ fun DetailContent(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                        if (!useLightCinemaStage) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
 
                         if (isEpisode) {
                             val premiereLabel = formatDetailPremiereDate(item.premiereDate)
@@ -941,7 +1064,7 @@ fun DetailContent(
                                         Text(
                                             text = date,
                                             fontSize = 14.sp,
-                                            color = Color.White.copy(alpha = 0.9f),
+                                            color = primaryTextColor.copy(alpha = 0.86f),
                                             fontWeight = FontWeight.Medium
                                         )
                                     }
@@ -949,7 +1072,7 @@ fun DetailContent(
                                         Text(
                                             text = runtime,
                                             fontSize = 14.sp,
-                                            color = Color.White.copy(alpha = 0.9f),
+                                            color = primaryTextColor.copy(alpha = 0.86f),
                                             fontWeight = FontWeight.Medium
                                         )
                                     }
@@ -977,13 +1100,13 @@ fun DetailContent(
                                     Icon(
                                         imageVector = Icons.Rounded.Star,
                                         contentDescription = "Rating",
-                                        tint = Color(0xFFFF4D4F),
+                                        tint = if (isLightTheme) Color(0xFFE53935) else Color(0xFFFF4D4F),
                                         modifier = Modifier.size(17.dp)
                                     )
                                     Text(
                                         text = String.format(Locale.US, "%.1f", rating),
                                         fontSize = 14.sp,
-                                        color = Color.White,
+                                        color = primaryTextColor,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
@@ -994,7 +1117,7 @@ fun DetailContent(
                                 Text(
                                     text = year.toString(),
                                     fontSize = 14.sp,
-                                    color = Color.White,
+                                    color = primaryTextColor,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1
                                 )
@@ -1004,7 +1127,7 @@ fun DetailContent(
                                 Text(
                                     text = CodecUtils.formatRuntime(ticks),
                                     fontSize = 14.sp,
-                                    color = Color.White,
+                                    color = primaryTextColor,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1
                                 )
@@ -1013,14 +1136,17 @@ fun DetailContent(
                             val officialRatingLabel =
                                 item.officialRating?.takeIf { it.isNotBlank() } ?: "NR"
                             Surface(
-                                color = Color.Transparent,
-                                shape = RoundedCornerShape(5.dp),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
+                                color = if (isLightTheme) scheme.surfaceContainerLowest else Color.Transparent,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isLightTheme) scheme.outlineVariant else Color.White.copy(alpha = 0.6f)
+                                )
                             ) {
                                 Text(
                                     text = officialRatingLabel,
-                                    fontSize = 13.sp,
-                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 12.sp,
+                                    color = primaryTextColor.copy(alpha = 0.88f),
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                     maxLines = 1
@@ -1046,7 +1172,7 @@ fun DetailContent(
                                 Text(
                                     text = genresText,
                                     fontSize = 14.sp,
-                                    color = Color.White.copy(alpha = 0.85f),
+                                    color = secondaryTextColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1058,7 +1184,7 @@ fun DetailContent(
                             Text(
                                 text = genresText,
                                 fontSize = 14.sp,
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = secondaryTextColor,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
@@ -1069,8 +1195,12 @@ fun DetailContent(
 
                         if (castPlaybackState.isConnected && !isSeerDetail) {
                             Surface(
-                                color = Color(0xFF173025),
-                                shape = RoundedCornerShape(8.dp)
+                                color = if (isLightTheme) Color(0xFFD9F7EA) else Color(0xFF173025),
+                                shape = RoundedCornerShape(10.dp),
+                                border = if (isLightTheme) {
+                                    BorderStroke(1.dp, Color(0xFF0B875B).copy(alpha = 0.25f))
+                                } else null,
+                                modifier = Modifier.padding(top = 8.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1080,7 +1210,7 @@ fun DetailContent(
                                     Icon(
                                         imageVector = Icons.Rounded.Cast,
                                         contentDescription = null,
-                                        tint = Color(0xFFA7FFD7),
+                                        tint = if (isLightTheme) Color(0xFF0B6E4F) else Color(0xFFA7FFD7),
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
@@ -1090,7 +1220,7 @@ fun DetailContent(
                                             "Connected to ${castPlaybackState.deviceName?.takeIf { it.isNotBlank() } ?: "device"}"
                                         },
                                         fontSize = 12.sp,
-                                        color = Color(0xFFE6FFF3),
+                                        color = if (isLightTheme) Color(0xFF084C36) else Color(0xFFE6FFF3),
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1106,7 +1236,7 @@ fun DetailContent(
                                 contentPadding = PaddingValues(0.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp)
+                                    .padding(top = 10.dp)
                             ) {
                                 if (codecBadges.has4K) {
                                     item {
@@ -1141,7 +1271,7 @@ fun DetailContent(
                                         CapabilityBadge(
                                             text = "Spatial Audio",
                                             customIcon = R.drawable.ic_spatial_audio,
-                                            customIconTint = Color(0xFF8DFFB3)
+                                            customIconTint = if (isLightTheme) Color(0xFF0B875B) else Color(0xFF8DFFB3)
                                         )
                                     }
                                 }
@@ -1550,6 +1680,7 @@ fun DetailContent(
 
         BackButton(
             onClick = onBackPressed,
+            tonal = isLightTheme && detailLogoCompactProgress.value > 0.4f,
             modifier = Modifier.align(Alignment.TopStart)
         )
 
@@ -1727,6 +1858,15 @@ private fun DetailActionsOverlay(
     onCastButtonClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
+    val chipContainer = if (isLightTheme) {
+        scheme.surfaceContainerLowest.copy(alpha = 0.94f)
+    } else {
+        Color.Black.copy(alpha = 0.42f)
+    }
+    val iconTint = if (isLightTheme) scheme.onSurface else Color.White
+
     CompactTopChip(
         modifier = modifier
             .statusBarsPadding()
@@ -1734,7 +1874,7 @@ private fun DetailActionsOverlay(
         progress = progress.value,
         height = 40.dp,
         shape = RoundedCornerShape(20.dp),
-        containerColor = Color.Black.copy(alpha = 0.42f)
+        containerColor = chipContainer
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1765,13 +1905,15 @@ private fun DetailActionsOverlay(
                     contentDescription = stringResource(
                         if (isFavorite) R.string.detail_unfavorite else R.string.favorite
                     ),
-                    tint = if (isFavorite) Color(0xFFFF4D6D) else Color.White,
+                    tint = if (isFavorite) Color(0xFFFF4D6D) else iconTint,
                     modifier = Modifier.size(18.dp)
                 )
             }
             ScreenCastButton(
                 onConnectedClick = onCastButtonClick,
-                size = 30.dp
+                size = 30.dp,
+                disconnectedTint = iconTint.copy(alpha = 0.92f),
+                connectedTint = if (isLightTheme) Color(0xFF0B875B) else Color(0xFF62FFB6)
             )
         }
     }
@@ -1811,7 +1953,13 @@ internal fun CompactSeerrRequestButton(
         stringResource(R.string.detail_seerr_request_1080p)
     }
     val enabled = !isBusy && !isRequested
-    val accentColor = if (state.targetIs4K) Color(0xFF9B7CFF) else Color(0xFF22D3EE)
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
+    val accentColor = if (state.targetIs4K) {
+        if (isLightTheme) Color(0xFF6D4AFF) else Color(0xFF9B7CFF)
+    } else {
+        scheme.primary
+    }
 
     Surface(
         modifier = modifier
@@ -1819,14 +1967,14 @@ internal fun CompactSeerrRequestButton(
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(7.dp),
         color = if (isRequested) {
-            Color(0xFF1F1F24)
+            scheme.surfaceContainerHigh
         } else {
-            accentColor.copy(alpha = 0.18f)
+            accentColor.copy(alpha = if (isLightTheme) 0.14f else 0.18f)
         },
         border = BorderStroke(
             1.dp,
             if (isRequested) {
-                Color.White.copy(alpha = 0.18f)
+                scheme.outlineVariant
             } else {
                 accentColor.copy(alpha = 0.55f)
             }
@@ -1849,7 +1997,7 @@ internal fun CompactSeerrRequestButton(
                     Icon(
                         imageVector = Icons.Rounded.Schedule,
                         contentDescription = stringResource(R.string.detail_seerr_requested),
-                        tint = Color(0xFF9CDCFE),
+                        tint = scheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                 }

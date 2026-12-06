@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -58,42 +60,84 @@ private val detailHeroBottomFadeGradient = arrayOf(
     1.0f to Color.Black.copy(alpha = 0.58f)
 )
 
-private val tabletDetailHeroOverlayGradient = arrayOf(
-    0.0f to Color.Black.copy(alpha = 0.28f),
-    0.22f to Color.Black.copy(alpha = 0.22f),
-    0.52f to Color.Black.copy(alpha = 0.38f),
-    0.78f to Color.Black.copy(alpha = 0.58f),
-    1.0f to Color.Black.copy(alpha = 0.82f)
-)
-
-private val tabletDetailHeroBottomFadeGradient = arrayOf(
-    0.0f to Color.Transparent,
-    0.14f to Color.Black.copy(alpha = 0.18f),
-    0.38f to Color.Black.copy(alpha = 0.40f),
-    0.68f to Color.Black.copy(alpha = 0.68f),
-    1.0f to Color.Black.copy(alpha = 0.92f)
-)
-
-private val tabletDetailHeroSideScrim = arrayOf(
-    0.0f to Color.Black.copy(alpha = 0.58f),
-    0.38f to Color.Black.copy(alpha = 0.22f),
-    0.68f to Color.Black.copy(alpha = 0.06f),
-    1.0f to Color.Transparent
-)
-
-private fun overlayStartPos(startFraction: Float): Array<Pair<Float, Color>> {
-    val clampedStartFraction = startFraction.coerceIn(0f, 1f)
-    return arrayOf(
-        0.0f to Color.Transparent,
-        clampedStartFraction to Color.Transparent,
-        (clampedStartFraction + 0.06f).coerceIn(0f, 1f) to Color.Black.copy(alpha = 0.08f),
-        (clampedStartFraction + 0.14f).coerceIn(0f, 1f) to Color.Black.copy(alpha = 0.18f),
-        (clampedStartFraction + 0.24f).coerceIn(0f, 1f) to Color.Black.copy(alpha = 0.28f),
-        1.0f to Color.Black.copy(alpha = 0.34f)
-    )
+private fun tabletDetailHeroOverlayGradient(canvasColor: Color, isLightTheme: Boolean): Array<Pair<Float, Color>> {
+    return if (isLightTheme) {
+        arrayOf(
+            0.0f to canvasColor.copy(alpha = 0.24f),
+            0.22f to canvasColor.copy(alpha = 0.18f),
+            0.52f to canvasColor.copy(alpha = 0.44f),
+            0.78f to canvasColor.copy(alpha = 0.78f),
+            1.0f to canvasColor
+        )
+    } else {
+        arrayOf(
+            0.0f to canvasColor.copy(alpha = 0.28f),
+            0.22f to canvasColor.copy(alpha = 0.22f),
+            0.52f to canvasColor.copy(alpha = 0.38f),
+            0.78f to canvasColor.copy(alpha = 0.58f),
+            1.0f to canvasColor.copy(alpha = 0.86f)
+        )
+    }
 }
 
-private fun detailBackdropHeroStyleSpec(style: DetailBackdropHeroStyle): DetailBackdropHeroStyleSpec {
+private fun tabletDetailHeroBottomFadeGradient(canvasColor: Color): Array<Pair<Float, Color>> = arrayOf(
+    0.0f to Color.Transparent,
+    0.14f to canvasColor.copy(alpha = 0.18f),
+    0.38f to canvasColor.copy(alpha = 0.44f),
+    0.68f to canvasColor.copy(alpha = 0.76f),
+    1.0f to canvasColor
+)
+
+private fun tabletDetailHeroSideScrim(canvasColor: Color, isLightTheme: Boolean): Array<Pair<Float, Color>> {
+    return if (isLightTheme) {
+        arrayOf(
+            0.0f to canvasColor.copy(alpha = 0.90f),
+            0.34f to canvasColor.copy(alpha = 0.62f),
+            0.64f to canvasColor.copy(alpha = 0.18f),
+            1.0f to Color.Transparent
+        )
+    } else {
+        arrayOf(
+            0.0f to canvasColor.copy(alpha = 0.58f),
+            0.38f to canvasColor.copy(alpha = 0.22f),
+            0.68f to canvasColor.copy(alpha = 0.06f),
+            1.0f to Color.Transparent
+        )
+    }
+}
+
+private fun overlayStartPos(
+    startFraction: Float,
+    canvasColor: Color,
+    isLightTheme: Boolean
+): Array<Pair<Float, Color>> {
+    val clampedStartFraction = startFraction.coerceIn(0f, 1f)
+    return if (isLightTheme) {
+        arrayOf(
+            0.0f to Color.Transparent,
+            clampedStartFraction to Color.Transparent,
+            (clampedStartFraction + 0.06f).coerceIn(0f, 1f) to canvasColor.copy(alpha = 0.22f),
+            (clampedStartFraction + 0.14f).coerceIn(0f, 1f) to canvasColor.copy(alpha = 0.56f),
+            (clampedStartFraction + 0.24f).coerceIn(0f, 1f) to canvasColor.copy(alpha = 0.86f),
+            1.0f to canvasColor
+        )
+    } else {
+        arrayOf(
+            0.0f to Color.Transparent,
+            clampedStartFraction to Color.Transparent,
+            (clampedStartFraction + 0.06f).coerceIn(0f, 1f) to canvasColor.copy(alpha = 0.08f),
+            (clampedStartFraction + 0.14f).coerceIn(0f, 1f) to canvasColor.copy(alpha = 0.18f),
+            (clampedStartFraction + 0.24f).coerceIn(0f, 1f) to canvasColor.copy(alpha = 0.28f),
+            1.0f to canvasColor.copy(alpha = 0.34f)
+        )
+    }
+}
+
+private fun detailBackdropHeroStyleSpec(
+    style: DetailBackdropHeroStyle,
+    canvasColor: Color,
+    isLightTheme: Boolean
+): DetailBackdropHeroStyleSpec {
     return when (style) {
         DetailBackdropHeroStyle.Default -> DetailBackdropHeroStyleSpec(
             imageAlignment = Alignment.Center,
@@ -104,8 +148,8 @@ private fun detailBackdropHeroStyleSpec(style: DetailBackdropHeroStyle): DetailB
         DetailBackdropHeroStyle.TabletBackdrop -> DetailBackdropHeroStyleSpec(
             imageAlignment = BiasAlignment(0f, 0.06f),
             bottomFadeHeight = 280.dp,
-            overlayGradient = tabletDetailHeroOverlayGradient,
-            bottomFadeGradient = tabletDetailHeroBottomFadeGradient
+            overlayGradient = tabletDetailHeroOverlayGradient(canvasColor, isLightTheme),
+            bottomFadeGradient = tabletDetailHeroBottomFadeGradient(canvasColor)
         )
     }
 }
@@ -118,7 +162,7 @@ fun DetailBackdropHero(
     modifier: Modifier = Modifier,
     style: DetailBackdropHeroStyle = DetailBackdropHeroStyle.Default,
     bottomFadeHeight: Dp? = null,
-    fallbackColor: Color = Color(0xFF20202A),
+    fallbackColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     imageAlignment: Alignment? = null,
     contentFadeStartFraction: Float? = null,
     overlayGradient: Array<Pair<Float, Color>>? = null,
@@ -128,11 +172,13 @@ fun DetailBackdropHero(
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
-    val styleSpec = detailBackdropHeroStyleSpec(style)
+    val canvasColor = MaterialTheme.colorScheme.background
+    val isLightTheme = canvasColor.luminance() > 0.5f
+    val styleSpec = detailBackdropHeroStyleSpec(style, canvasColor, isLightTheme)
     val resolvedBottomFadeHeight = bottomFadeHeight ?: styleSpec.bottomFadeHeight
     val resolvedImageAlignment = imageAlignment ?: styleSpec.imageAlignment
     val overlayGrad = when {
-        contentFadeStartFraction != null -> overlayStartPos(contentFadeStartFraction)
+        contentFadeStartFraction != null -> overlayStartPos(contentFadeStartFraction, canvasColor, isLightTheme)
         overlayGradient != null -> overlayGradient
         else -> styleSpec.overlayGradient
     }
@@ -182,7 +228,7 @@ fun DetailBackdropHero(
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
-                            colorStops = tabletDetailHeroSideScrim
+                            colorStops = tabletDetailHeroSideScrim(canvasColor, isLightTheme)
                         )
                     )
             )

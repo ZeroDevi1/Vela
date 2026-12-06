@@ -1,11 +1,13 @@
 package com.vela.app.ui.screens.detail
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -154,14 +157,20 @@ fun CapabilityBadge(
     iconTintUnspecified: Boolean = false,
     customIconTint: Color? = null
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
     Surface(
-        color = Color(0xFF1A1A1A),
-        shape = RoundedCornerShape(6.dp)
+        color = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            1.dp,
+            scheme.outlineVariant.copy(alpha = if (isLightTheme) 0.72f else 0.45f)
+        )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             when {
                 customIcon != null -> {
@@ -171,7 +180,7 @@ fun CapabilityBadge(
                         tint = when {
                             iconTintUnspecified -> Color.Unspecified
                             customIconTint != null -> customIconTint
-                            else -> Color.White.copy(alpha = 0.9f)
+                            else -> scheme.onSurface.copy(alpha = 0.88f)
                         },
                         modifier = Modifier.size(14.dp)
                     )
@@ -180,7 +189,7 @@ fun CapabilityBadge(
                     Icon(
                         imageVector = icon,
                         contentDescription = text,
-                        tint = Color.White.copy(alpha = 0.9f),
+                        tint = scheme.onSurface.copy(alpha = 0.88f),
                         modifier = Modifier.size(14.dp)
                     )
                 }
@@ -188,7 +197,7 @@ fun CapabilityBadge(
             Text(
                 text = text,
                 fontSize = 12.sp,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1
             )

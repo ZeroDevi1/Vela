@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,12 +66,13 @@ internal fun TrailersExtrasSection(
 
     if (extras.isEmpty()) return
 
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier) {
         Text(
             text = stringResource(R.string.detail_trailers_and_extras),
             fontSize = 21.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = scheme.onSurface,
             modifier = Modifier.padding(top = 24.dp, bottom = 12.dp)
         )
 
@@ -95,6 +97,7 @@ private fun ExtraCard(
     extra: MediaExtra,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .width(208.dp)
@@ -104,8 +107,8 @@ private fun ExtraCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF2A2A2A)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(scheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
             if (!extra.thumbnailUrl.isNullOrBlank()) {
@@ -138,7 +141,7 @@ private fun ExtraCard(
         Text(
             text = extra.name,
             fontSize = 13.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
@@ -148,7 +151,7 @@ private fun ExtraCard(
         Text(
             text = extra.type,
             fontSize = 11.sp,
-            color = Color.White.copy(alpha = 0.62f),
+            color = scheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 1.dp)

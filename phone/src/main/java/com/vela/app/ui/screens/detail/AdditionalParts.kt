@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -74,12 +75,13 @@ internal fun AdditionalPartsSection(
         listOf(item) + additionalParts
     }
 
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier) {
         Text(
             text = stringResource(R.string.detail_additional_parts),
             fontSize = 21.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = scheme.onSurface,
             modifier = Modifier.padding(top = 24.dp, bottom = 12.dp)
         )
 
@@ -119,6 +121,7 @@ private fun AdditionalPartCard(
     val fallbackName = stringResource(R.string.detail_part_index, index + 1)
     val title = part.name?.takeIf { it.isNotBlank() } ?: fallbackName
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .width(208.dp)
@@ -128,8 +131,8 @@ private fun AdditionalPartCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF2A2A2A)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(scheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
             if (!imageUrl.isNullOrBlank()) {
@@ -159,14 +162,14 @@ private fun AdditionalPartCard(
         Text(
             text = fallbackName,
             fontSize = 11.sp,
-            color = Color.White.copy(alpha = 0.62f),
+            color = scheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
             text = title,
             fontSize = 13.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,

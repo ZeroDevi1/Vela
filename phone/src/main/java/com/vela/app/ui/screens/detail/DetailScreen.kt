@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,15 +76,32 @@ internal val heroOverlayGradient = arrayOf(
     1.0f to Color.Black.copy(alpha = 0.46f)
 )
 
-internal val heroBottomFadeGradient = arrayOf(
+internal fun heroBottomFadeGradient(canvasColor: Color): Array<Pair<Float, Color>> = arrayOf(
     0.0f to Color.Transparent,
     0.12f to Color.Transparent,
-    0.34f to Color.Black.copy(alpha = 0.05f),
-    0.56f to Color.Black.copy(alpha = 0.16f),
-    0.74f to Color.Black.copy(alpha = 0.34f),
-    0.88f to Color.Black.copy(alpha = 0.62f),
-    0.96f to Color.Black.copy(alpha = 0.86f),
-    1.0f to Color.Black
+    0.34f to canvasColor.copy(alpha = 0.05f),
+    0.56f to canvasColor.copy(alpha = 0.16f),
+    0.74f to canvasColor.copy(alpha = 0.34f),
+    0.88f to canvasColor.copy(alpha = 0.62f),
+    0.96f to canvasColor.copy(alpha = 0.86f),
+    1.0f to canvasColor
+)
+
+// 浅色影院舞台头图：保留上半部通透剧照，仅在圆角舞台底部叠加柔和暗色暗角以衬托白色 ClearLogo。
+internal val lightStageHeroOverlayGradient = arrayOf(
+    0.0f to Color(0xFF0A0C12).copy(alpha = 0.24f),
+    0.20f to Color.Transparent,
+    0.48f to Color.Transparent,
+    0.70f to Color(0xFF0A0C12).copy(alpha = 0.22f),
+    0.88f to Color(0xFF0A0C12).copy(alpha = 0.56f),
+    1.0f to Color(0xFF0A0C12).copy(alpha = 0.80f)
+)
+
+internal val lightStageHeroBottomFadeGradient = arrayOf(
+    0.0f to Color.Transparent,
+    0.42f to Color(0xFF0A0C12).copy(alpha = 0.16f),
+    0.78f to Color(0xFF0A0C12).copy(alpha = 0.44f),
+    1.0f to Color(0xFF0A0C12).copy(alpha = 0.68f)
 )
 
 /** 详情页磁盘快照的键：按服务器与账号隔离。 */
@@ -616,7 +634,7 @@ fun DetailScreenContainer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black)
+                    .background(MaterialTheme.colorScheme.background)
             ) {
                 DetailPane(
                     activeItem = item,
@@ -1122,10 +1140,12 @@ fun DetailScreenPreview() {
 fun DetailScreenSkeleton(
     onBackPressed: () -> Unit = {}
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(scheme.background)
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -1136,6 +1156,13 @@ fun DetailScreenSkeleton(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(330.dp)
+                        .then(
+                            if (isLightTheme) {
+                                Modifier.clip(RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     ShimmerEffect(
                         modifier = Modifier.fillMaxSize(),
@@ -1148,10 +1175,10 @@ fun DetailScreenSkeleton(
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.Black.copy(alpha = 0.3f),
-                                        Color.Black.copy(alpha = 0.5f),
-                                        Color.Black.copy(alpha = 0.8f),
-                                        Color.Black
+                                        scheme.background.copy(alpha = if (isLightTheme) 0.05f else 0.3f),
+                                        scheme.background.copy(alpha = if (isLightTheme) 0.14f else 0.5f),
+                                        scheme.background.copy(alpha = if (isLightTheme) 0.45f else 0.8f),
+                                        scheme.background
                                     )
                                 )
                             )
@@ -1165,7 +1192,10 @@ fun DetailScreenSkeleton(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
-                        .offset(y = (-58).dp)
+                        .then(
+                            if (isLightTheme) Modifier.padding(top = 18.dp)
+                            else Modifier.offset(y = (-58).dp)
+                        )
                 ) {
                     ShimmerEffect(
                         modifier = Modifier

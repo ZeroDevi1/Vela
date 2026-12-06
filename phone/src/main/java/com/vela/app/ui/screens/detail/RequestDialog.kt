@@ -113,6 +113,7 @@ internal fun SeerrRequestDialog(
         .takeIf { isSeriesRequest }
         ?.sorted()
 
+    val scheme = MaterialTheme.colorScheme
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -123,9 +124,9 @@ internal fun SeerrRequestDialog(
                 .fillMaxWidth(0.96f)
                 .wrapContentHeight()
                 .padding(horizontal = 6.dp),
-            shape = RoundedCornerShape(12.dp),
-            color = Color(0xFF121923),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            shape = RoundedCornerShape(24.dp),
+            color = scheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
         ) {
             Column(
                 modifier = Modifier
@@ -182,7 +183,7 @@ internal fun SeerrRequestDialog(
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold
                             ),
-                            color = Color.White.copy(alpha = 0.76f),
+                            color = scheme.onSurface,
                             fontWeight = FontWeight.Bold
                         )
 
@@ -214,7 +215,7 @@ internal fun SeerrRequestDialog(
                     TextButton(
                         onClick = onDismissRequest,
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = Color.White.copy(alpha = 0.82f)
+                            contentColor = scheme.onSurfaceVariant
                         )
                     ) {
                         Text(
@@ -344,14 +345,15 @@ private fun Request4KToggle(
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, bottom = 14.dp)
             .clickable(enabled = enabled) { onCheckedChange(!checked) },
-        shape = RoundedCornerShape(8.dp),
-        color = Color(0xFF1D2634).copy(alpha = 0.88f),
-        border = BorderStroke(1.dp, Color(0xFF8D7CFF).copy(alpha = if (checked) 0.58f else 0.20f))
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.surfaceContainer,
+        border = BorderStroke(1.dp, scheme.primary.copy(alpha = if (checked) 0.58f else 0.20f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -365,7 +367,7 @@ private fun Request4KToggle(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = Color.White.copy(alpha = if (enabled) 0.94f else 0.46f),
+                    color = scheme.onSurface.copy(alpha = if (enabled) 0.94f else 0.46f),
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -374,7 +376,7 @@ private fun Request4KToggle(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium
                     ),
-                    color = Color.White.copy(alpha = if (enabled) 0.62f else 0.34f),
+                    color = scheme.onSurfaceVariant.copy(alpha = if (enabled) 0.88f else 0.45f),
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -459,11 +461,12 @@ private fun SeasonSelectionSection(
         .toSet()
     val allSelected = requestableSeasons.isNotEmpty() && selectedSeasons.containsAll(requestableSeasons)
 
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(0.dp),
-        color = Color(0xFF1D2634).copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+        color = scheme.surfaceContainer,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column {
             SeasonRow(
@@ -516,11 +519,12 @@ private fun SeasonRow(
     isHeader: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .background(if (isHeader) Color.White.copy(alpha = 0.05f) else Color.Transparent)
+            .background(if (isHeader) scheme.surfaceContainerHigh else Color.Transparent)
             .padding(horizontal = 14.dp, vertical = if (isHeader) 9.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -540,7 +544,7 @@ private fun SeasonRow(
                 fontSize = if (isHeader) 11.sp else 13.sp,
                 fontWeight = if (isHeader) FontWeight.ExtraBold else FontWeight.Bold
             ),
-            color = Color.White.copy(alpha = if (isHeader) 0.70f else 0.94f),
+            color = if (isHeader) scheme.onSurfaceVariant else scheme.onSurface,
             fontWeight = if (isHeader) FontWeight.ExtraBold else FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -553,7 +557,7 @@ private fun SeasonRow(
                 fontSize = if (isHeader) 11.sp else 13.sp,
                 fontWeight = if (isHeader) FontWeight.ExtraBold else FontWeight.Bold
             ),
-            color = Color.White.copy(alpha = if (isHeader) 0.70f else 0.94f),
+            color = if (isHeader) scheme.onSurfaceVariant else scheme.onSurface,
             fontWeight = if (isHeader) FontWeight.ExtraBold else FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -568,7 +572,7 @@ private fun SeasonRow(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold
                 ),
-                color = Color.White.copy(alpha = 0.70f),
+                color = scheme.onSurfaceVariant,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -630,11 +634,12 @@ private fun RequestQuotaPanel(
     }
     val remainingText = remaining?.toString() ?: stringResource(R.string.settings_seerr_unlimited)
 
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
-        color = Color(0xFF1D2634).copy(alpha = 0.82f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+        shape = RoundedCornerShape(12.dp),
+        color = scheme.surfaceContainer,
+        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier.padding(22.dp),
@@ -646,7 +651,7 @@ private fun RequestQuotaPanel(
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 ),
-                color = Color.White.copy(alpha = 0.84f),
+                color = scheme.onSurface,
                 fontWeight = FontWeight.Bold
             )
 
@@ -657,7 +662,7 @@ private fun RequestQuotaPanel(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium
                     ),
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = scheme.onSurfaceVariant,
                     fontWeight = FontWeight.Medium
                 )
             }
@@ -767,6 +772,7 @@ private fun <T> RequestOptionsDropdown(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
 
     Column(
         modifier = modifier,
@@ -778,7 +784,7 @@ private fun <T> RequestOptionsDropdown(
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold
             ),
-            color = Color.White.copy(alpha = 0.62f),
+            color = scheme.onSurfaceVariant,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -797,9 +803,9 @@ private fun <T> RequestOptionsDropdown(
                     )
                     .fillMaxWidth()
                     .heightIn(min = 52.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = Color(0xFF1D2634),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                shape = RoundedCornerShape(10.dp),
+                color = scheme.surfaceContainer,
+                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -812,7 +818,7 @@ private fun <T> RequestOptionsDropdown(
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
-                        color = Color.White,
+                        color = scheme.onSurface,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -822,7 +828,7 @@ private fun <T> RequestOptionsDropdown(
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = label,
-                        tint = Color.White.copy(alpha = 0.62f),
+                        tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -831,7 +837,7 @@ private fun <T> RequestOptionsDropdown(
             ExposedDropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                containerColor = Color(0xFF202633)
+                containerColor = scheme.surfaceContainerHigh
             ) {
                 options.forEach { option ->
                     DropdownMenuItem(
@@ -839,7 +845,7 @@ private fun <T> RequestOptionsDropdown(
                             Text(
                                 text = optionLabel(option),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
+                                color = scheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )

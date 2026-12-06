@@ -27,13 +27,14 @@ fun OverviewSection(
     val visibleOverview = overview?.takeIf { it.isNotBlank() }
     val visibleTitle = title?.takeIf { it.isNotBlank() }
 
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier) {
         visibleTitle?.let {
             Text(
                 text = it,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = scheme.onSurface,
                 modifier = Modifier.padding(top = 16.dp, bottom = 12.dp)
             )
         }
@@ -48,7 +49,7 @@ fun OverviewSection(
                     text = it,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     lineHeight = 22.sp,
                     modifier = Modifier.padding(bottom = if (visibleOverview != null) 10.dp else 0.dp)
                 )
@@ -58,7 +59,7 @@ fun OverviewSection(
                 Text(
                     text = it,
                     fontSize = 15.sp,
-                    color = Color.White.copy(alpha = 0.9f),
+                    color = scheme.onSurface.copy(alpha = 0.86f),
                     lineHeight = 22.sp,
                     maxLines = if (showFullOverview) Int.MAX_VALUE else collapsedLines,
                     overflow = if (showFullOverview) TextOverflow.Visible else TextOverflow.Ellipsis,
@@ -84,7 +85,7 @@ fun OverviewSection(
                         onClick = { showFullOverview = !showFullOverview },
                         modifier = Modifier.padding(top = 8.dp),
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = Color(0xFF0080FF)
+                            contentColor = scheme.primary
                         )
                     ) {
                         Text(

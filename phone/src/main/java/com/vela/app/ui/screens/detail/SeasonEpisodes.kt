@@ -34,6 +34,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -150,6 +151,7 @@ internal fun EpisodeRangeChips(
     modifier: Modifier = Modifier
 ) {
     if (ranges.size <= 1) return
+    val scheme = MaterialTheme.colorScheme
     LazyRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -160,7 +162,7 @@ internal fun EpisodeRangeChips(
             Surface(
                 onClick = { onSelected(index) },
                 shape = RoundedCornerShape(16.dp),
-                color = if (selected) Color.White else Color(0xFF1F1F24),
+                color = if (selected) scheme.primary else scheme.surfaceContainerHigh,
                 modifier = Modifier.height(32.dp)
             ) {
                 Box(
@@ -175,7 +177,7 @@ internal fun EpisodeRangeChips(
                         ),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (selected) Color.Black else Color.White.copy(alpha = 0.88f),
+                        color = if (selected) scheme.onPrimary else scheme.onSurface,
                         maxLines = 1
                     )
                 }
@@ -192,13 +194,14 @@ internal fun EpisodeJumpDialog(
 ) {
     var query by remember { mutableStateOf("") }
     val matches = remember(episodes, query) { matchEpisodes(episodes, query) }
+    val scheme = MaterialTheme.colorScheme
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF161618),
-        titleContentColor = Color.White,
-        textContentColor = Color.White.copy(alpha = 0.92f),
-        shape = RoundedCornerShape(18.dp),
+        containerColor = scheme.surfaceContainerLow,
+        titleContentColor = scheme.onSurface,
+        textContentColor = scheme.onSurface,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = stringResource(R.string.detail_jump_episode),
@@ -221,20 +224,20 @@ internal fun EpisodeJumpDialog(
                         onSearch = { matches.firstOrNull()?.let(onJump) }
                     ),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color.White.copy(alpha = 0.45f),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.18f),
-                        cursorColor = Color.White,
-                        focusedPlaceholderColor = Color.White.copy(alpha = 0.4f),
-                        unfocusedPlaceholderColor = Color.White.copy(alpha = 0.4f)
+                        focusedTextColor = scheme.onSurface,
+                        unfocusedTextColor = scheme.onSurface,
+                        focusedBorderColor = scheme.primary,
+                        unfocusedBorderColor = scheme.outlineVariant,
+                        cursorColor = scheme.primary,
+                        focusedPlaceholderColor = scheme.onSurfaceVariant,
+                        unfocusedPlaceholderColor = scheme.onSurfaceVariant
                     )
                 )
                 if (query.isNotBlank() && matches.isEmpty()) {
                     Text(
                         text = stringResource(R.string.detail_jump_episode_empty),
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.62f)
+                        color = scheme.onSurfaceVariant
                     )
                 }
                 Column(
@@ -247,7 +250,7 @@ internal fun EpisodeJumpDialog(
                     matches.forEach { episode ->
                         Text(
                             text = episodeJumpLabel(episode),
-                            color = Color.White,
+                            color = scheme.onSurface,
                             fontSize = 15.sp,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -269,13 +272,13 @@ internal fun EpisodeJumpDialog(
                 Text(
                     text = stringResource(R.string.detail_jump_confirm),
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = scheme.primary
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel), color = Color.White.copy(alpha = 0.8f))
+                Text(stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
             }
         }
     )
@@ -290,7 +293,7 @@ internal fun EpisodeJumpHeaderButton(
         Icon(
             imageVector = Icons.Rounded.Search,
             contentDescription = stringResource(R.string.detail_jump_episode),
-            tint = Color.White,
+            tint = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.size(20.dp)
         )
     }
@@ -374,6 +377,7 @@ internal fun MoreFromSeasonSection(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = modifier.padding(top = 22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -394,7 +398,7 @@ internal fun MoreFromSeasonSection(
                     text = title,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -403,7 +407,7 @@ internal fun MoreFromSeasonSection(
                     Icon(
                         imageVector = Icons.Rounded.ArrowDropDown,
                         contentDescription = null,
-                        tint = Color.White,
+                        tint = scheme.onSurface,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -411,14 +415,14 @@ internal fun MoreFromSeasonSection(
             DropdownMenu(
                 expanded = seasonMenu,
                 onDismissRequest = { seasonMenu = false },
-                containerColor = Color(0xFF1A1A1C)
+                containerColor = scheme.surfaceContainerHigh
             ) {
                 seasons.forEach { season ->
                     DropdownMenuItem(
                         text = {
                             Text(
                                 text = seasonDisplayName(season),
-                                color = Color.White
+                                color = scheme.onSurface
                             )
                         },
                         onClick = {
@@ -447,7 +451,7 @@ internal fun MoreFromSeasonSection(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                         contentDescription = stringResource(R.string.detail_open_season),
-                        tint = Color.White,
+                        tint = scheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -512,6 +516,7 @@ internal fun SeasonEpisodeStripCard(
     }
     val label = episodeStripTitle(episode)
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .width(148.dp)
@@ -521,19 +526,19 @@ internal fun SeasonEpisodeStripCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(84.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .then(
                     if (selected) {
                         Modifier.border(
-                            width = 1.5.dp,
-                            color = Color.White.copy(alpha = 0.82f),
-                            shape = RoundedCornerShape(10.dp)
+                            width = 2.dp,
+                            color = scheme.primary,
+                            shape = RoundedCornerShape(12.dp)
                         )
                     } else {
                         Modifier
                     }
                 )
-                .background(Color(0xFF2A2A2A))
+                .background(scheme.surfaceContainerHigh)
         ) {
             JellyfinPosterImage(
                 context = context,
@@ -555,20 +560,21 @@ internal fun SeasonEpisodeStripCard(
                         .align(Alignment.BottomStart)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .background(Color.White.copy(alpha = 0.18f))
+                        .background(Color.Black.copy(alpha = 0.35f))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(progress)
                             .height(3.dp)
-                            .background(Color.White)
+                            .background(scheme.primary)
                     )
                 }
             }
         }
         Text(
             text = label,
-            color = Color.White,
+            color = if (selected) scheme.primary else scheme.onSurface,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

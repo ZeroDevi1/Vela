@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,11 +91,12 @@ internal fun DownloadQualityPicker(
         else onSelected(DownloadQualitySelection(profile))
     }
 
+    val scheme = MaterialTheme.colorScheme
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF10131A)
+            color = scheme.surfaceContainerLow
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 val step = when {
@@ -196,6 +198,7 @@ private fun StepContent(
     onDismiss: () -> Unit,
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) {
@@ -203,7 +206,7 @@ private fun StepContent(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = "Back",
-                        tint = Color.White,
+                        tint = scheme.onSurface,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -221,7 +224,7 @@ private fun StepContent(
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel), color = Color.White.copy(alpha = 0.8f))
+                Text(stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
             }
         }
     }
@@ -229,6 +232,7 @@ private fun StepContent(
 
 @Composable
 private fun PickerHeader(title: String, subtitle: String) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -237,19 +241,19 @@ private fun PickerHeader(title: String, subtitle: String) {
             modifier = Modifier
                 .size(42.dp)
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color(0xFF22D3EE), Color(0xFF0284C7)))),
+                .background(scheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.HighQuality,
                 contentDescription = null,
-                tint = Color.White,
+                tint = scheme.onPrimaryContainer,
                 modifier = Modifier.size(20.dp)
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(text = title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-            Text(text = subtitle, color = Color.White.copy(alpha = 0.64f), fontSize = 12.sp)
+            Text(text = title, color = scheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            Text(text = subtitle, color = scheme.onSurfaceVariant, fontSize = 12.sp)
         }
     }
 }
@@ -262,34 +266,35 @@ private fun QualityRow(
     showArrow: Boolean = false,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF1E293B).copy(alpha = 0.6f))
+            .background(scheme.surfaceContainer)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                text = title, color = Color.White, fontSize = 14.sp,
+                text = title, color = scheme.onSurface, fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = subtitle, color = Color.White.copy(alpha = 0.58f),
+                    text = subtitle, color = scheme.onSurfaceVariant,
                     fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
         }
         if (trailingText != null) {
-            Text(text = trailingText, color = Color(0xFF22D3EE), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(text = trailingText, color = scheme.primary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         }
         if (showArrow) {
             Icon(
                 imageVector = Icons.Rounded.ChevronRight, contentDescription = null,
-                tint = Color.White.copy(alpha = 0.5f),
+                tint = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp).size(18.dp)
             )
         }

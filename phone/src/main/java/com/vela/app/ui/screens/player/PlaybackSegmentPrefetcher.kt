@@ -373,7 +373,11 @@ internal class PlaybackSegmentPrefetcher(
         val targetByte = ((request.targetMs.toDouble() / request.totalDurationMs.toDouble()) * totalSize)
             .toLong()
             .coerceIn(0L, totalSize - 1L)
-        val startByte = alignDown((targetByte - SEEK_LEAD_IN_BYTES).coerceAtLeast(0L))
+        // VBR 片源精准跳转会先回溯到目标前的最近关键帧（通常早 1~2 秒），
+        // 适当加宽前置窗口可避免跳转瞬间二次发起网络 Range 请求。
+        val leadInBytes = estimatedBytesForDuration(SEEK_LEAD_IN_DURATION_MS)
+            .coerceIn(MIN_SEEK_LEAD_IN_BYTES, MAX_SEEK_LEAD_IN_BYTES)
+        val startByte = alignDown((targetByte - leadInBytes).coerceAtLeast(0L))
         val desiredSpan = estimatedBytesForDuration(PRIORITY_SEEK_WINDOW_MS)
             .coerceIn(MIN_PRIORITY_SEEK_BYTES, MAX_PRIORITY_SEEK_BYTES)
         val targetEnd = (targetByte + desiredSpan).coerceAtMost(totalSize)
@@ -497,13 +501,15 @@ internal class PlaybackSegmentPrefetcher(
         private const val MAX_METERED_HORIZON_BYTES = 192L * MEBIBYTE
         private const val FRONTIER_TRUST_WINDOW_BYTES = 32L * MEBIBYTE
         private const val DEFAULT_FALLBACK_BITRATE_BPS = 12_000_000L
-        private const val SEEK_LEAD_IN_BYTES = 512L * 1024L
-        private const val MIN_BUFFERED_SEEK_DURATION_MS = 1_500L
-        private const val PRIORITY_SEEK_WINDOW_MS = 2_500L
+        private const val SEEK_LEAD_IN_DURATION_MS = 1_500L
+        private const val MIN_SEEK_LEAD_IN_BYTES = 1_536L * 1024L
+        private const val MAX_SEEK_LEAD_IN_BYTES = 4L * MEBIBYTE
+        private const val MIN_BUFFERED_SEEK_DURATION_MS = 1_800L
+        private const val PRIORITY_SEEK_WINDOW_MS = 3_000L
         private const val MIN_CHECK_BYTES = 1L * MEBIBYTE
         private const val MAX_CHECK_BYTES = 4L * MEBIBYTE
         private const val MIN_PRIORITY_SEEK_BYTES = 2L * MEBIBYTE
-        private const val MAX_PRIORITY_SEEK_BYTES = 8L * MEBIBYTE
+        private const val MAX_PRIORITY_SEEK_BYTES = 10L * MEBIBYTE
         private const val PRIORITY_SEEK_TIMEOUT_MS = 3_500L
         private const val PRIORITY_SEEK_NETWORK_TIMEOUT_MS = 10_000
         private const val TRAILER_FILTER_MAX_BYTES = 6L * MEBIBYTE

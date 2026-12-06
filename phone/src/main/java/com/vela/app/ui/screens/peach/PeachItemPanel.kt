@@ -93,12 +93,12 @@ fun PeachItemPanel(
                     Icon(
                         if (star <= stars) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         contentDescription = stringResource(R.string.peach_rate_stars, star),
-                        tint = if (star <= stars) Color(0xFFFFC107) else Color.White.copy(alpha = 0.5f)
+                        tint = if (star <= stars) Color(0xFFFFB300) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
                     )
                 }
             }
             current.oCount?.takeIf { it > 0 }?.let {
-                Text("O × $it", color = Color.White.copy(alpha = 0.7f), modifier = Modifier.padding(start = 8.dp))
+                Text("O × $it", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 8.dp))
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

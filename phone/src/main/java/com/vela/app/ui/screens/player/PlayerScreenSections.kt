@@ -499,11 +499,11 @@ internal fun BoxScope.PlayerOverlayHost(
         onWatchNextEpisode()
     }
 
-    // 短暂加载（<280ms）不出加载圈，避免每次 seek 都闪一下。
+    // 短暂加载（<280ms）或跳转柔光过渡期内（<1150ms）不出加载圈，避免每次 seek 闪现转圈打断观感。
     var showLoadingOverlay by remember { mutableStateOf(false) }
-    LaunchedEffect(playerState.isLoading) {
+    LaunchedEffect(playerState.isLoading, viewModel.isSeekTransitionActive) {
         if (playerState.isLoading) {
-            delay(280)
+            delay(if (viewModel.isSeekTransitionActive) 1_150L else 280L)
             showLoadingOverlay = true
         } else {
             showLoadingOverlay = false

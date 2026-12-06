@@ -61,10 +61,12 @@ import com.vela.player.core.MIN_VIDEO_WIDTH_FRACTION
 import com.vela.player.preferences.PlayerBehaviorPreferences
 import com.vela.player.preferences.PlayerPreferences
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -130,7 +132,16 @@ class PlayerViewModel @Inject constructor(
     /** 正在后台预缓冲等待跳转的目标位置（毫秒）；null 表示无挂起跳转。 */
     var pendingSeekTargetMs: Long? by mutableStateOf(null)
         private set
+    /** 跳转音画无缝过渡遮罩是否处于压暗淡出状态，供画面层平滑动画驱动。 */
+    var isSeekTransitionVeilVisible: Boolean by mutableStateOf(false)
+        private set
+    /** 是否处于跳转无缝过渡期间（期间抑制短暂加载圈闪烁）。 */
+    var isSeekTransitionActive: Boolean by mutableStateOf(false)
+        private set
     private var pendingSeekJob: Job? = null
+    @Volatile
+    private var pendingSeekReadySignal: CompletableDeferred<Unit>? = null
+    private var transitionAudioAttenuated: Boolean = false
     private var activePlayerEngine: String = PlayerPreferences.DEFAULT_PLAYER_ENGINE
     private var initializationJob: Job? = null
 
@@ -1303,35 +1314,85 @@ class PlayerViewModel @Inject constructor(
     fun seekTo(position: Long, exact: Boolean = true) {
         val duration = getDuration()
         val target = if (duration > 0L) position.coerceIn(0L, duration) else position.coerceAtLeast(0L)
-        cancelPendingSeek()
+        val alreadyUnderVeil = isSeekTransitionVeilVisible
+        cancelPendingSeek(restoreTransition = false)
 
         val prefetcher = segmentPrefetcher
         val currentPos = getCurrentPosition()
+        val jumpDistanceMs = kotlin.math.abs(target - currentPos)
+        val playingOrTransitioning = isPlayingNow() || alreadyUnderVeil
         val shouldPrebufferBeforeJump = prefetcher != null &&
-            isPlayingNow() &&
+            playingOrTransitioning &&
             duration > 0L &&
-            kotlin.math.abs(target - currentPos) > SEEK_PREBUFFER_MIN_JUMP_MS &&
+            jumpDistanceMs > SEEK_PREBUFFER_MIN_JUMP_MS &&
             !isPositionAlreadyBuffered(target, currentPos, duration)
+        val shouldUseFadeTransition = playingOrTransitioning &&
+            duration > 0L &&
+            (shouldPrebufferBeforeJump || jumpDistanceMs > SEEK_FADE_MIN_JUMP_MS || alreadyUnderVeil)
 
-        if (shouldPrebufferBeforeJump) {
-            pendingSeekTargetMs = target
-            pendingSeekJob = viewModelScope.launch {
-                try {
-                    prefetcher.awaitPrioritySeekPrefetch(
-                        targetMs = target,
-                        totalDurationMs = duration
-                    )
-                } finally {
-                    if (pendingSeekTargetMs == target) {
-                        pendingSeekTargetMs = null
-                    }
-                }
-                performImmediateSeek(target, exact)
+        if (!shouldUseFadeTransition) {
+            if (alreadyUnderVeil || transitionAudioAttenuated) {
+                resetSeekTransitionVisualsAndAudio()
             }
+            performImmediateSeek(target, exact)
             return
         }
 
-        performImmediateSeek(target, exact)
+        pendingSeekJob = viewModelScope.launch {
+            try {
+                // 1. 若目标位置尚未落盘缓存，先在当前画面流畅播放期间后台高优预缓冲（若已在遮罩下则继续隐藏预缓冲）。
+                if (shouldPrebufferBeforeJump && prefetcher != null) {
+                    pendingSeekTargetMs = target
+                    try {
+                        prefetcher.awaitPrioritySeekPrefetch(
+                            targetMs = target,
+                            totalDurationMs = duration
+                        )
+                    } finally {
+                        if (pendingSeekTargetMs == target) {
+                            pendingSeekTargetMs = null
+                        }
+                    }
+                }
+
+                // 2. 柔光淡出（画面 130ms 压暗 + 音频平滑衰减至静音），消除硬冻结与音频突断。
+                isSeekTransitionActive = true
+                if (!isSeekTransitionVeilVisible) {
+                    isSeekTransitionVeilVisible = true
+                    fadePlayerAudioVolume(
+                        fromFactor = 1f,
+                        toFactor = 0f,
+                        durationMs = SEEK_FADE_OUT_MS
+                    )
+                }
+
+                // 3. 在柔黑遮罩下静默执行解码器跳转，并等待目标首帧与音画时钟对齐。
+                val readySignal = CompletableDeferred<Unit>()
+                pendingSeekReadySignal = readySignal
+                performImmediateSeek(target, exact)
+                withTimeoutOrNull(SEEK_READY_WAIT_TIMEOUT_MS) {
+                    readySignal.await()
+                }
+                if (pendingSeekReadySignal === readySignal) {
+                    pendingSeekReadySignal = null
+                }
+                // 留出约 2 帧上屏余量，确保目标首帧已提交到 SurfaceView 后再揭开遮罩。
+                delay(SEEK_POST_READY_SETTLE_MS)
+
+                // 4. 画面柔和淡入 + 音频平滑回升，呈现自然无缝过渡。
+                isSeekTransitionVeilVisible = false
+                fadePlayerAudioVolume(
+                    fromFactor = 0f,
+                    toFactor = 1f,
+                    durationMs = SEEK_FADE_IN_AUDIO_MS
+                )
+                isSeekTransitionActive = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                resetSeekTransitionVisualsAndAudio()
+            }
+        }
     }
 
     private fun isPositionAlreadyBuffered(
@@ -1362,11 +1423,65 @@ class PlayerViewModel @Inject constructor(
         playbackReporter.onPlaybackPositionDiscontinuity()
     }
 
-    private fun cancelPendingSeek() {
+    private suspend fun fadePlayerAudioVolume(
+        fromFactor: Float,
+        toFactor: Float,
+        durationMs: Long
+    ) {
+        val steps = (durationMs / SEEK_AUDIO_FADE_STEP_MS).toInt().coerceAtLeast(1)
+        val baseVolume = _playerState.value.volume.coerceIn(0f, 1f)
+        transitionAudioAttenuated = toFactor < 0.99f
+        for (step in 1..steps) {
+            val linear = step.toFloat() / steps.toFloat()
+            // 淡出用柔和二次曲线，淡入用缓出曲线，听感更自然无突兀。
+            val eased = if (toFactor < fromFactor) {
+                linear * linear
+            } else {
+                1f - (1f - linear) * (1f - linear)
+            }
+            val factor = (fromFactor + (toFactor - fromFactor) * eased).coerceIn(0f, 1f)
+            applyPlayerAudioGain(baseVolume * factor)
+            if (step < steps) {
+                delay(SEEK_AUDIO_FADE_STEP_MS)
+            }
+        }
+        transitionAudioAttenuated = toFactor < 0.99f
+        if (!transitionAudioAttenuated) {
+            applyPlayerAudioGain(baseVolume)
+        }
+    }
+
+    private fun applyPlayerAudioGain(gain: Float) {
+        val clamped = gain.coerceIn(0f, 1f)
+        exoPlayer?.volume = clamped
+        mpvPlayer?.setVolume(clamped)
+    }
+
+    private fun notifySeekFrameReady() {
+        pendingSeekReadySignal?.complete(Unit)
+    }
+
+    private fun resetSeekTransitionVisualsAndAudio() {
+        pendingSeekReadySignal?.complete(Unit)
+        pendingSeekReadySignal = null
+        isSeekTransitionVeilVisible = false
+        isSeekTransitionActive = false
+        if (transitionAudioAttenuated) {
+            transitionAudioAttenuated = false
+            applyPlayerAudioGain(_playerState.value.volume)
+        }
+    }
+
+    private fun cancelPendingSeek(restoreTransition: Boolean = true) {
         pendingSeekJob?.cancel()
         pendingSeekJob = null
         pendingSeekTargetMs = null
+        pendingSeekReadySignal?.complete(Unit)
+        pendingSeekReadySignal = null
         segmentPrefetcher?.cancelPrioritySeek()
+        if (restoreTransition) {
+            resetSeekTransitionVisualsAndAudio()
+        }
     }
 
     fun play() {
@@ -1931,9 +2046,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun setVolume(volume: Float) {
-        exoPlayer?.volume = volume
-        mpvPlayer?.setVolume(volume)
         _playerState.value = _playerState.value.copy(volume = volume)
+        if (!transitionAudioAttenuated) {
+            applyPlayerAudioGain(volume)
+        }
     }
 
     fun setBrightness(brightness: Float) {
@@ -2475,6 +2591,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onReady() {
+                notifySeekFrameReady()
                 val wasPlaying = _playerState.value.isPlaying
                 hasHandledPlaybackCompletion = false
                 _playerState.value = _playerState.value.copy(
@@ -2955,6 +3072,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             if (playbackState == Player.STATE_READY) {
+                notifySeekFrameReady()
                 hasHandledPlaybackCompletion = false
                 applyPendingTrackSelectionsIfNeeded()
                 updateTrackInformation()
@@ -3029,6 +3147,9 @@ class PlayerViewModel @Inject constructor(
             )
 
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                if (exoPlayer?.playbackState == Player.STATE_READY) {
+                    notifySeekFrameReady()
+                }
                 playbackReporter.onPlaybackPositionDiscontinuity()
             }
         }
@@ -3110,6 +3231,18 @@ private const val SCRUB_SWEEP_GAP_MS = 40L
 private const val SCRUB_SWEEP_MAX_FAILURES = 4
 /** 跳转距离超过该值且目标未缓存时，启用后台预缓冲后再跳转。 */
 private const val SEEK_PREBUFFER_MIN_JUMP_MS = 1_500L
+/** 播放中跳转距离超过该值时，启用柔光音画淡入淡出过渡，消除解码切帧停顿感。 */
+private const val SEEK_FADE_MIN_JUMP_MS = 1_200L
+/** 跳转前画面与音频柔和淡出时长（毫秒）。 */
+private const val SEEK_FADE_OUT_MS = 130L
+/** 跳转后音频柔和淡入时长（毫秒）。 */
+private const val SEEK_FADE_IN_AUDIO_MS = 180L
+/** 音频渐变步长（毫秒）。 */
+private const val SEEK_AUDIO_FADE_STEP_MS = 18L
+/** 遮罩下等待目标首帧解码完成的最长兜底时间（毫秒）。 */
+private const val SEEK_READY_WAIT_TIMEOUT_MS = 1_500L
+/** 首帧就绪后等待 SurfaceView 提交呈现的微短余量（毫秒）。 */
+private const val SEEK_POST_READY_SETTLE_MS = 36L
 
 /**
  * 进度预览要打开的片源。

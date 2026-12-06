@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -179,6 +180,7 @@ internal fun DetailInfoRow(
     value: String,
     fillWidth: Boolean = true
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
         verticalAlignment = Alignment.CenterVertically
@@ -186,13 +188,13 @@ internal fun DetailInfoRow(
         Text(
             text = "$label  ",
             fontSize = 13.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             fontWeight = FontWeight.SemiBold
         )
         Text(
             text = value,
             fontSize = 13.sp,
-            color = Color.White.copy(alpha = 0.78f),
+            color = scheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -274,6 +276,8 @@ internal fun OptionSelectorRow(
     onOptionSelected: (String) -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -282,7 +286,7 @@ internal fun OptionSelectorRow(
         Text(
             text = "$label  ",
             fontSize = 13.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             fontWeight = FontWeight.SemiBold
         )
         Surface(
@@ -290,8 +294,9 @@ internal fun OptionSelectorRow(
                 .fillMaxWidth()
                 .heightIn(min = 38.dp)
                 .clickable { showDialog = true },
-            color = Color(0xFF1F1F24),
-            shape = RoundedCornerShape(16.dp)
+            color = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = if (isLightTheme) 0.7f else 0.35f))
         ) {
             Row(
                 modifier = Modifier
@@ -305,7 +310,7 @@ internal fun OptionSelectorRow(
                 }
                 Text(
                     text = displayText,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -314,7 +319,7 @@ internal fun OptionSelectorRow(
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = scheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -328,16 +333,16 @@ internal fun OptionSelectorRow(
         ) {
             Surface(
                 modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 420.dp),
-                shape = RoundedCornerShape(20.dp),
-                color = Color.Black,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                shape = RoundedCornerShape(24.dp),
+                color = scheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = scheme.onSurface,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -349,14 +354,14 @@ internal fun OptionSelectorRow(
                         options.forEach { option ->
                             val isSelected = option == selectedOption
                             val badges = remember(option) { matchingBadges(option) }
-                            val shape = RoundedCornerShape(10.dp)
+                            val shape = RoundedCornerShape(12.dp)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(
                                         if (isSelected) Modifier
-                                            .background(Color.White.copy(alpha = 0.10f), shape)
-                                            .border(1.dp, Color.White.copy(alpha = 0.25f), shape)
+                                            .background(scheme.secondaryContainer, shape)
+                                            .border(1.dp, scheme.primary.copy(alpha = 0.35f), shape)
                                         else Modifier
                                     )
                                     .clip(shape)
@@ -370,8 +375,8 @@ internal fun OptionSelectorRow(
                                 Text(
                                     text = localizedTrackOption(option),
                                     fontSize = 13.sp,
-                                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.75f),
-                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.85f),
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
@@ -382,7 +387,8 @@ internal fun OptionSelectorRow(
                                         modifier = Modifier
                                             .height(badge.h.dp)
                                             .widthIn(min = badge.w.dp)
-                                            .background(Color.White.copy(alpha = 0.9f), RoundedCornerShape(4.dp))
+                                            .background(Color.White.copy(alpha = 0.92f), RoundedCornerShape(4.dp))
+                                            .border(0.5.dp, scheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
                                             .padding(horizontal = 3.dp, vertical = 2.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -399,7 +405,7 @@ internal fun OptionSelectorRow(
                                     Icon(
                                         imageVector = Icons.Default.Check,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = scheme.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }

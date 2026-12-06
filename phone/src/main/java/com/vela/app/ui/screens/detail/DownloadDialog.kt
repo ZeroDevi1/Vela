@@ -59,12 +59,13 @@ internal fun FailureDialog(
     message: String,
     onDismiss: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF1A1C22),
-        titleContentColor = Color.White,
-        textContentColor = Color.White.copy(alpha = 0.92f),
-        shape = RoundedCornerShape(16.dp),
+        containerColor = scheme.surfaceContainerLow,
+        titleContentColor = scheme.onSurface,
+        textContentColor = scheme.onSurfaceVariant,
+        shape = RoundedCornerShape(24.dp),
         title = {
             Text(
                 text = "Download Failed",
@@ -79,7 +80,7 @@ internal fun FailureDialog(
             TextButton(
                 onClick = onDismiss,
                 colors = ButtonDefaults.textButtonColors(
-                    contentColor = Color(0xFF22D3EE)
+                    contentColor = scheme.primary
                 )
             ) {
                 Text(stringResource(R.string.ok), fontWeight = FontWeight.SemiBold)
@@ -115,13 +116,14 @@ internal fun DownloadDialog(
     val overflowBytes = (selectedBytes - availableBytes).coerceAtLeast(0L)
     val remainingBytes = (availableBytes - selectedBytes).coerceAtLeast(0L)
 
+    val scheme = MaterialTheme.colorScheme
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
             shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF10131A)
+            color = scheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
@@ -135,20 +137,13 @@ internal fun DownloadDialog(
                         modifier = Modifier
                             .size(42.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        Color(0xFF22D3EE),
-                                        Color(0xFF0284C7)
-                                    )
-                                )
-                            ),
+                            .background(scheme.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Download,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = scheme.onPrimaryContainer,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -156,13 +151,13 @@ internal fun DownloadDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = title,
-                            color = Color.White,
+                            color = scheme.onSurface,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
                         Text(
                             text = subtitle,
-                            color = Color.White.copy(alpha = 0.74f),
+                            color = scheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
                     }
@@ -171,20 +166,20 @@ internal fun DownloadDialog(
                 StorageMetricBar(
                     label = "Available",
                     value = formatStorageBytesUi(availableBytes),
-                    accent = Color(0xFF38BDF8)
+                    accent = scheme.primary
                 )
                 StorageMetricBar(
                     label = "Selected",
                     value = formatStorageBytesUi(selectedBytes),
-                    accent = Color(0xFF67E8F9)
+                    accent = scheme.tertiary
                 )
                 StorageMetricBar(
                     label = if (exceedsAvailable) "Over By" else "Will Remain",
                     value = formatStorageBytesUi(if (exceedsAvailable) overflowBytes else remainingBytes),
-                    accent = if (exceedsAvailable) Color(0xFFF97316) else Color(0xFF34D399)
+                    accent = if (exceedsAvailable) scheme.error else Color(0xFF16A34A)
                 )
 
-                HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                HorizontalDivider(color = scheme.outlineVariant.copy(alpha = 0.45f))
 
                 LazyColumn(
                     modifier = Modifier
@@ -199,8 +194,8 @@ internal fun DownloadDialog(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
-                                    if (isSelected) Color(0xFF1E293B)
-                                    else Color(0xFF141923)
+                                    if (isSelected) scheme.secondaryContainer
+                                    else scheme.surfaceContainer
                                 )
                                 .clickable {
                                     setSelected(option.id, !isSelected)
@@ -214,9 +209,9 @@ internal fun DownloadDialog(
                                     setSelected(option.id, checked)
                                 },
                                 colors = CheckboxDefaults.colors(
-                                    checkedColor = Color(0xFF22D3EE),
-                                    uncheckedColor = Color.White.copy(alpha = 0.5f),
-                                    checkmarkColor = Color.Black
+                                    checkedColor = scheme.primary,
+                                    uncheckedColor = scheme.onSurfaceVariant,
+                                    checkmarkColor = scheme.onPrimary
                                 )
                             )
                             Column(
@@ -225,7 +220,7 @@ internal fun DownloadDialog(
                             ) {
                                 Text(
                                     text = option.title,
-                                    color = Color.White,
+                                    color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
@@ -235,7 +230,7 @@ internal fun DownloadDialog(
                                 if (!subtitle.isNullOrBlank()) {
                                     Text(
                                         text = subtitle,
-                                        color = Color.White.copy(alpha = 0.68f),
+                                        color = scheme.onSurfaceVariant,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -245,7 +240,7 @@ internal fun DownloadDialog(
                             Spacer(modifier = Modifier.size(8.dp))
                             Text(
                                 text = formatStorageBytesUi(option.requiredBytes),
-                                color = Color.White.copy(alpha = 0.92f),
+                                color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
@@ -261,7 +256,7 @@ internal fun DownloadDialog(
                     TextButton(
                         onClick = onDismiss,
                         colors = ButtonDefaults.textButtonColors(
-                            contentColor = Color.White.copy(alpha = 0.8f)
+                            contentColor = scheme.onSurfaceVariant
                         )
                     ) {
                         Text(stringResource(R.string.cancel))
@@ -271,10 +266,10 @@ internal fun DownloadDialog(
                         onClick = { onConfirm(selectedIds) },
                         enabled = selectedIds.isNotEmpty() && !exceedsAvailable,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF22D3EE),
-                            contentColor = Color.Black,
-                            disabledContainerColor = Color(0xFF23313C),
-                            disabledContentColor = Color.White.copy(alpha = 0.55f)
+                            containerColor = scheme.primary,
+                            contentColor = scheme.onPrimary,
+                            disabledContainerColor = scheme.surfaceContainerHigh,
+                            disabledContentColor = scheme.onSurfaceVariant
                         )
                     ) {
                         Text(
@@ -294,10 +289,11 @@ private fun StorageMetricBar(
     value: String,
     accent: Color
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF141923)
+        color = scheme.surfaceContainer
     ) {
         Row(
             modifier = Modifier
@@ -314,13 +310,13 @@ private fun StorageMetricBar(
             Spacer(modifier = Modifier.size(8.dp))
             Text(
                 text = label,
-                color = Color.White.copy(alpha = 0.78f),
+                color = scheme.onSurfaceVariant,
                 fontSize = 11.sp,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = value,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold
             )

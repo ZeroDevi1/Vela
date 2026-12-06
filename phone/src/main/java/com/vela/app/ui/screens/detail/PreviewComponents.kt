@@ -82,11 +82,12 @@ fun EpisodePreviewCard(
                 )
             },
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF1A1A1A)
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        shape = RoundedCornerShape(12.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
     ) {
+        val scheme = MaterialTheme.colorScheme
         Box {
             Column {
                 // Episode thumbnail
@@ -94,7 +95,7 @@ fun EpisodePreviewCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(thumbnailHeight)
-                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
                 ) {
                     episodeImageUrl?.let { imageUrl ->
                         JellyfinPosterImage(
@@ -108,13 +109,13 @@ fun EpisodePreviewCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xFF2A2A2A)),
+                                .background(scheme.surfaceContainerHigh),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = "Episode",
-                                tint = Color.White.copy(alpha = 0.5f),
+                                tint = scheme.onSurfaceVariant.copy(alpha = 0.5f),
                                 modifier = Modifier.size(48.dp)
                             )
                         }
@@ -219,7 +220,7 @@ fun EpisodePreviewCard(
                         text = episode.name ?: "Unknown Episode",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = scheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp
@@ -234,7 +235,7 @@ fun EpisodePreviewCard(
                             Text(
                                 text = CodecUtils.formatRuntime(ticks),
                                 fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.7f)
+                                color = scheme.onSurfaceVariant
                             )
                         }
 
@@ -243,7 +244,7 @@ fun EpisodePreviewCard(
                             Text(
                                 text = "• $year",
                                 fontSize = 12.sp,
-                                color = Color.White.copy(alpha = 0.7f)
+                                color = scheme.onSurfaceVariant
                             )
                         }
                     }
@@ -253,7 +254,7 @@ fun EpisodePreviewCard(
                         Text(
                             text = overview,
                             fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.8f),
+                            color = scheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 16.sp
@@ -291,7 +292,8 @@ fun EpisodePreviewCard(
                         Button(
                             onClick = onPreviewClick,
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF00BCD4)
+                                containerColor = scheme.primary,
+                                contentColor = scheme.onPrimary
                             ),
                             shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.fillMaxWidth()

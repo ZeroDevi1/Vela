@@ -34,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -116,11 +117,12 @@ internal fun DetailOverflowSheet(
     val subtitle = episodeHeaderText(item)
         ?: item.productionYear?.toString()
 
+    val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF161616),
-        scrimColor = Color.Black.copy(alpha = 0.62f),
+        containerColor = scheme.surfaceContainerLow,
+        scrimColor = Color.Black.copy(alpha = 0.50f),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {
         Column(
@@ -150,7 +152,7 @@ internal fun DetailOverflowSheet(
                             }
                         )
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF2A2A2A))
+                        .background(scheme.surfaceContainerHigh)
                         .clickable(
                             enabled = posterUrl != null,
                             onClickLabel = stringResource(R.string.image_viewer_open),
@@ -175,7 +177,7 @@ internal fun DetailOverflowSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
-                        color = Color.White,
+                        color = scheme.onSurface,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -184,7 +186,7 @@ internal fun DetailOverflowSheet(
                     if (!subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
-                            color = Color.White.copy(alpha = 0.62f),
+                            color = scheme.onSurfaceVariant,
                             fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -237,7 +239,7 @@ internal fun DetailOverflowSheet(
             }
             HorizontalDivider(
                 modifier = Modifier.padding(vertical = 8.dp),
-                color = Color.White.copy(alpha = 0.08f)
+                color = scheme.outlineVariant.copy(alpha = 0.45f)
             )
             if (isAdministrator) {
                 DetailOverflowAction(
@@ -311,18 +313,18 @@ internal fun DetailOverflowSheet(
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            containerColor = Color(0xFF1A1C22),
+            containerColor = scheme.surfaceContainerLow,
             title = {
                 Text(
                     text = stringResource(R.string.item_action_delete),
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontWeight = FontWeight.SemiBold
                 )
             },
             text = {
                 Text(
                     text = stringResource(R.string.item_action_confirm_delete),
-                    color = Color.White.copy(alpha = 0.9f)
+                    color = scheme.onSurfaceVariant
                 )
             },
             confirmButton = {
@@ -340,12 +342,12 @@ internal fun DetailOverflowSheet(
                         }
                     }
                 ) {
-                    Text(stringResource(R.string.delete), color = Color(0xFFFF6B6B))
+                    Text(stringResource(R.string.delete), color = scheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) {
-                    Text(stringResource(R.string.cancel), color = Color.White)
+                    Text(stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
                 }
             }
         )
@@ -359,6 +361,7 @@ private fun DetailOverflowAction(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -370,13 +373,13 @@ private fun DetailOverflowAction(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White.copy(alpha = if (enabled) 0.86f else 0.3f),
+            tint = scheme.onSurface.copy(alpha = if (enabled) 0.86f else 0.3f),
             modifier = Modifier.size(22.dp)
         )
         Spacer(modifier = Modifier.width(14.dp))
         Text(
             text = label,
-            color = Color.White.copy(alpha = if (enabled) 0.92f else 0.4f),
+            color = scheme.onSurface.copy(alpha = if (enabled) 0.92f else 0.4f),
             fontSize = 16.sp
         )
     }

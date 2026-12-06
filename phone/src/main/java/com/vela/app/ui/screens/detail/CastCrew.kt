@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -31,6 +32,7 @@ internal fun DirectorCreditRow(
 ) {
     if (directors.isEmpty()) return
 
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -40,7 +42,7 @@ internal fun DirectorCreditRow(
         Text(
             text = label,
             fontSize = 13.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             fontWeight = FontWeight.SemiBold
         )
 
@@ -56,7 +58,8 @@ internal fun DirectorCreditRow(
                 Text(
                     text = name + if (index < directors.lastIndex) ", " else "",
                     fontSize = 13.sp,
-                    color = Color(0xFF89ECFF),
+                    color = scheme.primary,
+                    fontWeight = FontWeight.Medium,
                     modifier = Modifier.clickable(enabled = canOpenPerson) {
                         personId?.let(onPersonClick)
                     }

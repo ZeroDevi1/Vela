@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -219,6 +220,13 @@ fun CompactTopLogo(
     overlayTitle: String? = null
 ) {
     val context = LocalContext.current
+    val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    // ClearLogo 资源多为白色透明 PNG，浅色模式下采用深曜石色胶囊底确保清晰可见。
+    val logoChipContainer = if (isLightTheme) {
+        Color(0xFF171B26).copy(alpha = 0.90f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+    }
 
     CompactTopChip(
         modifier = modifier
@@ -228,6 +236,7 @@ fun CompactTopLogo(
         width = width,
         height = height,
         shape = shape,
+        containerColor = logoChipContainer,
         onClick = onClick
     ) {
         JellyfinPosterImage(

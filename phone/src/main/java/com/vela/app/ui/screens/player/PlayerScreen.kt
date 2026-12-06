@@ -9,6 +9,10 @@ import android.view.View
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -24,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -57,6 +62,33 @@ import com.vela.player.preferences.PlayerPreferences
 import com.vela.app.playback.SystemMediaSessionEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+
+/**
+ * 跳转音画无缝过渡时的柔黑幕布，独立重组避免牵动整页播放界面；
+ * 静止隐藏时直接跳过绘制，保持正常播放零过度绘制开销。
+ */
+@Composable
+private fun SeekTransitionVeil(
+    visible: () -> Boolean
+) {
+    val targetVisible = visible()
+    val alpha by animateFloatAsState(
+        targetValue = if (targetVisible) 0.96f else 0f,
+        animationSpec = if (targetVisible) {
+            tween(durationMillis = 130, easing = FastOutLinearInEasing)
+        } else {
+            tween(durationMillis = 220, easing = LinearOutSlowInEasing)
+        },
+        label = "seekTransitionVeilAlpha"
+    )
+    if (alpha <= 0.002f) return
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { this.alpha = alpha }
+            .background(Color.Black)
+    )
+}
 
 /**
  * Player state data class to group related states
@@ -569,6 +601,11 @@ fun PlayerScreen(
             vrSensorRotation = vrGyroscopeAvailable && vrGyroscope,
             onSphericalTouchTarget = { vrSphericalView = it },
             modifier = Modifier.fillMaxSize()
+        )
+
+        // 跳转柔光过渡遮罩：位于视频画面之上、控制层之下，淡出隐藏切帧停顿、首帧就绪后平滑淡入。
+        SeekTransitionVeil(
+            visible = { viewModel.isSeekTransitionVeilVisible }
         )
 
         PlayerGestureLayer(

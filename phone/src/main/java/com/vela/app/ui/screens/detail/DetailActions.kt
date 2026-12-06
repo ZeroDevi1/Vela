@@ -16,12 +16,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -122,14 +124,16 @@ internal fun ActionSection(
                 }
             }
 
+            val scheme = MaterialTheme.colorScheme
+            val isLightTheme = scheme.background.luminance() > 0.5f
             OutlinedButton(
                 onClick = onOverflowClick,
                 modifier = Modifier.size(buttonHeight),
                 shape = CircleShape,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
+                border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.7f)),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Color(0xFF1F1F24),
-                    contentColor = Color.White
+                    containerColor = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
+                    contentColor = scheme.onSurface
                 ),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
             ) {
@@ -181,6 +185,8 @@ internal fun SeriesActionSection(
                 .weight(1f)
                 .height(buttonHeight)
         ) {
+            val scheme = MaterialTheme.colorScheme
+            val isLightTheme = scheme.background.luminance() > 0.5f
             OutlinedButton(
                 onClick = {
                     if (hasActiveSeriesDownloads) {
@@ -193,11 +199,11 @@ internal fun SeriesActionSection(
                 shape = RoundedCornerShape(24.dp),
                 border = BorderStroke(
                     1.dp,
-                    Color.White.copy(alpha = 0.18f)
+                    scheme.outlineVariant.copy(alpha = 0.7f)
                 ),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Color(0xFF1F1F24),
-                    contentColor = Color.White
+                    containerColor = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
+                    contentColor = scheme.onSurface
                 )
             ) {
                 DownloadContent(

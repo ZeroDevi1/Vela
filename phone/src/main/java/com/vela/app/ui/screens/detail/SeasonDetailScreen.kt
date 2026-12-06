@@ -17,7 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -302,22 +304,46 @@ fun SeasonDetailScreen(
             }
         }
         else -> {
-            Box(modifier = Modifier.fillMaxSize()) {
+            val scheme = MaterialTheme.colorScheme
+            val isLightTheme = scheme.background.luminance() > 0.5f
+            val stageShape = remember { RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp) }
+            val darkFade = remember(scheme.background) { heroBottomFadeGradient(scheme.background) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.background)
+            ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black),
+                    .background(scheme.background),
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
                 item {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        val heroModifier = if (isLightTheme) {
+                            Modifier
+                                .fillMaxWidth()
+                                .shadow(
+                                    elevation = 12.dp,
+                                    shape = stageShape,
+                                    ambientColor = Color(0xFF0A1628).copy(alpha = 0.22f),
+                                    spotColor = Color(0xFF0A1628).copy(alpha = 0.26f)
+                                )
+                                .clip(stageShape)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        }
                         DetailBackdropHero(
                             imageUrl = currentHeroImageUrl,
                             contentDescription = seasonName,
                             heroHeight = heroHeight,
-                            bottomFadeHeight = 120.dp,
+                            modifier = heroModifier,
+                            bottomFadeHeight = if (isLightTheme) 144.dp else 120.dp,
+                            overlayGradient = if (isLightTheme) lightStageHeroOverlayGradient else heroOverlayGradient,
+                            bottomFadeGradient = if (isLightTheme) lightStageHeroBottomFadeGradient else darkFade,
                             onImageClick = currentHeroImageUrl?.let { url ->
                                 { heroPreviewUrl = detailHeroPreviewUrl(url) }
                             },
@@ -326,63 +352,113 @@ fun SeasonDetailScreen(
                                     heroImageIndex += 1
                                 }
                             }
-                        )
+                        ) {
+                            if (isLightTheme) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .fillMaxWidth(0.86f)
+                                        .padding(horizontal = 16.dp, vertical = 18.dp)
+                                        .height(58.dp)
+                                        .then(seriesOverviewModifier),
+                                    contentAlignment = Alignment.BottomStart
+                                ) {
+                                    if (showLogoImage) {
+                                        JellyfinPosterImage(
+                                            context = context,
+                                            imageUrl = currentLogoImageUrl,
+                                            contentDescription = seasonName,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .compactHeaderLogo(logoCompactProgress.value),
+                                            contentScale = ContentScale.Fit,
+                                            alignment = Alignment.BottomStart,
+                                            onErrorStateChange = { hasError ->
+                                                if (hasError) {
+                                                    if (logoImageIndex < logoImageCandidates.lastIndex) {
+                                                        logoImageIndex += 1
+                                                    } else {
+                                                        logoLoadError = true
+                                                    }
+                                                } else {
+                                                    logoLoadError = false
+                                                }
+                                            }
+                                        )
+                                    } else if (!reserveLogoSpace) {
+                                        Text(
+                                            text = fallbackHeaderTitle,
+                                            fontSize = 20.sp,
+                                            lineHeight = 24.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .offset(y = (-22).dp)
-                                .padding(horizontal = 16.dp),
+                                .then(
+                                    if (isLightTheme) Modifier.padding(top = 16.dp, start = 16.dp, end = 16.dp)
+                                    else Modifier.offset(y = (-22).dp).padding(horizontal = 16.dp)
+                                ),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(0.86f)
-                                    .height(58.dp)
-                                    .then(seriesOverviewModifier),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (showLogoImage) {
-                                    JellyfinPosterImage(
-                                        context = context,
-                                        imageUrl = currentLogoImageUrl,
-                                        contentDescription = seasonName,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .compactHeaderLogo(logoCompactProgress.value),
-                                        contentScale = ContentScale.Fit,
-                                        alignment = Alignment.CenterStart,
-                                        onErrorStateChange = { hasError ->
-                                            if (hasError) {
-                                                if (logoImageIndex < logoImageCandidates.lastIndex) {
-                                                    logoImageIndex += 1
+                            if (!isLightTheme) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.86f)
+                                        .height(58.dp)
+                                        .then(seriesOverviewModifier),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (showLogoImage) {
+                                        JellyfinPosterImage(
+                                            context = context,
+                                            imageUrl = currentLogoImageUrl,
+                                            contentDescription = seasonName,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .compactHeaderLogo(logoCompactProgress.value),
+                                            contentScale = ContentScale.Fit,
+                                            alignment = Alignment.CenterStart,
+                                            onErrorStateChange = { hasError ->
+                                                if (hasError) {
+                                                    if (logoImageIndex < logoImageCandidates.lastIndex) {
+                                                        logoImageIndex += 1
+                                                    } else {
+                                                        logoLoadError = true
+                                                    }
                                                 } else {
-                                                    logoLoadError = true
+                                                    logoLoadError = false
                                                 }
-                                            } else {
-                                                logoLoadError = false
                                             }
-                                        }
-                                    )
-                                } else if (!reserveLogoSpace) {
-                                    Text(
-                                        text = fallbackHeaderTitle,
-                                        fontSize = 17.sp,
-                                        lineHeight = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                        )
+                                    } else if (!reserveLogoSpace) {
+                                        Text(
+                                            text = fallbackHeaderTitle,
+                                            fontSize = 17.sp,
+                                            lineHeight = 20.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = scheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
 
                             Text(
                                 text = seasonName ?: "Season",
-                                fontSize = 15.sp,
-                                lineHeight = 18.sp,
+                                fontSize = 16.sp,
+                                lineHeight = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.96f),
+                                color = scheme.onSurface,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -391,11 +467,13 @@ fun SeasonDetailScreen(
                                 text = "${episodes.size} episodes",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.86f)
+                                color = scheme.onSurfaceVariant
                             )
 
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -411,8 +489,8 @@ fun SeasonDetailScreen(
                                         .height(46.dp),
                                     shape = RoundedCornerShape(23.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color.White,
-                                        contentColor = Color.Black
+                                        containerColor = scheme.primary,
+                                        contentColor = scheme.onPrimary
                                     )
                                 ) {
                                     Icon(
@@ -461,10 +539,10 @@ fun SeasonDetailScreen(
                                         enabled = episodes.isNotEmpty() && (!seasonQueueInProgress || hasActiveSeasonDownloads),
                                         modifier = Modifier.fillMaxSize(),
                                         shape = RoundedCornerShape(23.dp),
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                        border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.7f)),
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = Color(0xFF1F1F24),
-                                            contentColor = Color.White
+                                            containerColor = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh,
+                                            contentColor = scheme.onSurface
                                         )
                                     ) {
                                         DownloadContent(
@@ -507,7 +585,7 @@ fun SeasonDetailScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color.Black)
+                            .background(scheme.background)
                             .padding(bottom = 8.dp)
                     ) {
                         Row(
@@ -520,7 +598,7 @@ fun SeasonDetailScreen(
                                 text = stringResource(R.string.detail_episodes),
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = scheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             if (episodes.size >= EpisodeJumpThreshold) {
@@ -562,6 +640,7 @@ fun SeasonDetailScreen(
 
             BackButton(
                 onClick = onBackPressed,
+                tonal = isLightTheme && logoCompactProgress.value > 0.4f,
                 modifier = Modifier.align(Alignment.TopStart)
             )
 
@@ -615,12 +694,13 @@ fun SeasonDetailScreen(
     }
 
     downloadErrorDialogMessage?.let { message ->
+        val dialogScheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = { downloadErrorDialogMessage = null },
-            containerColor = Color(0xFF1A1C22),
-            titleContentColor = Color.White,
-            textContentColor = Color.White.copy(alpha = 0.92f),
-            shape = RoundedCornerShape(16.dp),
+            containerColor = dialogScheme.surfaceContainerLow,
+            titleContentColor = dialogScheme.onSurface,
+            textContentColor = dialogScheme.onSurfaceVariant,
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
                     text = "Download Failed",
@@ -635,7 +715,7 @@ fun SeasonDetailScreen(
                 TextButton(
                     onClick = { downloadErrorDialogMessage = null },
                     colors = ButtonDefaults.textButtonColors(
-                        contentColor = Color(0xFF22D3EE)
+                        contentColor = dialogScheme.primary
                     )
                 ) {
                     Text(stringResource(R.string.ok), fontWeight = FontWeight.SemiBold)
@@ -755,12 +835,19 @@ private fun EpisodeListItem(
         )
     }
 
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
     Card(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        shape = RoundedCornerShape(16.dp),
+        border = if (isLightTheme) BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f)) else null,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isLightTheme) scheme.surfaceContainerLowest else Color.Transparent
+        )
     ) {
         Column(
+            modifier = if (isLightTheme) Modifier.padding(12.dp) else Modifier,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -772,7 +859,7 @@ private fun EpisodeListItem(
                         .width(130.dp)
                         .height(74.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1E1E1E))
+                        .background(scheme.surfaceContainerHigh)
                 ) {
                     JellyfinPosterImage(
                         context = context,
@@ -803,7 +890,7 @@ private fun EpisodeListItem(
                         fontSize = 16.sp,
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = scheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -812,7 +899,7 @@ private fun EpisodeListItem(
                         Text(
                             text = CodecUtils.formatRuntime(ticks),
                             fontSize = 14.sp,
-                            color = Color.White.copy(alpha = 0.82f),
+                            color = scheme.onSurfaceVariant,
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -824,7 +911,7 @@ private fun EpisodeListItem(
                     text = overview,
                     fontSize = 14.sp,
                     lineHeight = 18.sp,
-                    color = Color.White.copy(alpha = 0.78f),
+                    color = scheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )

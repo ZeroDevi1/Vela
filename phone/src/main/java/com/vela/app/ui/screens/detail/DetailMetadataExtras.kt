@@ -1,5 +1,6 @@
 package com.vela.app.ui.screens.detail
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +33,9 @@ import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -70,9 +74,22 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val DetailCardColor = Color(0xFF1C1C1F)
-private val DetailMuted = Color.White.copy(alpha = 0.62f)
-private val DetailTagColor = Color(0xFF24344F)
+@Composable
+private fun detailCardContainerColor(): Color {
+    val scheme = MaterialTheme.colorScheme
+    return if (scheme.background.luminance() > 0.5f) {
+        scheme.surfaceContainerLowest
+    } else {
+        scheme.surfaceContainer
+    }
+}
+
+@Composable
+private fun detailCardBorder(): BorderStroke {
+    val scheme = MaterialTheme.colorScheme
+    val isLight = scheme.background.luminance() > 0.5f
+    return BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = if (isLight) 0.65f else 0.35f))
+}
 
 internal fun metadataAggregationTags(item: BaseItemDto): List<String> {
     val seen = LinkedHashSet<String>()
@@ -96,6 +113,7 @@ internal fun MetadataTagSection(
     modifier: Modifier = Modifier
 ) {
     if (tags.isEmpty()) return
+    val scheme = MaterialTheme.colorScheme
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -103,16 +121,16 @@ internal fun MetadataTagSection(
     ) {
         tags.forEach { tag ->
             Surface(
-                color = DetailTagColor,
+                color = scheme.secondaryContainer,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.clickable { onTagClick(tag) }
             ) {
                 Text(
                     text = tag,
-                    color = Color.White.copy(alpha = 0.88f),
+                    color = scheme.onSecondaryContainer,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Normal,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                 )
             }
         }
@@ -140,43 +158,58 @@ internal fun SourceTrackSection(
     if (!showVideo && !showAudio && !showSubtitle) return
 
     var picker by remember { mutableStateOf<TrackPicker?>(null) }
+    val scheme = MaterialTheme.colorScheme
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(DetailCardColor)
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = detailCardContainerColor(),
+        border = detailCardBorder()
     ) {
-        if (showVideo) {
-            SourceTrackRow(
-                icon = Icons.Rounded.VideoLibrary,
-                title = videoTitle.ifBlank { selectedVideo },
-                subtitle = videoSubtitle,
-                showChevron = videoOptions.size > 1,
-                onClick = {
-                    if (videoOptions.size > 1) picker = TrackPicker.Video
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (showVideo) {
+                SourceTrackRow(
+                    icon = Icons.Rounded.VideoLibrary,
+                    title = videoTitle.ifBlank { selectedVideo },
+                    subtitle = videoSubtitle,
+                    showChevron = videoOptions.size > 1,
+                    onClick = {
+                        if (videoOptions.size > 1) picker = TrackPicker.Video
+                    }
+                )
+                if (showAudio || showSubtitle) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        color = scheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 }
-            )
-        }
-        if (showAudio) {
-            SourceTrackRow(
-                icon = Icons.Rounded.MusicNote,
-                title = localizedTrackOption(audioLabel.ifBlank { selectedVideo }),
-                subtitle = null,
-                showChevron = audioOptions.size > 1,
-                onClick = {
-                    if (audioOptions.size > 1) picker = TrackPicker.Audio
+            }
+            if (showAudio) {
+                SourceTrackRow(
+                    icon = Icons.Rounded.MusicNote,
+                    title = localizedTrackOption(audioLabel.ifBlank { selectedVideo }),
+                    subtitle = null,
+                    showChevron = audioOptions.size > 1,
+                    onClick = {
+                        if (audioOptions.size > 1) picker = TrackPicker.Audio
+                    }
+                )
+                if (showSubtitle) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        color = scheme.outlineVariant.copy(alpha = 0.4f)
+                    )
                 }
-            )
-        }
-        if (showSubtitle) {
-            SourceTrackRow(
-                icon = Icons.Rounded.Subtitles,
-                title = subtitleLabel,
-                subtitle = null,
-                showChevron = true,
-                onClick = { picker = TrackPicker.Subtitle }
-            )
+            }
+            if (showSubtitle) {
+                SourceTrackRow(
+                    icon = Icons.Rounded.Subtitles,
+                    title = subtitleLabel,
+                    subtitle = null,
+                    showChevron = true,
+                    onClick = { picker = TrackPicker.Subtitle }
+                )
+            }
         }
     }
 
@@ -214,6 +247,7 @@ private fun SourceTrackRow(
     showChevron: Boolean,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -222,16 +256,24 @@ private fun SourceTrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = Color.White.copy(alpha = 0.78f),
-            modifier = Modifier.size(20.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(scheme.secondaryContainer.copy(alpha = 0.72f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = scheme.onSecondaryContainer,
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -240,7 +282,7 @@ private fun SourceTrackRow(
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
-                    color = DetailMuted,
+                    color = scheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -252,7 +294,7 @@ private fun SourceTrackRow(
             Icon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.7f),
+                tint = scheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -267,6 +309,7 @@ private fun TrackOptionDialog(
     onSelected: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -275,13 +318,14 @@ private fun TrackOptionDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .width(420.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF111113)
+            shape = RoundedCornerShape(24.dp),
+            color = scheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = 0.55f))
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Text(
                     text = title,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.fillMaxWidth()
@@ -298,9 +342,9 @@ private fun TrackOptionDialog(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (isSelected) Color.White.copy(alpha = 0.10f)
+                                    if (isSelected) scheme.secondaryContainer
                                     else Color.Transparent
                                 )
                                 .clickable {
@@ -312,7 +356,8 @@ private fun TrackOptionDialog(
                         ) {
                             Text(
                                 text = localizedTrackOption(option),
-                                color = Color.White.copy(alpha = if (isSelected) 1f else 0.78f),
+                                color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.85f),
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 fontSize = 14.sp,
                                 modifier = Modifier.weight(1f)
                             )
@@ -320,7 +365,7 @@ private fun TrackOptionDialog(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = Color.White,
+                                    tint = scheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
@@ -341,12 +386,13 @@ internal fun ChaptersSection(
     modifier: Modifier = Modifier
 ) {
     if (chapters.isEmpty() || itemId.isNullOrBlank()) return
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier.padding(top = 22.dp)) {
         Text(
             text = stringResource(R.string.detail_chapters),
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = scheme.onSurface,
             modifier = Modifier.padding(bottom = 12.dp)
         )
         LazyRow(
@@ -388,6 +434,7 @@ private fun ChapterCard(
         ?: stringResource(R.string.detail_chapter_fallback, index + 1)
     val time = formatChapterClock(chapter.startPositionTicks)
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .width(148.dp)
@@ -397,8 +444,8 @@ private fun ChapterCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(84.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF2A2A2A))
+                .clip(RoundedCornerShape(12.dp))
+                .background(scheme.surfaceContainerHigh)
         ) {
             if (!imageUrl.isNullOrBlank()) {
                 JellyfinPosterImage(
@@ -412,8 +459,9 @@ private fun ChapterCard(
         }
         Text(
             text = title,
-            color = Color.White,
+            color = scheme.onSurface,
             fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 6.dp)
@@ -421,7 +469,7 @@ private fun ChapterCard(
         if (time != null) {
             Text(
                 text = time,
-                color = DetailMuted,
+                color = scheme.onSurfaceVariant,
                 fontSize = 11.sp
             )
         }
@@ -447,12 +495,13 @@ internal fun PhotosSection(
 
     var previewIndex by remember(item.id) { mutableStateOf<Int?>(null) }
 
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier.padding(top = 24.dp)) {
         Text(
             text = stringResource(R.string.detail_photos),
             fontSize = 21.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = scheme.onSurface,
             modifier = Modifier.padding(bottom = 12.dp)
         )
         LazyRow(
@@ -510,12 +559,13 @@ private fun PhotoCard(
         imageTag = image.imageTag,
         mediaRepository = mediaRepository
     )
+    val scheme = MaterialTheme.colorScheme
     Box(
         modifier = Modifier
             .width(268.dp)
             .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF2A2A2A))
+            .clip(RoundedCornerShape(14.dp))
+            .background(scheme.surfaceContainerHigh)
             .clickable(onClick = onClick)
     ) {
         if (!imageUrl.isNullOrBlank()) {
@@ -558,12 +608,13 @@ internal fun ExternalLinksSection(
     val links = urls.filter { !it.url.isNullOrBlank() }
     if (links.isEmpty()) return
     val uriHandler = LocalUriHandler.current
+    val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier.padding(top = 22.dp)) {
         Text(
             text = stringResource(R.string.detail_external_links),
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = scheme.onSurface,
             modifier = Modifier.padding(bottom = 12.dp)
         )
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -571,15 +622,12 @@ internal fun ExternalLinksSection(
                 Surface(
                     onClick = { uriHandler.openUri(link.url.orEmpty()) },
                     shape = RoundedCornerShape(18.dp),
-                    color = Color.Transparent,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        Color.White.copy(alpha = 0.28f)
-                    )
+                    color = detailCardContainerColor(),
+                    border = detailCardBorder()
                 ) {
                     Text(
                         text = link.name?.takeIf { it.isNotBlank() } ?: link.url.orEmpty(),
-                        color = Color.White,
+                        color = scheme.onSurface,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -604,6 +652,7 @@ internal fun MediaInfoSection(
     val subtitleStreams = streams.filter { it.type.equals("Subtitle", true) }
     if (source == null && videoStreams.isEmpty() && audioStreams.isEmpty() && subtitleStreams.isEmpty()) return
 
+    val scheme = MaterialTheme.colorScheme
     val sourceTitle = source?.name?.takeIf { it.isNotBlank() }
         ?: item.name?.takeIf { it.isNotBlank() }
     val filePath = source?.path?.takeIf { it.isNotBlank() }
@@ -619,12 +668,12 @@ internal fun MediaInfoSection(
             text = stringResource(R.string.detail_media_info),
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White
+            color = scheme.onSurface
         )
         if (!sourceTitle.isNullOrBlank()) {
             Text(
                 text = sourceTitle,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 10.dp)
@@ -633,7 +682,7 @@ internal fun MediaInfoSection(
         if (!filePath.isNullOrBlank()) {
             Text(
                 text = filePath,
-                color = DetailMuted,
+                color = scheme.onSurfaceVariant,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 6.dp)
             )
@@ -641,7 +690,7 @@ internal fun MediaInfoSection(
         if (!dateLabel.isNullOrBlank()) {
             Text(
                 text = dateLabel,
-                color = DetailMuted,
+                color = scheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 4.dp)
             )
@@ -652,7 +701,7 @@ internal fun MediaInfoSection(
         if (summary.isNotBlank()) {
             Text(
                 text = summary,
-                color = DetailMuted,
+                color = scheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 2.dp)
             )
@@ -660,7 +709,7 @@ internal fun MediaInfoSection(
         if (!addedLabel.isNullOrBlank()) {
             Text(
                 text = stringResource(R.string.detail_media_added, addedLabel),
-                color = DetailMuted,
+                color = scheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(top = 2.dp)
             )
@@ -701,39 +750,42 @@ private fun MediaStreamCard(
     heading: String,
     rows: List<Pair<String, String>>
 ) {
-    Column(
+    val scheme = MaterialTheme.colorScheme
+    Surface(
         modifier = Modifier
             .width(220.dp)
-            .heightIn(min = 220.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(DetailCardColor)
-            .padding(14.dp)
+            .heightIn(min = 220.dp),
+        shape = RoundedCornerShape(18.dp),
+        color = detailCardContainerColor(),
+        border = detailCardBorder()
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = heading,
-                color = Color.White,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-        Spacer(modifier = Modifier.height(10.dp))
-        rows.forEach { (label, value) ->
-            Text(
-                text = "$label: $value",
-                color = Color.White.copy(alpha = 0.82f),
-                fontSize = 12.sp,
-                lineHeight = 18.sp
-            )
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = scheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = heading,
+                    color = scheme.onSurface,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            rows.forEach { (label, value) ->
+                Text(
+                    text = "$label: $value",
+                    color = scheme.onSurface.copy(alpha = 0.80f),
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                )
+            }
         }
     }
 }

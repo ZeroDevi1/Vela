@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,12 +66,13 @@ fun CastSection(
     }
 
     if (castAndCrew.isNotEmpty()) {
+        val scheme = MaterialTheme.colorScheme
         Column(modifier = modifier) {
             Text(
                 text = sectionTitle,
                 fontSize = 21.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = scheme.onSurface,
                 modifier = Modifier.padding(top = 24.dp, bottom = 12.dp)
             )
 
@@ -122,6 +124,7 @@ private fun CastCrewMemberCard(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -136,8 +139,8 @@ private fun CastCrewMemberCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(166.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF2A2A2A)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(scheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
             if (personImageUrl != null) {
@@ -151,7 +154,7 @@ private fun CastCrewMemberCard(
                 Icon(
                     imageVector = Icons.Rounded.Person,
                     contentDescription = person.name,
-                    tint = Color.White.copy(alpha = 0.4f),
+                    tint = scheme.onSurfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -162,7 +165,7 @@ private fun CastCrewMemberCard(
         Text(
             text = person.name ?: stringResource(R.string.detail_similar_item_unknown),
             fontSize = 12.sp,
-            color = Color.White,
+            color = scheme.onSurface,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -177,7 +180,7 @@ private fun CastCrewMemberCard(
             Text(
                 text = role,
                 fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.62f),
+                color = scheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

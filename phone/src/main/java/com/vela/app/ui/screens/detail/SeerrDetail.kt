@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -528,12 +529,13 @@ internal fun SeerrRequestDialogs(
     }
 
     state.requestErrorMessage?.let { message ->
+        val scheme = MaterialTheme.colorScheme
         AlertDialog(
             onDismissRequest = state.onClearRequestError,
-            containerColor = Color(0xFF1A1C22),
-            titleContentColor = Color.White,
-            textContentColor = Color.White.copy(alpha = 0.92f),
-            shape = RoundedCornerShape(16.dp),
+            containerColor = scheme.surfaceContainerLow,
+            titleContentColor = scheme.onSurface,
+            textContentColor = scheme.onSurfaceVariant,
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
                     text = stringResource(R.string.detail_seerr_request_failed),
@@ -548,7 +550,7 @@ internal fun SeerrRequestDialogs(
                 TextButton(
                     onClick = state.onClearRequestError,
                     colors = ButtonDefaults.textButtonColors(
-                        contentColor = Color(0xFF22D3EE)
+                        contentColor = scheme.primary
                     )
                 ) {
                     Text(stringResource(R.string.ok), fontWeight = FontWeight.SemiBold)

@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -58,13 +59,15 @@ fun EpisodeCard(
         )
     }
 
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
     AnimatedCard(
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF1A1A1A)
+            containerColor = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainer
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Row(
             modifier = Modifier
@@ -77,7 +80,7 @@ fun EpisodeCard(
                 modifier = Modifier
                     .width(120.dp)
                     .height(68.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
             ) {
                 if (episodeImageUrl != null && !hasImageLoadError) {
                     JellyfinPosterImage(
@@ -94,13 +97,13 @@ fun EpisodeCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xFF2A2A2A)),
+                            .background(scheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "Episode",
-                            tint = Color.White.copy(alpha = 0.5f),
+                            tint = scheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -177,7 +180,7 @@ fun EpisodeCard(
                             text = "$episodeNumber.",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF00BCD4)
+                            color = scheme.primary
                         )
                     }
 
@@ -185,7 +188,7 @@ fun EpisodeCard(
                         text = episode.name ?: "Unknown Episode",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        color = scheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 18.sp,
@@ -202,7 +205,7 @@ fun EpisodeCard(
                         Text(
                             text = CodecUtils.formatRuntime(ticks),
                             fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.7f)
+                            color = scheme.onSurfaceVariant
                         )
                     }
 
@@ -211,7 +214,7 @@ fun EpisodeCard(
                         Text(
                             text = "• $year",
                             fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.7f)
+                            color = scheme.onSurfaceVariant
                         )
                     }
                 }
@@ -221,7 +224,7 @@ fun EpisodeCard(
                     Text(
                         text = overview,
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = scheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         lineHeight = 16.sp
@@ -236,13 +239,15 @@ fun EpisodeCard(
 fun EpisodeCardSkeleton(
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val isLightTheme = scheme.background.luminance() > 0.5f
     AnimatedCard(
         modifier = modifier.fillMaxWidth(),
         enabled = false,
         colors = CardDefaults.cardColors(
-            containerColor = Color(0xFF1A1A1A)
+            containerColor = if (isLightTheme) scheme.surfaceContainerLowest else scheme.surfaceContainer
         ),
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(16.dp)
     ) {
         Row(
             modifier = Modifier
