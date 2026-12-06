@@ -19,8 +19,114 @@ struct WideDetailHero<Actions: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isLight = colorScheme == .light
+        #if os(macOS)
+        macHero
+        #else
+        iosWideHero
+        #endif
+    }
+
+    #if os(macOS)
+    /// macOS 沉浸影院头图：双色模式统一在画幅内采用柔和暗幕承托白色片名 Logo 与元数据，
+    /// 与首页沉浸头图视觉语境完全一致，避免浅色模式下白雾把白色 Logo 洗灰；高度收敛至 410–540pt，
+    /// 首屏下方直接露出剧集或播放资源。
+    private var macHero: some View {
         Color.clear
+            .containerRelativeFrame(.vertical) { height, _ in
+                min(max(height * layout.heroHeightFraction, 410), 540)
+            }
+            .frame(maxWidth: .infinity)
+            .overlay {
+                ZStack {
+                    DetailHeroArtwork(item: item, client: client, style: style, posterWidth: 1600, backdropWidth: 2560)
+                    // 顶部轻压暗确保透明窗口工具栏、红绿灯与返回键在亮色剧照上依然清晰。
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.36), location: 0),
+                            .init(color: .clear, location: 0.24)
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+                    // 左侧 + 底部影院级暗幕，承托白色 Logo、元数据、简介与右侧操作区。
+                    LinearGradient(
+                        colors: [.black.opacity(0.52), .clear],
+                        startPoint: .leading,
+                        endPoint: .init(x: 0.62, y: 0.5)
+                    )
+                    .allowsHitTesting(false)
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.28),
+                            .init(color: .black.opacity(0.42), location: 0.60),
+                            .init(color: .black.opacity(0.84), location: 1)
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+                }
+                .clipped()
+                // 剧照镜像延伸到 Mac 侧边栏玻璃下方，避免边栏背后出现空白断层。
+                .backgroundExtensionEffect()
+            }
+            .overlay(alignment: .bottom) {
+                HStack(alignment: .bottom, spacing: 36) {
+                    macInfoColumn.frame(maxWidth: .infinity, alignment: .leading)
+                    actions.frame(width: layout == .expanded ? 360 : 310)
+                }
+                .velaPageMargin()
+                .padding(.bottom, VelaTheme.Spacing.xl)
+                .environment(\.colorScheme, .dark)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(.primary.opacity(0.10))
+                    .frame(height: 0.5)
+            }
+            .foregroundStyle(.white)
+    }
+
+    private var macInfoColumn: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let logo = client?.logoURL(for: item, maxWidth: 1000) {
+                CachedImage(url: logo, contentMode: .fit) { macTitleText }
+                    .frame(maxWidth: 420, maxHeight: 128, alignment: .bottomLeading)
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 2)
+                    .accessibilityLabel(item.seriesName ?? item.name)
+            } else {
+                macTitleText
+            }
+            if let subtitle = episodeTitle {
+                Text(subtitle)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
+            }
+            Text(metadataLine)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.white.opacity(0.86))
+                .lineLimit(1)
+            if let overview = item.overview, !overview.isEmpty {
+                ExpandableText(text: overview, collapsedLines: 2)
+                    .font(.callout)
+                    .foregroundStyle(.white.opacity(0.82))
+                    .frame(maxWidth: 620, alignment: .leading)
+            }
+        }
+    }
+
+    private var macTitleText: some View {
+        Text(item.seriesName ?? item.name)
+            .font(.system(size: 38, weight: .bold))
+            .lineLimit(2)
+            .minimumScaleFactor(0.65)
+            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+    }
+    #endif
+
+    private var iosWideHero: some View {
+        let isLight = colorScheme == .light
+        return Color.clear
             .containerRelativeFrame(.vertical) { height, _ in max(height * layout.heroHeightFraction, 420) }
             .frame(maxWidth: .infinity)
             .overlay {
@@ -146,73 +252,146 @@ struct WideDetailHero<Actions: View>: View {
     }
 }
 
-/// 宽屏头图右侧的大播放按钮：深色模式延续白底差值进度；浅色模式用品牌蓝渐变与双色裁切进度，清晰且具电影质感。
+/// 宽屏头图右侧的主播放按钮：
+/// - macOS：46pt 桌面比例纯白高对比主按钮 + 底边内嵌细进度条，任何续播进度下文字都不被进度线腰斩；
+/// - iPad：延续深色白底差值 / 浅色品牌蓝双色裁切风格。
 struct WidePlayButtonLabel: View {
     let title: String
     let subtitle: String?
     let progress: Double?
     @Environment(\.colorScheme) private var colorScheme
+    #if os(macOS)
+    @State private var hovering = false
+    #endif
 
     var body: some View {
-        let fraction = min(max(progress ?? 1, 0), 1)
-        if colorScheme == .dark {
-            labelContent
-                .foregroundStyle(.white)
-                .blendMode(.difference)
-                .frame(maxWidth: .infinity)
-                .frame(height: 64)
-                .background {
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Color.white.opacity(0.18)
-                            Color.white.frame(width: proxy.size.width * fraction)
-                        }
+        #if os(macOS)
+        macBody
+        #else
+        iosBody
+        #endif
+    }
+
+    #if os(macOS)
+    private var macBody: some View {
+        let clampedProgress = progress.map { min(max($0, 0), 1) }
+        return ZStack(alignment: .bottom) {
+            HStack(spacing: 10) {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 15, weight: .bold))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption.monospacedDigit())
+                            .opacity(0.68)
+                            .lineLimit(1)
                     }
                 }
-                .compositingGroup()
+                Spacer(minLength: 0)
+                if let clampedProgress {
+                    Text("\(Int((clampedProgress * 100).rounded()))%")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .opacity(0.55)
+                }
+            }
+            .foregroundStyle(Color.black.opacity(0.92))
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity)
+            .frame(height: 46)
+            .background(Color.white.opacity(hovering ? 1.0 : 0.94))
+
+            if let clampedProgress {
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(Color.black.opacity(0.10))
+                        Rectangle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(8, proxy.size.width * clampedProgress))
+                    }
+                }
+                .frame(height: 3.5)
+            }
+        }
+        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(hovering ? 0.34 : 0.24), radius: hovering ? 14 : 10, y: 4)
+        .contentShape(.rect(cornerRadius: 12, style: .continuous))
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.16), value: hovering)
+        .accessibilityElement(children: .combine)
+    }
+    #endif
+
+    private var iosBody: some View {
+        let fraction = min(max(progress ?? 1, 0), 1)
+        return Group {
+            if colorScheme == .dark {
+                labelContent
+                    .foregroundStyle(.white)
+                    .blendMode(.difference)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .background {
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Color.white.opacity(0.18)
+                                Color.white.frame(width: proxy.size.width * fraction)
+                            }
+                        }
+                    }
+                    .compositingGroup()
+                    .clipShape(.rect(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
+                    )
+                    .shadow(color: .white.opacity(0.14), radius: 14, y: 4)
+                    .contentShape(.rect(cornerRadius: 18, style: .continuous))
+                    .accessibilityElement(children: .combine)
+            } else {
+                ZStack {
+                    labelContent
+                        .foregroundStyle(VelaTheme.accentDeep)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 64)
+                        .background(VelaTheme.accentDeep.opacity(0.12))
+
+                    labelContent
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 64)
+                        .background(
+                            LinearGradient(
+                                colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .mask {
+                            GeometryReader { proxy in
+                                Rectangle()
+                                    .frame(width: proxy.size.width * fraction)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                }
                 .clipShape(.rect(cornerRadius: 18, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
+                        .strokeBorder(VelaTheme.accentDeep.opacity(0.24), lineWidth: 0.75)
                 )
-                .shadow(color: .white.opacity(0.14), radius: 14, y: 4)
+                .shadow(color: VelaTheme.accentDeep.opacity(0.24), radius: 14, y: 5)
                 .contentShape(.rect(cornerRadius: 18, style: .continuous))
                 .accessibilityElement(children: .combine)
-        } else {
-            ZStack {
-                labelContent
-                    .foregroundStyle(VelaTheme.accentDeep)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 64)
-                    .background(VelaTheme.accentDeep.opacity(0.12))
-
-                labelContent
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 64)
-                    .background(
-                        LinearGradient(
-                            colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .mask {
-                        GeometryReader { proxy in
-                            Rectangle()
-                                .frame(width: proxy.size.width * fraction)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
             }
-            .clipShape(.rect(cornerRadius: 18, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(VelaTheme.accentDeep.opacity(0.24), lineWidth: 0.75)
-            )
-            .shadow(color: VelaTheme.accentDeep.opacity(0.24), radius: 14, y: 5)
-            .contentShape(.rect(cornerRadius: 18, style: .continuous))
-            .accessibilityElement(children: .combine)
         }
     }
 
@@ -641,15 +820,25 @@ struct WideSourceSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
             HStack(spacing: VelaTheme.Spacing.m) {
+                #if os(macOS)
+                Text("播放资源").font(.title3.weight(.bold))
+                #else
                 Text("播放资源").font(.title2.weight(.bold))
+                #endif
                 if groups.count > 1 {
                     ForEach(groups, id: \.name) { group in
                         let isSelected = group.name == currentGroup
                         Button { selectedGroup = group.name } label: {
                             Text(group.name)
+                                #if os(macOS)
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 5)
+                                #else
                                 .font(.headline)
                                 .padding(.horizontal, 20)
                                 .padding(.vertical, 8)
+                                #endif
                                 .background(
                                     isSelected
                                         ? (colorScheme == .light ? VelaTheme.accent : Color.white.opacity(0.2))
@@ -667,6 +856,22 @@ struct WideSourceSection: View {
                     }
                 }
                 Spacer(minLength: 0)
+                #if os(macOS)
+                if let source = model.selectedSource {
+                    HStack(spacing: VelaTheme.Spacing.s) {
+                        if !source.audioStreams.isEmpty {
+                            trackMenu(icon: "music.note") {
+                                TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex)
+                            }
+                        }
+                        if !source.subtitleStreams.isEmpty {
+                            trackMenu(icon: "captions.bubble") {
+                                TrackSelectionMenu(title: "字幕", streams: source.subtitleStreams, selection: $model.selectedSubtitleIndex, offValue: -1)
+                            }
+                        }
+                    }
+                }
+                #endif
                 lineMenu
             }
             .velaPageMargin()
@@ -685,6 +890,7 @@ struct WideSourceSection: View {
             }
             .velaHideHorizontalScrollIndicators()
 
+            #if !os(macOS)
             if let source = model.selectedSource {
                 HStack(spacing: VelaTheme.Spacing.xl) {
                     if !source.audioStreams.isEmpty {
@@ -700,14 +906,26 @@ struct WideSourceSection: View {
                 }
                 .velaPageMargin()
             }
+            #endif
         }
     }
 
     private func trackMenu<Content: View>(icon: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: VelaTheme.Spacing.s) {
-            Image(systemName: icon).foregroundStyle(.secondary)
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
             content()
+                #if os(macOS)
+                .font(.subheadline)
+                #endif
         }
+        #if os(macOS)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05), in: .capsule)
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.10), lineWidth: 0.6))
+        #else
         .padding(.horizontal, VelaTheme.Spacing.m)
         .padding(.vertical, 8)
         .background(.regularMaterial, in: .rect(cornerRadius: 12, style: .continuous))
@@ -715,6 +933,7 @@ struct WideSourceSection: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
         )
+        #endif
     }
 
     /// 「线路」：当前条目所在服务器有多条线路时可手动切换（与首页顶栏的线路菜单相同）。
@@ -729,6 +948,20 @@ struct WideSourceSection: View {
                     ForEach(server.lines) { Text(LineRouting.displayName(of: $0)).tag($0.id) }
                 }
             } label: {
+                #if os(macOS)
+                HStack(spacing: 4) {
+                    Image(systemName: "bolt.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("线路")
+                        .font(.subheadline.weight(.medium))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05), in: .capsule)
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.10), lineWidth: 0.6))
+                .contentShape(.capsule)
+                #else
                 Text("线路")
                     .font(.headline)
                     .padding(.horizontal, 22)
@@ -736,6 +969,7 @@ struct WideSourceSection: View {
                     .background(.regularMaterial, in: .capsule)
                     .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.6))
                     .contentShape(.capsule)
+                #endif
             }
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
@@ -753,12 +987,16 @@ struct WideSourceSection: View {
     }
 }
 
-/// 资源卡：标题为动态范围（无标记时为分辨率 + 编码），下面是大小、码率、来源服务器，选中时右下角打勾。
+/// 资源卡：标题为动态范围（无标记时为分辨率 + 编码），下面是大小、码率、来源服务器；
+/// macOS 采用紧凑桌面卡片比例与细腻材质边框，避免厚重描边在浅色画布上显得突兀。
 private struct SourceCard: View {
     let option: DetailModel.SourceOption
     let serverName: String?
     let isSelected: Bool
     @Environment(\.colorScheme) private var colorScheme
+    #if os(macOS)
+    @State private var hovering = false
+    #endif
 
     private var title: String {
         let video = option.source.videoStream
@@ -768,6 +1006,82 @@ private struct SourceCard: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        macCard
+        #else
+        iosCard
+        #endif
+    }
+
+    #if os(macOS)
+    private var macCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(title)
+                    .font(.headline.weight(.semibold))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.callout)
+                    .foregroundStyle(isSelected ? VelaTheme.accent : Color.secondary.opacity(0.6))
+            }
+
+            HStack(spacing: 12) {
+                if let size = MediaFormat.size(option.source.size) {
+                    Label(size, systemImage: "internaldrive")
+                }
+                if let bitrate = MediaFormat.bitrate(option.source.bitrate) {
+                    Label(bitrate, systemImage: "speedometer")
+                }
+            }
+            .font(.caption.weight(.medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+
+            if let serverName {
+                Label(serverName, systemImage: "server.rack")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: 244, alignment: .leading)
+        .background {
+            let baseFill = colorScheme == .light
+                ? Color(nsColor: .controlBackgroundColor)
+                : Color.white.opacity(0.06)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(baseFill)
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(VelaTheme.accent.opacity(colorScheme == .light ? 0.07 : 0.14))
+                    } else if hovering {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.primary.opacity(0.03))
+                    }
+                }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? VelaTheme.accent.opacity(colorScheme == .light ? 0.85 : 0.9)
+                        : Color.primary.opacity(hovering ? 0.18 : 0.09),
+                    lineWidth: isSelected ? 1.4 : 0.75
+                )
+        )
+        .shadow(color: .black.opacity(colorScheme == .light ? (hovering ? 0.08 : 0.04) : 0), radius: hovering ? 8 : 4, y: 2)
+        .contentShape(.rect(cornerRadius: 12, style: .continuous))
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.16), value: hovering)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+    #endif
+
+    private var iosCard: some View {
         VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
             Text(title).font(.title3.weight(.bold)).lineLimit(1)
             HStack(spacing: VelaTheme.Spacing.m) {

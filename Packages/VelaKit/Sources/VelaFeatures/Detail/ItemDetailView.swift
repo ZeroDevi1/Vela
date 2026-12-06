@@ -45,6 +45,8 @@ struct ItemDetailView: View {
         #if os(iOS)
         .toolbarBackground(.hidden, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
+        #else
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         #endif
         .toolbar(removing: .title)
         #if os(iOS)
@@ -100,7 +102,12 @@ struct ItemDetailView: View {
 
     /// iPad / Mac：沉浸式头图（左信息、右操作列），剧集在页内列出当前季单集，其余分区铺满宽度。
     private var wideContent: some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.xxl) {
+        #if os(macOS)
+        let sectionSpacing: CGFloat = VelaTheme.Spacing.xl
+        #else
+        let sectionSpacing: CGFloat = VelaTheme.Spacing.xxl
+        #endif
+        return VStack(alignment: .leading, spacing: sectionSpacing) {
             WideDetailHero(item: item, client: client, details: model.details, style: prefs.detailHeaderStyle) {
                 wideActionColumn
             }
@@ -122,7 +129,16 @@ struct ItemDetailView: View {
 
     /// 头图右侧：播放按钮、图标操作（下载、已看、收藏、更多）、评分。
     private var wideActionColumn: some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.l) {
+        #if os(macOS)
+        let columnSpacing: CGFloat = VelaTheme.Spacing.m
+        let iconSpacing: CGFloat = VelaTheme.Spacing.s
+        let moreSize: CGFloat = 36
+        #else
+        let columnSpacing: CGFloat = VelaTheme.Spacing.l
+        let iconSpacing: CGFloat = VelaTheme.Spacing.m
+        let moreSize: CGFloat = 42
+        #endif
+        return VStack(alignment: .leading, spacing: columnSpacing) {
             if let target = playTarget {
                 Button { play(target) } label: {
                     WidePlayButtonLabel(
@@ -133,17 +149,21 @@ struct ItemDetailView: View {
                 }
                 .buttonStyle(.velaPress)
             }
-            HStack(spacing: VelaTheme.Spacing.m) {
+            HStack(spacing: iconSpacing) {
                 if let target = playTarget, resumeFraction(target) != nil {
                     iconButton("从头播放", systemImage: "arrow.counterclockwise") { playFromBeginning(target) }
                 }
                 if item.kind == .movie || item.kind == .episode {
+                    #if os(macOS)
+                    DownloadButton(item: model.playbackItem, source: model.selectedSource, heroCircleStyle: true)
+                    #else
                     DownloadButton(item: model.playbackItem, source: model.selectedSource)
+                    #endif
                 }
                 iconButton(
                     item.isPlayed ? "标记为未看" : "标记为已看",
                     systemImage: item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle",
-                    tint: item.isPlayed ? VelaTheme.accent : Color.primary,
+                    tint: item.isPlayed ? VelaTheme.accentLight : Color.primary,
                     bounceTrigger: item.isPlayed
                 ) {
                     guard let client else { return }
@@ -160,13 +180,20 @@ struct ItemDetailView: View {
                 }
                 Menu { moreMenuItems } label: {
                     Image(systemName: "ellipsis")
+                        #if os(macOS)
+                        .font(.system(size: 15, weight: .semibold))
+                        #else
                         .font(.title3)
+                        #endif
                         .foregroundStyle(.primary)
-                        .frame(width: 42, height: 42)
+                        .frame(width: moreSize, height: moreSize)
                         .glassEffect(.regular.interactive(), in: .circle)
                 }
                 .menuIndicator(.hidden)
                 .buttonStyle(.velaPress)
+                #if os(macOS)
+                .help("更多")
+                #endif
                 .accessibilityLabel("更多")
                 Spacer(minLength: 0)
                 WideRatingRow(item: item)
@@ -184,16 +211,28 @@ struct ItemDetailView: View {
         bounceTrigger: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        #if os(macOS)
+        let size: CGFloat = 36
+        #else
+        let size: CGFloat = 42
+        #endif
+        return Button(action: action) {
             Image(systemName: systemImage)
+                #if os(macOS)
+                .font(.system(size: 15, weight: .semibold))
+                #else
                 .font(.title3)
+                #endif
                 .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.bounce, value: bounceTrigger)
-                .frame(width: 42, height: 42)
+                .frame(width: size, height: size)
                 .glassEffect(.regular.interactive(), in: .circle)
         }
         .buttonStyle(.velaPress)
+        #if os(macOS)
+        .help(title)
+        #endif
         .accessibilityLabel(title)
     }
 
@@ -613,6 +652,20 @@ private struct DetailBackdrop: View {
                 LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
             } else {
                 Color.homeBackground
+                #if os(macOS)
+                // macOS 浅色模式保持桌面画布清透克制，仅在顶部保留一缕海报氛围色调，避免大面积灰雾显脏。
+                if let lightTone {
+                    LinearGradient(
+                        stops: [
+                            .init(color: lightTone.opacity(0.45), location: 0),
+                            .init(color: Color.homeBackground, location: 0.42)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .transition(.opacity)
+                }
+                #else
                 if let lightTone {
                     LinearGradient(
                         stops: [
@@ -638,6 +691,7 @@ private struct DetailBackdrop: View {
                     startPoint: .top,
                     endPoint: .bottom
                 )
+                #endif
             }
         }
         .ignoresSafeArea()

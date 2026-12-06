@@ -113,7 +113,7 @@ struct MainTabView: View {
         }
         return NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarPanel(selection: $selection, counts: counts)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
         } detail: {
             tabs
         }

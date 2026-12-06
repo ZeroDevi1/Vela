@@ -29,14 +29,15 @@ struct HomeView: View {
     }
 
     private var onlineBody: some View {
-        HistoryNavigationStack {
+        let featured = featuredItems
+        let showsImmersiveHero = prefs.showHero && !featured.isEmpty && layout.isWide && prefs.heroStyle == .backdrop
+        return HistoryNavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
                     #if os(iOS)
                     // 与 Android 版一致：顶部栏属于轮播区，随内容滚走，不遮挡下方分区。
                     HomeTopBar(category: $category)
                     #endif
-                    let featured = featuredItems
                     if prefs.showHero, !featured.isEmpty {
                         HomeCarousel(items: featured, compact: isCompact, layout: layout, style: prefs.heroStyle, size: prefs.heroSize)
                     }
@@ -46,14 +47,18 @@ struct HomeView: View {
                         genreContent
                     }
                 }
-                .padding(.bottom, VelaTheme.Spacing.l)
+                .padding(.bottom, VelaTheme.Spacing.xl)
             }
+            #if os(macOS)
+            .ignoresSafeArea(edges: showsImmersiveHero ? .top : [])
+            .toolbarBackgroundVisibility(showsImmersiveHero ? .hidden : .automatic, for: .windowToolbar)
+            #endif
             .animation(VelaTheme.Motion.snappy, value: category)
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #else
-            // Mac 用窗口工具栏承载分类与服务器操作（原生位置），不在内容里画浮动按钮。
+            // Mac 用精简窗口工具栏承载分类、线路与下载入口（服务器切换已归口到原生侧边栏）。
             .toolbar { HomeToolbar(category: $category) }
             #endif
             .navigationTitle(app.servers.activeServer?.displayName ?? "首页")
@@ -361,6 +366,9 @@ private struct HomeCarousel: View {
     @State private var trailerPlaying = false
     /// 当前居中封面的柔和氛围主色，随滑动平滑过渡。
     @State private var ambientTone: Color?
+    #if os(macOS)
+    @State private var hoveringHero = false
+    #endif
     @Environment(AppModel.self) private var app
 
     private static let interval: Duration = .seconds(8)
@@ -380,10 +388,14 @@ private struct HomeCarousel: View {
 
     private var immersive: Bool { layout.isWide && style == .backdrop }
 
-    /// 轮播高度（pt）：「大号」为基准，按 `HeroSize.scale` 缩放。
+    /// 轮播高度（pt）：「大号」为基准，按 `HeroSize.scale` 缩放；macOS 收敛高度以保证下方分区首屏露出。
     private var height: CGFloat {
         let base: CGFloat = if immersive {
+            #if os(macOS)
+            layout == .expanded ? 500 : 440
+            #else
             layout == .expanded ? 600 : 500
+            #endif
         } else if style == .poster {
             compact ? 360 : 460
         } else {
@@ -467,6 +479,22 @@ private struct HomeCarousel: View {
                 }
             }
             .frame(height: height)
+            #if os(macOS)
+            .overlay {
+                if immersive, items.count > 1, hoveringHero {
+                    HStack {
+                        carouselStepButton("上一项", symbol: "chevron.left") { step(by: -1) }
+                        Spacer(minLength: 0)
+                        carouselStepButton("下一项", symbol: "chevron.right") { step(by: 1) }
+                    }
+                    .padding(.horizontal, layout.pageMargin * 0.5)
+                    .transition(.opacity)
+                }
+            }
+            .onHover { hovering in
+                withAnimation(.easeInOut(duration: 0.18)) { hoveringHero = hovering }
+            }
+            #endif
             .overlay(alignment: .bottomTrailing) {
                 if immersive, items.count > 1 {
                     PageDots(count: items.count, current: visible?.index ?? 0)
@@ -519,13 +547,38 @@ private struct HomeCarousel: View {
     }
 
     private func advance() {
+        step(by: 1)
+    }
+
+    private func step(by delta: Int) {
         guard items.count > 1 else { return }
         let current = visible ?? Slot(copy: middle, index: 0)
-        let next = current.index + 1 < items.count
-            ? Slot(copy: current.copy, index: current.index + 1)
-            : Slot(copy: min(current.copy + 1, copies - 1), index: 0)
-        withAnimation(.easeInOut(duration: 0.6)) { position.scrollTo(id: next, anchor: .center) }
+        let targetIndex = current.index + delta
+        let next: Slot
+        if targetIndex >= items.count {
+            next = Slot(copy: min(current.copy + 1, copies - 1), index: 0)
+        } else if targetIndex < 0 {
+            next = Slot(copy: max(current.copy - 1, 0), index: items.count - 1)
+        } else {
+            next = Slot(copy: current.copy, index: targetIndex)
+        }
+        withAnimation(.easeInOut(duration: 0.55)) { position.scrollTo(id: next, anchor: .center) }
     }
+
+    #if os(macOS)
+    private func carouselStepButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .environment(\.colorScheme, .dark)
+        }
+        .buttonStyle(.velaPress)
+        .accessibilityLabel(label)
+    }
+    #endif
 
     /// 停在首尾两份副本时跳回中间一份的同一条目（无动画，画面不变）。
     private func recenter() {
@@ -550,11 +603,24 @@ private struct ImmersiveHeroCard: View {
                 RemoteArtwork(url: app.imageURL(for: item, kind: .backdrop, maxWidth: 1920), placeholderSymbol: "film")
             }
             .overlay {
-                // 左侧与底部两道渐变：文字区域足够暗，右上方保留画面。
+                // 顶部轻压暗承托透明工具栏，左侧与底部两道渐变确保白色片名 Logo 与简介始终锐利可读。
                 ZStack {
-                    LinearGradient(colors: [.black.opacity(0.65), .clear], startPoint: .leading, endPoint: .init(x: 0.6, y: 0.5))
+                    #if os(macOS)
                     LinearGradient(
-                        stops: [.init(color: .clear, location: 0.45), .init(color: .black.opacity(0.75), location: 1)],
+                        stops: [
+                            .init(color: .black.opacity(0.34), location: 0),
+                            .init(color: .clear, location: 0.24)
+                        ],
+                        startPoint: .top, endPoint: .bottom
+                    )
+                    #endif
+                    LinearGradient(colors: [.black.opacity(0.58), .clear], startPoint: .leading, endPoint: .init(x: 0.58, y: 0.5))
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.36),
+                            .init(color: .black.opacity(0.42), location: 0.68),
+                            .init(color: .black.opacity(0.82), location: 1)
+                        ],
                         startPoint: .top, endPoint: .bottom
                     )
                 }
@@ -566,6 +632,13 @@ private struct ImmersiveHeroCard: View {
                     .padding(.trailing, margin + 120)
                     .padding(.bottom, VelaTheme.Spacing.xl)
             }
+            #if os(macOS)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(.primary.opacity(0.08))
+                    .frame(height: 0.5)
+            }
+            #endif
             .clipped()
             .contentShape(.rect)
     }
@@ -826,14 +899,13 @@ private struct ServerMenuContent: View {
 }
 
 #if os(macOS)
-/// Mac 首页工具栏：左侧分类分段控件，右侧线路与服务器菜单。
+/// Mac 首页工具栏：精简为分类分段控件、线路切换与下载入口（服务器管理已收口至原生侧边栏）。
 private struct HomeToolbar: ToolbarContent {
     @Binding var category: HomeModel.Category
     @Environment(AppModel.self) private var app
-    @State private var isAddingServer = false
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .navigation) {
+        ToolbarItem(placement: .principal) {
             Picker("分类", selection: $category) {
                 ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
             }
@@ -845,13 +917,10 @@ private struct HomeToolbar: ToolbarContent {
                 Menu { LineMenuContent(server: server) } label: { Label("线路", systemImage: "bolt.fill") }
                     .help("切换线路")
             }
-            Menu {
-                ServerMenuContent { isAddingServer = true }
-            } label: {
-                Label(app.servers.activeServer?.displayName ?? "服务器", systemImage: "server.rack")
+            NavigationLink(value: HomeListRoute.downloads) {
+                Label("下载", systemImage: "arrow.down.circle")
             }
-            .help("切换服务器")
-            .sheet(isPresented: $isAddingServer) { AddServerView() }
+            .help("离线下载")
         }
     }
 }

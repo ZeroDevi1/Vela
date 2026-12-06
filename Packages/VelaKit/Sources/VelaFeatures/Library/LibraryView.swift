@@ -40,10 +40,10 @@ struct MyMediaView: View {
             .navigationTitle("我的媒体")
             #if os(iOS)
             .navigationSubtitle(views.value.map { "\($0.count) 个媒体库" } ?? "")
-            #endif
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { ServerSwitcherMenu() }
             }
+            #endif
             .navigationDestination(for: DiscoverFeed.self) { DiscoverFeedView(feed: $0) }
             .navigationDestination(for: CatalogTitle.self) { CatalogDetailView(title: $0) }
             .navigationDestination(for: LibraryRoute.self) { LibraryItemsView(library: $0.library, initialSort: $0.initialSort, mixedContentView: app.libraryPreferences.mixedContentView) }

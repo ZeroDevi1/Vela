@@ -33,11 +33,19 @@ public enum VelaLayout: Int, Comparable, Sendable {
 
     /// 页面左右边距；所有横滑分区的首尾留白与之对齐。
     public var pageMargin: CGFloat {
+        #if os(macOS)
+        switch self {
+        case .compact: VelaTheme.Spacing.l
+        case .regular: 28
+        case .expanded: 36
+        }
+        #else
         switch self {
         case .compact: VelaTheme.Spacing.l
         case .regular: 32
         case .expanded: 50
         }
+        #endif
     }
 
     /// 一屏可见的 16:9 单集卡数量（用于 `containerRelativeFrame` 计算卡片宽度）。
@@ -49,30 +57,54 @@ public enum VelaLayout: Int, Comparable, Sendable {
         }
     }
 
-    /// 沉浸式头图占可视高度的比例：宽屏首屏几乎全是画面，iPhone 留出播放按钮与简介。
+    /// 沉浸式头图占可视高度的比例：macOS 收敛至约 60%，确保首屏下方自然露出剧集 / 播放资源入口；iPad 保持大画幅。
     public var heroHeightFraction: CGFloat {
+        #if os(macOS)
+        switch self {
+        case .compact: 0.54
+        case .regular: 0.58
+        case .expanded: 0.62
+        }
+        #else
         switch self {
         case .compact: 0.62
         case .regular: 0.72
         case .expanded: 0.86
         }
+        #endif
     }
 
     /// 横版（16:9）卡片宽度：继续观看、发现页横卡等。
     public var landscapeCardWidth: CGFloat {
+        #if os(macOS)
+        switch self {
+        case .compact: 240
+        case .regular: 290
+        case .expanded: 320
+        }
+        #else
         switch self {
         case .compact: 260
         case .regular: 320
         case .expanded: 360
         }
+        #endif
     }
 
     public var posterWidth: CGFloat {
+        #if os(macOS)
+        switch self {
+        case .compact: 116
+        case .regular: 142
+        case .expanded: 158
+        }
+        #else
         switch self {
         case .compact: 116
         case .regular: 150
         case .expanded: 170
         }
+        #endif
     }
 }
 
@@ -193,9 +225,9 @@ private struct CardHover: ViewModifier {
     func body(content: Content) -> some View {
         #if os(macOS)
         content
-            .scaleEffect(hovering ? 1.03 : 1)
-            .shadow(color: .black.opacity(hovering ? 0.3 : 0), radius: 12, y: 6)
-            .animation(.snappy(duration: 0.18), value: hovering)
+            .scaleEffect(hovering ? 1.025 : 1)
+            .shadow(color: .black.opacity(hovering ? 0.22 : 0), radius: 10, y: 5)
+            .animation(.snappy(duration: 0.16), value: hovering)
             .onHover { hovering = $0 }
         #else
         content

@@ -15,13 +15,14 @@ struct VelaApp: App {
             VelaRootView()
                 .environment(app)
                 #if os(macOS)
-                // 侧边栏约 220pt + 内容区至少 compact 档的一屏海报；再窄会挤压侧边栏与卡片。
-                .frame(minWidth: 800, minHeight: 560)
+                // 侧边栏约 220pt + 内容区合理桌面展示宽度；保持桌面留白与网格密度平衡。
+                .frame(minWidth: 880, minHeight: 580)
                 #endif
         }
         #if os(macOS)
-        .defaultSize(width: 1200, height: 780)
+        .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             VelaCommands()
             PlayerCommands()
