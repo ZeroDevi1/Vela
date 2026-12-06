@@ -116,7 +116,19 @@ jobs:
             exit 0
           fi
 
+          TAG_NOTES=""
+          OBJ_TYPE=$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.type // empty' 2>/dev/null || true)
+          if [[ "$OBJ_TYPE" == "tag" ]]; then
+            OBJ_SHA=$(gh api "repos/${GH_REPO}/git/ref/tags/${TAG}" --jq '.object.sha // empty' 2>/dev/null || true)
+            if [[ -n "$OBJ_SHA" ]]; then
+              TAG_NOTES=$(gh api "repos/${GH_REPO}/git/tags/${OBJ_SHA}" --jq '.message // empty' 2>/dev/null || true)
+            fi
+          fi
+
           {
+            if [[ -n "$TAG_NOTES" ]]; then
+              printf '%s\n\n' "$TAG_NOTES"
+            fi
             gh api "repos/${GH_REPO}/releases/generate-notes" \
               -f tag_name="$TAG" \
               --jq '.body' || true
