@@ -34,7 +34,7 @@ struct StillsShelf: View {
                                     }
                                     .clipShape(.rect(cornerRadius: 12))
                                     .overlay {
-                                        RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12))
+                                        RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.12), lineWidth: 0.6)
                                     }
                             }
                             .buttonStyle(.plain)

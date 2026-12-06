@@ -50,8 +50,9 @@ struct SourceSelectionCard: View {
             .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
-                    .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+                    .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
             )
+            .shadow(color: .black.opacity(0.05), radius: 10, y: 4)
         }
     }
 
@@ -59,7 +60,7 @@ struct SourceSelectionCard: View {
         HStack(spacing: VelaTheme.Spacing.m) {
             Image(systemName: icon)
                 .frame(width: 22)
-                .foregroundStyle(VelaTheme.accentLight)
+                .foregroundStyle(VelaTheme.accent)
             content()
             Spacer(minLength: 0)
         }
@@ -189,6 +190,7 @@ struct EpisodeShelf: View {
     let currentID: String
     @Environment(AppModel.self) private var app
     @Environment(\.isCompactLayout) private var isCompact
+    @Environment(\.colorScheme) private var colorScheme
     @State private var rangeIndex: Int?
 
     private var paged: Bool { episodes.count > EpisodePaging.pageSize }
@@ -220,7 +222,7 @@ struct EpisodeShelf: View {
                                 .overlay(alignment: .topLeading) {
                                     if episode.id == currentID {
                                         RoundedRectangle(cornerRadius: VelaTheme.Radius.card)
-                                            .stroke(.white, lineWidth: 2)
+                                            .stroke(colorScheme == .light ? VelaTheme.accent : Color.white, lineWidth: 2)
                                             .frame(height: (isCompact ? 220 : 280) * 9 / 16)
                                     }
                                 }
@@ -256,6 +258,9 @@ struct EpisodeRangeBar<Trailing: View>: View {
     var compact = false
     let select: (Int) -> Void
     @ViewBuilder var trailing: Trailing
+    #if !os(macOS)
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
 
     var body: some View {
         HStack(spacing: VelaTheme.Spacing.m) {
@@ -309,12 +314,18 @@ struct EpisodeRangeBar<Trailing: View>: View {
                 HStack(spacing: VelaTheme.Spacing.s) {
                     ForEach(0..<count, id: \.self) { index in
                         Button { select(index) } label: {
+                            let isSelected = index == selected
                             Text(title(index))
                                 .font((compact ? Font.subheadline : .headline).monospacedDigit())
                                 .padding(.horizontal, compact ? 14 : 22)
                                 .padding(.vertical, compact ? 8 : 12)
-                                .background(index == selected ? Color.black.opacity(0.75) : Color.white.opacity(0.08), in: .capsule)
-                                .foregroundStyle(index == selected ? .white : .white.opacity(0.6))
+                                .background(
+                                    isSelected
+                                        ? (colorScheme == .light ? VelaTheme.accent : Color.black.opacity(0.75))
+                                        : Color.primary.opacity(0.07),
+                                    in: .capsule
+                                )
+                                .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.72))
                                 .contentShape(.capsule)
                         }
                         .buttonStyle(.plain)
@@ -490,8 +501,8 @@ struct SeasonDetailView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.white)
-                .foregroundStyle(.black)
+                .tint(VelaTheme.accent)
+                .foregroundStyle(.white)
                 .controlSize(.large)
             }
         }
@@ -854,7 +865,12 @@ struct StreamCard: View {
         }
         .padding(VelaTheme.Spacing.m)
         .frame(width: 260, alignment: .topLeading)
-        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel))
+        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+                .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
     }
 
     var title: String {

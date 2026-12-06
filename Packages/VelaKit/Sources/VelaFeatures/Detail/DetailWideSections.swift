@@ -16,27 +16,54 @@ struct WideDetailHero<Actions: View>: View {
     let style: LibraryPreferences.ArtworkStyle
     @ViewBuilder let actions: Actions
     @Environment(\.velaLayout) private var layout
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isLight = colorScheme == .light
         Color.clear
             .containerRelativeFrame(.vertical) { height, _ in max(height * layout.heroHeightFraction, 420) }
             .frame(maxWidth: .infinity)
             .overlay {
-                // 剧照与压暗层一起向下渐隐到透明，露出页面的模糊背景，头图与下方分区之间没有硬边（与 Forward 一致）。
+                // 剧照向下丝滑融进页面氛围底色，头图与下方分区之间没有硬边。
                 ZStack {
                     DetailHeroArtwork(item: item, client: client, style: style, posterWidth: 1600, backdropWidth: 2560)
-                    // 底部压暗保证文字可读；左侧再加一层横向渐变，Logo 与简介落在亮背景上也清晰。
-                    LinearGradient(
-                        stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.7), location: 1)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .allowsHitTesting(false)
-                    LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .leading, endPoint: .center)
+                    if isLight {
+                        // 顶部柔和雾层确保状态栏、窗口控制按钮与返回键在暗色剧照上依然清晰。
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.homeBackground.opacity(0.45), location: 0),
+                                .init(color: Color.homeBackground.opacity(0.12), location: 0.12),
+                                .init(color: .clear, location: 0.22)
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
                         .allowsHitTesting(false)
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.30),
+                                .init(color: Color.homeBackground.opacity(0.50), location: 0.65),
+                                .init(color: Color.homeBackground.opacity(0.92), location: 0.90),
+                                .init(color: Color.homeBackground, location: 1)
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
+                        LinearGradient(colors: [Color.homeBackground.opacity(0.45), .clear], startPoint: .leading, endPoint: .center)
+                            .allowsHitTesting(false)
+                    } else {
+                        // 底部压暗保证文字可读；左侧再加一层横向渐变，Logo 与简介落在亮背景上也清晰。
+                        LinearGradient(
+                            stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.7), location: 1)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
+                        LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .leading, endPoint: .center)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .mask {
                     LinearGradient(
-                        stops: [.init(color: .black, location: 0.7), .init(color: .clear, location: 1)],
+                        stops: [.init(color: .black, location: 0.72), .init(color: .clear, location: 1)],
                         startPoint: .top, endPoint: .bottom
                     )
                 }
@@ -52,14 +79,17 @@ struct WideDetailHero<Actions: View>: View {
                 .velaPageMargin()
                 .padding(.bottom, VelaTheme.Spacing.xl)
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(isLight ? Color.primary : Color.white)
     }
 
     private var infoColumn: some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+        let isLight = colorScheme == .light
+        return VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
             if let logo = client?.logoURL(for: item, maxWidth: 1000) {
                 CachedImage(url: logo, contentMode: .fit) { titleText }
                     .frame(maxWidth: 520, maxHeight: 180, alignment: .bottomLeading)
+                    .shadow(color: .black.opacity(isLight ? 0.36 : 0), radius: 12, y: 2)
+                    .shadow(color: .black.opacity(isLight ? 0.24 : 0), radius: 2, y: 1)
                     .accessibilityLabel(item.seriesName ?? item.name)
             } else {
                 titleText
@@ -69,11 +99,11 @@ struct WideDetailHero<Actions: View>: View {
             }
             Text(metadataLine)
                 .font(.title3.weight(.medium))
-                .foregroundStyle(.white.opacity(0.92))
+                .foregroundStyle(isLight ? Color.secondary : Color.white.opacity(0.92))
                 .lineLimit(1)
             if let overview = item.overview, !overview.isEmpty {
                 ExpandableText(text: overview, collapsedLines: 2)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .foregroundStyle(isLight ? Color.secondary : Color.white.opacity(0.85))
             }
         }
     }
@@ -116,49 +146,93 @@ struct WideDetailHero<Actions: View>: View {
     }
 }
 
-/// 宽屏头图右侧的大播放按钮：白底，续播时只有已播部分为白色（与 iPhone 版一致），标题下一行写集数与位置。
+/// 宽屏头图右侧的大播放按钮：深色模式延续白底差值进度；浅色模式用品牌蓝渐变与双色裁切进度，清晰且具电影质感。
 struct WidePlayButtonLabel: View {
     let title: String
     let subtitle: String?
     let progress: Double?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let fraction = min(max(progress ?? 1, 0), 1)
+        if colorScheme == .dark {
+            labelContent
+                .foregroundStyle(.white)
+                .blendMode(.difference)
+                .frame(maxWidth: .infinity)
+                .frame(height: 64)
+                .background {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Color.white.opacity(0.18)
+                            Color.white.frame(width: proxy.size.width * fraction)
+                        }
+                    }
+                }
+                .compositingGroup()
+                .clipShape(.rect(cornerRadius: 18, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
+                )
+                .shadow(color: .white.opacity(0.14), radius: 14, y: 4)
+                .contentShape(.rect(cornerRadius: 18, style: .continuous))
+                .accessibilityElement(children: .combine)
+        } else {
+            ZStack {
+                labelContent
+                    .foregroundStyle(VelaTheme.accentDeep)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .background(VelaTheme.accentDeep.opacity(0.12))
+
+                labelContent
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 64)
+                    .background(
+                        LinearGradient(
+                            colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .mask {
+                        GeometryReader { proxy in
+                            Rectangle()
+                                .frame(width: proxy.size.width * fraction)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+            }
+            .clipShape(.rect(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(VelaTheme.accentDeep.opacity(0.24), lineWidth: 0.75)
+            )
+            .shadow(color: VelaTheme.accentDeep.opacity(0.24), radius: 14, y: 5)
+            .contentShape(.rect(cornerRadius: 18, style: .continuous))
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var labelContent: some View {
         HStack(spacing: VelaTheme.Spacing.m) {
             Image(systemName: "play.fill").font(.title2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.headline)
                 if let subtitle {
-                    Text(subtitle).font(.subheadline).opacity(0.75)
+                    Text(subtitle).font(.subheadline).opacity(0.8)
                 }
             }
         }
-        .foregroundStyle(.white)
-        .blendMode(.difference)
-        .frame(maxWidth: .infinity)
-        .frame(height: 64)
-        .background {
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Color.white.opacity(0.18)
-                    Color.white.frame(width: proxy.size.width * (progress ?? 1))
-                }
-            }
-        }
-        .compositingGroup()
-        .clipShape(.rect(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
-        )
-        .shadow(color: .white.opacity(0.14), radius: 14, y: 4)
-        .contentShape(.rect(cornerRadius: 18, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 }
 
 /// 评分行：社区评分 + 分级。
 struct WideRatingRow: View {
     let item: MediaItem
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         HStack(spacing: VelaTheme.Spacing.m) {
@@ -172,7 +246,7 @@ struct WideRatingRow: View {
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7)))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(colorScheme == .light ? Color.primary.opacity(0.35) : Color.white.opacity(0.7)))
             }
         }
         .font(.headline)
@@ -339,6 +413,7 @@ private struct WideEpisodeCard: View {
     let episode: MediaItem
     let imageURL: URL?
     let isCurrent: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -355,7 +430,8 @@ private struct WideEpisodeCard: View {
                 .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
                 .overlay {
                     if isCurrent {
-                        RoundedRectangle(cornerRadius: VelaTheme.Radius.card).stroke(.white, lineWidth: 3)
+                        RoundedRectangle(cornerRadius: VelaTheme.Radius.card)
+                            .stroke(colorScheme == .light ? VelaTheme.accent : Color.white, lineWidth: 3)
                     }
                 }
                 .overlay(alignment: .topTrailing) { PlayedMark(played: episode.isPlayed) }
@@ -428,13 +504,13 @@ private struct PersonAvatar: View {
         VStack(spacing: 4) {
             CachedImage(url: url) {
                 ZStack {
-                    Circle().fill(.white.opacity(0.08))
+                    Circle().fill(.primary.opacity(0.06))
                     Text(person.name.prefix(1)).font(.largeTitle).foregroundStyle(.secondary)
                 }
             }
             .frame(width: diameter, height: diameter)
             .clipShape(.circle)
-            .overlay(Circle().stroke(.white.opacity(0.12)))
+            .overlay(Circle().stroke(.primary.opacity(0.12)))
             Text(person.name).font(.subheadline.weight(.medium)).lineLimit(1)
             Text(person.role.flatMap { $0.isEmpty ? nil : $0 } ?? CastShelf.typeName(person.type))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -525,8 +601,11 @@ struct WideMediaInfoSection: View {
         }
         .padding(VelaTheme.Spacing.l)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(.white.opacity(0.06), in: .rect(cornerRadius: VelaTheme.Radius.panel))
-        .overlay(RoundedRectangle(cornerRadius: VelaTheme.Radius.panel).stroke(.white.opacity(0.08)))
+        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+                .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
+        )
     }
 }
 
@@ -537,6 +616,7 @@ struct WideMediaInfoSection: View {
 struct WideSourceSection: View {
     @Bindable var model: DetailModel
     @Environment(AppModel.self) private var app
+    @Environment(\.colorScheme) private var colorScheme
     @State private var selectedGroup: String?
 
     /// 清晰度分组：4K / 1080p / 720p …，无法识别分辨率的归入「其他」；保持版本原有顺序。
@@ -564,13 +644,23 @@ struct WideSourceSection: View {
                 Text("播放资源").font(.title2.weight(.bold))
                 if groups.count > 1 {
                     ForEach(groups, id: \.name) { group in
+                        let isSelected = group.name == currentGroup
                         Button { selectedGroup = group.name } label: {
                             Text(group.name)
                                 .font(.headline)
                                 .padding(.horizontal, 20)
                                 .padding(.vertical, 8)
-                                .background(group.name == currentGroup ? Color.white.opacity(0.2) : Color.white.opacity(0.06), in: .capsule)
-                                .foregroundStyle(group.name == currentGroup ? .primary : .secondary)
+                                .background(
+                                    isSelected
+                                        ? (colorScheme == .light ? VelaTheme.accent : Color.white.opacity(0.2))
+                                        : Color.primary.opacity(0.06),
+                                    in: .capsule
+                                )
+                                .foregroundStyle(
+                                    isSelected
+                                        ? (colorScheme == .light ? Color.white : Color.primary)
+                                        : Color.secondary
+                                )
                                 .contentShape(.capsule)
                         }
                         .buttonStyle(.plain)
@@ -620,7 +710,11 @@ struct WideSourceSection: View {
         }
         .padding(.horizontal, VelaTheme.Spacing.m)
         .padding(.vertical, 8)
-        .background(.white.opacity(0.06), in: .rect(cornerRadius: 12))
+        .background(.regularMaterial, in: .rect(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
+        )
     }
 
     /// 「线路」：当前条目所在服务器有多条线路时可手动切换（与首页顶栏的线路菜单相同）。
@@ -639,8 +733,8 @@ struct WideSourceSection: View {
                     .font(.headline)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 8)
-                    .background(.white.opacity(0.08), in: .capsule)
-                    .overlay(Capsule().stroke(.white.opacity(0.15)))
+                    .background(.regularMaterial, in: .capsule)
+                    .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.6))
                     .contentShape(.capsule)
             }
             .menuIndicator(.hidden)
@@ -664,6 +758,7 @@ private struct SourceCard: View {
     let option: DetailModel.SourceOption
     let serverName: String?
     let isSelected: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     private var title: String {
         let video = option.source.videoStream
@@ -691,14 +786,23 @@ private struct SourceCard: View {
                 Spacer(minLength: VelaTheme.Spacing.s)
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
-                    .foregroundStyle(isSelected ? .green : .secondary)
+                    .foregroundStyle(isSelected ? VelaTheme.accent : Color.secondary)
             }
         }
         .padding(VelaTheme.Spacing.l)
         .frame(width: 300, alignment: .leading)
-        .background(.white.opacity(isSelected ? 0.12 : 0.06), in: .rect(cornerRadius: VelaTheme.Radius.panel))
-        .overlay(RoundedRectangle(cornerRadius: VelaTheme.Radius.panel).stroke(.white.opacity(isSelected ? 0.6 : 0.1), lineWidth: isSelected ? 1.5 : 1))
-        .contentShape(.rect(cornerRadius: VelaTheme.Radius.panel))
+        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? (colorScheme == .light ? VelaTheme.accent : Color.white.opacity(0.6))
+                        : Color.primary.opacity(0.10),
+                    lineWidth: isSelected ? 1.5 : 0.75
+                )
+        )
+        .shadow(color: .black.opacity(colorScheme == .light ? 0.06 : 0), radius: 10, y: 4)
+        .contentShape(.rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

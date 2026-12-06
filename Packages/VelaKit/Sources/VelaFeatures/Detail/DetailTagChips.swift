@@ -78,7 +78,7 @@ struct DetailTagChips: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial, in: .capsule)
-        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+        .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.6))
         .contentShape(.capsule)
         #if os(macOS)
         .pointerStyle(tappable ? .link : nil)

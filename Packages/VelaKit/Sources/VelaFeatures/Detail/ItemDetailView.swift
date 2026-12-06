@@ -41,12 +41,9 @@ struct ItemDetailView: View {
                 posterURL: app.imageURL(for: item, kind: .primary, maxWidth: 200)
             )
         }
-        .environment(\.colorScheme, .dark)
         .ignoresSafeArea(edges: .top)
         #if os(iOS)
         .toolbarBackground(.hidden, for: .navigationBar)
-        // 头图与背景始终是深色：状态栏与返回按钮使用浅色。
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar(removing: .title)
@@ -146,7 +143,7 @@ struct ItemDetailView: View {
                 iconButton(
                     item.isPlayed ? "标记为未看" : "标记为已看",
                     systemImage: item.isPlayed ? "checkmark.circle.fill" : "checkmark.circle",
-                    tint: item.isPlayed ? VelaTheme.accentLight : .white,
+                    tint: item.isPlayed ? VelaTheme.accent : Color.primary,
                     bounceTrigger: item.isPlayed
                 ) {
                     guard let client else { return }
@@ -155,14 +152,17 @@ struct ItemDetailView: View {
                 iconButton(
                     item.isFavorite ? "取消收藏" : "收藏",
                     systemImage: item.isFavorite ? "heart.fill" : "heart",
-                    tint: item.isFavorite ? .pink : .white,
+                    tint: item.isFavorite ? Color.pink : Color.primary,
                     bounceTrigger: item.isFavorite
                 ) {
                     guard let client else { return }
                     Task { await model.toggleFavorite(client: client) }
                 }
                 Menu { moreMenuItems } label: {
-                    Image(systemName: "ellipsis").font(.title3).frame(width: 42, height: 42)
+                    Image(systemName: "ellipsis")
+                        .font(.title3)
+                        .foregroundStyle(.primary)
+                        .frame(width: 42, height: 42)
                         .glassEffect(.regular.interactive(), in: .circle)
                 }
                 .menuIndicator(.hidden)
@@ -180,7 +180,7 @@ struct ItemDetailView: View {
     private func iconButton(
         _ title: String,
         systemImage: String,
-        tint: Color = .white,
+        tint: Color = .primary,
         bounceTrigger: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
@@ -355,7 +355,7 @@ struct ItemDetailView: View {
                     HStack(spacing: 8) {
                         ForEach(directors) { person in
                             NavigationLink(value: PersonRoute(serverID: item.serverID, person: person)) {
-                                Text(person.name).font(.subheadline).foregroundStyle(VelaTheme.accentLight)
+                                Text(person.name).font(.subheadline).foregroundStyle(VelaTheme.accent)
                             }
                             .buttonStyle(.plain)
                         }
@@ -497,33 +497,70 @@ struct ItemDetailView: View {
     }
 }
 
-/// 播放按钮：续播时左侧按进度填充白色，其余为深色（与 Android 一致）；文字用差值混合，在两种底色上都清晰。
-/// 未开始播放时整个按钮为白底。
+/// 播放按钮：深色模式延续白底差值进度条；浅色模式使用品牌蓝渐变与双色精准裁切进度，保证任何进度下文字都锐利通透。
 private struct ProgressPlayLabel: View {
     let title: String
     let progress: Double?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Label(title, systemImage: "play.fill")
-            .font(.headline)
-            .foregroundStyle(.white)
-            .blendMode(.difference)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
-            .background {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Color.white.opacity(0.14)
-                        Color.white.frame(width: proxy.size.width * (progress ?? 1))
+        let fraction = min(max(progress ?? 1, 0), 1)
+        if colorScheme == .dark {
+            Label(title, systemImage: "play.fill")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .blendMode(.difference)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .leading) {
+                            Color.white.opacity(0.14)
+                            Color.white.frame(width: proxy.size.width * fraction)
+                        }
                     }
                 }
+                .compositingGroup()
+                .clipShape(.capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
+                .shadow(color: .white.opacity(0.16), radius: 14, y: 4)
+                .contentShape(.capsule)
+                .accessibilityElement(children: .combine)
+        } else {
+            ZStack {
+                Label(title, systemImage: "play.fill")
+                    .font(.headline)
+                    .foregroundStyle(VelaTheme.accentDeep)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(VelaTheme.accentDeep.opacity(0.12))
+
+                Label(title, systemImage: "play.fill")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background(
+                        LinearGradient(
+                            colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .mask {
+                        GeometryReader { proxy in
+                            Rectangle()
+                                .frame(width: proxy.size.width * fraction)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
             }
-            .compositingGroup()
             .clipShape(.capsule)
-            .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
-            .shadow(color: .white.opacity(0.16), radius: 14, y: 4)
+            .overlay(Capsule().strokeBorder(VelaTheme.accentDeep.opacity(0.24), lineWidth: 0.75))
+            .shadow(color: VelaTheme.accentDeep.opacity(0.24), radius: 12, y: 4)
             .contentShape(.capsule)
             .accessibilityElement(children: .combine)
+        }
     }
 }
 
@@ -552,31 +589,65 @@ struct SeasonRoute: Hashable {
 
 // MARK: - 背景与头图
 
-/// 整页背景：低分辨率剧照大半径模糊 + 暗化，营造沉浸感且不干扰文字。
-/// 详情页底色：海报主色推出的深色调渐变（见 `BackdropTone`）上叠模糊剧照。取不到主色（无海报、灰色海报）时为纯黑。
+/// 整页背景：随外观模式自适应——
+/// - 深色模式：海报主色推出的深色调渐变 + 模糊剧照 + 暗化压层，营造影院沉浸感；
+/// - 浅色模式：海报主色衍生的低饱和陶瓷浅色渐变 + 柔和漫射剧照光晕 + 清透白纱，既与整应用浅色统一，又保留每部作品独有的氛围色。
 private struct DetailBackdrop: View {
     let url: URL?
     let posterURL: URL?
-    @State private var tone: Color?
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var darkTone: Color?
+    @State private var lightTone: Color?
 
     var body: some View {
         ZStack {
-            Color.black
-            if let tone {
-                LinearGradient(colors: [tone, .black], startPoint: .top, endPoint: .bottom)
+            if colorScheme == .dark {
+                Color.black
+                if let darkTone {
+                    LinearGradient(colors: [darkTone, .black], startPoint: .top, endPoint: .bottom)
+                        .transition(.opacity)
+                }
+                RemoteArtwork(url: url, placeholderSymbol: "")
+                    .blur(radius: 60)
+                    .opacity(0.45)
+                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+            } else {
+                Color.homeBackground
+                if let lightTone {
+                    LinearGradient(
+                        stops: [
+                            .init(color: lightTone, location: 0),
+                            .init(color: lightTone.opacity(0.55), location: 0.45),
+                            .init(color: Color.homeBackground, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                     .transition(.opacity)
+                }
+                RemoteArtwork(url: url, placeholderSymbol: "")
+                    .blur(radius: 75)
+                    .saturation(0.85)
+                    .opacity(0.18)
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.homeBackground.opacity(0.25), location: 0),
+                        .init(color: Color.homeBackground.opacity(0.76), location: 0.48),
+                        .init(color: Color.homeBackground.opacity(0.95), location: 1)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
             }
-            RemoteArtwork(url: url, placeholderSymbol: "")
-                .blur(radius: 60)
-                .opacity(0.45)
-            LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
         }
         .ignoresSafeArea()
         .task(id: posterURL) {
-            guard let posterURL, let image = await ImagePipeline.shared.image(for: posterURL),
-                  let hsb = BackdropTone.darkTone(for: image) else { return }
+            guard let posterURL, let image = await ImagePipeline.shared.image(for: posterURL) else { return }
+            let dark = BackdropTone.darkTone(for: image).map { Color(hue: $0.hue, saturation: $0.saturation, brightness: $0.brightness) }
+            let light = BackdropTone.lightTone(for: image).map { Color(hue: $0.hue, saturation: $0.saturation, brightness: $0.brightness) }
             withAnimation(.easeInOut(duration: 0.4)) {
-                tone = Color(hue: hsb.hue, saturation: hsb.saturation, brightness: hsb.brightness)
+                darkTone = dark
+                lightTone = light
             }
         }
     }
@@ -589,42 +660,83 @@ private struct DetailHero: View {
     let details: ItemDetails?
     /// 「详情页展示」：背景图（横版）或海报（竖版）。
     let style: LibraryPreferences.ArtworkStyle
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        let isLight = colorScheme == .light
         // 固定尺寸占位决定布局，图片作为 overlay 填充，避免 scaledToFill 撑宽页面。
         Color.clear
             .frame(height: isCompact ? 480 : 560)
             .frame(maxWidth: .infinity)
             .overlay {
-                DetailHeroArtwork(item: item, client: client, style: style, posterWidth: 1200, backdropWidth: 1920)
-                    // iOS 下拉头图微缩放 + 上滚柔和视差，打破静态海报的僵硬感。
-                    .visualEffect { content, proxy in
-                        let minY = proxy.frame(in: .scrollView).minY
-                        let stretch = max(0, minY)
-                        let parallax = minY < 0 ? -minY * 0.16 : -stretch * 0.38
-                        return content
-                            .scaleEffect(1 + stretch / 380, anchor: .center)
-                            .offset(y: parallax)
+                ZStack {
+                    DetailHeroArtwork(item: item, client: client, style: style, posterWidth: 1200, backdropWidth: 1920)
+                        // iOS 下拉头图微缩放 + 上滚柔和视差，打破静态海报的僵硬感。
+                        .visualEffect { content, proxy in
+                            let minY = proxy.frame(in: .scrollView).minY
+                            let stretch = max(0, minY)
+                            let parallax = minY < 0 ? -minY * 0.16 : -stretch * 0.38
+                            return content
+                                .scaleEffect(1 + stretch / 380, anchor: .center)
+                                .offset(y: parallax)
+                        }
+                    if isLight {
+                        // 顶部轻雾确保深色剧照下浅色状态栏与导航栏按钮清晰可读。
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color.homeBackground.opacity(0.62), location: 0),
+                                .init(color: Color.homeBackground.opacity(0.20), location: 0.14),
+                                .init(color: .clear, location: 0.28)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
+                        // 底部柔光承托标题与标签，配合外层渐隐遮罩无缝融入海报氛围底色。
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.30),
+                                .init(color: Color.homeBackground.opacity(0.55), location: 0.62),
+                                .init(color: Color.homeBackground.opacity(0.92), location: 0.86),
+                                .init(color: Color.homeBackground, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
+                    } else {
+                        LinearGradient(
+                            stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.85), location: 1)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .allowsHitTesting(false)
                     }
-            }
-            .overlay {
-                LinearGradient(
-                    stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.85), location: 1)],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .allowsHitTesting(false)
+                }
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: isLight ? 0.78 : 1),
+                            .init(color: isLight ? .clear : .black, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
             }
             .clipped()
             .overlay(alignment: .bottom) { titleBlock.velaPageMargin().padding(.bottom, VelaTheme.Spacing.l) }
-            .foregroundStyle(.white)
+            .foregroundStyle(isLight ? Color.primary : Color.white)
     }
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
             if let logo = client?.logoURL(for: item, maxWidth: 800) {
                 CachedImage(url: logo, contentMode: .fit) { titleText }
-                .frame(maxWidth: isCompact ? 280 : 420, maxHeight: isCompact ? 110 : 150, alignment: .leading)
-                .accessibilityLabel(item.seriesName ?? item.name)
+                    .frame(maxWidth: isCompact ? 280 : 420, maxHeight: isCompact ? 110 : 150, alignment: .leading)
+                    // 浅色模式下为片名 Logo（多为白色 PNG）补一层克制的双层柔影，保持清晰立体。
+                    .shadow(color: .black.opacity(colorScheme == .light ? 0.36 : 0), radius: 10, y: 2)
+                    .shadow(color: .black.opacity(colorScheme == .light ? 0.24 : 0), radius: 2, y: 1)
+                    .accessibilityLabel(item.seriesName ?? item.name)
             } else {
                 titleText
             }
@@ -676,21 +788,21 @@ private struct DetailHero: View {
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
-                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7)))
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(colorScheme == .light ? Color.primary.opacity(0.35) : Color.white.opacity(0.7)))
             }
             if item.kind == .series, let status = details?.seriesStatus {
                 Text(status == "Ended" ? "已完结" : "连载中")
             }
         }
         .font(.subheadline)
-        .foregroundStyle(.white.opacity(0.9))
+        .foregroundStyle(colorScheme == .light ? Color.secondary : Color.white.opacity(0.9))
     }
 }
 
 private struct RatingLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 3) {
-            configuration.icon.foregroundStyle(.yellow)
+            configuration.icon.foregroundStyle(.orange)
             configuration.title
         }
     }
@@ -712,7 +824,7 @@ struct ExpandableText: View {
             if trimmed.count > 90 {
                 Text(expanded ? "收起" : "展开全文")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(VelaTheme.accentLight)
+                    .foregroundStyle(VelaTheme.accent)
             }
         }
         .contentShape(.rect)
