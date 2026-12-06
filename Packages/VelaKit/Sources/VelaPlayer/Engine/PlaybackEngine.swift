@@ -104,6 +104,8 @@ public protocol PlaybackEngine: AnyObject {
     var rate: Float { get }
     /// 最近测得的下载速度（bit/s）；未知时为 nil。用于「播放信息」判断卡顿是否因网络带宽不足。
     var networkThroughput: Double? { get }
+    /// 缓冲恢复进度（0–100）；非缓冲状态或内核不回报时为 nil。
+    var bufferingProgress: Int? { get }
     /// 是否静音。静音只关闭输出，不切换或禁用音轨；在 `load` 之前设置也会在起播后生效。
     var isMuted: Bool { get }
     /// 视频画面的显示尺寸（已应用像素宽高比）；未知或纯音频时为 `.zero`。界面据此计算画面在屏幕上的位置。
@@ -132,6 +134,10 @@ public protocol PlaybackEngine: AnyObject {
     func captureFrame() async -> CGImage?
     /// 释放解码与网络资源。调用后实例不再可用。
     func stop()
+}
+
+public extension PlaybackEngine {
+    var bufferingProgress: Int? { nil }
 }
 
 // MARK: - 可选能力
@@ -354,6 +360,8 @@ public struct PlaybackSource: Sendable, Hashable {
     public var diskCacheByteLimit: Int
     /// 是否允许单连接后台主动磁盘预读。
     public var allowsBackgroundPrefetch: Bool
+    /// 原文件直放时起播即选中的音轨序号（按音频流顺序从 0 开始）；nil 使用内核默认。
+    public var initialAudioOrdinal: Int?
 
     public init(
         url: URL,
@@ -369,7 +377,8 @@ public struct PlaybackSource: Sendable, Hashable {
         isMetered: Bool = false,
         packetBufferByteLimit: Int = 0,
         diskCacheByteLimit: Int = 0,
-        allowsBackgroundPrefetch: Bool = true
+        allowsBackgroundPrefetch: Bool = true,
+        initialAudioOrdinal: Int? = nil
     ) {
         self.url = url
         self.title = title
@@ -385,5 +394,6 @@ public struct PlaybackSource: Sendable, Hashable {
         self.packetBufferByteLimit = packetBufferByteLimit
         self.diskCacheByteLimit = diskCacheByteLimit
         self.allowsBackgroundPrefetch = allowsBackgroundPrefetch
+        self.initialAudioOrdinal = initialAudioOrdinal
     }
 }

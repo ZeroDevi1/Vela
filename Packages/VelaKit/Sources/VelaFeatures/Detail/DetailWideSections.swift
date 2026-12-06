@@ -859,7 +859,7 @@ struct WideSourceSection: View {
                     HStack(spacing: VelaTheme.Spacing.s) {
                         if !source.audioStreams.isEmpty {
                             trackMenu(icon: "music.note") {
-                                TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex)
+                                TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex, offValue: -1, offTitle: "静音")
                             }
                         }
                         if !source.subtitleStreams.isEmpty {
@@ -893,7 +893,7 @@ struct WideSourceSection: View {
                 HStack(spacing: VelaTheme.Spacing.xl) {
                     if !source.audioStreams.isEmpty {
                         trackMenu(icon: "music.note") {
-                            TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex)
+                            TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex, offValue: -1, offTitle: "静音")
                         }
                     }
                     if !source.subtitleStreams.isEmpty {

@@ -96,6 +96,13 @@ final class PlayerSession {
     @ObservationIgnored private var maxVideoWidthOverride: (itemID: String, width: Int)?
     /// 「串流画质」选择的码率上限（bit/s）；nil 为原画（不限制）。对本次播放的后续剧集也生效。
     private(set) var maxBitrateOverride: Int?
+    /// 弱网下检测到持续卡顿或带宽远低于片源码率时给出的建议降档画质；用户忽略后本条目不再重复弹出。
+    private(set) var weakNetworkQualitySuggestion: QualityOption?
+    @ObservationIgnored private var weakNetworkSuggestionDismissed = false
+    @ObservationIgnored private var hasStartedPlayingItem = false
+    @ObservationIgnored private var wasBufferingInTick = false
+    @ObservationIgnored private var continuousBufferingSeconds: TimeInterval = 0
+    @ObservationIgnored private var midPlaybackStallTimestamps: [TimeInterval] = []
     /// 拖动预览独立转码会话的 PlaySessionId；切换条目或关闭时需要通知服务器结束转码。
     @ObservationIgnored private var previewPlaySessionID: String?
     /// 预加载的下一集码流（「预加载下一集」）；切到该集时直接使用，未使用则在关闭时结束其转码会话。
@@ -261,6 +268,7 @@ final class PlayerSession {
         }
         autoSkipped = []
         endedReported = false
+        resetWeakNetworkTracking(clearDismissed: true)
         app.refreshCapabilities()
 
         let startTime = explicitStart ?? options.startPosition ?? (options.startFromBeginning ? 0 : resumePosition(for: item))
@@ -335,6 +343,9 @@ final class PlayerSession {
         // 服务器即使按直放能力也要求转码（编码不支持等）时，HLS 交给能效更高的系统内核。
         let engine = PlaybackEngineChoice.playbackEngine(requested: requested, isDirectPlay: stream.method == .directPlay)
         useEngine(engine)
+        if options.startMuted {
+            controller.engine.setMuted(true)
+        }
         if let limitation {
             Log.player.info("片源限制：\(String(describing: limitation), privacy: .public) 请求 \(String(describing: requested), privacy: .public) 实际 \(String(describing: engine), privacy: .public)")
             // 用户要求 KSPlayer（设置或手动切换）时说明差异；原盘即使要求 KSPlayer 也由系统内核播放。
@@ -348,7 +359,7 @@ final class PlayerSession {
         } else {
             selectedSubtitleIndex = nil
         }
-        if options.audioStreamIndex == nil { applyPreferredAudio(for: item, stream: stream) }
+        if !options.startMuted, options.audioStreamIndex == nil { applyPreferredAudio(for: item, stream: stream) }
         nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
 
         // 片段与下一集不阻塞起播。
@@ -501,6 +512,12 @@ final class PlayerSession {
         } else {
             forwardBufferDuration = 0
         }
+        let initialAudioOrdinal: Int?
+        if stream.method == .directPlay, let selectedAudioIndex {
+            initialAudioOrdinal = stream.mediaSource.audioStreams.firstIndex(where: { $0.index == selectedAudioIndex })
+        } else {
+            initialAudioOrdinal = nil
+        }
         controller.load(
             PlaybackSource(
                 url: url,
@@ -514,7 +531,8 @@ final class PlayerSession {
                 isMetered: isMetered,
                 packetBufferByteLimit: preferences?.packetBufferByteLimit(isMetered: isMetered) ?? 0,
                 diskCacheByteLimit: preferences?.diskCacheByteLimit(bitrate: bitrate, isMetered: isMetered) ?? 0,
-                allowsBackgroundPrefetch: preferences?.allowsBackgroundPrefetch(isMetered: isMetered) ?? true
+                allowsBackgroundPrefetch: preferences?.allowsBackgroundPrefetch(isMetered: isMetered) ?? true,
+                initialAudioOrdinal: initialAudioOrdinal
             ),
             resetMetadata: resetMetadata
         )
@@ -614,10 +632,12 @@ final class PlayerSession {
         controller.engine.setMuted(true)
     }
 
-    /// 选择任一音轨（包括当前音轨）都会取消静音。
+    /// 选择任一音轨（包括当前音轨）都会取消静音；起播自动选轨不覆盖用户的静音状态。
     /// - Parameter remember: 用户手动选择时为 true，按设置记住该作品的音轨语言。
     func selectAudio(_ index: Int, remember: Bool = true) {
-        controller.engine.setMuted(false)
+        if remember {
+            controller.engine.setMuted(false)
+        }
         if remember, app?.playerPreferences.rememberAudioTrack == true, let item,
            let language = stream?.mediaSource.audioStreams.first(where: { $0.index == index })?.language {
             TrackMemory.rememberAudio(language, for: item)
@@ -1039,7 +1059,60 @@ final class PlayerSession {
     func setMaxBitrate(_ bitrate: Int?) {
         guard bitrate != maxBitrateOverride else { return }
         maxBitrateOverride = bitrate
+        resetWeakNetworkTracking(clearDismissed: false)
         restart(with: engineOverride ?? app?.playerPreferences.engineMode ?? .auto)
+    }
+
+    /// 接受弱网画质降档建议，一键切换至更适配当前网速的转码档位。
+    func applyWeakNetworkSuggestion() {
+        guard let suggestion = weakNetworkQualitySuggestion else { return }
+        weakNetworkQualitySuggestion = nil
+        setMaxBitrate(suggestion.bitrate)
+    }
+
+    /// 忽略本条目的弱网降档建议，保持当前画质继续缓冲播放。
+    func dismissWeakNetworkSuggestion() {
+        weakNetworkQualitySuggestion = nil
+        weakNetworkSuggestionDismissed = true
+    }
+
+    private func resetWeakNetworkTracking(clearDismissed: Bool) {
+        weakNetworkQualitySuggestion = nil
+        if clearDismissed { weakNetworkSuggestionDismissed = false }
+        hasStartedPlayingItem = false
+        wasBufferingInTick = false
+        continuousBufferingSeconds = 0
+        midPlaybackStallTimestamps.removeAll()
+    }
+
+    /// 按当前片源码率与实测吞吐推荐一个更稳的降档画质；找不到更低档位时返回 nil。
+    static func recommendedQuality(currentBitrate: Int?, maxBitrateOverride: Int?, throughput: Double?) -> QualityOption? {
+        let effectiveBitrate: Int
+        if let maxBitrateOverride, let currentBitrate, currentBitrate > 0 {
+            effectiveBitrate = min(maxBitrateOverride, currentBitrate)
+        } else if let maxBitrateOverride {
+            effectiveBitrate = maxBitrateOverride
+        } else if let currentBitrate, currentBitrate > 0 {
+            effectiveBitrate = currentBitrate
+        } else {
+            return nil
+        }
+        let lowerOptions = qualityOptions.filter { option in
+            guard let bitrate = option.bitrate else { return false }
+            return bitrate < effectiveBitrate
+        }
+        guard !lowerOptions.isEmpty else { return nil }
+        if let throughput, throughput > 500_000 {
+            // 留 25% 网络波动余量，优先选不超过实测带宽 75% 的最高清晰度档位。
+            let safeBudget = Int(throughput * 0.75)
+            if let fit = lowerOptions.first(where: { ($0.bitrate ?? .max) <= safeBudget }) {
+                return fit
+            }
+            return lowerOptions.last
+        }
+        // 尚无有效测速时按当前码率折半降档（例如 80 Mbps → 40/20 Mbps，20 Mbps → 10 Mbps）。
+        let target = max(1_500_000, effectiveBitrate / 2)
+        return lowerOptions.first(where: { ($0.bitrate ?? .max) <= target }) ?? lowerOptions.last
     }
 
     /// 换内核从当前位置重新起播，保留当前版本、音轨与字幕选择。
@@ -1057,7 +1130,8 @@ final class PlayerSession {
         let options = PlaybackRequest.Options(
             mediaSourceID: stream?.mediaSource.id,
             audioStreamIndex: selectedAudioIndex,
-            subtitleStreamIndex: keptSubtitle ?? -1
+            subtitleStreamIndex: keptSubtitle ?? -1,
+            startMuted: controller.engine.isMuted
         )
         Task {
             phase = .preparing
@@ -1316,10 +1390,13 @@ final class PlayerSession {
         }
     }
 
-    /// 预览能否在后台预生成整片网格：本地文件总是可以；网络片源在计费网络（蜂窝 / 低数据模式）下不额外下载关键帧。
+    /// 预览能否在后台预生成整片网格：本地文件总是可以；高码率网络大片 / VR 不做后台全片扫帧（拖动时仍按需实时抽帧），
+    /// 避免在弱网下与主播放争抢同一链路带宽。
     private func previewAllowsSweep(_ url: URL?) -> Bool {
         if url?.isFileURL == true { return true }
-        return app.map { !$0.network.isMetered } ?? false
+        guard app?.network.isMetered == false else { return false }
+        let isHeavy = (stream?.mediaSource.bitrate ?? 0) >= 40_000_000 || controller.source?.vrLayout != nil
+        return !isHeavy
     }
 
     private func stopPreviewEncoding() {
@@ -1428,7 +1505,11 @@ final class PlayerSession {
                   fallBackToKSPlayerIfNeeded(after: .noVideoOutput(width: stream?.mediaSource.videoStream?.width), detail: issue) {
             return
         }
-        if engine.status == .playing { autoRetriedFailure = false }
+        if engine.status == .playing {
+            autoRetriedFailure = false
+            hasStartedPlayingItem = true
+        }
+        updateWeakNetworkSuggestion(engine: engine)
 
         // 播放到结尾立即发送 Stopped（位置 = 片长），服务器据此标记已看，不必等用户关闭播放器。
         if engine.status == .ended, !endedReported {
@@ -1556,6 +1637,12 @@ final class PlayerSession {
     private func preloadNextIfNeeded(position: TimeInterval, duration: TimeInterval) {
         guard let app, let server, let client, let next = nextEpisode, partPosition == nil,
               preloadTask == nil, preloaded?.itemID != next.id, duration > 0 else { return }
+        let engine = controller.engine
+        // 正在缓冲或当前缓冲余量偏紧时不预加载下一集，优先把全部带宽留给当前播放。
+        guard engine.status == .playing else { return }
+        let isHeavy = (stream?.mediaSource.bitrate ?? 0) >= 40_000_000 || controller.source?.vrLayout != nil
+        let minAhead: TimeInterval = isHeavy ? 30 : 15
+        if engine.bufferedTime < duration - 1, engine.bufferedTime - position < minAhead { return }
         let threshold = app.playerPreferences.preloadNextPercent
         guard threshold > 0, position / duration * 100 >= Double(threshold) else { return }
         let capabilities = app.effectivePlaybackCapabilities
@@ -1672,6 +1759,45 @@ final class PlayerSession {
             engine.configuration.dolbyPassthrough = preferences.enableAtmos
         }
         return engine
+    }
+
+    private func updateWeakNetworkSuggestion(engine: any PlaybackEngine) {
+        guard item != nil, let stream, !stream.url.isFileURL, !isSwitchingStream else {
+            wasBufferingInTick = false
+            continuousBufferingSeconds = 0
+            return
+        }
+        let isMidPlaybackBuffering = hasStartedPlayingItem && engine.status == .buffering && engine.pendingSeekPosition == nil
+        let now = ProcessInfo.processInfo.systemUptime
+        if isMidPlaybackBuffering {
+            if !wasBufferingInTick {
+                midPlaybackStallTimestamps.removeAll { now - $0 > 120 }
+                midPlaybackStallTimestamps.append(now)
+            }
+            continuousBufferingSeconds += 1
+        } else {
+            continuousBufferingSeconds = 0
+        }
+        wasBufferingInTick = isMidPlaybackBuffering
+
+        guard !weakNetworkSuggestionDismissed, weakNetworkQualitySuggestion == nil else { return }
+        let bitrate = stream.mediaSource.bitrate
+        let effectiveBitrate = maxBitrateOverride.map { limit in
+            bitrate.map { min($0, limit) } ?? limit
+        } ?? bitrate
+        let throughput = engine.networkThroughput
+        let bandwidthDeficit = effectiveBitrate.map { rate in
+            guard let throughput, throughput > 100_000 else { return false }
+            return throughput < Double(rate) * 0.75
+        } ?? false
+
+        // 2 分钟内发生 ≥ 2 次播放中卡顿，或持续缓冲 ≥ 10 秒且实测网速明显低于码率时，提示一键切换低码率档位。
+        guard midPlaybackStallTimestamps.count >= 2 || (continuousBufferingSeconds >= 10 && bandwidthDeficit) else { return }
+        weakNetworkQualitySuggestion = Self.recommendedQuality(
+            currentBitrate: bitrate,
+            maxBitrateOverride: maxBitrateOverride,
+            throughput: throughput
+        )
     }
 
     private func shouldPresentUpNext(position: TimeInterval, duration: TimeInterval, ended: Bool) -> Bool {

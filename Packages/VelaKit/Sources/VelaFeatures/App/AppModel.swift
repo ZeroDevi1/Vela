@@ -187,6 +187,8 @@ public struct PlaybackRequest: Hashable, Codable, Identifiable, Sendable {
         public var audioStreamIndex: Int?
         /// -1 表示关闭字幕。
         public var subtitleStreamIndex: Int?
+        /// 详情页选择了「静音」：起播即关闭音频输出，保留原音轨以便播放中随时取消静音。
+        public var startMuted: Bool
         /// 忽略续播位置，从头播放。
         public var startFromBeginning: Bool
         /// 多段文件（CD1 / CD2 …）全部段的条目 id（按顺序）；从任意一段起播时，播放器据此衔接上一段 / 下一段。
@@ -198,11 +200,12 @@ public struct PlaybackRequest: Hashable, Codable, Identifiable, Sendable {
         public var startPosition: TimeInterval?
 
         public init(mediaSourceID: String? = nil, audioStreamIndex: Int? = nil, subtitleStreamIndex: Int? = nil,
-                    startFromBeginning: Bool = false, partIDs: [String]? = nil, partsSourceID: String? = nil,
-                    startPosition: TimeInterval? = nil) {
+                    startMuted: Bool = false, startFromBeginning: Bool = false, partIDs: [String]? = nil,
+                    partsSourceID: String? = nil, startPosition: TimeInterval? = nil) {
             self.mediaSourceID = mediaSourceID
             self.audioStreamIndex = audioStreamIndex
             self.subtitleStreamIndex = subtitleStreamIndex
+            self.startMuted = startMuted
             self.startFromBeginning = startFromBeginning
             self.partIDs = partIDs
             self.partsSourceID = partsSourceID

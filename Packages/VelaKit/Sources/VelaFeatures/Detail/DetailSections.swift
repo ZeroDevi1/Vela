@@ -28,7 +28,9 @@ struct SourceSelectionCard: View {
                         TrackSelectionMenu(
                             title: "音轨",
                             streams: source.audioStreams,
-                            selection: $model.selectedAudioIndex
+                            selection: $model.selectedAudioIndex,
+                            offValue: -1,
+                            offTitle: "静音"
                         )
                     }
                 }
@@ -124,13 +126,14 @@ struct TrackSelectionMenu: View {
     let title: String
     let streams: [MediaStreamInfo]
     @Binding var selection: Int?
-    /// 提供时显示「关闭」选项，选中值为该值（字幕为 -1）。
+    /// 提供时显示关闭/静音项，选中值为该值（音轨 / 字幕均为 -1）。
     var offValue: Int?
+    var offTitle = "关闭"
 
     var body: some View {
         Menu {
             if let offValue {
-                Toggle(isOn: binding(for: offValue)) { Text("关闭") }
+                Toggle(isOn: binding(for: offValue)) { Text(offTitle) }
             }
             ForEach(streams, id: \.index) { stream in
                 let text = Self.texts(for: stream)
@@ -160,7 +163,7 @@ struct TrackSelectionMenu: View {
     private var current: (primary: String, secondary: String?) {
         guard let selection, selection != offValue,
               let stream = streams.first(where: { $0.index == selection }) else {
-            return (offValue != nil ? "关闭" : "默认", nil)
+            return (offValue != nil ? offTitle : "默认", nil)
         }
         let text = Self.texts(for: stream)
         return (text.primary, text.secondary)

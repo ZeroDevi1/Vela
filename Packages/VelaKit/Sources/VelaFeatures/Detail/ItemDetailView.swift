@@ -79,16 +79,25 @@ struct ItemDetailView: View {
     /// iPhone / 窄分屏：头图下竖排播放源、播放按钮、简介。
     private var compactContent: some View {
         VStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
-            DetailHero(item: item, client: client, isCompact: isCompact, details: model.details, style: prefs.detailHeaderStyle)
+            DetailHero(
+                item: item,
+                client: client,
+                isCompact: isCompact,
+                details: model.details,
+                selectedSource: model.selectedSource,
+                selectedAudioIndex: model.selectedAudioIndex,
+                style: prefs.detailHeaderStyle
+            )
 
             VStack(alignment: .leading, spacing: VelaTheme.Spacing.l) {
-                // 与 Android 相同的顺序：播放源选择 → 播放按钮 → 简介 → 导演。
+                // 与 Android 相同的顺序：播放源选择 → 播放按钮 → 简介 → 导演 / 制片公司。
                 if item.kind.isPlayable, !model.sourceOptions.isEmpty {
                     SourceSelectionCard(model: model)
                 }
                 actions
                 overview
                 directorsLine
+                studiosLine
                 statusLine
             }
             .velaPageMargin()
@@ -412,6 +421,17 @@ struct ItemDetailView: View {
                     }
                 }
                 .velaHideHorizontalScrollIndicators()
+            }
+        }
+    }
+
+    /// 「制片：」单行横滑胶囊（仅电影/剧集，下移至简介与导演之后，保持首屏精炼）。
+    @ViewBuilder
+    private var studiosLine: some View {
+        if item.kind != .episode, let studios = model.details?.studioItems, !studios.isEmpty {
+            HStack(alignment: .center, spacing: 6) {
+                Text("制片：").font(.subheadline.weight(.semibold))
+                DetailTagChips(item: item, details: model.details, scope: .studiosOnly)
             }
         }
     }
@@ -761,6 +781,8 @@ private struct DetailHero: View {
     let client: MediaServerClient?
     let isCompact: Bool
     let details: ItemDetails?
+    let selectedSource: MediaSourceInfo?
+    let selectedAudioIndex: Int?
     /// 「详情页展示」：背景图（横版）或海报（竖版）。
     let style: LibraryPreferences.ArtworkStyle
     @Environment(\.colorScheme) private var colorScheme
@@ -849,7 +871,8 @@ private struct DetailHero: View {
             }
 
             metadata
-            DetailTagChips(item: item, details: details)
+            DetailMediaSpecBadges(source: selectedSource, selectedAudioIndex: selectedAudioIndex)
+            DetailTagChips(item: item, details: details, scope: .genresOnly)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

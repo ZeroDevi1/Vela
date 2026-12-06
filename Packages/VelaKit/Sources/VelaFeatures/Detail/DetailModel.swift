@@ -50,6 +50,7 @@ final class DetailModel {
 
     /// 播放源选择（单集 / 电影）。
     var selectedSourceID: String?
+    /// -1 表示静音。
     var selectedAudioIndex: Int?
     /// -1 表示关闭。
     var selectedSubtitleIndex: Int?
@@ -226,10 +227,12 @@ final class DetailModel {
     }
 
     var playbackOptions: PlaybackRequest.Options {
-        PlaybackRequest.Options(
+        let isMuted = selectedAudioIndex == -1
+        return PlaybackRequest.Options(
             mediaSourceID: selectedSourceID,
-            audioStreamIndex: selectedAudioIndex,
+            audioStreamIndex: isMuted ? nil : selectedAudioIndex,
             subtitleStreamIndex: selectedSubtitleIndex,
+            startMuted: isMuted,
             partIDs: parts.isEmpty ? nil : parts.map(\.id),
             partsSourceID: parts.isEmpty ? nil : partsSourceID
         )

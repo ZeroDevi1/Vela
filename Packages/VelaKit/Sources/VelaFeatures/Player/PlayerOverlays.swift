@@ -234,9 +234,24 @@ struct PlaybackStateOverlay: View {
                 .foregroundStyle(.white)
             } else {
                 if shouldShowBuffering {
-                    bufferingBadge(throughput: engine.networkThroughput)
-                        .transition(.scale(scale: 0.92).combined(with: .opacity))
-                        .allowsHitTesting(false)
+                    bufferingBadge(
+                        throughput: engine.networkThroughput,
+                        progress: session.isSwitchingStream ? nil : engine.bufferingProgress
+                    )
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                }
+
+                if !isMiniWindow, !shouldShowPrebufferPill, let suggestion = session.weakNetworkQualitySuggestion {
+                    WeakNetworkQualityBanner(
+                        option: suggestion,
+                        onSwitch: { session.applyWeakNetworkSuggestion() },
+                        onDismiss: { session.dismissWeakNetworkSuggestion() }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, controller.controlsVisible ? 74 : 20)
+                    .padding(.horizontal, 20)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
                 // 后台预缓冲跳转且控制层隐藏、预缓冲超过 350ms 宽限期时，在顶部展示轻量胶囊提示目标时间戳，
@@ -252,6 +267,7 @@ struct PlaybackStateOverlay: View {
         }
         .animation(VelaTheme.Motion.snappy, value: shouldShowPrebufferPill)
         .animation(VelaTheme.Motion.snappy, value: shouldShowBuffering)
+        .animation(VelaTheme.Motion.snappy, value: session.weakNetworkQualitySuggestion)
         .task(id: bufferingTrigger) {
             guard bufferingTrigger.needsBuffering else {
                 showBufferingOverlay = false
@@ -270,7 +286,7 @@ struct PlaybackStateOverlay: View {
     }
 
     @ViewBuilder
-    private func bufferingBadge(throughput: Double?) -> some View {
+    private func bufferingBadge(throughput: Double?, progress: Int?) -> some View {
         if isMiniWindow {
             ProgressView()
                 .controlSize(.regular)
@@ -283,10 +299,11 @@ struct PlaybackStateOverlay: View {
                 ProgressView()
                     .controlSize(.small)
                     .tint(.white)
-                Text(session.isSwitchingStream ? "切换码流" : "正在缓冲")
-                    .font(.subheadline.weight(.semibold))
+                Text(bufferingLabel(progress: progress))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                    .contentTransition(.numericText())
                 if let throughput, throughput > 8_000 {
                     Text(Self.formatSpeed(throughput / 8))
                         .font(.caption.weight(.semibold).monospacedDigit())
@@ -304,10 +321,57 @@ struct PlaybackStateOverlay: View {
         }
     }
 
+    private func bufferingLabel(progress: Int?) -> String {
+        if session.isSwitchingStream { return "切换码流" }
+        if let progress, (1..<100).contains(progress) { return "正在缓冲 \(progress)%" }
+        return "正在缓冲"
+    }
+
     private static func formatSpeed(_ bytesPerSecond: Double) -> String {
         bytesPerSecond >= 1_000_000
             ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
             : String(format: "%.0f KB/s", bytesPerSecond / 1000)
+    }
+}
+
+/// 弱网持续卡顿时的非侵入式画质降档建议条：可一键切换更适配当前网速的档位，或关闭继续保持原画缓冲。
+private struct WeakNetworkQualityBanner: View {
+    let option: PlayerSession.QualityOption
+    let onSwitch: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "wifi.exclamationmark")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.orange)
+            Text("当前网络较慢，建议切换 \(option.label)")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Button("切换", action: onSwitch)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(VelaTheme.accent, in: .capsule)
+                .buttonStyle(.velaPress)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("忽略画质切换建议")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
+        .padding(.vertical, 7)
+        .background(Color.black.opacity(0.55), in: .capsule)
+        .glassEffect(.regular, in: .capsule)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.6))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
     }
 }
 

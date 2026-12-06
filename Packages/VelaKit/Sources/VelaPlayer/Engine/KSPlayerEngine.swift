@@ -30,6 +30,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
+    public private(set) var bufferingProgress: Int?
     public private(set) var videoSize: CGSize = .zero
     public private(set) var mediaInfo: PlaybackMediaInfo?
     @ObservationIgnored public var preciseSeeking = false {
@@ -82,6 +83,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored private var transitionAudioAttenuated = false
     @ObservationIgnored private var seekRevision = UUID()
     @ObservationIgnored private var isLocalMedia = false
+    @ObservationIgnored private var weakNetworkPolicy = WeakNetworkBufferPolicy()
     @ObservationIgnored private var pollTimer: Timer?
     /// 起播请求：KSMEPlayer 必须在 `readyToPlay` 之后才能 `play()`。
     @ObservationIgnored private var wantsPlay = false
@@ -136,7 +138,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         status = .loading
         updatePolling()
         activeSource = source
-        selectedAudioOrdinal = nil
+        selectedAudioOrdinal = source.initialAudioOrdinal
         #if os(macOS)
         shadowPrebufferDisabledForSource = false
         #endif
@@ -147,6 +149,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         videoSize = .zero
         mediaInfo = nil
         networkThroughput = nil
+        bufferingProgress = nil
         lastBytesRead = nil
         hasLoggedHDRMetadata = false
         wantsPlay = true
@@ -159,6 +162,15 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         activateAudioSession()
 
         let options = makeOptions(for: source, startTime: source.startTime)
+        if !source.url.isFileURL {
+            weakNetworkPolicy.reset(
+                baseRebufferDuration: options.preferredForwardBufferDuration,
+                maxBufferDuration: options.maxBufferDuration,
+                bitrate: source.bitrate,
+                packetBufferByteLimit: source.packetBufferByteLimit,
+                isVR: source.vrLayout != nil
+            )
+        }
         Log.player.info("KSPlayer 缓冲策略：resume=\(options.preferredForwardBufferDuration)s max=\(options.maxBufferDuration)s ramMB=\(options.maxPacketBufferBytes / 1_048_576) diskMB=\(options.httpSeekCacheSize / 1_048_576) prefetch=\(options.httpPrefetchEnabled) fastOpen=\(options.isSecondOpen) bitrate=\(source.bitrate ?? 0)")
         self.options = options
 
@@ -198,7 +210,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     }
 
     private func makeOptions(for source: PlaybackSource, startTime: TimeInterval, shadowPrewarm: Bool = false) -> KSOptions {
-        let options = KSOptions()
+        let options = VelaKSOptions()
+        options.preferredAudioOrdinal = selectedAudioOrdinal ?? source.initialAudioOrdinal
         options.cachesVideoPreviewPackets = cachesVideoPreviewPackets
         options.hardwareDecode = configuration.hardwareDecoding
         options.asynchronousDecompression = configuration.asynchronousDecompression
@@ -208,10 +221,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         options.isAccurateSeek = preciseSeeking
         options.seekForwardBufferDuration = source.url.isFileURL ? 0.25 : 0.8
         options.startPlayTime = startTime
-        // 常规网络流与本地文件保持秒开；影子预热须解码完整自然帧队列，关闭秒开抢跑。
+        let isHeavyStream = (source.bitrate ?? 0) >= 40_000_000 || source.vrLayout != nil
+        // 常规网络流与本地文件保持秒开；高码率蓝光 / VR 先蓄足初始安全缓冲再起播，影子预热关闭秒开抢跑。
         options.isSecondOpen = shadowPrewarm
             ? false
-            : (source.forwardBufferDuration <= 0 || (source.bitrate ?? 0) < 60_000_000)
+            : (source.forwardBufferDuration <= 0 || !isHeavyStream)
         // 由 Vela 显式选轨后统一渲染文字 / PGS，不让内核按默认轨自动开启。
         options.autoSelectEmbedSubtitle = false
         options.isSeekImageSubtitle = true
@@ -249,9 +263,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             let rebuffer = PlayerPreferences.rebufferDuration(
                 bitrate: source.bitrate, maximumDuration: options.maxBufferDuration
             )
-            // 已有磁盘独立预读兜底时，将恢复门槛收紧到 2~4 秒，减少高码率卡顿恢复时的干等。
+            // 已有磁盘独立预读兜底时，将初始恢复门槛收紧到 2~4 秒；弱网中若反复干涸再由 WeakNetworkBufferPolicy 动态抬高。
             options.preferredForwardBufferDuration = source.diskCacheByteLimit >= 64 * 1_048_576
-                ? min(rebuffer, (source.bitrate ?? 0) >= 40_000_000 ? 4 : 2)
+                ? min(rebuffer, isHeavyStream ? 4 : 2)
                 : rebuffer
         }
         if shadowPrewarm {
@@ -1250,6 +1264,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         subtitleImageCache = [:]
         hasEmbeddedSubtitle = false
         mediaInfo = nil
+        bufferingProgress = nil
         player?.shutdown()
         player?.view?.removeFromSuperview()
         player = nil
@@ -1338,7 +1353,13 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             lastBytesRead = (bytes, now)
         }
         if pollTick % (5 * ticksPerSecond) == 0 {
-            Log.player.info("KSPlayer 供流：time=\(self.currentTime)s ahead=\(max(0, self.bufferedTime - self.currentTime))s inputMbps=\((self.networkThroughput ?? 0) / 1_000_000) status=\(String(describing: self.status), privacy: .public) dropped=\(player.dynamicInfo?.droppedVideoFrameCount ?? 0)")
+            let ahead = max(0, bufferedTime - currentTime)
+            if status == .playing, !isLocalMedia,
+               let relaxed = weakNetworkPolicy.recordSmoothPlayback(at: CACurrentMediaTime(), ahead: ahead) {
+                options?.preferredForwardBufferDuration = relaxed
+                Log.player.info("KSPlayer 弱网恢复流畅：缓冲恢复门槛回落至 \(relaxed)s")
+            }
+            Log.player.info("KSPlayer 供流：time=\(self.currentTime)s ahead=\(ahead)s inputMbps=\((self.networkThroughput ?? 0) / 1_000_000) status=\(String(describing: self.status), privacy: .public) dropped=\(player.dynamicInfo?.droppedVideoFrameCount ?? 0)")
         }
     }
 
@@ -1362,6 +1383,17 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         guard status != next else { return }
         let previous = status
         status = next
+        if next != .buffering && next != .loading {
+            bufferingProgress = nil
+        }
+        // 非起播、非手动拖动时从正常播放跌入缓冲：说明网络带宽低于码率或出现抖动，自适应抬高续播蓄水门槛防锯齿卡顿。
+        if previous == .playing, next == .buffering, !isLocalMedia, pendingSeekPosition == nil, !isSeekTransitionActive {
+            let raised = weakNetworkPolicy.recordMidPlaybackStall(at: CACurrentMediaTime(), throughput: networkThroughput)
+            if let options, abs(options.preferredForwardBufferDuration - raised) >= 0.5 {
+                options.preferredForwardBufferDuration = raised
+                Log.player.info("KSPlayer 弱网自适应蓄水：近期卡顿 \(self.weakNetworkPolicy.recentStallCount) 次，恢复门槛提升至 \(raised)s")
+            }
+        }
         updatePolling()
         Log.player.info("KSPlayer 状态：\(String(describing: previous), privacy: .public) -> \(String(describing: self.status), privacy: .public) time=\(self.currentTime)s ahead=\(max(0, self.bufferedTime - self.currentTime))s")
     }
@@ -1431,8 +1463,14 @@ extension KSPlayerEngine: MediaPlayerDelegate {
         #if os(macOS)
         if let shadow = shadowPlayer, player === shadow {
             shadowWaiter?.signal()
+            return
         }
         #endif
+        guard player === self.player else { return }
+        if status == .buffering || status == .loading {
+            let clamped = min(max(progress, 0), 100)
+            if bufferingProgress != clamped { bufferingProgress = clamped }
+        }
     }
 
     public func playBack(player: some MediaPlayerProtocol, loopCount: Int) {}
@@ -1457,5 +1495,14 @@ extension KSPlayerEngine: MediaPlayerDelegate {
             status = .ended
         }
         updatePolling()
+    }
+}
+
+private final class VelaKSOptions: KSOptions {
+    var preferredAudioOrdinal: Int?
+
+    override func wantedAudio(tracks: [MediaPlayerTrack]) -> Int? {
+        guard let preferredAudioOrdinal, tracks.indices.contains(preferredAudioOrdinal) else { return nil }
+        return preferredAudioOrdinal
     }
 }

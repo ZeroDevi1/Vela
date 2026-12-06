@@ -1,0 +1,181 @@
+Yield dedicated prefetch during urgent playback misses and transparently reopen primary HTTP upstream on transient weak-network errors.
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -32,12 +32,13 @@
+     // Updated on FFmpeg's read thread and sampled by the player UI.
+     final class NetworkCounter: @unchecked Sendable {
+         private let lock = NSLock()
++        private var retiredPrimaryBytes: Int64 = 0
+         private var primaryBytes: Int64 = 0
+         private var prefetchBytes: Int64 = 0
+         private var hasData = false
+ 
+         var value: Int64? {
+-            lock.withLock { hasData ? (primaryBytes + prefetchBytes) : nil }
++            lock.withLock { hasData ? (retiredPrimaryBytes + primaryBytes + prefetchBytes) : nil }
+         }
+ 
+         func setPrimary(_ bytes: Int64) {
+@@ -47,6 +48,13 @@
+             }
+         }
+ 
++        func rotatePrimary() {
++            lock.withLock {
++                retiredPrimaryBytes += primaryBytes
++                primaryBytes = 0
++            }
++        }
++
+         func addPrefetch(_ delta: Int64) {
+             guard delta > 0 else { return }
+             lock.withLock {
+@@ -57,6 +65,7 @@
+ 
+         func reset() {
+             lock.withLock {
++                retiredPrimaryBytes = 0
+                 primaryBytes = 0
+                 prefetchBytes = 0
+                 hasData = false
+@@ -459,22 +468,40 @@
+         guard !isClosed else { return AVError.exit.code }
+         guard currentPos < length, maxCount > 0 else { return AVError.eof.code }
+ 
+-        if upstreamOffset != currentPos {
+-            let offset = avio_seek(upstream, currentPos, SEEK_SET)
+-            guard offset == currentPos else {
+-                upstreamOffset = -1
+-                return offset < 0 ? Int32(clamping: offset) : -EIO
++        var lastError: Int32 = -EIO
++        var bytesRead: Int32 = 0
++        for attempt in 0...1 {
++            if upstream == nil {
++                guard reopenPrimaryUpstream(at: currentPos) else { return lastError }
+             }
+-            upstreamOffset = offset
+-        }
+-
+-        let bytesRead = avio_read_partial(upstream, buffer, Int32(maxCount))
+-        if let total = upstream?.pointee.bytes_read {
+-            networkCounter.setPrimary(total)
+-        }
+-        guard bytesRead > 0 else {
+-            return bytesRead == 0 ? AVError.eof.code : bytesRead
++            if upstreamOffset != currentPos {
++                let offset = avio_seek(upstream, currentPos, SEEK_SET)
++                if offset != currentPos {
++                    upstreamOffset = -1
++                    lastError = offset < 0 ? Int32(clamping: offset) : -EIO
++                    if attempt == 0, shouldAttemptPrimaryReconnect(error: lastError),
++                       reopenPrimaryUpstream(at: currentPos) {
++                        continue
++                    }
++                    return lastError
++                }
++                upstreamOffset = offset
++            }
++
++            bytesRead = avio_read_partial(upstream, buffer, Int32(maxCount))
++            if let total = upstream?.pointee.bytes_read {
++                networkCounter.setPrimary(total)
++            }
++            if bytesRead > 0 { break }
++            if bytesRead == 0 { return AVError.eof.code }
++            lastError = bytesRead
++            if attempt == 0, shouldAttemptPrimaryReconnect(error: bytesRead),
++               reopenPrimaryUpstream(at: currentPos) {
++                continue
++            }
++            return bytesRead
+         }
++        guard bytesRead > 0 else { return lastError }
+         let readInt = Int(bytesRead)
+         let pageNumber = currentPos / Int64(Self.pageSize)
+         let pageOffset = Int(currentPos % Int64(Self.pageSize))
+@@ -487,6 +514,60 @@
+             storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + readInt))
+         }
+         return bytesRead
++    }
++
++    private func shouldAttemptPrimaryReconnect(error: Int32) -> Bool {
++        guard error < 0, error != AVError.eof.code, error != AVError.exit.code else { return false }
++        guard !metaLock.withLock({ closed }), interruptBridge.shouldInterrupt() == 0 else { return false }
++        return true
++    }
++
++    /// Reopens the primary upstream connection after a transient weak-network socket drop or timeout.
++    /// Must be called while holding `ioLock`.
++    private func reopenPrimaryUpstream(at targetOffset: Int64) -> Bool {
++        if let total = upstream?.pointee.bytes_read {
++            networkCounter.setPrimary(total)
++        }
++        avio_closep(&upstream)
++        upstreamOffset = -1
++        networkCounter.rotatePrimary()
++
++        var bridgeInterrupt = AVIOInterruptCB()
++        bridgeInterrupt.opaque = Unmanaged.passUnretained(interruptBridge).toOpaque()
++        bridgeInterrupt.callback = { opaque -> Int32 in
++            guard let opaque else { return 0 }
++            return Unmanaged<InterruptBridge>.fromOpaque(opaque).takeUnretainedValue().shouldInterrupt()
++        }
++
++        let backoffDelays: [TimeInterval] = [0.35, 0.9]
++        for delay in backoffDelays {
++            guard !metaLock.withLock({ closed }), interruptBridge.shouldInterrupt() == 0 else { return false }
++            Thread.sleep(forTimeInterval: delay)
++            guard !metaLock.withLock({ closed }), interruptBridge.shouldInterrupt() == 0 else { return false }
++
++            var opts: OpaquePointer?
++            if let prefetchOptions {
++                av_dict_copy(&opts, prefetchOptions, 0)
++            }
++            var reopened: UnsafeMutablePointer<AVIOContext>?
++            let ret = avio_open2(&reopened, urlString, AVIO_FLAG_READ, &bridgeInterrupt, &opts)
++            av_dict_free(&opts)
++            guard ret >= 0, let stream = reopened, stream.pointee.seekable > 0 else {
++                avio_closep(&reopened)
++                continue
++            }
++            if targetOffset > 0 {
++                let seeked = avio_seek(stream, targetOffset, SEEK_SET)
++                guard seeked == targetOffset else {
++                    avio_closep(&reopened)
++                    continue
++                }
++            }
++            upstream = stream
++            upstreamOffset = targetOffset
++            return true
++        }
++        return false
+     }
+ 
+     private func tryReadFromCache(into buffer: UnsafeMutablePointer<UInt8>, maxSize: Int) -> Int32? {
+@@ -778,7 +859,9 @@
+                     completedCallback = priority.onReady
+                     priorityPrefetch = nil
+                 }
+-                if dedicatedPrefetchDisabled && urgentDemandCount > 0 {
++                // Pause normal forward prefetch whenever the main demuxer is blocked on a cache miss,
++                // even with a dedicated TCP stream, so scarce weak-network bandwidth goes 100% to urgent playback reads.
++                if urgentDemandCount > 0 {
+                     return nil
+                 }
+                 let windowEnd = min(length, position + forwardByteBudget)
+@@ -828,8 +911,9 @@
+                 while totalRead < work.chunkLimit {
+                     let shouldYield = metaLock.withLock { () -> Bool in
+                         if closed { return true }
+-                        // Immediately preempt normal forward prefetch if a new seek priority target arrives.
+-                        if work.priorityID == nil, priorityPrefetch != nil { return true }
++                        // Immediately yield normal forward prefetch if the main playback reader stalls on a cache miss
++                        // or a new seek priority target arrives.
++                        if work.priorityID == nil, urgentDemandCount > 0 || priorityPrefetch != nil { return true }
+                         if let pid = work.priorityID, priorityPrefetch?.id != pid { return true }
+                         return false
+                     }
