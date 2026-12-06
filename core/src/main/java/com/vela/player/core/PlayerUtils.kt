@@ -280,7 +280,8 @@ object PlayerUtils {
         maxBytes: Long,
         requestHeaders: Map<String, String> = emptyMap(),
         timeoutMs: Int? = null,
-        shouldContinue: () -> Boolean = { true }
+        shouldContinue: () -> Boolean = { true },
+        onProgress: ((Long) -> Unit)? = null
     ): Long {
         return PlayerCacheManager.prefetchRangeToCache(
             context = context,
@@ -290,7 +291,8 @@ object PlayerUtils {
             maxBytes = maxBytes,
             defaultRequestHeaders = requestHeaders,
             timeoutMs = timeoutMs,
-            shouldContinue = shouldContinue
+            shouldContinue = shouldContinue,
+            onProgress = onProgress
         )
     }
 

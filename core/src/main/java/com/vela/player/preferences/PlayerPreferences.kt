@@ -238,7 +238,7 @@ class PlayerPreferences(context: Context) {
 
         const val DEFAULT_MPV_SMOOTH_MOTION = false
         const val DEFAULT_MPV_DEBAND = false
-        const val DEFAULT_MPV_DYNAMIC_PEAK = true
+        const val DEFAULT_MPV_DYNAMIC_PEAK = false
         const val DEFAULT_MPV_HDR_TO_SDR_TONEMAPPING = false
         const val DEFAULT_DOLBY_BRIGHTNESS_ENHANCEMENT = true
         const val DEFAULT_DOLBY_DV7_TO_DV81 = false

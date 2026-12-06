@@ -25,6 +25,9 @@ import okhttp3.Request
 @UnstableApi
 internal object MpvPlaybackCache {
     private const val TAG = "MpvPlaybackCache"
+    private const val PLAYBACK_LOG_TAG = "Vela-Playback"
+    private const val SEEK_LOG_JUMP_BYTES = 2L * 1024L * 1024L
+    private const val SEEK_CACHE_CHECK_BYTES = 16L * 1024L * 1024L
     private const val PLAYBACK_BLOCK_SIZE = 512 * 1024
     private const val PLAYBACK_MAX_BLOCKS = 32
     private const val PLAYBACK_FORWARD_SKIP_LIMIT = 4L * 1024L * 1024L
@@ -87,12 +90,30 @@ internal object MpvPlaybackCache {
             maxReadRetries = PLAYBACK_MAX_READ_RETRIES
         )
         val thread = HandlerThread("mpv-cache-reader").apply { start() }
+        val appContext = source.context.applicationContext
+        val cacheKey = source.cacheKey?.takeIf { it.isNotBlank() } ?: source.uri.toString()
+        var lastReadEndOffset = -1L
         val callback = object : ProxyFileDescriptorCallback() {
             override fun onGetSize(): Long = size
 
             override fun onRead(offset: Long, size: Int, data: ByteArray): Int = try {
+                if (lastReadEndOffset >= 0L && kotlin.math.abs(offset - lastReadEndOffset) >= SEEK_LOG_JUMP_BYTES) {
+                    val cachedBytes = PlayerUtils.getContiguousCachedBytes(
+                        context = appContext,
+                        cacheKey = cacheKey,
+                        position = offset,
+                        maxLength = SEEK_CACHE_CHECK_BYTES
+                    )
+                    Log.i(
+                        PLAYBACK_LOG_TAG,
+                        "mpvSeekRead offset=$offset prevEnd=$lastReadEndOffset cachedKB=${cachedBytes / 1024L}"
+                    )
+                }
                 val read = reader.readAt(offset, data, 0, size).coerceAtLeast(0)
-                if (read > 0) onReadOffset?.invoke(offset + read)
+                if (read > 0) {
+                    lastReadEndOffset = offset + read
+                    onReadOffset?.invoke(lastReadEndOffset)
+                }
                 read
             } catch (error: Exception) {
                 Log.w(TAG, "mpv cache read failed at offset=$offset size=$size: ${error.javaClass.simpleName}")

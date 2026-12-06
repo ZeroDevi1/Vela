@@ -189,15 +189,15 @@ internal class MpvPlaybackHealthGuard(
     }
 
     private companion object {
-        const val DEFAULT_WARMUP_MS = 2_500L
-        const val DEFAULT_SAMPLE_INTERVAL_MS = 2_500L
+        const val DEFAULT_WARMUP_MS = 1_500L
+        const val DEFAULT_SAMPLE_INTERVAL_MS = 1_500L
         const val DEFAULT_LOG_WINDOW_MS = 3_000L
         const val DEFAULT_LOG_ERROR_THRESHOLD = 4
         const val DESYNC_ERROR_THRESHOLD = 2
         const val MIN_SAFE_BUFFER_MS = 1_500L
-        const val VO_DROP_RENDER_DEGRADE_THRESHOLD = 6L
-        const val COPY_BYPASS_VO_DROP_THRESHOLD = 8L
-        const val COPY_BYPASS_DECODER_DROP_THRESHOLD = 6L
+        const val VO_DROP_RENDER_DEGRADE_THRESHOLD = 4L
+        const val COPY_BYPASS_VO_DROP_THRESHOLD = 6L
+        const val COPY_BYPASS_DECODER_DROP_THRESHOLD = 5L
         const val SOFTWARE_FALLBACK_DECODER_DROP_THRESHOLD = 8L
         const val SUSTAINED_VO_DROP_THRESHOLD = 10L
         const val SUSTAINED_VO_DROP_WINDOWS_THRESHOLD = 2

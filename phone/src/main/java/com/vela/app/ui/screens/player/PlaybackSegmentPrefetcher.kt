@@ -1,6 +1,7 @@
 package com.vela.app.ui.screens.player
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.vela.player.core.PlayerUtils
@@ -46,11 +47,13 @@ internal class PlaybackSegmentPrefetcher(
         val id: Long,
         val targetMs: Long,
         val totalDurationMs: Long,
+        val onProgress: ((Float) -> Unit)? = null,
         val done: CompletableDeferred<Boolean> = CompletableDeferred()
     )
 
     private val appContext = context.applicationContext
     private val preferences = PlayerPreferences(appContext)
+    private val indexLocator = SeekIndexLocator(source)
     private val seekEpoch = AtomicLong(0L)
     private val priorityRequestSeq = AtomicLong(0L)
     private val wakeupSignal = Channel<Unit>(Channel.CONFLATED)
@@ -66,7 +69,11 @@ internal class PlaybackSegmentPrefetcher(
     fun start() {
         stop()
         job = scope.launch(Dispatchers.IO) {
-            runLoop()
+            try {
+                runLoop()
+            } finally {
+                indexLocator.close()
+            }
         }
     }
 
@@ -124,23 +131,24 @@ internal class PlaybackSegmentPrefetcher(
     }
 
     /**
-     * 高优先级预取目标跳转位置的数据窗口，直到目标段落盘或超时。
+     * 高优先级预取目标跳转位置至少 5 秒可连续播放的真实数据窗口，直到目标段落盘或超时。
      *
-     * 调用期间主播放器继续正常播放当前内容，画面与声音均不中断；返回 true 表示目标段已落盘。
+     * 调用期间主播放器继续正常播放当前内容，画面与声音均不中断；返回 true 表示目标段已完整落盘。
      */
     suspend fun awaitPrioritySeekPrefetch(
         targetMs: Long,
         totalDurationMs: Long,
-        timeoutMs: Long = PRIORITY_SEEK_TIMEOUT_MS
+        timeoutMs: Long = PRIORITY_SEEK_TIMEOUT_MS,
+        onProgress: ((Float) -> Unit)? = null
     ): Boolean {
         if (totalDurationMs <= 0L || effectiveCacheKey().isBlank()) return false
-        if (isPositionBuffered(targetMs, totalDurationMs)) return true
         if (job?.isActive != true) return false
 
         val request = PrioritySeekRequest(
             id = priorityRequestSeq.incrementAndGet(),
             targetMs = targetMs.coerceIn(0L, totalDurationMs),
-            totalDurationMs = totalDurationMs
+            totalDurationMs = totalDurationMs,
+            onProgress = onProgress
         )
         val previous = activePrioritySeek
         activePrioritySeek = request
@@ -269,6 +277,7 @@ internal class PlaybackSegmentPrefetcher(
         var consecutiveErrors = 0
         var cursor = -1L
         var lastHandledEpoch = seekEpoch.get()
+        var indexWarmedUp = false
 
         while (currentCoroutineContext().isActive) {
             // 1. 优先响应用户跳转预缓冲请求，不受常规让位延迟限制。
@@ -281,6 +290,15 @@ internal class PlaybackSegmentPrefetcher(
                     consecutiveErrors = 0
                 }
                 continue
+            }
+
+            // 起播稳定且主播放器空闲时预热一次容器索引，避免首次跳转才打开解复用器。
+            if (!indexWarmedUp && !isPlayerLoading() && !isScrubbingActive()) {
+                indexWarmedUp = true
+                indexLocator.warmUp {
+                    job?.isActive != true || activePrioritySeek != null
+                }
+                if (activePrioritySeek != null) continue
             }
 
             if (isPlayerLoading() || isScrubbingActive()) {
@@ -370,57 +388,129 @@ internal class PlaybackSegmentPrefetcher(
         totalSize: Long,
         cacheKey: String
     ): Long {
-        val targetByte = ((request.targetMs.toDouble() / request.totalDurationMs.toDouble()) * totalSize)
-            .toLong()
-            .coerceIn(0L, totalSize - 1L)
-        // VBR 片源精准跳转会先回溯到目标前的最近关键帧（通常早 1~2 秒），
-        // 适当加宽前置窗口可避免跳转瞬间二次发起网络 Range 请求。
-        val leadInBytes = estimatedBytesForDuration(SEEK_LEAD_IN_DURATION_MS)
-            .coerceIn(MIN_SEEK_LEAD_IN_BYTES, MAX_SEEK_LEAD_IN_BYTES)
-        val startByte = alignDown((targetByte - leadInBytes).coerceAtLeast(0L))
-        val desiredSpan = estimatedBytesForDuration(PRIORITY_SEEK_WINDOW_MS)
-            .coerceIn(MIN_PRIORITY_SEEK_BYTES, MAX_PRIORITY_SEEK_BYTES)
-        val targetEnd = (targetByte + desiredSpan).coerceAtMost(totalSize)
+        val startedAtMs = SystemClock.elapsedRealtime()
+        val unmetered = PlayerUtils.isUnmeteredNetwork(appContext)
+        val maxWindowBytes = if (unmetered) MAX_PRIORITY_SEEK_WIFI_BYTES else MAX_PRIORITY_SEEK_METERED_BYTES
 
+        // 优先利用独立轻量容器索引解析目标关键帧起至少 5.5 秒的精确字节区间，摆脱高 VBR 片源线性盲猜脱靶问题。
+        val locateStartedAtMs = SystemClock.elapsedRealtime()
+        val fallbackBytesPerSec = estimatedBytesForDuration(1_000L)
+        val indexedRange = indexLocator.locate(
+            positionMs = request.targetMs,
+            minDurationMs = PRIORITY_SEEK_WINDOW_MS,
+            totalSize = totalSize,
+            fallbackBytesPerSec = fallbackBytesPerSec,
+            shouldCancel = { job?.isActive != true || activePrioritySeek !== request }
+        )
+        val locateMs = SystemClock.elapsedRealtime() - locateStartedAtMs
+
+        if (activePrioritySeek !== request || job?.isActive != true) {
+            request.done.complete(false)
+            return -1L
+        }
+
+        val startByte: Long
+        val targetEnd: Long
+        val locateMode: String
+        val resolvedKeyframeMs: Long
+        if (indexedRange != null) {
+            locateMode = if (indexedRange.exactEnd) "index" else "index-start"
+            resolvedKeyframeMs = indexedRange.keyframeMs
+            // 往前垫 1 MiB 覆盖容器 Cluster 头与前置交织音频，往后垫 1 MiB 并向上对齐 512 KiB 块边界，
+            // 与 MpvPlaybackCache 的 512 KiB 读取块完全对齐，避免末块触发多余网络 Range 请求。
+            startByte = alignDown((indexedRange.startByte - SEEK_INDEX_PRE_PADDING_BYTES).coerceAtLeast(0L))
+            val desiredEnd = alignUp((indexedRange.endByte + SEEK_INDEX_POST_PADDING_BYTES).coerceAtMost(totalSize))
+                .coerceAtMost(totalSize)
+            val minEnd = alignUp((startByte + MIN_PRIORITY_SEEK_BYTES).coerceAtMost(totalSize))
+                .coerceAtMost(totalSize)
+            val maxEnd = alignUp((startByte + maxWindowBytes).coerceAtMost(totalSize))
+                .coerceAtMost(totalSize)
+            targetEnd = desiredEnd.coerceIn(minEnd, maxOf(minEnd, maxEnd))
+        } else {
+            locateMode = "estimate"
+            resolvedKeyframeMs = request.targetMs
+            val targetByte = ((request.targetMs.toDouble() / request.totalDurationMs.toDouble()) * totalSize)
+                .toLong()
+                .coerceIn(0L, totalSize - 1L)
+            val leadInBytes = estimatedBytesForDuration(SEEK_LEAD_IN_DURATION_MS)
+                .coerceIn(MIN_SEEK_LEAD_IN_BYTES, MAX_SEEK_LEAD_IN_BYTES)
+            startByte = alignDown((targetByte - leadInBytes).coerceAtLeast(0L))
+            val desiredSpan = estimatedBytesForDuration(PRIORITY_SEEK_WINDOW_MS)
+                .coerceIn(MIN_PRIORITY_SEEK_BYTES, maxWindowBytes)
+            targetEnd = alignUp((targetByte + desiredSpan).coerceAtMost(totalSize)).coerceAtMost(totalSize)
+        }
+
+        val totalNeedBytes = (targetEnd - startByte).coerceAtLeast(1L)
         var fetchCursor = startByte
-        while (fetchCursor < targetEnd) {
+        var cachedBytes = 0L
+        var fetchedBytes = 0L
+        var failed = false
+
+        // 逐个补齐目标区间内的所有未落盘缺口，确保整段连续可用后再返回就绪。
+        while (fetchCursor < targetEnd && activePrioritySeek === request && job?.isActive == true) {
             val alreadyCached = PlayerUtils.getContiguousCachedBytes(
                 context = appContext,
                 cacheKey = cacheKey,
                 position = fetchCursor,
                 maxLength = targetEnd - fetchCursor
             )
-            if (alreadyCached <= 0L) break
-            fetchCursor += alreadyCached
+            if (alreadyCached > 0L) {
+                fetchCursor += alreadyCached
+                cachedBytes += alreadyCached
+                val progress = ((fetchCursor - startByte).toFloat() / totalNeedBytes.toFloat()).coerceIn(0f, 1f)
+                request.onProgress?.invoke(progress)
+                continue
+            }
+
+            val gapLength = targetEnd - fetchCursor
+            val baseCompleted = fetchCursor - startByte
+            val fetched = try {
+                PlayerUtils.prefetchStreamingRange(
+                    context = appContext,
+                    streamUri = source.uri,
+                    cacheKey = source.cacheKey,
+                    startPosition = fetchCursor,
+                    maxBytes = gapLength,
+                    requestHeaders = source.requestHeaders,
+                    timeoutMs = PRIORITY_SEEK_NETWORK_TIMEOUT_MS,
+                    shouldContinue = {
+                        job?.isActive == true && activePrioritySeek === request
+                    },
+                    onProgress = { deltaRead ->
+                        val progress = ((baseCompleted + deltaRead).toFloat() / totalNeedBytes.toFloat())
+                            .coerceIn(0f, 1f)
+                        request.onProgress?.invoke(progress)
+                    }
+                )
+            } catch (cancelled: CancellationException) {
+                request.done.complete(false)
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(PLAYBACK_LOG_TAG, "seekPrebuffer error at $fetchCursor: ${error.javaClass.simpleName}")
+                failed = true
+                0L
+            }
+
+            if (fetched <= 0L) {
+                failed = true
+                break
+            }
+            fetchCursor += fetched
+            fetchedBytes += fetched
         }
 
-        if (fetchCursor >= targetEnd) {
-            request.done.complete(true)
-            if (activePrioritySeek === request) activePrioritySeek = null
-            return targetEnd
+        val coveredAll = fetchCursor >= targetEnd
+        val success = activePrioritySeek === request && !failed && coveredAll
+        if (success) {
+            request.onProgress?.invoke(1f)
         }
-
-        val success = try {
-            val fetched = PlayerUtils.prefetchStreamingRange(
-                context = appContext,
-                streamUri = source.uri,
-                cacheKey = source.cacheKey,
-                startPosition = fetchCursor,
-                maxBytes = targetEnd - fetchCursor,
-                requestHeaders = source.requestHeaders,
-                timeoutMs = PRIORITY_SEEK_NETWORK_TIMEOUT_MS,
-                shouldContinue = {
-                    job?.isActive == true && activePrioritySeek === request
-                }
-            )
-            activePrioritySeek === request && (fetched > 0L || isPositionBuffered(request.targetMs, request.totalDurationMs))
-        } catch (cancelled: CancellationException) {
-            request.done.complete(false)
-            throw cancelled
-        } catch (error: Exception) {
-            Log.d(TAG, "priority seek prefetch failed at $fetchCursor: ${error.javaClass.simpleName}")
-            false
-        }
+        val elapsedMs = SystemClock.elapsedRealtime() - startedAtMs
+        Log.i(
+            PLAYBACK_LOG_TAG,
+            "seekPrebuffer mode=$locateMode targetMs=${request.targetMs} keyframeMs=$resolvedKeyframeMs " +
+                "range=$startByte..$targetEnd needKB=${totalNeedBytes / 1024L} cachedKB=${cachedBytes / 1024L} " +
+                "fetchedKB=${fetchedBytes / 1024L} locateMs=$locateMs elapsedMs=$elapsedMs ready=$success"
+        )
 
         request.done.complete(success)
         if (activePrioritySeek === request) activePrioritySeek = null
@@ -489,8 +579,14 @@ internal class PlaybackSegmentPrefetcher(
         return (offset / ALIGN_BLOCK_BYTES) * ALIGN_BLOCK_BYTES
     }
 
+    private fun alignUp(offset: Long): Long {
+        if (offset <= 0L) return 0L
+        return ((offset + ALIGN_BLOCK_BYTES - 1L) / ALIGN_BLOCK_BYTES) * ALIGN_BLOCK_BYTES
+    }
+
     private companion object {
         private const val TAG = "PlaybackSegmentPrefetch"
+        private const val PLAYBACK_LOG_TAG = "Vela-Playback"
         private const val MEBIBYTE = 1024L * 1024L
         private const val ALIGN_BLOCK_BYTES = 512L * 1024L
         /** 每次持续拉取的片段尺寸（4 MiB），配合 2 MiB 磁盘分片让进度条与抽帧实时可见。 */
@@ -501,17 +597,23 @@ internal class PlaybackSegmentPrefetcher(
         private const val MAX_METERED_HORIZON_BYTES = 192L * MEBIBYTE
         private const val FRONTIER_TRUST_WINDOW_BYTES = 32L * MEBIBYTE
         private const val DEFAULT_FALLBACK_BITRATE_BPS = 12_000_000L
-        private const val SEEK_LEAD_IN_DURATION_MS = 1_500L
-        private const val MIN_SEEK_LEAD_IN_BYTES = 1_536L * 1024L
-        private const val MAX_SEEK_LEAD_IN_BYTES = 4L * MEBIBYTE
-        private const val MIN_BUFFERED_SEEK_DURATION_MS = 1_800L
-        private const val PRIORITY_SEEK_WINDOW_MS = 3_000L
-        private const val MIN_CHECK_BYTES = 1L * MEBIBYTE
-        private const val MAX_CHECK_BYTES = 4L * MEBIBYTE
+        /** 精确索引命中的前后保护垫片：覆盖容器头、交织音频与帧尾数据。 */
+        private const val SEEK_INDEX_PRE_PADDING_BYTES = 1L * MEBIBYTE
+        private const val SEEK_INDEX_POST_PADDING_BYTES = 1L * MEBIBYTE
+        /** 无索引回退估算时放宽关键帧回溯窗口，覆盖长 GOP。 */
+        private const val SEEK_LEAD_IN_DURATION_MS = 3_500L
+        private const val MIN_SEEK_LEAD_IN_BYTES = 2L * MEBIBYTE
+        private const val MAX_SEEK_LEAD_IN_BYTES = 8L * MEBIBYTE
+        private const val MIN_BUFFERED_SEEK_DURATION_MS = 5_000L
+        /** 跳转预缓冲目标时长（5.5 秒），确保起跳后有 5 秒以上连续自然帧播放余量。 */
+        private const val PRIORITY_SEEK_WINDOW_MS = 5_500L
+        private const val MIN_CHECK_BYTES = 2L * MEBIBYTE
+        private const val MAX_CHECK_BYTES = 12L * MEBIBYTE
         private const val MIN_PRIORITY_SEEK_BYTES = 2L * MEBIBYTE
-        private const val MAX_PRIORITY_SEEK_BYTES = 10L * MEBIBYTE
-        private const val PRIORITY_SEEK_TIMEOUT_MS = 3_500L
-        private const val PRIORITY_SEEK_NETWORK_TIMEOUT_MS = 10_000
+        private const val MAX_PRIORITY_SEEK_WIFI_BYTES = 48L * MEBIBYTE
+        private const val MAX_PRIORITY_SEEK_METERED_BYTES = 24L * MEBIBYTE
+        private const val PRIORITY_SEEK_TIMEOUT_MS = 12_000L
+        private const val PRIORITY_SEEK_NETWORK_TIMEOUT_MS = 15_000
         private const val TRAILER_FILTER_MAX_BYTES = 6L * MEBIBYTE
         private const val MERGE_TIME_GAP_MS = 1_500L
         private const val START_POLL_MS = 180L

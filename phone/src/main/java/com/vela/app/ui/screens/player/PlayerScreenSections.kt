@@ -5,6 +5,7 @@ package com.vela.app.ui.screens.player
 import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.TrafficStats
 import android.os.Build
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -54,6 +56,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -821,10 +824,19 @@ internal fun BoxScope.PlayerOverlayHost(
         BufferingIndicator()
     }
 
-    // 后台预缓冲跳转且控制层隐藏时，在顶部展示轻量胶囊提示目标时间戳，让用户知晓正在平滑准备跳转。
-    val prebufferTargetMs = viewModel.seekTransitionUiState.prebufferingTargetMs
+    // 后台预缓冲跳转时在顶部展示轻量胶囊提示目标时间戳与缓冲进度，让用户知晓正在平滑准备跳转。
+    val seekTransitionState = viewModel.seekTransitionUiState
+    val prebufferTargetMs = seekTransitionState.prebufferingTargetMs
+    val prebufferProgress = seekTransitionState.prebufferingProgress
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val pillTopPadding = when {
+        uiState.controlsVisible && isLandscape -> 74.dp
+        uiState.controlsVisible -> 92.dp
+        isLandscape -> 24.dp
+        else -> 52.dp
+    }
     AnimatedVisibility(
-        visible = prebufferTargetMs != null && !uiState.controlsVisible && !showLoadingOverlay,
+        visible = prebufferTargetMs != null && !showLoadingOverlay,
         enter = fadeIn(controlsMotion.fastEffectsSpec()) + scaleIn(
             controlsMotion.fastSpatialSpec(),
             initialScale = 0.92f
@@ -835,21 +847,27 @@ internal fun BoxScope.PlayerOverlayHost(
         ),
         modifier = Modifier
             .align(Alignment.TopCenter)
+            .displayCutoutPadding()
             .statusBarsPadding()
-            .padding(top = 18.dp)
+            .padding(top = pillTopPadding)
     ) {
         prebufferTargetMs?.let { targetMs ->
-            SeekPrebufferPill(targetMs = targetMs)
+            SeekPrebufferPill(
+                targetMs = targetMs,
+                progress = prebufferProgress
+            )
         }
     }
 }
 
 /**
- * 后台预缓冲跳转时的轻量胶囊提示：仅在控制层隐藏且预缓冲超过宽限时长后出现，
- * 保持原画面流畅播放的同时温和反馈目标时间点。
+ * 后台预缓冲跳转时的轻量胶囊提示：在保持原画面流畅播放的同时温和反馈目标时间点与预缓冲进度。
  */
 @Composable
-private fun SeekPrebufferPill(targetMs: Long) {
+private fun SeekPrebufferPill(
+    targetMs: Long,
+    progress: Float?
+) {
     Surface(
         shape = CircleShape,
         color = Color.Black.copy(alpha = 0.56f),
@@ -860,14 +878,30 @@ private fun SeekPrebufferPill(targetMs: Long) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(13.dp),
-                strokeWidth = 1.8.dp,
-                color = overlayAccentColor(),
-                trackColor = Color.White.copy(alpha = 0.18f)
-            )
+            if (progress != null) {
+                CircularProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = overlayAccentColor(),
+                    trackColor = Color.White.copy(alpha = 0.18f)
+                )
+            } else {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(13.dp),
+                    strokeWidth = 1.8.dp,
+                    color = overlayAccentColor(),
+                    trackColor = Color.White.copy(alpha = 0.18f)
+                )
+            }
+            val label = if (progress != null) {
+                val percent = (progress.coerceIn(0f, 1f) * 100f).toInt()
+                "→ ${formatPlaybackTime(targetMs)} · $percent%"
+            } else {
+                "→ ${formatPlaybackTime(targetMs)}"
+            }
             Text(
-                text = "→ ${formatPlaybackTime(targetMs)}",
+                text = label,
                 style = MaterialTheme.typography.labelMedium.merge(
                     TextStyle(fontFeatureSettings = "tnum")
                 ),

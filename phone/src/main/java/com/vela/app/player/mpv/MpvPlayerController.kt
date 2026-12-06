@@ -42,7 +42,9 @@ class MpvPlayerController(
         private const val COLOR_LOG_TAG = "JellyCine-Color"
         private const val VR_LOG_TAG = "JellyCine-VR"
         private const val VR_LOOK_RELOAD_MS = 32L
-        private const val VR_DYNAMIC_LOOK_MIN_INTERVAL_MS = 12L
+        private const val VR_DYNAMIC_LOOK_MIN_INTERVAL_HIGH_MS = 16L
+        private const val VR_DYNAMIC_LOOK_MIN_INTERVAL_LOW_MS = 20L
+        private const val HEALTH_SAMPLE_INTERVAL_MS = 1_500L
         private const val PERFORMANCE_LOG_TAG = "Vela-Playback"
         private const val PERFORMANCE_LOG_INTERVAL_MS = 15_000L
 
@@ -101,6 +103,12 @@ class MpvPlayerController(
     private var subtitleFontFamily: String = "sans-serif"
     private val playerPreferences = PlayerPreferences(context.applicationContext)
     private val isLowMemoryDevice = MpvCodecPolicy.isLowMemoryDevice(appContext)
+    private val deviceTier = MpvDeviceTier.detect(appContext)
+    private val vrDynamicLookMinIntervalMs = if (deviceTier == MpvDeviceTier.LOW) {
+        VR_DYNAMIC_LOOK_MIN_INTERVAL_LOW_MS
+    } else {
+        VR_DYNAMIC_LOOK_MIN_INTERVAL_HIGH_MS
+    }
     private var lastDolbyRuntimePath: String? = null
     private var colorPolicyStreams: List<MediaStream>? = null
     private var requestedHwdec: String = hardwareDecoding
@@ -109,6 +117,9 @@ class MpvPlayerController(
     /** 当前片源是否超高像素；见 [MpvRenderLoad]。 */
     @Volatile
     private var heavySource = false
+    /** 当前片源是否达到 4K 48fps+ 高吞吐级别；起播或探测到帧率后自动置位。 */
+    @Volatile
+    private var highThroughputSource = false
     /** 保护 [fastRenderApplied] 及随之写入的缩放/去色带选项。 */
     private val renderQualityLock = Any()
     /** 最近一次写给 mpv 的是否为轻量渲染；尚未写过时为 null。 */
@@ -141,7 +152,12 @@ class MpvPlayerController(
     private val brokenPtsDetector = MpvBrokenPtsDetector()
     /** 运行时掉帧/卡顿自适应降载守卫；与 [brokenPtsDetector] 共用锁或仅在 mpv 事件线程访问。 */
     private val healthGuard = MpvPlaybackHealthGuard()
+    @Volatile
     private var lastHealthSampleAtMs = 0L
+    private var lastSampledVoDrops = -1L
+    private var lastSampledDecDrops = -1L
+    private var healthFullCheckTick = 0
+    @Volatile
     private var canRepairBrokenPts = false
     private var softwarePtsRepair = false
     private val ptsLogObserver = object : MPVLib.LogObserver {
@@ -239,6 +255,7 @@ class MpvPlayerController(
         runtimeFastRender = false
         runtimeSkipColorCopy = false
         runtimeSoftwareFallback = false
+        highThroughputSource = MpvRenderLoad.isHighThroughputSource(colorPolicyStreams)
         applyCachePolicy(asOptions = false, initialLoad = true)
         pendingSubtitleUrls = subtitleUrls
         pendingSelectedSubtitleUrl = selectedSubtitleUrl
@@ -457,19 +474,28 @@ class MpvPlayerController(
         applyRenderLoad(mediaStreams)
     }
 
-    /** 按片源像素量切换缩放/去色带/插帧；超高像素片源改走轻量路径，普通片源恢复用户设置。 */
+    /** 按片源像素量、帧率与设备档位切换缩放/去色带/插帧/FBO，高吞吐或低端设备起播即直出。 */
     private fun applyRenderLoad(mediaStreams: List<MediaStream>?) {
         heavySource = MpvRenderLoad.isHeavySource(mediaStreams)
+        highThroughputSource = MpvRenderLoad.isHighThroughputRuntime(mediaStreams, videoFps)
         applyRenderQuality(force = true)
-        val fbo = MpvRenderLoad.fboFormat(mediaStreams, vrFlattenActive = vrShaderActive)
+        val fbo = MpvRenderLoad.fboFormatForDevice(
+            tier = deviceTier,
+            mediaStreams = mediaStreams,
+            vrFlattenActive = vrShaderActive,
+            highThroughputSource = highThroughputSource
+        )
         setMpv("fbo-format", fbo)
         applySpeedPerformance(currentSpeed)
-        Log.i(COLOR_LOG_TAG, "render heavy=$heavySource vr=$vrShaderActive fbo=$fbo")
+        Log.i(
+            COLOR_LOG_TAG,
+            "render tier=$deviceTier heavy=$heavySource highThroughput=$highThroughputSource vr=$vrShaderActive fbo=$fbo"
+        )
     }
 
     /**
-     * 按当前片源和倍速选择缩放与去色带：超高像素片源、VR 转平面、高帧率倍速（见 [MpvRenderLoad.needsFastRender]）
-     * 或运行时掉帧降载时走轻量路径，其余恢复用户设置。
+     * 按设备档位、当前片源和倍速选择缩放与后处理：低端机、超高像素、4K 48fps+、VR 转平面、
+     * 高帧率倍速或运行时掉帧降载时走零拷贝单 Pass 轻量路径，其余恢复用户设置。
      *
      * 倍速和片源帧率变化时都会调用（分别在主线程和 mpv 事件线程），结果不变时不重复写选项。
      *
@@ -478,7 +504,14 @@ class MpvPlayerController(
     private fun applyRenderQuality(force: Boolean = false) {
         var restoreDynamicPeak = false
         synchronized(renderQualityLock) {
-            val fast = runtimeFastRender || vrShaderActive || MpvRenderLoad.needsFastRender(heavySource, videoFps, currentSpeed)
+            val fast = runtimeFastRender || vrShaderActive || MpvRenderLoad.needsFastRenderForDevice(
+                tier = deviceTier,
+                heavySource = heavySource,
+                highThroughputSource = highThroughputSource,
+                mediaStreams = colorPolicyStreams,
+                videoFps = videoFps,
+                speed = currentSpeed
+            )
             if (!force && fast == fastRenderApplied) return
             val wasFast = fastRenderApplied == true
             fastRenderApplied = fast
@@ -486,11 +519,16 @@ class MpvPlayerController(
                 setMpv("scale", MpvRenderLoad.FAST_SCALER)
                 setMpv("dscale", MpvRenderLoad.FAST_SCALER)
                 setMpv("deband", "no")
+                setMpv("dither-depth", "no")
+                setMpv("correct-downscaling", "no")
+                setMpv("linear-downscaling", "no")
+                setMpv("sigmoid-upscaling", "no")
                 setMpv("hdr-compute-peak", "no")
             } else {
                 setMpv("scale", playerPreferences.getMpvUpscaleFilter())
                 setMpv("dscale", playerPreferences.getMpvDownscaleFilter())
                 setMpv("deband", if (playerPreferences.getMpvDeband()) "yes" else "no")
+                setMpv("dither-depth", "auto")
                 if (wasFast) restoreDynamicPeak = true
             }
             setMpv("cscale", MpvRenderLoad.FAST_SCALER)
@@ -502,11 +540,12 @@ class MpvPlayerController(
 
     private fun applyColorHwdec() {
         val resolved = synchronized(brokenPtsDetector) {
+            val allowCopy = !runtimeSkipColorCopy && MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams)
             val mode = when {
                 softwarePtsRepair || runtimeSoftwareFallback || MpvCodecPolicy.requiresNativeSoftwareDecode(colorPolicyStreams) -> {
                     PlayerPreferences.MPV_HARDWARE_DECODING_NONE
                 }
-                runtimeSkipColorCopy -> {
+                !allowCopy -> {
                     if (requestedHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY) {
                         PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC
                     } else {
@@ -522,8 +561,8 @@ class MpvPlayerController(
         }
         Log.i(
             COLOR_LOG_TAG,
-            "hwdec=$resolved requested=$requestedHwdec streams=${colorPolicyStreams?.size ?: 0} " +
-                "colorCopy=${!runtimeSkipColorCopy && HevcHwdecColor.needsCopyColorPath(colorPolicyStreams)}"
+            "hwdec=$resolved requested=$requestedHwdec tier=$deviceTier streams=${colorPolicyStreams?.size ?: 0} " +
+                "colorCopy=${!runtimeSkipColorCopy && MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams) && HevcHwdecColor.needsCopyColorPath(colorPolicyStreams)}"
         )
     }
 
@@ -593,7 +632,15 @@ class MpvPlayerController(
         }
         reloadVrShader(source)
         applyVrAspect()
-        setMpv("fbo-format", MpvRenderLoad.fboFormat(colorPolicyStreams, vrFlattenActive = true))
+        setMpv(
+            "fbo-format",
+            MpvRenderLoad.fboFormatForDevice(
+                tier = deviceTier,
+                mediaStreams = colorPolicyStreams,
+                vrFlattenActive = true,
+                highThroughputSource = highThroughputSource
+            )
+        )
         applyRenderQuality(force = true)
         applySpeedPerformance(currentSpeed)
     }
@@ -610,14 +657,14 @@ class MpvPlayerController(
             val nextOpts = VrFlattenFilter.lookShaderOpts(yaw, pitch, outputFov)
             if (nextOpts == lastVrShaderOpts && !vrLookScheduled) return
             val elapsed = SystemClock.elapsedRealtime() - lastVrDynamicDispatchMs
-            if (elapsed >= VR_DYNAMIC_LOOK_MIN_INTERVAL_MS && !vrLookScheduled) {
+            if (elapsed >= vrDynamicLookMinIntervalMs && !vrLookScheduled) {
                 applyVrLook(look, preformattedOpts = nextOpts)
                 return
             }
             pendingVrLook = look
             if (!vrLookScheduled) {
                 vrLookScheduled = true
-                val delayMs = (VR_DYNAMIC_LOOK_MIN_INTERVAL_MS - elapsed).coerceIn(1L, VR_DYNAMIC_LOOK_MIN_INTERVAL_MS)
+                val delayMs = (vrDynamicLookMinIntervalMs - elapsed).coerceIn(1L, vrDynamicLookMinIntervalMs)
                 vrLookHandler.postDelayed(applyPendingVrLook, delayMs)
             }
             return
@@ -660,7 +707,15 @@ class MpvPlayerController(
                 vrForcedGpuNext = false
                 if (surfaceAttached) setMpv("vo", videoOutput)
             }
-            setMpv("fbo-format", MpvRenderLoad.fboFormat(colorPolicyStreams, vrFlattenActive = false))
+            setMpv(
+                "fbo-format",
+                MpvRenderLoad.fboFormatForDevice(
+                    tier = deviceTier,
+                    mediaStreams = colorPolicyStreams,
+                    vrFlattenActive = false,
+                    highThroughputSource = highThroughputSource
+                )
+            )
             applyRenderQuality(force = true)
             applySpeedPerformance(currentSpeed)
         }
@@ -788,6 +843,9 @@ class MpvPlayerController(
             canRepairBrokenPts = false
             softwarePtsRepair = false
             lastHealthSampleAtMs = 0L
+            lastSampledVoDrops = -1L
+            lastSampledDecDrops = -1L
+            healthFullCheckTick = 0
             brokenPtsDetector.reset()
             healthGuard.reset()
             setMpv("correct-pts", "yes")
@@ -886,6 +944,24 @@ class MpvPlayerController(
             "demuxer-cache-duration" -> cacheAheadMs = (value * 1000.0).toLong().coerceAtLeast(0L)
             "container-fps" -> if (abs(value - videoFps) > 0.05) {
                 videoFps = value
+                val upgradedHighThroughput = MpvRenderLoad.isHighThroughputRuntime(
+                    mediaStreams = colorPolicyStreams,
+                    runtimeFps = value,
+                    runtimeWidth = MPVLib.getPropertyInt("video-params/w"),
+                    runtimeHeight = MPVLib.getPropertyInt("video-params/h")
+                )
+                if (upgradedHighThroughput && !highThroughputSource) {
+                    highThroughputSource = true
+                    setMpv(
+                        "fbo-format",
+                        MpvRenderLoad.fboFormatForDevice(
+                            tier = deviceTier,
+                            mediaStreams = colorPolicyStreams,
+                            vrFlattenActive = vrShaderActive,
+                            highThroughputSource = true
+                        )
+                    )
+                }
                 applySurfaceFrameRate()
                 applyRenderQuality()
             }
@@ -893,17 +969,26 @@ class MpvPlayerController(
     }
 
     private fun evaluatePlaybackHealth() {
-        if (released || !ready || !playWhenReady || pausedForCache) return
+        if (released || !ready || !playWhenReady || pausedForCache || !canRepairBrokenPts) return
         val now = SystemClock.elapsedRealtime()
+        // 60fps 下 time-pos 每秒回调 60 次：先做无锁时间过滤，避免事件线程每秒 60 次抢锁。
+        if (now - lastHealthSampleAtMs < HEALTH_SAMPLE_INTERVAL_MS) return
         synchronized(brokenPtsDetector) {
-            if (!canRepairBrokenPts) return
-            if (now - lastHealthSampleAtMs < 2_500L) return
+            if (!canRepairBrokenPts || now - lastHealthSampleAtMs < HEALTH_SAMPLE_INTERVAL_MS) return
             lastHealthSampleAtMs = now
         }
         val voDrops = MPVLib.getPropertyInt("frame-drop-count")?.toLong() ?: 0L
         val decoderDrops = MPVLib.getPropertyInt("decoder-frame-drop-count")?.toLong() ?: 0L
-        val avSyncAbs = MPVLib.getPropertyDouble("avsync")?.let(::abs)
-        val hwdecCurrent = MPVLib.getPropertyString("hwdec-current")
+        val dropsIncreased = (lastSampledVoDrops >= 0L && voDrops > lastSampledVoDrops) ||
+            (lastSampledDecDrops >= 0L && decoderDrops > lastSampledDecDrops)
+        lastSampledVoDrops = voDrops
+        lastSampledDecDrops = decoderDrops
+        healthFullCheckTick++
+        // 正常零掉帧时避免频繁同步查询 avsync/hwdec-current 争抢 mpv 核心锁；仅掉帧或低频巡检时查询。
+        val needsFullCheck = dropsIncreased || healthFullCheckTick >= 4
+        if (needsFullCheck) healthFullCheckTick = 0
+        val avSyncAbs = if (needsFullCheck) MPVLib.getPropertyDouble("avsync")?.let(::abs) else null
+        val hwdecCurrent = if (needsFullCheck) MPVLib.getPropertyString("hwdec-current") else effectiveHwdec
         val fastActive = synchronized(renderQualityLock) { fastRenderApplied == true }
         val sample = MpvPlaybackHealthGuard.Sample(
             nowMs = now,
@@ -913,7 +998,7 @@ class MpvPlayerController(
             cacheAheadMs = cacheAheadMs,
             hwdecCurrent = hwdecCurrent,
             fastRenderActive = fastActive,
-            canSoftwareFallback = canSoftwareFallbackNow()
+            canSoftwareFallback = if (dropsIncreased) canSoftwareFallbackNow() else false
         )
         val action = synchronized(brokenPtsDetector) {
             if (!canRepairBrokenPts) MpvPlaybackHealthGuard.Action.None else healthGuard.onSample(sample)
@@ -1124,6 +1209,7 @@ class MpvPlayerController(
         val shaderCacheDir = appContext.cacheDir.resolve("mpv-shaders")
         shaderCacheDir.mkdirs()
 
+        MPVLib.setOptionString("gpu-shader-cache", "yes")
         MPVLib.setOptionString("gpu-shader-cache-dir", shaderCacheDir.path)
         MPVLib.setOptionString("icc-cache-dir", shaderCacheDir.path)
         MPVLib.setOptionString("config", "no")
@@ -1135,9 +1221,10 @@ class MpvPlayerController(
         MPVLib.setOptionString("load-select", "no")
         MPVLib.setOptionString("load-positioning", "no")
 
-        val upscaleFilter = playerPreferences.getMpvUpscaleFilter()
-        val downscaleFilter = playerPreferences.getMpvDownscaleFilter()
-        val deband = playerPreferences.getMpvDeband()
+        val startFast = deviceTier == MpvDeviceTier.LOW
+        val upscaleFilter = if (startFast) MpvRenderLoad.FAST_SCALER else playerPreferences.getMpvUpscaleFilter()
+        val downscaleFilter = if (startFast) MpvRenderLoad.FAST_SCALER else playerPreferences.getMpvDownscaleFilter()
+        val deband = !startFast && playerPreferences.getMpvDeband()
 
         MPVLib.setOptionString("profile", "fast")
         MPVLib.setOptionString("terminal", "no")
@@ -1147,15 +1234,24 @@ class MpvPlayerController(
         MPVLib.setOptionString("gpu-api", "opengl")
         MPVLib.setOptionString("gpu-context", "android")
         MPVLib.setOptionString("opengl-es", "yes")
+        MPVLib.setOptionString("swapchain-depth", MpvRenderLoad.swapchainDepth(deviceTier).toString())
         MPVLib.setOptionString("scale", upscaleFilter)
         MPVLib.setOptionString("dscale", downscaleFilter)
+        MPVLib.setOptionString("cscale", MpvRenderLoad.FAST_SCALER)
         MPVLib.setOptionString("deband", if (deband) "yes" else "no")
+        if (startFast) {
+            MPVLib.setOptionString("dither-depth", "no")
+            MPVLib.setOptionString("correct-downscaling", "no")
+            MPVLib.setOptionString("linear-downscaling", "no")
+            MPVLib.setOptionString("sigmoid-upscaling", "no")
+            MPVLib.setOptionString("fbo-format", MpvRenderLoad.HEAVY_FBO_FORMAT)
+        }
         MPVLib.setOptionString("target-prim", playerPreferences.getMpvTargetPrim())
         MPVLib.setOptionString("target-trc", playerPreferences.getMpvTargetTrc())
         MPVLib.setOptionString("video-output-levels", playerPreferences.getMpvOutputLevels())
         MPVLib.setOptionString(
             "hdr-compute-peak",
-            if (playerPreferences.getMpvDynamicPeak()) "yes" else "no"
+            if (!startFast && playerPreferences.getMpvDynamicPeak()) "yes" else "no"
         )
         applyDolbyDecodeOptions(asOptions = true)
         MPVLib.setOptionString("tscale", "oversample")
@@ -1237,7 +1333,12 @@ class MpvPlayerController(
             deviceSupportsDolbyVision = deviceSupport == HdrCapabilityManager.HdrSupport.DOLBY_VISION
         )
         // operating_rate 是 MediaCodec 解码器的私有选项，软解不认，只在有效硬解路径时附加。
-        val operatingRate = MpvRenderLoad.decoderOperatingRate(colorPolicyStreams, sourceBitrate)
+        val operatingRate = MpvRenderLoad.decoderOperatingRateForDevice(
+            tier = deviceTier,
+            mediaStreams = colorPolicyStreams,
+            sourceBitrate = sourceBitrate,
+            runtimeFps = videoFps
+        )
             ?.takeIf { effectiveHwdec != PlayerPreferences.MPV_HARDWARE_DECODING_NONE }
             ?.let { "operating_rate=$it" }
         val vdLavcO = listOfNotNull(options.vdLavcO.takeIf { it.isNotBlank() }, operatingRate).joinToString(",")
@@ -1246,7 +1347,7 @@ class MpvPlayerController(
             "decode path=${options.playbackPath} vf=${options.vf.ifBlank { "<none>" }} " +
                 "vd-lavc-o=${vdLavcO.ifBlank { "<none>" }}"
         )
-        val vf = if (runtimeSkipColorCopy) {
+        val vf = if (runtimeSkipColorCopy || !MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams)) {
             options.vf
         } else {
             HevcHwdecColor.composedVf(options.vf, colorPolicyStreams)
@@ -1509,8 +1610,13 @@ class MpvPlayerController(
     }
 
     private fun applySpeedPerformance(speed: Double, asOptions: Boolean = false) {
-        // 插帧需要逐帧中间纹理，超高像素、VR 转平面或运行时已降载时关闭避免继续掉帧。
-        val smoothMotion = playerPreferences.getMpvSmoothMotion() && !heavySource && !runtimeFastRender && !vrShaderActive
+        // 插帧需要逐帧中间纹理，低端机、高吞吐、超高像素、VR 转平面或运行时已降载时关闭避免继续掉帧。
+        val smoothMotion = deviceTier != MpvDeviceTier.LOW &&
+            playerPreferences.getMpvSmoothMotion() &&
+            !heavySource &&
+            !highThroughputSource &&
+            !runtimeFastRender &&
+            !vrShaderActive
         val interpolation = MpvPlaybackTuning.interpolation(smoothMotion, speed)
         val videoSync = MpvPlaybackTuning.videoSync(smoothMotion, speed)
         val framedrop = MpvPlaybackTuning.FRAMEDROP

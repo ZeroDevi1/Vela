@@ -33,6 +33,7 @@ import com.vela.data.model.MediaVersionPreference
 import com.vela.data.model.preferredVersion
 import com.vela.shared.preferences.Preferences
 import com.vela.app.player.mpv.MPVPlayer
+import com.vela.app.player.mpv.MpvDeviceTier
 import com.vela.app.player.mpv.MpvRenderLoad
 import com.vela.app.player.mpv.MpvPlayerController
 import com.vela.app.player.mpv.MpvWarmPool
@@ -234,11 +235,15 @@ class PlayerViewModel @Inject constructor(
     private val scrubGrabberLock = Any()
     private var scrubPreviewSource: ScrubPreviewSource? = null
     /** 独立硬解抽帧器。换片和退出播放时释放。 */
+    @Volatile
     private var scrubGrabber: ScrubFrameGrabber? = null
     private var scrubPreviewVersion = 0L
     /** 还有尚未处理的拖动请求时，预热和相邻预取都让路。 */
     @Volatile
     private var scrubPreviewQueued = false
+    /** 正在预缓冲跳转或处于切帧过渡期时，后台整片缩图扫帧必须让位，不与跳转抢带宽和硬解器。 */
+    @Volatile
+    private var seekTransitionYieldingSweep = false
     private var scrubWarmJob: Job? = null
     /** 后台由粗到细预生成整片缩略图网格的任务；换片或释放时取消。 */
     private var scrubSweepJob: Job? = null
@@ -1345,19 +1350,46 @@ class PlayerViewModel @Inject constructor(
         pendingSeekJob = viewModelScope.launch {
             var bridgeDelayJob: Job? = null
             var prebufferHintJob: Job? = null
+            seekTransitionYieldingSweep = true
+            scrubGrabber?.preempt()
             try {
-                // 1. 目标未缓存时：保持当前画面与声音自然续播，仅在后台高优预缓冲；
-                //    若预缓冲超过宽限时长，再浮现轻量的目标时间胶囊提示，不打断观看。
+                // 1. 目标未在播放器内存缓冲就绪时：保持当前画面与声音自然续播，在后台按真实容器索引
+                //    拉满至少 5 秒连续播放段落盘后再触发跳转；超过宽限时长后浮现带进度的轻量目标时间胶囊。
                 if (shouldPrebufferBeforeJump && prefetcher != null) {
                     pendingSeekTargetMs = target
+                    var hintShown = false
+                    val latestProgressRef = java.util.concurrent.atomic.AtomicReference<Float?>(null)
+                    val lastDispatchedPercent = java.util.concurrent.atomic.AtomicInteger(-1)
                     prebufferHintJob = launch {
                         delay(SEEK_PREBUFFER_HINT_DELAY_MS)
-                        seekTransitionUiState = seekTransitionUiState.copy(prebufferingTargetMs = target)
+                        hintShown = true
+                        seekTransitionUiState = seekTransitionUiState.copy(
+                            prebufferingTargetMs = target,
+                            prebufferingProgress = latestProgressRef.get()
+                        )
                     }
                     try {
                         prefetcher.awaitPrioritySeekPrefetch(
                             targetMs = target,
-                            totalDurationMs = duration
+                            totalDurationMs = duration,
+                            onProgress = { progress ->
+                                val clamped = progress.coerceIn(0f, 1f)
+                                latestProgressRef.set(clamped)
+                                val percent = (clamped * 100f).toInt()
+                                val prev = lastDispatchedPercent.get()
+                                if (prev < 0 || kotlin.math.abs(percent - prev) >= 2 || percent >= 99) {
+                                    if (lastDispatchedPercent.compareAndSet(prev, percent)) {
+                                        viewModelScope.launch {
+                                            if (hintShown && pendingSeekTargetMs == target) {
+                                                seekTransitionUiState = seekTransitionUiState.copy(
+                                                    prebufferingTargetMs = target,
+                                                    prebufferingProgress = latestProgressRef.get()
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         )
                     } finally {
                         prebufferHintJob?.cancel()
@@ -1366,7 +1398,10 @@ class PlayerViewModel @Inject constructor(
                             pendingSeekTargetMs = null
                         }
                         if (seekTransitionUiState.prebufferingTargetMs == target) {
-                            seekTransitionUiState = seekTransitionUiState.copy(prebufferingTargetMs = null)
+                            seekTransitionUiState = seekTransitionUiState.copy(
+                                prebufferingTargetMs = null,
+                                prebufferingProgress = null
+                            )
                         }
                     }
                 }
@@ -1384,7 +1419,8 @@ class PlayerViewModel @Inject constructor(
                     seekTransitionUiState = SeekTransitionUiState(
                         bridgeVisible = true,
                         previewFrame = proactiveBridgeFrame ?: seekTransitionUiState.previewFrame,
-                        prebufferingTargetMs = null
+                        prebufferingTargetMs = null,
+                        prebufferingProgress = null
                     )
                 }
 
@@ -1405,7 +1441,8 @@ class PlayerViewModel @Inject constructor(
                         seekTransitionUiState = SeekTransitionUiState(
                             bridgeVisible = true,
                             previewFrame = delayedFrame,
-                            prebufferingTargetMs = null
+                            prebufferingTargetMs = null,
+                            prebufferingProgress = null
                         )
                     }
                 }
@@ -1434,7 +1471,8 @@ class PlayerViewModel @Inject constructor(
                 if (bridgeWasShown) {
                     seekTransitionUiState = seekTransitionUiState.copy(
                         bridgeVisible = false,
-                        prebufferingTargetMs = null
+                        prebufferingTargetMs = null,
+                        prebufferingProgress = null
                     )
                 }
                 fadePlayerAudioVolume(
@@ -1461,6 +1499,10 @@ class PlayerViewModel @Inject constructor(
                 prebufferHintJob?.cancel()
                 bridgeDelayJob?.cancel()
                 resetSeekTransitionVisualsAndAudio()
+            } finally {
+                if (pendingSeekJob === coroutineContext[Job]) {
+                    seekTransitionYieldingSweep = false
+                }
             }
         }
     }
@@ -1501,10 +1543,14 @@ class PlayerViewModel @Inject constructor(
         val playerBuffered = exoPlayer?.bufferedPosition
             ?: mpvPlayer?.bufferedPosition
             ?: currentPosMs
-        if (targetMs in currentPosMs..playerBuffered && playerBuffered - targetMs >= 1_000L) {
-            return true
-        }
-        return segmentPrefetcher?.isPositionBuffered(targetMs, durationMs) == true
+        val requiredAheadMs = minOf(
+            SEEK_MEMORY_BUFFER_READY_MS,
+            (durationMs - targetMs).coerceAtLeast(0L)
+        )
+        // 仅当播放器自身解复用内存缓冲已明确覆盖目标及后续足够余量时直接放行；
+        // 磁盘缓存命中判定交由预缓冲器按真实容器索引校验，避免高 VBR 片源线性估算误判。
+        return targetMs in currentPosMs..playerBuffered &&
+            playerBuffered - targetMs >= requiredAheadMs
     }
 
     private fun performImmediateSeek(target: Long, exact: Boolean) {
@@ -1568,6 +1614,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun resetSeekTransitionVisualsAndAudio() {
+        seekTransitionYieldingSweep = false
         pendingSeekReadySignal?.complete(Unit)
         pendingSeekReadySignal = null
         seekTransitionUiState = SeekTransitionUiState()
@@ -1589,7 +1636,10 @@ class PlayerViewModel @Inject constructor(
         if (restoreTransition) {
             resetSeekTransitionVisualsAndAudio()
         } else if (seekTransitionUiState.prebufferingTargetMs != null) {
-            seekTransitionUiState = seekTransitionUiState.copy(prebufferingTargetMs = null)
+            seekTransitionUiState = seekTransitionUiState.copy(
+                prebufferingTargetMs = null,
+                prebufferingProgress = null
+            )
         }
     }
 
@@ -2191,8 +2241,9 @@ class PlayerViewModel @Inject constructor(
         scrubPreviewFrame = null
         clearScrubFrames()
         val lowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+        val lowTierDevice = MpvDeviceTier.detect(context) == MpvDeviceTier.LOW
         synchronized(scrubFrameLock) {
-            scrubFrames.capacity = if (lowRam) SCRUB_FRAME_CACHE_CAPACITY_LOW_RAM else SCRUB_FRAME_CACHE_CAPACITY
+            scrubFrames.capacity = if (lowRam || lowTierDevice) SCRUB_FRAME_CACHE_CAPACITY_LOW_RAM else SCRUB_FRAME_CACHE_CAPACITY
         }
         val source = uri?.let {
             val remote = it.scheme?.lowercase(Locale.ROOT) in setOf("http", "https")
@@ -2213,7 +2264,7 @@ class PlayerViewModel @Inject constructor(
             scrubPreviewSource = source
         }
         scrubPreviewSupported = source != null && supportsKeyframeScrub(source.uri)
-        if (source != null && supportsKeyframeScrub(source.uri) && allowsSpeculativeScrub()) {
+        if (source != null && !lowTierDevice && supportsKeyframeScrub(source.uri) && allowsSpeculativeScrub()) {
             warmScrubFrames(source, warmPositionMs)
             if (!lowRam) sweepScrubFrames(source)
         }
@@ -2318,7 +2369,8 @@ class PlayerViewModel @Inject constructor(
             var consecutiveFailures = 0
             for (positionMs in scrubSweepPositions(_playerState.value.duration)) {
                 while (
-                    scrubPreviewQueued || _playerState.value.isLoading || playbackSpeed > 1f ||
+                    scrubPreviewQueued || seekTransitionYieldingSweep ||
+                    _playerState.value.isLoading || playbackSpeed > 1f ||
                     isMainBufferLowForSweep(remote)
                 ) {
                     delay(SCRUB_SWEEP_POLL_MS)
@@ -3313,8 +3365,10 @@ class PlayerViewModel @Inject constructor(
 
     /** 只让较轻的片源预热/预生成；用户主动拖动不受这个策略限制。 */
     private fun allowsSpeculativeScrub(): Boolean {
+        val state = _playerState.value
+        if (state.vrDetected || state.vrFlatEnabled) return false
         val video = apiMediaStreams.orEmpty().firstOrNull { it.type.equals("Video", ignoreCase = true) }
-        return shouldPrecomputeScrubFrames(video?.width, video?.height, _playerState.value.vrDetected)
+        return shouldPrecomputeScrubFrames(video?.width, video?.height, state.vrDetected)
     }
 
     fun getSourceVideoAspectRatio(): Float? {
@@ -3338,10 +3392,12 @@ private const val SCRUB_SWEEP_GAP_MS = 40L
 private const val SCRUB_SWEEP_MAX_FAILURES = 4
 /** 跳转距离超过该值且目标未缓存时，启用后台预缓冲后再跳转。 */
 private const val SEEK_PREBUFFER_MIN_JUMP_MS = 1_500L
+/** 播放器解复用内存缓冲直接放行跳转所需的最小前瞻余量（5 秒）。 */
+private const val SEEK_MEMORY_BUFFER_READY_MS = 5_000L
 /** 播放中跳转距离超过该值时，启用余弦音频微衰减与自适应视觉衔接，消除切点爆音。 */
 private const val SEEK_AUDIO_SOFTEN_MIN_JUMP_MS = 600L
-/** 后台预缓冲超过该宽限时再展示轻量目标时间浮层，快网场景保持零打扰。 */
-private const val SEEK_PREBUFFER_HINT_DELAY_MS = 350L
+/** 后台预缓冲超过该宽限时再展示轻量目标时间浮层，快网/磁盘直命中场景保持零打扰。 */
+private const val SEEK_PREBUFFER_HINT_DELAY_MS = 220L
 /** 跳转解码耗时超过该宽限时才浮现柔焦/柔暗桥接层，已缓冲快跳全程零遮挡。 */
 private const val SEEK_VISUAL_BRIDGE_DELAY_MS = 160L
 /** 视觉桥接层允许复用的目标邻近关键帧最大时间差（毫秒）。 */
@@ -3373,12 +3429,14 @@ private const val SEEK_BRIDGE_FADE_OUT_CLEANUP_MS = 260L
  * @param bridgeVisible 桥接层是否可见；普通已缓冲快跳全程为 false，实现零遮挡自然切帧
  * @param previewFrame 目标位置邻近关键帧只读副本；非空时以轻度柔焦溶入衔接，无帧时退化为轻度柔暗呼吸而非黑屏
  * @param prebufferingTargetMs 后台预缓冲等待跳转的目标时间戳（毫秒）；超时宽限后向用户提供轻量浮层反馈
+ * @param prebufferingProgress 后台预缓冲进度（0..1）；null 表示仍在解析目标索引
  */
 @Immutable
 data class SeekTransitionUiState(
     val bridgeVisible: Boolean = false,
     val previewFrame: Bitmap? = null,
-    val prebufferingTargetMs: Long? = null
+    val prebufferingTargetMs: Long? = null,
+    val prebufferingProgress: Float? = null
 )
 
 /**

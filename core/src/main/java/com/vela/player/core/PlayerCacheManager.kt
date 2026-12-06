@@ -15,6 +15,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import com.vela.player.preferences.PlayerPreferences
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @UnstableApi
 internal object PlayerCacheManager {
@@ -25,11 +26,14 @@ internal object PlayerCacheManager {
     private const val MERGE_GAP_BYTES = 256L * 1024L
     private const val MEDIA_CONNECT_TIMEOUT_MS = 30_000
     private const val MEDIA_READ_TIMEOUT_MS = 120_000
+    private const val MAX_POOLED_PREFETCH_BUFFERS = 2
 
     @Volatile
     private var simpleCache: SimpleCache? = null
     private var cacheSizeBytes: Long = -1L
     private var databaseProvider: StandaloneDatabaseProvider? = null
+    /** 复用 256 KiB 预取缓冲，避免每次 4 MiB 预取向 ART 大对象区（LOS）分配大数组触发上百毫秒 GC 停顿。 */
+    private val prefetchBufferPool = ConcurrentLinkedQueue<ByteArray>()
 
     @Synchronized
     fun createDataSourceFactory(
@@ -91,7 +95,8 @@ internal object PlayerCacheManager {
         maxBytes: Long,
         defaultRequestHeaders: Map<String, String> = emptyMap(),
         timeoutMs: Int? = null,
-        shouldContinue: () -> Boolean = { true }
+        shouldContinue: () -> Boolean = { true },
+        onProgress: ((Long) -> Unit)? = null
     ): Long {
         if (maxBytes <= 0L || startPosition < 0L || !shouldContinue()) return 0L
 
@@ -114,7 +119,7 @@ internal object PlayerCacheManager {
         }
 
         val dataSpec = dataSpecBuilder.build()
-        val buffer = ByteArray(PREFETCH_BUFFER_BYTES)
+        val buffer = prefetchBufferPool.poll() ?: ByteArray(PREFETCH_BUFFER_BYTES)
         var totalBytesRead = 0L
 
         try {
@@ -128,9 +133,13 @@ internal object PlayerCacheManager {
                 val bytesRead = dataSource.read(buffer, 0, nextReadLength)
                 if (bytesRead == C.RESULT_END_OF_INPUT) break
                 totalBytesRead += bytesRead
+                onProgress?.invoke(totalBytesRead)
             }
         } finally {
             runCatching { dataSource.close() }
+            if (prefetchBufferPool.size < MAX_POOLED_PREFETCH_BUFFERS) {
+                prefetchBufferPool.offer(buffer)
+            }
         }
         return totalBytesRead
     }

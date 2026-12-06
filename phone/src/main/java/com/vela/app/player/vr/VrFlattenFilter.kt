@@ -58,7 +58,14 @@ object VrFlattenFilter {
 
     /** gpu-next 动态参数的 `glsl-shader-opts` 值；只改 uniform，不触发着色器重编译。 */
     fun lookShaderOpts(yaw: Float, pitch: Float, outputFov: Float): String {
-        return "YAW=${format(yaw)},PITCH=${format(pitch)},D_FOV=${format(clampFov(outputFov))}"
+        val sb = StringBuilder(40)
+        sb.append("YAW=")
+        appendFixed2(sb, yaw)
+        sb.append(",PITCH=")
+        appendFixed2(sb, pitch)
+        sb.append(",D_FOV=")
+        appendFixed2(sb, clampFov(outputFov))
+        return sb.toString()
     }
 
     /** 按内容区分文件名：mpv 以路径缓存 user shader，同名覆写不会被重新读取。 */
@@ -74,7 +81,33 @@ object VrFlattenFilter {
     private fun clampFov(outputFov: Float): Float = outputFov.coerceIn(MIN_OUTPUT_FOV, MAX_OUTPUT_FOV)
 
     private fun format(value: Float): String {
-        return "%.2f".format(java.util.Locale.US, value)
+        val sb = StringBuilder(12)
+        appendFixed2(sb, value)
+        return sb.toString()
+    }
+
+    /** 零正则/零 Locale 的两位小数格式化，避免 VR 陀螺仪与拖拽手势每帧分配 Formatter 对象。 */
+    private fun appendFixed2(sb: StringBuilder, value: Float) {
+        if (!value.isFinite()) {
+            sb.append("0.00")
+            return
+        }
+        val scaled = kotlin.math.round(value.toDouble() * 100.0).toLong()
+        if (scaled == 0L) {
+            sb.append("0.00")
+            return
+        }
+        val absScaled = if (scaled < 0L) {
+            sb.append('-')
+            -scaled
+        } else {
+            scaled
+        }
+        val whole = absScaled / 100L
+        val frac = absScaled % 100L
+        sb.append(whole).append('.')
+        if (frac < 10L) sb.append('0')
+        sb.append(frac)
     }
 }
 

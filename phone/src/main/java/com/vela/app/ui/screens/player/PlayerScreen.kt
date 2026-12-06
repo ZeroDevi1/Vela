@@ -56,6 +56,7 @@ import com.vela.app.ui.player.applyPlayerPipParams
 import com.vela.app.ui.player.enterPlayerPip
 import com.vela.app.ui.player.findActivity
 import com.vela.app.ui.screens.player.PlayerViewModel
+import com.vela.app.player.mpv.MpvDeviceTier
 import com.vela.app.player.vr.VrLayoutParser
 import com.vela.app.player.vr.VrMotionTracker
 import com.vela.data.model.AudioTranscodeMode
@@ -108,6 +109,10 @@ private fun SeekTransitionLayer(
     if (alpha <= 0.002f) return
 
     if (imageBitmap != null) {
+        val context = LocalContext.current
+        val allowBlur = remember(context) {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && MpvDeviceTier.detect(context) != MpvDeviceTier.LOW
+        }
         val contentScale = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_ZOOM) {
             ContentScale.Crop
         } else {
@@ -129,7 +134,7 @@ private fun SeekTransitionLayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (allowBlur) {
                             Modifier.blur(10.dp)
                         } else {
                             Modifier
@@ -141,7 +146,7 @@ private fun SeekTransitionLayer(
                     .fillMaxSize()
                     .background(
                         Color.Black.copy(
-                            alpha = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.14f else 0.22f
+                            alpha = if (allowBlur) 0.14f else 0.22f
                         )
                     )
             )

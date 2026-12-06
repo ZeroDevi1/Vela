@@ -18,6 +18,10 @@ internal object MpvRenderLoad {
     /** 高吞吐片源的像素率下限：3840x2160 48fps，单位像素/秒。 */
     private const val HIGH_THROUGHPUT_PIXEL_RATE = 3840L * 2160L * 48L
 
+    /** 中端设备起播即走轻量直出的 4K 分辨率下限与高帧率下限。 */
+    private const val FOUR_K_MIN_PIXELS = 3840L * 1900L
+    private const val HIGH_FRAME_RATE_THRESHOLD = 48.0
+
     /** 触发 MediaCodec 预升频的高码率阈值（40 Mbps），保证高码率与倍速播放起跳不卡顿。 */
     private const val HIGH_BITRATE_OPERATING_RATE_THRESHOLD = 40_000_000
 
@@ -60,6 +64,104 @@ internal object MpvRenderLoad {
     fun needsFastRender(heavySource: Boolean, videoFps: Double, speed: Double): Boolean {
         if (heavySource) return true
         return MpvPlaybackTuning.isHighSpeed(speed) && videoFps * speed > FAST_RENDER_OUTPUT_FPS
+    }
+
+    /**
+     * 按设备性能档位与片源吞吐决定是否直接启用零拷贝轻量渲染（bilinear + 关去色带/抖动/峰值计算）。
+     *
+     * - 低端机（LOW）：全程走轻量直出，最大限度释放 GPU 显存与 ALU 预算；
+     * - 4K 48fps+（含 4K 60fps）及超高像素片源：全档位 1x 起播即直出，避免先掉几十帧才被动降级；
+     * - 中端机（MID）：4K 片源或 ≥ 48fps 片源起播即直出。
+     */
+    fun needsFastRenderForDevice(
+        tier: MpvDeviceTier,
+        heavySource: Boolean,
+        highThroughputSource: Boolean,
+        mediaStreams: List<MediaStream>?,
+        videoFps: Double,
+        speed: Double
+    ): Boolean {
+        if (tier == MpvDeviceTier.LOW) return true
+        if (heavySource || highThroughputSource) return true
+        if (needsFastRender(heavySource, videoFps, speed)) return true
+        if (tier == MpvDeviceTier.MID) {
+            val video = videoStream(mediaStreams)
+            val pixels = (video?.width?.toLong() ?: 0L) * (video?.height?.toLong() ?: 0L)
+            val effectiveFps = videoFps.takeIf { it > 0.0 } ?: (video?.let(::frameRate)?.toDouble() ?: 0.0)
+            if (pixels >= FOUR_K_MIN_PIXELS || effectiveFps >= HIGH_FRAME_RATE_THRESHOLD) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * 运行时补齐高吞吐判定：部分流服务端未返回 realFrameRate，等 mpv 探测出 container-fps 后仍可及时切入零拷贝直出。
+     */
+    fun isHighThroughputRuntime(
+        mediaStreams: List<MediaStream>?,
+        runtimeFps: Double,
+        runtimeWidth: Int? = null,
+        runtimeHeight: Int? = null
+    ): Boolean {
+        if (isHighThroughputSource(mediaStreams)) return true
+        val video = videoStream(mediaStreams)
+        val width = (video?.width ?: runtimeWidth)?.toLong() ?: return false
+        val height = (video?.height ?: runtimeHeight)?.toLong() ?: return false
+        val fps = runtimeFps.takeIf { it > 0.0 } ?: (video?.let(::frameRate)?.toDouble() ?: return false)
+        return (width * height).toDouble() * fps >= HIGH_THROUGHPUT_PIXEL_RATE.toDouble()
+    }
+
+    /**
+     * 设备档位感知的硬解 `operating-rate`：
+     * - 低端机保守上限 60，避免老旧 MediaCodec 驱动因超高 operating-rate 拒配退软解；
+     * - 旗舰机对未知帧率的 4K 片源也保底声明 60，防止高通解码器锁死 30fps 频点导致突发高码率帧掉帧。
+     */
+    fun decoderOperatingRateForDevice(
+        tier: MpvDeviceTier,
+        mediaStreams: List<MediaStream>?,
+        sourceBitrate: Int? = null,
+        runtimeFps: Double = 0.0
+    ): Int? {
+        val base = decoderOperatingRate(mediaStreams, sourceBitrate)
+        val video = videoStream(mediaStreams)
+        val pixels = (video?.width?.toLong() ?: 0L) * (video?.height?.toLong() ?: 0L)
+        val effectiveFps = (video?.let(::frameRate)?.toDouble() ?: runtimeFps).takeIf { it > 0.0 }
+
+        val resolved = base ?: when {
+            pixels >= FOUR_K_MIN_PIXELS && effectiveFps != null && effectiveFps >= HIGH_FRAME_RATE_THRESHOLD -> {
+                if (tier == MpvDeviceTier.HIGH) (effectiveFps * OPERATING_RATE_SPEED_HEADROOM).roundToInt()
+                else effectiveFps.roundToInt().coerceAtMost(HEAVY_SOURCE_MAX_OPERATING_RATE)
+            }
+            pixels >= FOUR_K_MIN_PIXELS && tier == MpvDeviceTier.HIGH -> HIGH_BITRATE_MIN_OPERATING_RATE
+            else -> null
+        } ?: return null
+
+        return when (tier) {
+            MpvDeviceTier.LOW -> resolved.coerceAtMost(HIGH_BITRATE_MIN_OPERATING_RATE)
+            MpvDeviceTier.MID -> resolved.coerceAtMost(HEAVY_SOURCE_MAX_OPERATING_RATE)
+            MpvDeviceTier.HIGH -> resolved.coerceAtMost(120)
+        }
+    }
+
+    /** 低端机严禁 `mediacodec-copy` CPU 回读；中端机在 4K 或高帧率片源上也保持零拷贝。 */
+    fun allowsCopyColorPath(tier: MpvDeviceTier, mediaStreams: List<MediaStream>?): Boolean {
+        return when (tier) {
+            MpvDeviceTier.LOW -> false
+            MpvDeviceTier.MID -> {
+                val video = videoStream(mediaStreams)
+                val pixels = (video?.width?.toLong() ?: 0L) * (video?.height?.toLong() ?: 0L)
+                val fps = video?.let(::frameRate)?.toDouble() ?: 0.0
+                pixels < FOUR_K_MIN_PIXELS && fps < HIGH_FRAME_RATE_THRESHOLD
+            }
+            MpvDeviceTier.HIGH -> true
+        }
+    }
+
+    /** 三重缓冲抹平单帧 SurfaceFlinger 抖动；低内存设备收敛为 2 减少显存占用。 */
+    fun swapchainDepth(tier: MpvDeviceTier): Int = when (tier) {
+        MpvDeviceTier.LOW -> 2
+        MpvDeviceTier.MID, MpvDeviceTier.HIGH -> 3
     }
 
     /**
@@ -117,9 +219,26 @@ internal object MpvRenderLoad {
         vrFlattenActive: Boolean = false
     ): String {
         if (!vrFlattenActive && !isHeavySource(mediaStreams)) return DEFAULT_FBO_FORMAT
-        val video = videoStream(mediaStreams) ?: return HEAVY_FBO_FORMAT
+        return if (isHdrSource(mediaStreams)) DEFAULT_FBO_FORMAT else HEAVY_FBO_FORMAT
+    }
+
+    /** 设备分级 FBO 格式：中低端设备及高吞吐 SDR 片源同样走 `rgba8`，减半 GPU 中间纹理读写带宽。 */
+    fun fboFormatForDevice(
+        tier: MpvDeviceTier,
+        mediaStreams: List<MediaStream>?,
+        vrFlattenActive: Boolean = false,
+        highThroughputSource: Boolean = false
+    ): String {
+        if (isHdrSource(mediaStreams)) return DEFAULT_FBO_FORMAT
+        if (tier != MpvDeviceTier.HIGH || vrFlattenActive || isHeavySource(mediaStreams) || highThroughputSource) {
+            return HEAVY_FBO_FORMAT
+        }
+        return DEFAULT_FBO_FORMAT
+    }
+
+    private fun isHdrSource(mediaStreams: List<MediaStream>?): Boolean {
+        val video = videoStream(mediaStreams) ?: return false
         val range = "${video.videoRange} ${video.videoRangeType} ${video.colorTransfer}".lowercase()
-        val hdr = listOf("hdr", "dovi", "hlg", "pq", "2084", "arib-std-b67").any { it in range }
-        return if (hdr) DEFAULT_FBO_FORMAT else HEAVY_FBO_FORMAT
+        return listOf("hdr", "dovi", "hlg", "pq", "2084", "arib-std-b67").any { it in range }
     }
 }

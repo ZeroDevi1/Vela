@@ -49,6 +49,9 @@ internal class ScrubMediaDataSource(
     private var sizeResolved = knownSize != null
     /** 淘汰出来的满尺寸块缓冲池，避免频繁分配 128 KiB / 256 KiB 大数组。 */
     private val recycledBlocks = ArrayDeque<ByteArray>(MAX_RECYCLED_BLOCKS)
+    /** 单线程读取观测状态：记录窗口内所有读取片段，结束时仅合并锚点附近连续簇，避免漏掉关键帧起始字节。 */
+    private var trackingReads = false
+    private val trackedReads = ArrayList<LongRange>(16)
     /** 最近读过的块，键是块序号；按访问顺序淘汰。最后一块可能短于 [blockSize]。 */
     private val blocks = object : LinkedHashMap<Long, ByteArray>(maxBlocks, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>): Boolean {
@@ -63,6 +66,40 @@ internal class ScrubMediaDataSource(
     override fun getSize(): Long {
         if (!sizeResolved) openAt(0L)
         return totalSize
+    }
+
+    /** 开始观测所属线程上的真实文件读取位置，用于捕获容器索引对应的字节偏移。 */
+    fun beginReadTracking() {
+        trackingReads = true
+        trackedReads.clear()
+    }
+
+    /**
+     * 结束观测并返回围绕最后一次读取锚点合并后的真实样本字节区间 `[minStart, maxEnd]`。
+     *
+     * Android MediaExtractor 在 seekTo 时可能先读远处索引再向前预读多个样本；
+     * 以最后一次读取为锚点向前回溯合并邻近区间（4 MiB 内），既排除远处索引干扰，
+     * 又不会因为预读推进而漏掉关键帧最前面的字节。
+     */
+    fun finishReadTracking(): LongRange? {
+        trackingReads = false
+        if (trackedReads.isEmpty()) return null
+        val anchor = trackedReads.last()
+        var mergedStart = anchor.first
+        var mergedEnd = anchor.last
+        for (index in trackedReads.lastIndex - 1 downTo 0) {
+            val range = trackedReads[index]
+            val nearBefore = range.first <= mergedStart && (mergedStart - range.last) <= TRACK_CLUSTER_MERGE_WINDOW_BYTES
+            val overlaps = range.first <= mergedEnd && range.last >= mergedStart
+            if (nearBefore || overlaps) {
+                if (range.first < mergedStart) mergedStart = range.first
+                if (range.last > mergedEnd) mergedEnd = range.last
+            } else {
+                break
+            }
+        }
+        trackedReads.clear()
+        return mergedStart..mergedEnd
     }
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
@@ -81,6 +118,9 @@ internal class ScrubMediaDataSource(
             copied += count
             // 短块意味着已经读到文件末尾。
             if (block.size < blockSize && inBlock + count >= block.size) break
+        }
+        if (trackingReads && copied > 0) {
+            trackedReads.add(position..(position + copied))
         }
         return if (copied == 0) -1 else copied
     }
@@ -218,6 +258,8 @@ internal class ScrubMediaDataSource(
         /** 默认顺读阈值，单位字节。 */
         private const val DEFAULT_FORWARD_SKIP_LIMIT = 1024L * 1024L
         private const val MAX_RECYCLED_BLOCKS = 4
+        /** 索引定位观测合并邻近读取簇的最大间距（4 MiB），用于排除远处容器索引并保留完整关键帧起点。 */
+        private const val TRACK_CLUSTER_MERGE_WINDOW_BYTES = 4L * 1024L * 1024L
         private val RETRY_DELAYS_MS = longArrayOf(150L, 400L)
     }
 }
