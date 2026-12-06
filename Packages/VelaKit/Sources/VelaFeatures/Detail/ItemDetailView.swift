@@ -36,10 +36,7 @@ struct ItemDetailView: View {
             #endif
         }
         .background {
-            DetailBackdrop(
-                url: app.imageURL(for: item, kind: .backdrop, maxWidth: 800),
-                posterURL: app.imageURL(for: item, kind: .primary, maxWidth: 200)
-            )
+            DetailBackdrop(posterURL: app.imageURL(for: item, kind: .primary, maxWidth: 200))
         }
         .ignoresSafeArea(edges: .top)
         #if os(iOS)
@@ -76,9 +73,9 @@ struct ItemDetailView: View {
         }
     }
 
-    /// iPhone / 窄分屏：头图下竖排播放源、播放按钮、简介。
+    /// iPhone / 窄分屏：头图下竖排播放源、播放按钮、简介。使用 `LazyVStack` 按滚动按需构建下方分区，降低进页与滑动掉帧。
     private var compactContent: some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
+        LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
             DetailHero(
                 item: item,
                 client: client,
@@ -682,10 +679,8 @@ struct SeasonRoute: Hashable {
 // MARK: - 背景与头图
 
 /// 整页背景：随外观模式自适应——
-/// - 深色模式：海报主色推出的深色调渐变 + 模糊剧照 + 暗化压层，营造影院沉浸感；
-/// - 浅色模式：海报主色衍生的低饱和陶瓷浅色渐变 + 柔和漫射剧照光晕 + 清透白纱，既与整应用浅色统一，又保留每部作品独有的氛围色。
+/// 全平台统一采用海报主色推出的柔和多段渐变，彻底避免在滚动内容背后常驻全屏 60–75pt 实时高斯模糊拖慢 120Hz 滚动帧率。
 private struct DetailBackdrop: View {
-    let url: URL?
     let posterURL: URL?
     @Environment(\.colorScheme) private var colorScheme
     @State private var darkTone: Color?
@@ -695,8 +690,6 @@ private struct DetailBackdrop: View {
         ZStack {
             if colorScheme == .dark {
                 Color.black
-                #if os(macOS)
-                // macOS 避免在滚动内容背后常驻全屏 60pt 实时高斯模糊，改用零开销海报主色深色渐变。
                 if let darkTone {
                     LinearGradient(
                         stops: [
@@ -709,58 +702,20 @@ private struct DetailBackdrop: View {
                     )
                     .transition(.opacity)
                 }
-                #else
-                if let darkTone {
-                    LinearGradient(colors: [darkTone, .black], startPoint: .top, endPoint: .bottom)
-                        .transition(.opacity)
-                }
-                RemoteArtwork(url: url, placeholderSymbol: "")
-                    .blur(radius: 60)
-                    .opacity(0.45)
-                LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
-                #endif
             } else {
                 Color.homeBackground
-                #if os(macOS)
-                // macOS 浅色模式保持桌面画布清透克制，仅在顶部保留一缕海报氛围色调，避免大面积灰雾显脏。
                 if let lightTone {
                     LinearGradient(
                         stops: [
-                            .init(color: lightTone.opacity(0.45), location: 0),
-                            .init(color: Color.homeBackground, location: 0.42)
+                            .init(color: lightTone.opacity(0.55), location: 0),
+                            .init(color: lightTone.opacity(0.24), location: 0.40),
+                            .init(color: Color.homeBackground, location: 0.85)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                     .transition(.opacity)
                 }
-                #else
-                if let lightTone {
-                    LinearGradient(
-                        stops: [
-                            .init(color: lightTone, location: 0),
-                            .init(color: lightTone.opacity(0.55), location: 0.45),
-                            .init(color: Color.homeBackground, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .transition(.opacity)
-                }
-                RemoteArtwork(url: url, placeholderSymbol: "")
-                    .blur(radius: 75)
-                    .saturation(0.85)
-                    .opacity(0.18)
-                LinearGradient(
-                    stops: [
-                        .init(color: Color.homeBackground.opacity(0.25), location: 0),
-                        .init(color: Color.homeBackground.opacity(0.76), location: 0.48),
-                        .init(color: Color.homeBackground.opacity(0.95), location: 1)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                #endif
             }
         }
         .ignoresSafeArea()
@@ -768,7 +723,7 @@ private struct DetailBackdrop: View {
             guard let posterURL, let image = await ImagePipeline.shared.image(for: posterURL) else { return }
             let dark = BackdropTone.darkTone(for: image).map { Color(hue: $0.hue, saturation: $0.saturation, brightness: $0.brightness) }
             let light = BackdropTone.lightTone(for: image).map { Color(hue: $0.hue, saturation: $0.saturation, brightness: $0.brightness) }
-            withAnimation(.easeInOut(duration: 0.4)) {
+            withAnimation(.easeInOut(duration: 0.35)) {
                 darkTone = dark
                 lightTone = light
             }
@@ -837,16 +792,6 @@ private struct DetailHero: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: isLight ? 0.78 : 1),
-                            .init(color: isLight ? .clear : .black, location: 1)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
             }
             .clipped()
             .overlay(alignment: .bottom) { titleBlock.velaPageMargin().padding(.bottom, VelaTheme.Spacing.l) }
@@ -858,9 +803,8 @@ private struct DetailHero: View {
             if let logo = client?.logoURL(for: item, maxWidth: 800) {
                 CachedImage(url: logo, contentMode: .fit) { titleText }
                     .frame(maxWidth: isCompact ? 280 : 420, maxHeight: isCompact ? 110 : 150, alignment: .leading)
-                    // 浅色模式下为片名 Logo（多为白色 PNG）补一层克制的双层柔影，保持清晰立体。
-                    .shadow(color: .black.opacity(colorScheme == .light ? 0.36 : 0), radius: 10, y: 2)
-                    .shadow(color: .black.opacity(colorScheme == .light ? 0.24 : 0), radius: 2, y: 1)
+                    // 浅色模式下为片名 Logo（多为白色 PNG）补一层轻柔投影，深色模式零阴影开销。
+                    .shadow(color: colorScheme == .light ? .black.opacity(0.32) : .clear, radius: colorScheme == .light ? 8 : 0, y: 2)
                     .accessibilityLabel(item.seriesName ?? item.name)
             } else {
                 titleText

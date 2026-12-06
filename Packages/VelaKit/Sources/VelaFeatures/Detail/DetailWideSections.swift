@@ -152,21 +152,19 @@ struct WideDetailHero<Actions: View>: View {
                         LinearGradient(colors: [Color.homeBackground.opacity(0.45), .clear], startPoint: .leading, endPoint: .center)
                             .allowsHitTesting(false)
                     } else {
-                        // 底部压暗保证文字可读；左侧再加一层横向渐变，Logo 与简介落在亮背景上也清晰。
+                        // 底部压暗并无缝融入背景底色，避免全幅 `.mask` 离屏合成开销；左侧叠加横向渐变保证文字清晰。
                         LinearGradient(
-                            stops: [.init(color: .clear, location: 0.4), .init(color: .black.opacity(0.7), location: 1)],
+                            stops: [
+                                .init(color: .clear, location: 0.38),
+                                .init(color: .black.opacity(0.72), location: 0.85),
+                                .init(color: .black, location: 1)
+                            ],
                             startPoint: .top, endPoint: .bottom
                         )
                         .allowsHitTesting(false)
                         LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .leading, endPoint: .center)
                             .allowsHitTesting(false)
                     }
-                }
-                .mask {
-                    LinearGradient(
-                        stops: [.init(color: .black, location: 0.72), .init(color: .clear, location: 1)],
-                        startPoint: .top, endPoint: .bottom
-                    )
                 }
                 .clipped()
                 // 剧照镜像延伸到安全区外（iPad 停靠的侧边栏、Mac 侧边栏下），玻璃面板下仍是画面而不是空白（HIG Sidebars）。
@@ -189,8 +187,7 @@ struct WideDetailHero<Actions: View>: View {
             if let logo = client?.logoURL(for: item, maxWidth: 1000) {
                 CachedImage(url: logo, contentMode: .fit) { titleText }
                     .frame(maxWidth: 520, maxHeight: 180, alignment: .bottomLeading)
-                    .shadow(color: .black.opacity(isLight ? 0.36 : 0), radius: 12, y: 2)
-                    .shadow(color: .black.opacity(isLight ? 0.24 : 0), radius: 2, y: 1)
+                    .shadow(color: isLight ? .black.opacity(0.32) : .clear, radius: isLight ? 8 : 0, y: 2)
                     .accessibilityLabel(item.seriesName ?? item.name)
             } else {
                 titleText
@@ -774,11 +771,7 @@ struct WideMediaInfoSection: View {
         }
         .padding(VelaTheme.Spacing.l)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        #if os(macOS)
-        .background(Color.primary.opacity(0.045), in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
-        #else
-        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
-        #endif
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
                 .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
@@ -926,7 +919,7 @@ struct WideSourceSection: View {
         #else
         .padding(.horizontal, VelaTheme.Spacing.m)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: .rect(cornerRadius: 12, style: .continuous))
+        .background(Color.primary.opacity(0.065), in: .rect(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
@@ -964,7 +957,7 @@ struct WideSourceSection: View {
                     .font(.headline)
                     .padding(.horizontal, 22)
                     .padding(.vertical, 8)
-                    .background(.regularMaterial, in: .capsule)
+                    .background(Color.primary.opacity(0.065), in: .capsule)
                     .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.6))
                     .contentShape(.capsule)
                 #endif
@@ -1102,7 +1095,10 @@ private struct SourceCard: View {
         }
         .padding(VelaTheme.Spacing.l)
         .frame(width: 300, alignment: .leading)
-        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        .background(
+            colorScheme == .light ? Color.primary.opacity(0.055) : Color.white.opacity(0.08),
+            in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
                 .strokeBorder(
@@ -1112,7 +1108,6 @@ private struct SourceCard: View {
                     lineWidth: isSelected ? 1.5 : 0.75
                 )
         )
-        .shadow(color: .black.opacity(colorScheme == .light ? 0.06 : 0), radius: 10, y: 4)
         .contentShape(.rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

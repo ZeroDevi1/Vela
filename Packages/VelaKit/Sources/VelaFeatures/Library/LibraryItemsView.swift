@@ -362,17 +362,22 @@ struct PagedItemGrid<Header: View>: View {
         ScrollView {
             header()
                 .velaPageMargin()
+            let prefetchTriggerID: String? = items.count >= Self.prefetchDistance
+                ? items[items.count - Self.prefetchDistance].id
+                : items.last?.id
             // iPhone 竖屏要放下三列海报（与 Android 版一致），列间距与边距比其他页面略紧。
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: cardWidth), spacing: isCompact ? 10 : VelaTheme.Spacing.m, alignment: .top)],
                 spacing: VelaTheme.Spacing.l
             ) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                ForEach(items) { item in
                     NavigationLink(value: item) { card(item) }
                         .buttonStyle(.plain)
                         .itemContextMenu(item)
                         .onAppear {
-                            if index >= items.count - Self.prefetchDistance { Task { await loadMore() } }
+                            if item.id == prefetchTriggerID || item.id == items.last?.id {
+                                Task { await loadMore() }
+                            }
                         }
                 }
             }
@@ -453,8 +458,15 @@ struct PagedItemGrid<Header: View>: View {
             fetchedCount += page.items.count
             total = page.total
             error = nil
-            if style == .poster {
+            switch style {
+            case .poster:
                 ImagePipeline.shared.prefetch(page.items.compactMap { app.imageURL(for: $0, kind: .primary, maxWidth: 400) })
+            case .landscape:
+                ImagePipeline.shared.prefetch(page.items.compactMap {
+                    app.imageURL(for: $0, kind: .thumb, maxWidth: 640)
+                        ?? app.imageURL(for: $0, kind: .backdrop, maxWidth: 640)
+                        ?? app.imageURL(for: $0, kind: .primary, maxWidth: 640)
+                })
             }
         } catch is CancellationError {
             // 离开页面或查询切换导致的取消不是加载失败；清掉 loadedKey，下次出现时重新加载。

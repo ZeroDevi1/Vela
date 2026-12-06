@@ -52,8 +52,6 @@ struct HomeView: View {
             #if os(macOS)
             .ignoresSafeArea(edges: showsImmersiveHero ? .top : [])
             .toolbarBackgroundVisibility(showsImmersiveHero ? .hidden : .automatic, for: .windowToolbar)
-            #else
-            .animation(VelaTheme.Motion.snappy, value: category)
             #endif
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
@@ -258,13 +256,8 @@ struct HomeView: View {
                         .foregroundStyle(.white)
                         .offset(x: 1)
                         .frame(width: 44, height: 44)
-                        #if os(macOS)
                         .background(Color.black.opacity(0.58), in: .circle)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.7))
-                        #else
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
-                        #endif
+                        .overlay(Circle().strokeBorder(.white.opacity(0.26), lineWidth: 0.7))
                 }
                 .buttonStyle(.velaPress)
                 .frame(height: width * 9 / 16)
@@ -296,6 +289,34 @@ struct HomeView: View {
     private func load() async {
         guard let client = app.activeClient else { return }
         await model.load(client: client)
+        prefetchInitialArtwork()
+    }
+
+    /// 预热首屏与紧邻分区的海报 / 横版图到内存缓存，降低首页上下滑动首次出现时的解码抖动。
+    private func prefetchInitialArtwork() {
+        var urls: [URL] = []
+        for item in model.resume.prefix(8) {
+            if let url = app.imageURL(for: item, kind: .thumb, maxWidth: 640)
+                ?? app.imageURL(for: item, kind: .backdrop, maxWidth: 640)
+                ?? app.imageURL(for: item, kind: .primary, maxWidth: 640) {
+                urls.append(url)
+            }
+        }
+        for item in model.nextUp.prefix(6) {
+            if let url = app.imageURL(for: item, kind: .thumb, maxWidth: 640)
+                ?? app.imageURL(for: item, kind: .backdrop, maxWidth: 640)
+                ?? app.imageURL(for: item, kind: .primary, maxWidth: 640) {
+                urls.append(url)
+            }
+        }
+        for shelf in model.shelves.prefix(3) {
+            for item in shelf.items.prefix(8) {
+                if let url = app.imageURL(for: item, kind: .primary, maxWidth: 400) {
+                    urls.append(url)
+                }
+            }
+        }
+        ImagePipeline.shared.prefetch(urls)
     }
 }
 
@@ -523,9 +544,6 @@ private struct HomeCarousel: View {
                 )
                 .scaleEffect(x: 1.5, y: 1.25)
                 .offset(y: -16)
-                #if !os(macOS)
-                .blur(radius: 36)
-                #endif
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -682,7 +700,6 @@ private struct ImmersiveHeroCard: View {
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.85))
                     .lineLimit(2)
-                    .shadow(color: .black.opacity(0.5), radius: 3)
             }
         }
         .foregroundStyle(.white)
@@ -692,7 +709,6 @@ private struct ImmersiveHeroCard: View {
         Text(item.name)
             .font(.largeTitle.weight(.bold))
             .lineLimit(2)
-            .shadow(color: .black.opacity(0.6), radius: 4)
     }
 }
 
@@ -774,7 +790,6 @@ private struct CarouselCard: View {
             .font(.title2.weight(.bold))
             .multilineTextAlignment(.center)
             .lineLimit(2)
-            .shadow(color: .black.opacity(0.6), radius: 4)
     }
 }
 
@@ -810,7 +825,6 @@ struct CarouselMetadataRow: View {
         }
         .font(.footnote.weight(.medium).monospacedDigit())
         .foregroundStyle(.white.opacity(0.9))
-        .shadow(color: .black.opacity(0.5), radius: 3)
     }
 }
 

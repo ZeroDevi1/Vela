@@ -67,11 +67,10 @@ struct DetailMediaSpecBadges: View {
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        #if os(macOS)
-                        .background(Color.primary.opacity(0.06), in: .rect(cornerRadius: 6, style: .continuous))
-                        #else
-                        .background(.ultraThinMaterial, in: .rect(cornerRadius: 6, style: .continuous))
-                        #endif
+                        .background(
+                            colorScheme == .light ? Color.primary.opacity(0.07) : Color.white.opacity(0.12),
+                            in: .rect(cornerRadius: 6, style: .continuous)
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .strokeBorder(colorScheme == .light ? Color.primary.opacity(0.18) : Color.white.opacity(0.24), lineWidth: 0.6)
@@ -231,11 +230,7 @@ struct DetailTagChips: View {
         .font(.footnote.weight(.semibold))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        #if os(macOS)
-        .background(Color.primary.opacity(0.06), in: .capsule)
-        #else
-        .background(.ultraThinMaterial, in: .capsule)
-        #endif
+        .background(Color.primary.opacity(0.075), in: .capsule)
         .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.6))
         .contentShape(.capsule)
         #if os(macOS)

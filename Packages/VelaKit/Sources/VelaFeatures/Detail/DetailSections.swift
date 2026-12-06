@@ -49,12 +49,11 @@ struct SourceSelectionCard: View {
             .pickerStyle(.menu)
             .labelsHidden()
             .padding(.vertical, 4)
-            .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+            .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
                     .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
             )
-            .shadow(color: .black.opacity(0.05), radius: 10, y: 4)
         }
     }
 
@@ -868,12 +867,11 @@ struct StreamCard: View {
         }
         .padding(VelaTheme.Spacing.m)
         .frame(width: 260, alignment: .topLeading)
-        .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        .background(Color.primary.opacity(0.055), in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
                 .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
         )
-        .shadow(color: .black.opacity(0.04), radius: 8, y: 3)
     }
 
     var title: String {

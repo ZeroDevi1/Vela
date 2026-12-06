@@ -126,6 +126,7 @@ public final class ImagePipeline: Sendable {
         private let session: URLSession
         private let directory: URL
         private let memory: MemoryCache
+        private let decodeGate = DecodeGate()
         private var inFlight: [URL: Task<Fetch, Never>] = [:]
         /// 磁盘缓存累计大小；首次需要时扫描一次目录，之后随写入 / 淘汰维护，不再每次枚举。
         private var diskSize: Int64?
@@ -179,10 +180,14 @@ public final class ImagePipeline: Sendable {
                                download: (@Sendable () async throws -> Data)?) -> Task<Fetch, Never> {
             let file = fileURL(for: url)
             let session = session
+            let decodeGate = decodeGate
             return Task.detached(priority: priority) { () -> Fetch in
-                if !memoryOnly, let data = try? Data(contentsOf: file, options: .mappedIfSafe), let image = Self.decode(data) {
-                    Self.touch(file)
-                    return .image(image, writtenBytes: 0)
+                if !memoryOnly, let data = try? Data(contentsOf: file, options: .mappedIfSafe) {
+                    let image = await decodeGate.decode(data)
+                    if let image {
+                        Self.touch(file)
+                        return .image(image, writtenBytes: 0)
+                    }
                 }
                 let data: Data
                 if let download {
@@ -196,7 +201,7 @@ public final class ImagePipeline: Sendable {
                     }
                     data = bytes
                 }
-                guard let image = Self.decode(data) else { return .missing }
+                guard let image = await decodeGate.decode(data) else { return .missing }
                 if memoryOnly { return .image(image, writtenBytes: 0) }
                 try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                 guard (try? data.write(to: file, options: .atomic)) != nil else { return .image(image, writtenBytes: 0) }
@@ -264,6 +269,43 @@ public final class ImagePipeline: Sendable {
             let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
             if let date = attributes?[.modificationDate] as? Date, Date.now.timeIntervalSince(date) < 86_400 { return }
             try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: file.path)
+        }
+
+        /// 限制并发图片解码数，防止快速滑动网格时数十张图片同时软解打满 CPU 抢占主线程 120Hz 帧预算。
+        private actor DecodeGate {
+            #if os(macOS)
+            private static let limit = 6
+            #else
+            private static let limit = 4
+            #endif
+            private var active = 0
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+
+            nonisolated func decode(_ data: Data) async -> CGImage? {
+                await acquire()
+                let image = Loader.decode(data)
+                await release()
+                return image
+            }
+
+            private func acquire() async {
+                if active < Self.limit {
+                    active += 1
+                    return
+                }
+                await withCheckedContinuation { continuation in
+                    waiters.append(continuation)
+                }
+            }
+
+            private func release() {
+                if !waiters.isEmpty {
+                    let next = waiters.removeFirst()
+                    next.resume()
+                } else {
+                    active = max(0, active - 1)
+                }
+            }
         }
 
         /// 解码像素上限（长边）。服务器图片已按请求宽度缩放，这里只兜底异常大图（例如未带 maxWidth 的原图）。
