@@ -62,6 +62,8 @@ import com.vela.player.preferences.PlayerBehaviorPreferences
 import com.vela.player.preferences.PlayerPreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -725,14 +727,14 @@ class PlayerViewModel @Inject constructor(
                             it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
                     }
                     // 外挂字幕落地与 Range 长度探测并行执行，显著缩短 MPV 起播等待时间。
-                    val (materializedSubs, sourceSize) = kotlinx.coroutines.coroutineScope {
-                        val subsDeferred = kotlinx.coroutines.async(Dispatchers.IO) {
+                    val (materializedSubs, sourceSize) = coroutineScope {
+                        val subsDeferred = async(Dispatchers.IO) {
                             MPVPlayer.materializeSubtitleFiles(
                                 cacheDir = context.cacheDir,
                                 urls = mpvExternalSubtitleUrls
                             )
                         }
-                        val sizeDeferred = kotlinx.coroutines.async(Dispatchers.IO) {
+                        val sizeDeferred = async(Dispatchers.IO) {
                             if (source == null) {
                                 null
                             } else {

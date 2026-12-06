@@ -414,7 +414,7 @@ fun DashboardContainer(
                     val fallbackServer = remaining?.savedServers?.firstOrNull { !it.isPrivate }
                         ?: remaining?.savedServers?.firstOrNull()
                     if (fallbackServer != null) {
-                        authRepository.switchSavedServer(fallbackServer.id)
+                        authRepository.switchServer(fallbackServer.id)
                         mediaRepository.clearPersistedHomeSnapshot()
                         CachedData.clearAllCache()
                     } else {

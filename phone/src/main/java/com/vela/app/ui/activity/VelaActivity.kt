@@ -91,7 +91,7 @@ class VelaActivity : ComponentActivity() {
                 if (!hasActive) {
                     val preferred = snapshot.savedServers.firstOrNull { !it.isPrivate }
                         ?: snapshot.savedServers.first()
-                    runCatching { authRepository.switchSavedServer(preferred.id) }
+                    runCatching { authRepository.switchServer(preferred.id) }
                     runCatching { authRepository.observeActiveSession().first() }
                 }
             }
