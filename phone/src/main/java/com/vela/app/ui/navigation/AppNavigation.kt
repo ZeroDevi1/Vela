@@ -367,11 +367,11 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
             }
         }
 
+    // 参考 Vela for iOS：有已保存服务器时直接进入当前服务器主界面（取消首页选服务器环节），
+    // 仅在首次使用或已清空全部服务器时进入添加服务器页。
     val initialSessionSnapshot = remember(authRepository) { authRepository.getActiveSessionSnapshot() }
     val initialStartDestination = remember(initialSessionSnapshot) {
-        val hasActiveServer = initialSessionSnapshot.activeServerId != null &&
-            initialSessionSnapshot.savedServers.any { it.id == initialSessionSnapshot.activeServerId }
-        if (hasActiveServer) "dashboard" else "servers"
+        if (initialSessionSnapshot.savedServers.isNotEmpty()) "dashboard" else "server_connection"
     }
 
     NavHost(
@@ -514,7 +514,10 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
 
                 DashboardContainer(
                     onLogout = {
-                        navController.openServerPicker()
+                        navController.navigate("server_connection") {
+                            launchSingleTop = true
+                            popUpTo(0) { inclusive = true }
+                        }
                     },
                     onNavigateToPlayerSettings = { page ->
                         navController.navigate("player_settings/${page.route}")

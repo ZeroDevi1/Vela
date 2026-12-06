@@ -33,7 +33,9 @@ import com.vela.app.ui.navigation.AppNavigation
 import com.vela.app.ui.splash.SplashScreen
 import com.vela.app.ui.splash.SplashViewModel
 import com.vela.auth.AuthStateManager
+import com.vela.data.repository.AuthRepositoryProvider
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -42,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class VelaActivity : ComponentActivity() {
     private var openMusic by mutableStateOf(false)
     private var currentDarkTheme: Boolean = true
+    private var startupSessionLoaded by mutableStateOf(false)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -79,7 +82,21 @@ class VelaActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch {
+            // 冷启动时先加载持久化会话并确保已保存服务器处于激活态，避免 NavHost 误落入服务器选择页。
+            val authRepository = AuthRepositoryProvider.getInstance(this@VelaActivity)
+            val snapshot = runCatching { authRepository.observeActiveSession().first() }.getOrNull()
+            if (snapshot != null && snapshot.savedServers.isNotEmpty()) {
+                val hasActive = snapshot.activeServerId != null &&
+                    snapshot.savedServers.any { it.id == snapshot.activeServerId }
+                if (!hasActive) {
+                    val preferred = snapshot.savedServers.firstOrNull { !it.isPrivate }
+                        ?: snapshot.savedServers.first()
+                    runCatching { authRepository.switchSavedServer(preferred.id) }
+                    runCatching { authRepository.observeActiveSession().first() }
+                }
+            }
             authStateManager.checkAuthenticationState()
+            startupSessionLoaded = true
             authCheckCompleted.set(true)
         }
 
@@ -104,9 +121,11 @@ class VelaActivity : ComponentActivity() {
                 else -> systemDark
             }
             VelaTheme(darkTheme = darkTheme) {
-                LaunchedEffect(Unit) {
-                    withFrameNanos { }
-                    firstComposeCommitted.set(true)
+                LaunchedEffect(startupSessionLoaded) {
+                    if (startupSessionLoaded) {
+                        withFrameNanos { }
+                        firstComposeCommitted.set(true)
+                    }
                 }
 
                 SideEffect {
@@ -122,7 +141,9 @@ class VelaActivity : ComponentActivity() {
                     val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
 
                     Box(modifier = Modifier.fillMaxSize()) {
-                        AppNavigation(openMusic = openMusic, onMusicOpened = { openMusic = false })
+                        if (startupSessionLoaded) {
+                            AppNavigation(openMusic = openMusic, onMusicOpened = { openMusic = false })
+                        }
                         if (shouldShowSplash) {
                             SplashScreen(
                                 onSplashComplete = {

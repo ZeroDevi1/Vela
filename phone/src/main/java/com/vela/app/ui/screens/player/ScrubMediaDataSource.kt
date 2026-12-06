@@ -35,7 +35,8 @@ internal class ScrubMediaDataSource(
     private val blockSize: Int = DEFAULT_BLOCK_SIZE,
     private val maxBlocks: Int = DEFAULT_MAX_BLOCKS,
     private val forwardSkipLimit: Long = DEFAULT_FORWARD_SKIP_LIMIT,
-    private val maxReadRetries: Int = 0
+    private val maxReadRetries: Int = 0,
+    private val shouldCancel: (() -> Boolean)? = null
 ) : MediaDataSource() {
     private val source: DataSource = factory.createDataSource()
     /** 当前是否有已打开的顺序读取流。 */
@@ -121,11 +122,19 @@ internal class ScrubMediaDataSource(
         }
     }
 
+    private fun checkCancelled() {
+        if (shouldCancel?.invoke() == true || Thread.currentThread().isInterrupted) {
+            throw InterruptedIOException("scrub read cancelled")
+        }
+    }
+
     private fun readBlockSequence(blockIndex: Long): ByteArray {
+        checkCancelled()
         val start = blockIndex * blockSize
         val canReadForward = opened && streamPosition <= start && start - streamPosition <= forwardSkipLimit
         if (!canReadForward) openAt(start)
         while (true) {
+            checkCancelled()
             val index = streamPosition / blockSize
             val block = readNextBlock()
             blocks[index] = block
@@ -139,6 +148,7 @@ internal class ScrubMediaDataSource(
         var read = 0
         try {
             while (read < blockSize) {
+                checkCancelled()
                 val count = source.read(data, read, blockSize - read)
                 if (count == C.RESULT_END_OF_INPUT) break
                 read += count

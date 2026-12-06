@@ -123,6 +123,12 @@ class PlayerViewModel @Inject constructor(
         private set
     var scrubPreviewSupported: Boolean by mutableStateOf(false)
         private set
+    var scrubPreviewLoading: Boolean by mutableStateOf(false)
+        private set
+    /** 正在后台预缓冲等待跳转的目标位置（毫秒）；null 表示无挂起跳转。 */
+    var pendingSeekTargetMs: Long? by mutableStateOf(null)
+        private set
+    private var pendingSeekJob: Job? = null
     private var activePlayerEngine: String = PlayerPreferences.DEFAULT_PLAYER_ENGINE
     private var initializationJob: Job? = null
 
@@ -244,7 +250,11 @@ class PlayerViewModel @Inject constructor(
                     loadKeyframeFrame(request.source, request.positionMs)
                 }.getOrNull()
                 val stored = frame?.let { rememberScrubFrame(request.positionMs, it, grid = false) }
-                if (stored != null) publishScrubFrame(request.version, stored)
+                if (stored != null) {
+                    publishScrubFrame(request.version, stored)
+                } else {
+                    clearScrubLoadingIfCurrent(request.version)
+                }
             }
         }
     }
@@ -709,7 +719,7 @@ class PlayerViewModel @Inject constructor(
                         itemDetails, primaryMediaSource, mediaItem.localConfiguration?.uri
                     )
                     val source = scrubPreviewSource?.takeIf {
-                        !opticalDisc && sessionPlayMethod == PlayMethod.DIRECT_PLAY &&
+                        !opticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
                             it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
                     }
                     val sourceSize = if (source == null) null else try {
@@ -827,7 +837,7 @@ class PlayerViewModel @Inject constructor(
                         itemDetails, primaryMediaSource, mediaItem.localConfiguration?.uri
                     )
                     val exoSource = scrubPreviewSource?.takeIf {
-                        !exoOpticalDisc && sessionPlayMethod == PlayMethod.DIRECT_PLAY &&
+                        !exoOpticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
                             it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
                     }
                     if (exoSource != null) {
@@ -1270,7 +1280,54 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekTo(position: Long, exact: Boolean = true) {
-        val target = position.coerceAtLeast(0L)
+        val duration = getDuration()
+        val target = if (duration > 0L) position.coerceIn(0L, duration) else position.coerceAtLeast(0L)
+        cancelPendingSeek()
+
+        val prefetcher = segmentPrefetcher
+        val currentPos = getCurrentPosition()
+        val shouldPrebufferBeforeJump = prefetcher != null &&
+            isPlayingNow() &&
+            duration > 0L &&
+            kotlin.math.abs(target - currentPos) > SEEK_PREBUFFER_MIN_JUMP_MS &&
+            !isPositionAlreadyBuffered(target, currentPos, duration)
+
+        if (shouldPrebufferBeforeJump) {
+            pendingSeekTargetMs = target
+            pendingSeekJob = viewModelScope.launch {
+                try {
+                    prefetcher.awaitPrioritySeekPrefetch(
+                        targetMs = target,
+                        totalDurationMs = duration
+                    )
+                } finally {
+                    if (pendingSeekTargetMs == target) {
+                        pendingSeekTargetMs = null
+                    }
+                }
+                performImmediateSeek(target, exact)
+            }
+            return
+        }
+
+        performImmediateSeek(target, exact)
+    }
+
+    private fun isPositionAlreadyBuffered(
+        targetMs: Long,
+        currentPosMs: Long,
+        durationMs: Long
+    ): Boolean {
+        val playerBuffered = exoPlayer?.bufferedPosition
+            ?: mpvPlayer?.bufferedPosition
+            ?: currentPosMs
+        if (targetMs in currentPosMs..playerBuffered && playerBuffered - targetMs >= 1_000L) {
+            return true
+        }
+        return segmentPrefetcher?.isPositionBuffered(targetMs, durationMs) == true
+    }
+
+    private fun performImmediateSeek(target: Long, exact: Boolean) {
         latestPlaybackPositionMs = target
         segmentPrefetcher?.notifySeek()
         exoPlayer?.let { player ->
@@ -1284,6 +1341,13 @@ class PlayerViewModel @Inject constructor(
         playbackReporter.onPlaybackPositionDiscontinuity()
     }
 
+    private fun cancelPendingSeek() {
+        pendingSeekJob?.cancel()
+        pendingSeekJob = null
+        pendingSeekTargetMs = null
+        segmentPrefetcher?.cancelPrioritySeek()
+    }
+
     fun play() {
         exoPlayer?.play()
         mpvPlayer?.play()
@@ -1293,6 +1357,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun pause() {
+        cancelPendingSeek()
         exoPlayer?.pause()
         mpvPlayer?.pause()
         if (isMpvPlayback()) {
@@ -1570,6 +1635,24 @@ class PlayerViewModel @Inject constructor(
         val diskBuffered = segmentPrefetcher?.estimateContiguousCachedPositionMs(position, duration) ?: position
         val raw = maxOf(playerBuffered, diskBuffered)
         return if (duration > 0L) raw.coerceAtMost(duration) else raw
+    }
+
+    /** 返回进度条上所有已缓冲的时间区间（毫秒，含内存与多段磁盘缓存）。 */
+    fun getBufferedRanges(): List<LongRange> {
+        val duration = getDuration()
+        if (duration <= 0L) return emptyList()
+        val position = getCurrentPosition().coerceIn(0L, duration)
+        val playerBuffered = (exoPlayer?.bufferedPosition ?: mpvPlayer?.bufferedPosition ?: position)
+            .coerceIn(position, duration)
+        val prefetcher = segmentPrefetcher
+        if (prefetcher != null) {
+            return prefetcher.getBufferedTimeRanges(
+                totalDurationMs = duration,
+                currentPositionMs = position,
+                playerBufferedMs = playerBuffered
+            )
+        }
+        return if (playerBuffered > position) listOf(position..playerBuffered) else emptyList()
     }
 
     fun isPlayingNow(): Boolean = exoPlayer?.isPlaying == true || mpvPlayer?.isPlaying == true
@@ -1905,13 +1988,20 @@ class PlayerViewModel @Inject constructor(
         if (source == null || !supportsKeyframeScrub(source.uri)) {
             scrubPreviewVersion++
             scrubPreviewFrame = null
+            scrubPreviewLoading = false
             return
         }
         scrubInteractionActive = true
         val version = ++scrubPreviewVersion
         cachedScrubFrame(positionMs, exact = false)?.let { scrubPreviewFrame = it }
-        if (cachedScrubFrame(positionMs, exact = true) != null) return
+        if (cachedScrubFrame(positionMs, exact = true) != null) {
+            scrubPreviewLoading = false
+            return
+        }
+        scrubPreviewLoading = true
         scrubPreviewQueued = true
+        // 打断正在读取的旧位置网络抽帧，优先响应当前手指位置。
+        scrubGrabber?.preempt()
         scrubPreviewRequests.trySend(
             ScrubPreviewRequest(
                 source = source,
@@ -2085,6 +2175,15 @@ class PlayerViewModel @Inject constructor(
         withContext(Dispatchers.Main.immediate) {
             if (version == scrubPreviewVersion && !frame.isRecycled) {
                 scrubPreviewFrame = frame
+                scrubPreviewLoading = false
+            }
+        }
+    }
+
+    private suspend fun clearScrubLoadingIfCurrent(version: Long) {
+        withContext(Dispatchers.Main.immediate) {
+            if (version == scrubPreviewVersion) {
+                scrubPreviewLoading = false
             }
         }
     }
@@ -2127,6 +2226,7 @@ class PlayerViewModel @Inject constructor(
         scrubInteractionActive = false
         scrubPreviewVersion++
         scrubPreviewFrame = null
+        scrubPreviewLoading = false
     }
 
     private fun releaseScrubPreview() {
@@ -2160,6 +2260,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun releasePlayer() {
+        cancelPendingSeek()
         initializationJob?.cancel()
         initializationJob = null
         ActivePlayback.setActive(false)
@@ -2976,16 +3077,18 @@ class PlayerViewModel @Inject constructor(
 /** 退出转场（缩小淡出 220ms，见 res/anim/player_fade_out.xml）加余量，单位毫秒；在此之后再让详情页刷新条目。 */
 private const val EXIT_TRANSITION_SETTLE_MS = 400L
 
-/** 关键帧预览长边上限，单位像素。 */
-private const val SCRUB_PREVIEW_WIDTH_PX = 320
+/** 关键帧预览长边上限，单位像素（对齐 iOS 端 480px 清晰度）。 */
+private const val SCRUB_PREVIEW_WIDTH_PX = 480
 /** 等待起播稳定、拖动让位时的轮询间隔，单位毫秒。 */
-private const val SCRUB_SWEEP_POLL_MS = 500L
+private const val SCRUB_SWEEP_POLL_MS = 400L
 /** 起播稳定后再等一会儿开始预生成，让首段缓冲先占满带宽。单位毫秒。 */
-private const val SCRUB_SWEEP_START_DELAY_MS = 3_000L
+private const val SCRUB_SWEEP_START_DELAY_MS = 1_500L
 /** 预生成相邻两帧之间的让出间隔，单位毫秒。 */
 private const val SCRUB_SWEEP_GAP_MS = 40L
 /** 连续失败这么多次就放弃预生成，避免对不支持的片源反复尝试。 */
 private const val SCRUB_SWEEP_MAX_FAILURES = 4
+/** 跳转距离超过该值且目标未缓存时，启用后台预缓冲后再跳转。 */
+private const val SEEK_PREBUFFER_MIN_JUMP_MS = 1_500L
 
 /**
  * 进度预览要打开的片源。

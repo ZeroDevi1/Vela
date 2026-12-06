@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Tv
@@ -427,8 +429,11 @@ private fun MyMediaServerSwitcherAction(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
+    val activeServerName = remember(savedServers, activeServerId) {
+        savedServers.firstOrNull { it.id == activeServerId }?.displayName()
+    }
 
-    Box(modifier = Modifier.padding(end = 8.dp)) {
+    Box(modifier = Modifier.padding(end = 10.dp)) {
         Surface(
             onClick = { expanded = true },
             interactionSource = interactionSource,
@@ -436,17 +441,38 @@ private fun MyMediaServerSwitcherAction(
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
             tonalElevation = 2.dp,
             shadowElevation = 1.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             modifier = Modifier
-                .size(42.dp)
-                .velaPressScale(interactionSource, pressedScale = 0.92f)
+                .height(40.dp)
+                .velaPressScale(interactionSource, pressedScale = 0.94f)
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.Dns,
                     contentDescription = stringResource(R.string.home_menu_switch_server),
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(18.dp)
+                )
+                if (!activeServerName.isNullOrBlank()) {
+                    Text(
+                        text = activeServerName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 104.dp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
@@ -457,6 +483,15 @@ private fun MyMediaServerSwitcherAction(
             shape = RoundedCornerShape(22.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
+            if (savedServers.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.home_menu_switch_server),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
             savedServers.forEach { server ->
                 val isCurrent = server.id == activeServerId
                 DropdownMenuItem(
@@ -464,6 +499,7 @@ private fun MyMediaServerSwitcherAction(
                         Text(
                             text = server.displayName(),
                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -472,7 +508,7 @@ private fun MyMediaServerSwitcherAction(
                         Icon(
                             imageVector = if (server.isPrivate) Icons.Rounded.Lock else Icons.Rounded.Dns,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
                     trailingIcon = if (isCurrent) {

@@ -425,15 +425,15 @@ class MpvPlayerController(
         restartStartedAtMs = SystemClock.elapsedRealtime()
         listener.onBuffering()
         val flags = MpvPlaybackTuning.seekFlags(exact, preferFastSeek)
+        // 先暂停输出再执行跳转，等 MPV_EVENT_PLAYBACK_RESTART 音画帧完全对齐后再恢复，
+        // 避免跳转解码期间画面短暂冻结而音频继续播放的割裂感。
+        MPVLib.setPropertyBoolean("pause", true)
         // mpv 也会在 seek 后应用起播预缓冲；跳转只等首批可播放数据，实际欠载仍由 mpv 处理。
         MPVLib.setPropertyBoolean("cache-pause-initial", false)
         Log.i(PERFORMANCE_LOG_TAG, "seek targetMs=$targetMs flags=$flags")
         MPVLib.command(
             arrayOf("seek", (targetMs / 1000.0).toString(), flags)
         )
-        if (playWhenReady) {
-            MPVLib.setPropertyBoolean("pause", false)
-        }
     }
 
     fun setHardwareDecoding(mode: String) {
@@ -1163,7 +1163,7 @@ class MpvPlayerController(
         applySpeedPerformance(1.0, asOptions = true)
         MPVLib.setOptionString("ao", audioOutput)
         MPVLib.setOptionString("ad-queue-enable", "yes")
-        MPVLib.setOptionString("ad-queue-max-secs", "2")
+        MPVLib.setOptionString("ad-queue-max-secs", "1")
         MPVLib.setOptionString("ad-queue-max-bytes", "16MiB")
         MPVLib.setOptionString("hwdec", MpvCodecPolicy.runtimeHwdecOption(hardwareDecoding))
         MPVLib.setOptionString("hwdec-codecs", MpvCodecPolicy.resolveHardwareCodecs())
@@ -1177,7 +1177,7 @@ class MpvPlayerController(
         MPVLib.setOptionString("force-seekable", "yes")
         MPVLib.setOptionString("network-timeout", "20")
         MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5")
-        MPVLib.setOptionString("stream-buffer-size", "2MiB")
+        MPVLib.setOptionString("stream-buffer-size", "4MiB")
         applyCachePolicy(asOptions = true)
         MPVLib.setOptionString("index", "default")
         MPVLib.setOptionString("hr-seek", "yes")
@@ -1302,11 +1302,16 @@ class MpvPlayerController(
     private fun applyCachePolicy(asOptions: Boolean, initialLoad: Boolean = false) {
         val budget = PlayerUtils.playbackCacheBudget(appContext, playerPreferences)
         val cacheTimeSeconds = budget.cacheTimeSeconds.toString()
-        val pauseWait = MpvPlaybackTuning.cachePauseWaitSeconds(sourceBitrate, budget.cacheTimeSeconds)
+        val hasDiskCache = playbackDescriptor != null
+        val pauseWait = MpvPlaybackTuning.cachePauseWaitSeconds(
+            bitrate = sourceBitrate,
+            cacheTimeSeconds = budget.cacheTimeSeconds,
+            hasDiskCache = hasDiskCache
+        )
         val cacheSize = "${budget.cacheSizeMb}MiB"
         val backCacheMb = MpvPlaybackTuning.demuxerBackCacheMb(
             forwardCacheMb = budget.cacheSizeMb,
-            hasDiskCache = playbackDescriptor != null
+            hasDiskCache = hasDiskCache
         )
         val backCacheSize = "${backCacheMb}MiB"
         if (asOptions) {

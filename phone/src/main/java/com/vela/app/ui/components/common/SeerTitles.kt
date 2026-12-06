@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -189,7 +190,7 @@ internal fun SeerTitlesRow(
             text = title,
             fontSize = titleFontSize,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = horizontalPadding)
         )
 
@@ -227,7 +228,7 @@ internal fun SeerTitleCard(
                 .height(166.dp),
             shape = cardShape,
             colors = CardDefaults.cardColors(
-                containerColor = Color(0xFF23232A)
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             )
         ) {
             Box(
@@ -252,7 +253,7 @@ internal fun SeerTitleCard(
                         Icon(
                             imageVector = Icons.Rounded.Movie,
                             contentDescription = item.title,
-                            tint = Color.White.copy(alpha = 0.75f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(30.dp)
                         )
                     }
@@ -301,7 +302,7 @@ internal fun SeerTitleCard(
         Text(
             text = item.title,
             fontSize = 12.sp,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             fontWeight = FontWeight.Medium,
@@ -319,7 +320,7 @@ internal fun SeerTitleCard(
             Text(
                 text = subtitle,
                 fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.62f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,

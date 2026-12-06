@@ -37,7 +37,7 @@ object PlayerUtils {
     private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 160
     private const val WIFI_MID_RAM_CACHE_SIZE_MB = 320
     private const val WIFI_HIGH_RAM_CACHE_SIZE_MB = 512
-    private const val WIFI_DISK_CACHE_FLOOR_MB = 1024
+    private const val WIFI_DISK_CACHE_FLOOR_MB = 1536
     private const val LOW_RAM_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L
     private const val MID_RAM_TOTAL_BYTES = 8L * 1024L * 1024L * 1024L
     private const val ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS = 60_000
@@ -48,8 +48,8 @@ object PlayerUtils {
     private const val HIGH_RAM_TARGET_BUFFER_BYTES = 256 * MEBIBYTE
     private const val DEFAULT_MIN_PLAYBACK_BUFFER_MS = 30_000
     private const val EXO_BACK_BUFFER_MS = 30_000
-    private const val BUFFER_FOR_PLAYBACK_MS = 500
-    private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
+    private const val BUFFER_FOR_PLAYBACK_MS = 400
+    private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_200
     private const val MIN_LOADABLE_RETRY_COUNT = 6
 
     private fun buildTrackId(
@@ -306,6 +306,19 @@ object PlayerUtils {
             cacheKey = cacheKey,
             position = position,
             maxLength = maxLength
+        )
+    }
+
+    @UnstableApi
+    fun getCachedByteRanges(
+        context: Context,
+        cacheKey: String,
+        totalSize: Long
+    ): List<LongRange> {
+        return PlayerCacheManager.getCachedByteRanges(
+            context = context,
+            cacheKey = cacheKey,
+            totalSize = totalSize
         )
     }
 

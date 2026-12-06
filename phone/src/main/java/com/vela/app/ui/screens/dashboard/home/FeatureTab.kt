@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListState
@@ -822,14 +823,15 @@ internal fun HomeTopBar(
                 onSelectServer = onSelectServer,
                 onNavigateToDownloads = onNavigateToDownloads,
                 onAddServer = onAddServer,
-                onOpenAccountOverview = onOpenAccountOverview
+                onOpenAccountOverview = onOpenAccountOverview,
+                overArtwork = overArtwork
             )
         }
     }
 }
 
 @Composable
-private fun ServerQuickMenuButton(
+internal fun ServerQuickMenuButton(
     imageUrl: String?,
     serverTypeRaw: String?,
     savedServers: List<AuthRepository.SavedServer>,
@@ -837,17 +839,87 @@ private fun ServerQuickMenuButton(
     onSelectServer: (AuthRepository.SavedServer) -> Unit,
     onNavigateToDownloads: () -> Unit,
     onAddServer: () -> Unit,
-    onOpenAccountOverview: () -> Unit
+    onOpenAccountOverview: () -> Unit,
+    overArtwork: Boolean = false,
+    showServerLabel: Boolean = true,
+    modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val motion = MaterialTheme.velaMotion
+    val interactionSource = remember { MutableInteractionSource() }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "server_switcher_arrow"
+    )
+    val activeServerName = remember(savedServers, activeServerId) {
+        savedServers.firstOrNull { it.id == activeServerId }?.displayName()
+    }
+    val containerColor = if (overArtwork) {
+        Color(0xFF15171D).copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLowest
+    }
+    val contentColor = if (overArtwork) Color.White else MaterialTheme.colorScheme.onSurface
+    val borderColor = if (overArtwork) {
+        Color.White.copy(alpha = 0.18f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
 
-    Box {
-        UserProfileAvatar(
-            imageUrl = imageUrl,
-            serverTypeRaw = serverTypeRaw,
-            onClick = { expanded = true },
-            modifier = Modifier.size(38.dp)
-        )
+    Box(modifier = modifier) {
+        if (showServerLabel && !activeServerName.isNullOrBlank()) {
+            Surface(
+                onClick = { expanded = true },
+                interactionSource = interactionSource,
+                shape = CircleShape,
+                color = containerColor,
+                contentColor = contentColor,
+                tonalElevation = if (overArtwork) 0.dp else 2.dp,
+                shadowElevation = if (overArtwork) 0.dp else 2.dp,
+                border = BorderStroke(1.dp, borderColor),
+                modifier = Modifier
+                    .height(40.dp)
+                    .velaPressScale(interactionSource, pressedScale = 0.94f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 5.dp, end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    UserProfileAvatar(
+                        imageUrl = imageUrl,
+                        serverTypeRaw = serverTypeRaw,
+                        onClick = { expanded = true },
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = activeServerName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 86.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.home_menu_switch_server),
+                        tint = contentColor.copy(alpha = 0.78f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer(rotationZ = arrowRotation)
+                    )
+                }
+            }
+        } else {
+            UserProfileAvatar(
+                imageUrl = imageUrl,
+                serverTypeRaw = serverTypeRaw,
+                onClick = { expanded = true },
+                modifier = Modifier.size(38.dp)
+            )
+        }
 
         DropdownMenu(
             expanded = expanded,
@@ -855,6 +927,15 @@ private fun ServerQuickMenuButton(
             shape = RoundedCornerShape(22.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ) {
+            if (savedServers.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.home_menu_switch_server),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
             savedServers.forEach { server ->
                 val isCurrent = server.id == activeServerId
                 DropdownMenuItem(
@@ -863,7 +944,7 @@ private fun ServerQuickMenuButton(
                             text = server.displayName(),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -872,7 +953,7 @@ private fun ServerQuickMenuButton(
                         Icon(
                             imageVector = if (server.isPrivate) Icons.Rounded.Lock else Icons.Rounded.Dns,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     },
                     trailingIcon = if (isCurrent) {

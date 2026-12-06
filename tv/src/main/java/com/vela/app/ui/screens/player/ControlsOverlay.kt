@@ -69,6 +69,7 @@ fun ControlsOverlay(
     chapterMarkers: List<ChapterMarker> = emptyList(),
     isPlaying: Boolean,
     currentPosition: Long,
+    bufferedPosition: Long = 0L,
     duration: Long,
     onBackClick: () -> Unit,
     onPlayPause: () -> Unit,
@@ -195,6 +196,9 @@ fun ControlsOverlay(
             TvSeekBar(
                 progress = if (duration > 0 && currentPosition >= 0) {
                     (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                } else 0f,
+                bufferedProgress = if (duration > 0 && bufferedPosition > 0) {
+                    (bufferedPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
                 } else 0f,
                 duration = duration,
                 chapterMarkers = chapterMarkers,
@@ -413,6 +417,7 @@ private fun OsdButton(
 @Composable
 private fun TvSeekBar(
     progress: Float,
+    bufferedProgress: Float = 0f,
     duration: Long,
     chapterMarkers: List<ChapterMarker>,
     onSeek: (Float) -> Unit,
@@ -510,13 +515,24 @@ private fun TvSeekBar(
             val markerVerticalInset = 2.dp.toPx()
 
             drawLine(
-                color = if (isFocused) Color.White.copy(alpha = 0.4f)
-                else Color.White.copy(alpha = 0.25f),
+                color = Color(0xFF5A5A60).copy(alpha = if (isFocused) 0.62f else 0.48f),
                 start = trackStart,
                 end = trackEnd,
                 strokeWidth = currentTrackHeight,
                 cap = StrokeCap.Round
             )
+
+            val renderedBuffered = bufferedProgress.coerceIn(0f, 1f)
+            if (renderedBuffered > renderedProgress) {
+                val bufferedX = trackStart.x + (trackEnd.x - trackStart.x) * renderedBuffered
+                drawLine(
+                    color = Color(0xFFC8C8CE).copy(alpha = 0.84f),
+                    start = trackStart,
+                    end = Offset(bufferedX, yOffset),
+                    strokeWidth = currentTrackHeight,
+                    cap = StrokeCap.Round
+                )
+            }
 
             if (renderedProgress > 0f) {
                 val progressX = trackStart.x + (trackEnd.x - trackStart.x) * renderedProgress

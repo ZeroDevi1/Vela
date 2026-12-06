@@ -43,6 +43,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -143,12 +144,13 @@ fun ItemOverflowSheet(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF161616),
-        scrimColor = Color.Black.copy(alpha = 0.62f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        containerColor = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
@@ -177,7 +179,7 @@ fun ItemOverflowSheet(
                             }
                         )
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF2A2A2A)),
+                        .background(scheme.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
                     JellyfinPosterImage(
@@ -197,7 +199,7 @@ fun ItemOverflowSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = item.name ?: "",
-                        color = Color.White,
+                        color = scheme.onSurface,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
@@ -206,7 +208,7 @@ fun ItemOverflowSheet(
                     item.productionYear?.let { year ->
                         Text(
                             text = year.toString(),
-                            color = Color.White.copy(alpha = 0.62f),
+                            color = scheme.onSurfaceVariant,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(top = 2.dp)
                         )
@@ -226,10 +228,10 @@ fun ItemOverflowSheet(
                     },
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF2A2A2A),
-                        contentColor = Color.White
+                        containerColor = scheme.secondaryContainer,
+                        contentColor = scheme.onSecondaryContainer
                     )
                 ) {
                     Text(
@@ -300,7 +302,7 @@ fun ItemOverflowSheet(
             if (canDownload) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
-                    color = Color.White.copy(alpha = 0.08f)
+                    color = scheme.outlineVariant.copy(alpha = 0.55f)
                 )
                 OverflowAction(
                     icon = Icons.Outlined.Download,
@@ -318,7 +320,7 @@ fun ItemOverflowSheet(
             if (isAdministrator) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
-                    color = Color.White.copy(alpha = 0.08f)
+                    color = scheme.outlineVariant.copy(alpha = 0.55f)
                 )
                 OverflowAction(
                     icon = Icons.Outlined.Delete,
@@ -499,6 +501,7 @@ private fun OverflowAction(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -509,14 +512,14 @@ private fun OverflowAction(
     ) {
         Text(
             text = label,
-            color = Color.White.copy(alpha = if (enabled) 0.92f else 0.4f),
+            color = scheme.onSurface.copy(alpha = if (enabled) 0.94f else 0.4f),
             fontSize = 16.sp,
             modifier = Modifier.weight(1f)
         )
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = Color.White.copy(alpha = if (enabled) 0.78f else 0.3f),
+            tint = scheme.onSurfaceVariant.copy(alpha = if (enabled) 0.9f else 0.35f),
             modifier = Modifier.size(22.dp)
         )
     }
@@ -535,6 +538,7 @@ private fun LibraryTargetPicker(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
     var targets by remember { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     var newName by remember { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
@@ -547,8 +551,9 @@ private fun LibraryTargetPicker(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF161616),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        containerColor = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
@@ -556,20 +561,14 @@ private fun LibraryTargetPicker(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = scheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Spacer(modifier = Modifier.height(12.dp))
             OutlinedTextField(
                 value = newName,
                 onValueChange = { newName = it },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text(stringResource(R.string.item_action_name_hint)) },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Color.White,
-                    unfocusedTextColor = Color.White,
-                    focusedBorderColor = Color.White.copy(alpha = 0.4f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.18f)
-                )
+                placeholder = { Text(stringResource(R.string.item_action_name_hint)) }
             )
             TextButton(
                 onClick = {
@@ -581,19 +580,19 @@ private fun LibraryTargetPicker(
                     }
                 }
             ) {
-                Text(createLabel, color = Color(0xFF3AA0FF))
+                Text(createLabel, color = scheme.primary)
             }
             if (!loading && targets.isEmpty()) {
                 Text(
                     text = stringResource(R.string.item_picker_empty),
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 12.dp)
                 )
             }
             targets.forEach { target ->
                 Text(
                     text = target.name.orEmpty(),
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontSize = 16.sp,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -618,19 +617,20 @@ private fun ConfirmActionDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        text = { Text(text, color = Color.White) },
+        text = { Text(text, color = scheme.onSurface) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(stringResource(R.string.delete), color = Color(0xFFFF6B6B))
+                Text(stringResource(R.string.delete), color = scheme.error)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel), color = Color.White)
+                Text(stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
             }
         },
-        containerColor = Color(0xFF1C1C1C)
+        containerColor = scheme.surfaceContainerHigh
     )
 }

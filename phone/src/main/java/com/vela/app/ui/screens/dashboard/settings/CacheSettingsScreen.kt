@@ -67,15 +67,16 @@ fun CacheSettingsScreen(
     val uiState by viewModel.uiState.collectAsState()
     var showCacheSizeDialog by remember { mutableStateOf(false) }
 
+    val scheme = MaterialTheme.colorScheme
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = scheme.background,
         topBar = {
             CenterAlignedTopAppBar(
                 title = {
                     Text(
                         stringResource(R.string.settings_cache),
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = scheme.onSurface
                     )
                 },
                 navigationIcon = {
@@ -83,14 +84,14 @@ fun CacheSettingsScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back_button),
-                            tint = Color.White
+                            tint = scheme.onSurface
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black,
-                    titleContentColor = Color.White,
-                    navigationIconContentColor = Color.White
+                    containerColor = scheme.background,
+                    titleContentColor = scheme.onSurface,
+                    navigationIconContentColor = scheme.onSurface
                 )
             )
         }
@@ -98,7 +99,7 @@ fun CacheSettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(scheme.background)
                 .padding(paddingValues.excludeBottom())
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -108,7 +109,7 @@ fun CacheSettingsScreen(
                 Text(
                     text = stringResource(R.string.settings_cache_subtitle),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = scheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
                 )
             }
@@ -155,13 +156,14 @@ fun CacheSettingsScreen(
 
 @Composable
 private fun CacheSection(content: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF050505)),
-        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow),
+        shape = RoundedCornerShape(20.dp),
         border = androidx.compose.foundation.BorderStroke(
             width = 1.dp,
-            color = Color.White.copy(alpha = 0.14f)
+            color = scheme.outlineVariant.copy(alpha = 0.55f)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
@@ -173,7 +175,7 @@ private fun CacheSection(content: @Composable () -> Unit) {
 private fun CacheDivider() {
     HorizontalDivider(
         thickness = 1.dp,
-        color = Color.White.copy(alpha = 0.10f)
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     )
 }
 
@@ -187,6 +189,7 @@ private fun CacheSwitchItem(
     enabled: Boolean = true,
     accentColor: Color
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -196,7 +199,7 @@ private fun CacheSwitchItem(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (enabled) accentColor else Color.White.copy(alpha = 0.32f),
+            tint = if (enabled) accentColor else scheme.onSurfaceVariant.copy(alpha = 0.38f),
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -204,12 +207,12 @@ private fun CacheSwitchItem(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (enabled) Color.White else Color.White.copy(alpha = 0.45f)
+                color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f)
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = if (enabled) 0.65f else 0.35f)
+                color = scheme.onSurfaceVariant.copy(alpha = if (enabled) 0.9f else 0.4f)
             )
         }
         Switch(
@@ -229,6 +232,7 @@ private fun CacheActionItem(
     onClick: () -> Unit,
     accentColor: Color
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -239,7 +243,7 @@ private fun CacheActionItem(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (enabled) accentColor else Color.White.copy(alpha = 0.32f),
+            tint = if (enabled) accentColor else scheme.onSurfaceVariant.copy(alpha = 0.38f),
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -247,18 +251,18 @@ private fun CacheActionItem(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
-                color = if (enabled) Color.White else Color.White.copy(alpha = 0.45f)
+                color = if (enabled) scheme.onSurface else scheme.onSurface.copy(alpha = 0.45f)
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = if (enabled) 0.65f else 0.35f)
+                color = scheme.onSurfaceVariant.copy(alpha = if (enabled) 0.9f else 0.4f)
             )
         }
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = Color.White.copy(alpha = if (enabled) 0.6f else 0.3f),
+            tint = scheme.onSurfaceVariant.copy(alpha = if (enabled) 0.85f else 0.35f),
             modifier = Modifier.size(20.dp)
         )
     }
@@ -270,6 +274,7 @@ private fun CacheSizeValueDialog(
     onDismiss: () -> Unit,
     onSave: (Int) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     var textValue by remember(initialValue) {
         mutableStateOf(
             if (initialValue == NetworkPreferences.AUTO_IMAGE_MEMORY_CACHE_MB) {
@@ -289,9 +294,9 @@ private fun CacheSizeValueDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
+        containerColor = scheme.surfaceContainerHigh,
+        titleContentColor = scheme.onSurface,
+        textContentColor = scheme.onSurface,
         title = { Text(stringResource(R.string.cache_settings_cache_size_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -303,19 +308,7 @@ private fun CacheSizeValueDialog(
                     label = { Text(stringResource(R.string.cache_settings_cache_size_input_label)) },
                     singleLine = true,
                     isError = hasValidationError,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedLabelColor = Color.White.copy(alpha = 0.9f),
-                        unfocusedLabelColor = Color.White.copy(alpha = 0.7f),
-                        focusedBorderColor = Color(0xFF22D3EE),
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
-                        cursorColor = Color(0xFF22D3EE),
-                        errorBorderColor = Color(0xFFFF6B6B),
-                        errorLabelColor = Color(0xFFFF6B6B),
-                        errorCursorColor = Color(0xFFFF6B6B)
-                    )
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
                 Text(
                     text = stringResource(
@@ -324,23 +317,23 @@ private fun CacheSizeValueDialog(
                         NetworkPreferences.MAX_IMAGE_MEMORY_CACHE_MB
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f)
+                    color = scheme.onSurfaceVariant
                 )
                 Text(
                     text = stringResource(R.string.cache_settings_auto_hint),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f)
+                    color = scheme.onSurfaceVariant
                 )
             }
         },
         confirmButton = {
             TextButton(enabled = isValid, onClick = { onSave(valueToPersist) }) {
-                Text(stringResource(R.string.settings_apply), color = Color(0xFF22D3EE))
+                Text(stringResource(R.string.settings_apply), color = scheme.primary)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.cancel), color = Color.White.copy(alpha = 0.8f))
+                Text(stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
             }
         }
     )

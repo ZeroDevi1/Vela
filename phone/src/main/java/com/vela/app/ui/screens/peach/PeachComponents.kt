@@ -149,35 +149,36 @@ internal fun PeachPageScaffold(
     onRefresh: (() -> Unit)? = null,
     content: LazyListScope.() -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = scheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text(title, fontWeight = FontWeight.Bold, color = Color.White) },
+                title = { Text(title, fontWeight = FontWeight.Bold, color = scheme.onSurface) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
                             Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.cd_back_button),
-                            tint = Color.White
+                            tint = scheme.onSurface
                         )
                     }
                 },
                 actions = {
                     if (onRefresh != null) {
                         IconButton(onClick = onRefresh) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.peach_refresh), tint = Color.White)
+                            Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.peach_refresh), tint = scheme.onSurface)
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.background)
             )
         }
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(scheme.background)
                 .padding(padding.excludeBottom())
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -219,7 +220,7 @@ internal fun PeachErrorCard(error: Throwable, onRetry: (() -> Unit)?) {
     PeachSection {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
-            Text(detail, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodyMedium)
+            Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             if (onRetry != null && peachError?.kind != PeachApiException.Kind.LOCAL_ONLY) {
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.peach_retry)) }
             }
@@ -229,19 +230,20 @@ internal fun PeachErrorCard(error: Throwable, onRetry: (() -> Unit)?) {
 
 @Composable
 internal fun PeachSection(title: String? = null, content: @Composable () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (title != null) {
             Text(
                 title,
                 style = MaterialTheme.typography.labelLarge,
-                color = Color.White.copy(alpha = 0.6f),
+                color = scheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp)
             )
         }
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF121212))
+            colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerLow)
         ) {
             Column { content() }
         }
@@ -256,6 +258,7 @@ internal fun PeachRow(
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -264,17 +267,17 @@ internal fun PeachRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = Color.White, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, color = scheme.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
         }
         if (value != null) {
-            Text(value, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
+            Text(value, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 8.dp))
         }
         when {
             trailing != null -> Box(Modifier.padding(start = 8.dp)) { trailing() }
-            onClick != null -> Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White.copy(alpha = 0.4f), modifier = Modifier.size(20.dp))
+            onClick != null -> Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -288,7 +291,7 @@ internal fun PeachSwitchRow(title: String, subtitle: String? = null, checked: Bo
 
 @Composable
 internal fun PeachDivider() {
-    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), modifier = Modifier.padding(start = 16.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), modifier = Modifier.padding(start = 16.dp))
 }
 
 @Composable
@@ -296,7 +299,7 @@ internal fun PeachHint(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.bodySmall,
-        color = Color.White.copy(alpha = 0.6f),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 4.dp)
     )
 }

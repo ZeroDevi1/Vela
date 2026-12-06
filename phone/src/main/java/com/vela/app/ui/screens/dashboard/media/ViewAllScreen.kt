@@ -364,7 +364,7 @@ fun ViewAllScreen(
                     if (headerCountText != null) {
                         Text(
                             text = headerCountText,
-                            color = Color.White.copy(alpha = 0.7f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = if (isTablet) 15.sp else 13.sp,
                             textAlign = if (usesCompactHeader) TextAlign.Center else TextAlign.Unspecified,
                             modifier = Modifier.padding(top = if (usesCompactHeader) 8.dp else 4.dp)
@@ -423,7 +423,7 @@ fun ViewAllScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         Column(
             modifier = Modifier.fillMaxSize()
@@ -433,7 +433,7 @@ fun ViewAllScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding(),
-                    color = Color.Black
+                    color = MaterialTheme.colorScheme.background
                 ) {
                     HeaderContent()
                 }
@@ -486,13 +486,13 @@ fun ViewAllScreen(
                             ) {
                                 Text(
                                     text = stringResource(R.string.view_all_error_title),
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
                                     text = uiState.error ?: stringResource(R.string.view_all_error_message),
-                                    color = Color.White.copy(alpha = 0.7f),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 14.sp,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(top = 8.dp)
@@ -501,13 +501,13 @@ fun ViewAllScreen(
                                     onClick = { viewModel.loadItems(contentType, parentId, refresh = true, genreId = genreId) },
                                     modifier = Modifier.padding(top = 24.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = Color(0xFF0080FF)
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(14.dp)
                                 ) {
                                     Text(
                                         stringResource(R.string.try_again),
-                                        color = Color.White,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
@@ -532,13 +532,13 @@ fun ViewAllScreen(
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
                                         text = stringResource(R.string.view_all_empty_title),
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
                                         text = stringResource(R.string.view_all_empty_message),
-                                        color = Color.White.copy(alpha = 0.6f),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         fontSize = 14.sp,
                                         modifier = Modifier.padding(top = 4.dp)
                                     )
@@ -584,7 +584,7 @@ fun ViewAllScreen(
                                             } ?: stringResource(R.string.library_tab_recommended)
                                             Text(
                                                 text = title,
-                                                color = Color.White,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 fontSize = if (isTablet) 20.sp else 18.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
@@ -655,7 +655,7 @@ fun ViewAllScreen(
                                         ) {
                                             if (uiState.isLoading) {
                                                 CircularProgressIndicator(
-                                                    color = Color(0xFF0080FF),
+                                                    color = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(32.dp),
                                                     strokeWidth = 3.dp
                                                 )
@@ -674,9 +674,10 @@ fun ViewAllScreen(
                                 exit = fadeOut()
                             ) {
                                 Surface(
-                                    color = Color(0xCC111111),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     shape = RoundedCornerShape(999.dp),
-                                    tonalElevation = 2.dp
+                                    tonalElevation = 3.dp,
+                                    shadowElevation = 4.dp
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -684,13 +685,13 @@ fun ViewAllScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         CircularProgressIndicator(
-                                            color = Color(0xFF0080FF),
+                                            color = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(16.dp),
                                             strokeWidth = 2.dp
                                         )
                                         Text(
                                             text = stringResource(R.string.loading),
-                                            color = Color.White,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium
                                         )
@@ -709,6 +710,7 @@ fun ViewAllScreen(
                     onBackPressed()
                 }
             },
+            tonal = true,
             modifier = Modifier.align(Alignment.TopStart)
         )
 
@@ -739,7 +741,7 @@ fun ViewAllScreen(
                         gridState.animateScrollToItem(0)
                     }
                 },
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 48.dp)
@@ -935,7 +937,7 @@ internal fun PosterCard(
 
         Text(
             text = displayName,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurface,
             fontSize = if (isTablet) 15.sp else 13.sp,
             fontWeight = FontWeight.Medium,
             maxLines = 2,
@@ -950,7 +952,7 @@ internal fun PosterCard(
         item.productionYear?.let { year ->
             Text(
                 text = year.toString(),
-                color = Color.White.copy(alpha = 0.6f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = if (isTablet) 13.sp else 11.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 2.dp)
@@ -961,6 +963,8 @@ internal fun PosterCard(
 
 @Composable
 internal fun SkeletonPosterCard() {
+    val shimmerBase = MaterialTheme.colorScheme.surfaceContainerHigh
+    val shimmerSoft = MaterialTheme.colorScheme.surfaceContainerHighest
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -971,10 +975,7 @@ internal fun SkeletonPosterCard() {
                 .aspectRatio(2f / 3f)
                 .background(
                     brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.05f),
-                            Color.White.copy(alpha = 0.02f)
-                        )
+                        colors = listOf(shimmerSoft, shimmerBase)
                     ),
                     shape = RoundedCornerShape(16.dp)
                 )
@@ -987,7 +988,7 @@ internal fun SkeletonPosterCard() {
                 .fillMaxWidth(0.85f)
                 .height(13.dp)
                 .background(
-                    color = Color.White.copy(alpha = 0.08f),
+                    color = shimmerSoft,
                     shape = RoundedCornerShape(6.dp)
                 )
         )
@@ -999,7 +1000,7 @@ internal fun SkeletonPosterCard() {
                 .fillMaxWidth(0.4f)
                 .height(11.dp)
                 .background(
-                    color = Color.White.copy(alpha = 0.05f),
+                    color = shimmerBase,
                     shape = RoundedCornerShape(5.dp)
                 )
         )
@@ -1016,18 +1017,19 @@ private fun SortFAB(
         modifier = modifier
             .navigationBarsPadding()
             .padding(end = 24.dp, bottom = 24.dp)
-            .size(64.dp),
-        containerColor = Color(0xFF1A1A1A),
-        contentColor = Color.White,
+            .size(56.dp),
+        containerColor = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        shape = RoundedCornerShape(18.dp),
         elevation = FloatingActionButtonDefaults.elevation(
-            defaultElevation = 8.dp,
-            pressedElevation = 12.dp
+            defaultElevation = 6.dp,
+            pressedElevation = 10.dp
         )
     ) {
         Icon(
             imageVector = Icons.AutoMirrored.Filled.Sort,
             contentDescription = stringResource(R.string.view_all_sort),
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(26.dp)
         )
     }
 }
@@ -1047,18 +1049,15 @@ private fun SortBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val screenWidthDp = containerWidthDp()
     val isTablet = isTabletLayout(screenWidthDp)
+    val scheme = MaterialTheme.colorScheme
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0F0F0F),
-        scrimColor = Color.Black.copy(alpha = 0.7f),
+        containerColor = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = Color.White.copy(alpha = 0.4f)
-            )
-        }
+        dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -1076,18 +1075,18 @@ private fun SortBottomSheet(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(bottom = 24.dp)
+                modifier = Modifier.padding(bottom = 20.dp)
             ) {
                 Surface(
                     modifier = Modifier.size(44.dp),
-                    color = Color(0xFF0080FF).copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(12.dp)
+                    color = scheme.primaryContainer,
+                    shape = RoundedCornerShape(14.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Sort,
                             contentDescription = null,
-                            tint = Color(0xFF0080FF),
+                            tint = scheme.onPrimaryContainer,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -1097,8 +1096,8 @@ private fun SortBottomSheet(
 
                 Text(
                     text = stringResource(R.string.view_all_sort_and_filter),
-                    color = Color.White,
-                    fontSize = if (isTablet) 28.sp else 24.sp,
+                    color = scheme.onSurface,
+                    fontSize = if (isTablet) 26.sp else 22.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -1109,7 +1108,7 @@ private fun SortBottomSheet(
                 ) {
                     Text(
                         text = stringResource(R.string.library_sort_more),
-                        color = Color.White.copy(alpha = 0.48f),
+                        color = scheme.onSurfaceVariant,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
@@ -1119,7 +1118,8 @@ private fun SortBottomSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) scheme.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent)
                         .clickable {
                             val nextOrder = when {
                                 !field.supportsOrder -> field.defaultOrder
@@ -1130,14 +1130,14 @@ private fun SortBottomSheet(
                             }
                             onSortSelected(field.sortBy, nextOrder)
                         }
-                        .padding(vertical = 12.dp, horizontal = 4.dp),
+                        .padding(vertical = 12.dp, horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (selected) {
                         Icon(
                             imageVector = Icons.Filled.Check,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = scheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                     } else {
@@ -1145,8 +1145,9 @@ private fun SortBottomSheet(
                     }
                     Text(
                         text = stringResource(field.labelRes),
-                        color = Color.White,
+                        color = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
                         fontSize = 16.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 12.dp)
@@ -1159,13 +1160,13 @@ private fun SortBottomSheet(
                                 Icons.Filled.KeyboardArrowUp
                             },
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.8f)
+                            tint = scheme.primary
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(28.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1177,16 +1178,16 @@ private fun SortBottomSheet(
                 ) {
                     Surface(
                         modifier = Modifier.size(40.dp),
-                        color = Color(0xFFFF9F43).copy(alpha = 0.14f),
+                        color = scheme.tertiaryContainer,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.LocalOffer,
                                 contentDescription = null,
-                                tint = Color(0xFFFF9F43),
+                                tint = scheme.onTertiaryContainer,
                                 modifier = Modifier.size(20.dp)
-                           )
+                            )
                         }
                     }
 
@@ -1194,7 +1195,7 @@ private fun SortBottomSheet(
 
                     Text(
                         text = stringResource(R.string.view_all_genres),
-                        color = Color.White,
+                        color = scheme.onSurface,
                         fontSize = if (isTablet) 20.sp else 18.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -1204,7 +1205,7 @@ private fun SortBottomSheet(
                     TextButton(onClick = onClearFilters) {
                         Text(
                             text = stringResource(R.string.view_all_clear_filters),
-                            color = Color(0xFF3AA0FF),
+                            color = scheme.primary,
                             fontSize = if (isTablet) 16.sp else 14.sp
                         )
                     }
@@ -1216,7 +1217,7 @@ private fun SortBottomSheet(
             if (availableGenres.isEmpty()) {
                 Text(
                     text = stringResource(R.string.view_all_no_genres),
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = scheme.onSurfaceVariant,
                     fontSize = 14.sp
                 )
             } else {
@@ -1260,6 +1261,7 @@ private fun LibraryChromeBar(
     onFilterClick: () -> Unit,
     onSortClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val field = librarySortFields().firstOrNull { it.sortBy == sortBy }
     val label = field?.let { stringResource(it.labelRes) } ?: sortBy
     val suffix = when {
@@ -1267,16 +1269,16 @@ private fun LibraryChromeBar(
         sortOrder == "Ascending" -> " ↑"
         else -> " ↓"
     }
-    val iconTint = Color.White.copy(alpha = 0.88f)
+    val iconTint = scheme.onSurfaceVariant
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 8.dp),
+            .padding(bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = stringResource(R.string.library_toolbar_count, itemCount.coerceAtLeast(0)),
-            color = Color.White.copy(alpha = 0.78f),
+            color = scheme.onSurfaceVariant,
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium
         )
@@ -1288,8 +1290,8 @@ private fun LibraryChromeBar(
             Icon(
                 imageVector = Icons.Rounded.Shuffle,
                 contentDescription = stringResource(R.string.person_works_shuffle),
-                tint = if (shuffleEnabled) iconTint else iconTint.copy(alpha = 0.35f),
-                modifier = Modifier.size(20.dp)
+                tint = if (shuffleEnabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.size(19.dp)
             )
         }
         Spacer(modifier = Modifier.weight(1f))
@@ -1297,39 +1299,42 @@ private fun LibraryChromeBar(
             Icon(
                 imageVector = Icons.Rounded.GridView,
                 contentDescription = stringResource(R.string.library_style_title),
-                tint = if (imageStyle != LibraryImageStyle.POSTER) Color(0xFF5AA9FA) else iconTint,
-                modifier = Modifier.size(20.dp)
+                tint = if (imageStyle != LibraryImageStyle.POSTER) scheme.primary else iconTint,
+                modifier = Modifier.size(19.dp)
             )
         }
         IconButton(onClick = onFilterClick, modifier = Modifier.size(36.dp)) {
             Icon(
                 imageVector = Icons.Rounded.FilterAlt,
                 contentDescription = stringResource(R.string.person_works_filter),
-                tint = if (filtersActive) Color(0xFF5AA9FA) else iconTint,
-                modifier = Modifier.size(20.dp)
+                tint = if (filtersActive) scheme.primary else iconTint,
+                modifier = Modifier.size(19.dp)
             )
         }
-        Row(
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .clickable(onClick = onSortClick)
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            onClick = onSortClick,
+            shape = RoundedCornerShape(999.dp),
+            color = scheme.surfaceContainerHigh
         ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.Sort,
-                contentDescription = stringResource(R.string.view_all_sort),
-                tint = iconTint,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = label + suffix,
-                color = Color.White.copy(alpha = 0.92f),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Sort,
+                    contentDescription = stringResource(R.string.view_all_sort),
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = label + suffix,
+                    color = scheme.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -1341,11 +1346,12 @@ private fun LibraryBrowseTabRow(
     contentType: ContentType,
     onSelected: (LibraryBrowseTab) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(bottom = 10.dp),
+            .padding(bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         tabs.forEach { tab ->
@@ -1353,14 +1359,14 @@ private fun LibraryBrowseTabRow(
             Surface(
                 onClick = { onSelected(tab) },
                 shape = RoundedCornerShape(999.dp),
-                color = if (isSelected) Color.White.copy(alpha = 0.16f) else Color.Transparent
+                color = if (isSelected) scheme.secondaryContainer else scheme.surfaceContainerHigh.copy(alpha = 0.72f)
             ) {
                 Text(
                     text = stringResource(tab.labelRes(contentType)),
-                    color = if (isSelected) Color.White else Color.White.copy(alpha = 0.62f),
+                    color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
                 )
             }
         }
@@ -1375,6 +1381,7 @@ private fun LibraryStyleSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scheme = MaterialTheme.colorScheme
     val options = listOf(
         LibraryImageStyle.POSTER to R.string.library_style_poster,
         LibraryImageStyle.BACKDROP to R.string.library_style_backdrop,
@@ -1383,14 +1390,10 @@ private fun LibraryStyleSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF0F0F0F),
-        scrimColor = Color.Black.copy(alpha = 0.7f),
+        containerColor = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = Color.White.copy(alpha = 0.4f)
-            )
-        }
+        dragHandle = { BottomSheetDefaults.DragHandle() }
     ) {
         Column(
             modifier = Modifier
@@ -1400,7 +1403,7 @@ private fun LibraryStyleSheet(
         ) {
             Text(
                 text = stringResource(R.string.library_style_title),
-                color = Color.White,
+                color = scheme.onSurface,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(bottom = 12.dp)
@@ -1410,23 +1413,24 @@ private fun LibraryStyleSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) scheme.secondaryContainer.copy(alpha = 0.65f) else Color.Transparent)
                         .clickable { onStyleSelected(style) }
-                        .padding(vertical = 14.dp, horizontal = 4.dp),
+                        .padding(vertical = 14.dp, horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = stringResource(labelRes),
-                        color = Color.White,
+                        color = if (selected) scheme.onSecondaryContainer else scheme.onSurface,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier.weight(1f)
                     )
                     if (selected) {
                         Icon(
                             imageVector = Icons.Filled.Check,
                             contentDescription = null,
-                            tint = Color.White,
+                            tint = scheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
                     }

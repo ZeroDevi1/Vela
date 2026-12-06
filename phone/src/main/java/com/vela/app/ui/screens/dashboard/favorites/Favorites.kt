@@ -50,8 +50,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
+import com.vela.app.ui.screens.auth.ServerSwitchViewModel
 import com.vela.app.ui.screens.dashboard.home.LibraryItemCard
-import com.vela.app.ui.screens.dashboard.home.UserProfileAvatar
+import com.vela.app.ui.screens.dashboard.home.ServerQuickMenuButton
 import com.vela.app.ui.screens.dashboard.media.ContentType
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.AuthRepositoryProvider
@@ -70,11 +73,17 @@ internal const val FAVORITES_VIEW_ALL_PARENT_ID = "__favorites__"
 fun Favorites(
     onItemClick: (BaseItemDto) -> Unit = {},
     onNavigateToViewAll: (ContentType, String?, String) -> Unit = { _, _, _ -> },
-    onProfileClick: () -> Unit = {}
+    onProfileClick: () -> Unit = {},
+    onNavigateToDownloads: () -> Unit = {},
+    onAddServer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val mediaRepository = remember { MediaRepositoryProvider.getInstance(context) }
     val authRepository = remember { AuthRepositoryProvider.getInstance(context) }
+    val serverSwitchViewModel: ServerSwitchViewModel = viewModel {
+        ServerSwitchViewModel(context.applicationContext as android.app.Application)
+    }
+    val guardPrivateServer = rememberPrivateServerGuard()
     val listState = rememberLazyListState()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -129,13 +138,23 @@ fun Favorites(
                     )
                 },
                 actions = {
-                    UserProfileAvatar(
+                    ServerQuickMenuButton(
                         imageUrl = profileImageUrl,
                         serverTypeRaw = serverTypeRaw,
-                        onClick = onProfileClick,
-                        modifier = Modifier
-                            .padding(end = 12.dp)
-                            .size(38.dp)
+                        savedServers = sessionSnapshot.savedServers,
+                        activeServerId = sessionSnapshot.activeServerId,
+                        onSelectServer = { server ->
+                            guardPrivateServer(server) {
+                                serverSwitchViewModel.switchServer(
+                                    serverId = server.id,
+                                    activeServerId = sessionSnapshot.activeServerId
+                                )
+                            }
+                        },
+                        onNavigateToDownloads = onNavigateToDownloads,
+                        onAddServer = onAddServer,
+                        onOpenAccountOverview = onProfileClick,
+                        modifier = Modifier.padding(end = 10.dp)
                     )
                 },
                 scrollBehavior = scrollBehavior,

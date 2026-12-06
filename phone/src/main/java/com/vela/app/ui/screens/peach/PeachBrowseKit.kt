@@ -132,18 +132,19 @@ internal fun PeachGridScaffold(
         }
     }
     LaunchedEffect(reachedEnd) { if (reachedEnd) onReachEnd?.invoke() }
+    val scheme = MaterialTheme.colorScheme
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = scheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(title, color = scheme.onSurface, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back_button), tint = Color.White)
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back_button), tint = scheme.onSurface)
                     }
                 },
                 actions = { actions() },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.background)
             )
         }
     ) { padding ->
@@ -152,7 +153,7 @@ internal fun PeachGridScaffold(
             state = gridState,
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(scheme.background)
                 .padding(padding.excludeBottom()),
             contentPadding = PaddingValues(
                 start = 12.dp,
@@ -174,7 +175,7 @@ internal fun <T> LazyGridScope.peachPagerFooter(pager: PeachPager<T>, @androidx.
             when {
                 pager.loading -> CircularProgressIndicator()
                 pager.error != null && pager.items.isEmpty() -> PeachErrorCard(pager.error!!, onRetry = null)
-                pager.items.isEmpty() && pager.ended -> Text(stringResource(emptyText), color = Color.White.copy(alpha = 0.6f))
+                pager.items.isEmpty() && pager.ended -> Text(stringResource(emptyText), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -207,11 +208,11 @@ internal fun PeachMediaCard(
                 .fillMaxWidth()
                 .aspectRatio(aspectRatio)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF1A1A1A))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
         )
-        Text(title, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(title, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (!subtitle.isNullOrBlank()) {
-            Text(subtitle, color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -231,10 +232,10 @@ internal fun PeachEntityCard(name: String, count: Int?, imageUrl: String?, round
                 .fillMaxWidth(if (round) 0.8f else 1f)
                 .aspectRatio(1f)
                 .clip(if (round) CircleShape else RoundedCornerShape(10.dp))
-                .background(Color(0xFF1F1F1F)),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
-            Text(name.take(1), color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.headlineSmall)
+            Text(name.take(1), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.headlineSmall)
             if (imageUrl != null) {
                 AsyncImage(
                     model = imageUrl,
@@ -244,9 +245,9 @@ internal fun PeachEntityCard(name: String, count: Int?, imageUrl: String?, round
                 )
             }
         }
-        Text(name, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(name, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (count != null) {
-            Text(count.toString(), color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
+            Text(count.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
         }
     }
 }

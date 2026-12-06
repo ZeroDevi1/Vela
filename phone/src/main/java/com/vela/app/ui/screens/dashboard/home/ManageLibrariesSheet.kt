@@ -65,10 +65,12 @@ fun ManageLibrariesSheet(
         loading = false
     }
 
+    val scheme = androidx.compose.material3.MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121214),
+        containerColor = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
@@ -86,26 +88,26 @@ fun ManageLibrariesSheet(
                 Icon(
                     imageVector = Icons.Rounded.VideoLibrary,
                     contentDescription = null,
-                    tint = Color(0xFF5AA9FA),
+                    tint = scheme.primary,
                     modifier = Modifier.size(22.dp)
                 )
                 Text(
                     text = stringResource(R.string.library_manage_title),
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold
                 )
             }
             Text(
                 text = stringResource(R.string.library_manage_subtitle),
-                color = Color.White.copy(alpha = 0.58f),
+                color = scheme.onSurfaceVariant,
                 fontSize = 13.sp,
                 modifier = Modifier.padding(bottom = 12.dp)
             )
             if (loading) {
                 Text(
                     text = stringResource(R.string.library_manage_loading),
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = scheme.onSurfaceVariant,
                     fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 16.dp)
                 )
@@ -141,11 +143,11 @@ fun ManageLibrariesSheet(
                                 Icons.Rounded.CheckBoxOutlineBlank
                             },
                             contentDescription = null,
-                            tint = if (visible) Color(0xFF5AA9FA) else Color.White.copy(alpha = 0.4f)
+                            tint = if (visible) scheme.primary else scheme.onSurfaceVariant
                         )
                         Text(
                             text = library.name.orEmpty(),
-                            color = Color.White,
+                            color = scheme.onSurface,
                             fontSize = 16.sp,
                             modifier = Modifier.weight(1f)
                         )

@@ -20,8 +20,9 @@ import java.io.File
 internal object PlayerCacheManager {
     private const val CACHE_DIRECTORY_NAME = "player_media_cache"
     private const val PREFETCH_BUFFER_BYTES = 256 * 1024
-    /** 长片段顺序写入的分片上限（16 MiB），减少碎片文件并提升顺序读取吞吐。 */
-    private const val CACHE_FRAGMENT_SIZE_BYTES = 16L * 1024L * 1024L
+    /** 磁盘缓存分片上限（2 MiB）：既保持顺序写吞吐，又让已下载区间迅速提交给进度条、预览抽帧与跳转复用。 */
+    private const val CACHE_FRAGMENT_SIZE_BYTES = 2L * 1024L * 1024L
+    private const val MERGE_GAP_BYTES = 256L * 1024L
     private const val MEDIA_CONNECT_TIMEOUT_MS = 30_000
     private const val MEDIA_READ_TIMEOUT_MS = 120_000
 
@@ -153,6 +154,45 @@ internal object PlayerCacheManager {
             val length = cache.getCachedLength(cacheKey, position, maxLength)
             if (length > 0L) length else 0L
         }.getOrDefault(0L)
+    }
+
+    /**
+     * 查询共享磁盘缓存中指定 [cacheKey] 所有已落盘并合并后的字节区间（半开区间 `[start, end]`）。
+     * 用于在进度条上准确绘制多段缓存进度，以及判定任意目标位置是否可直接命中磁盘。
+     */
+    fun getCachedByteRanges(
+        context: Context,
+        cacheKey: String,
+        totalSize: Long
+    ): List<LongRange> {
+        if (cacheKey.isBlank() || totalSize <= 0L) return emptyList()
+        val cache = simpleCache ?: return emptyList()
+        return runCatching {
+            val spans = cache.getCachedSpans(cacheKey)
+            if (spans.isEmpty()) return@runCatching emptyList()
+            val sorted = spans.mapNotNull { span ->
+                if (!span.isCached || span.length <= 0L) return@mapNotNull null
+                val start = span.position.coerceIn(0L, totalSize)
+                val end = (span.position + span.length).coerceIn(start, totalSize)
+                if (end > start) start..end else null
+            }.sortedBy { it.first }
+            if (sorted.isEmpty()) return@runCatching emptyList()
+            val merged = ArrayList<LongRange>(sorted.size)
+            var currentStart = sorted[0].first
+            var currentEnd = sorted[0].last
+            for (index in 1 until sorted.size) {
+                val next = sorted[index]
+                if (next.first <= currentEnd + MERGE_GAP_BYTES) {
+                    if (next.last > currentEnd) currentEnd = next.last
+                } else {
+                    merged.add(currentStart..currentEnd)
+                    currentStart = next.first
+                    currentEnd = next.last
+                }
+            }
+            merged.add(currentStart..currentEnd)
+            merged
+        }.getOrDefault(emptyList())
     }
 
     @Synchronized

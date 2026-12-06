@@ -258,6 +258,8 @@ fun ControlsOverlay(
     modifier: Modifier = Modifier,
     visibilityScope: AnimatedVisibilityScope? = null,
     bufferedMs: () -> Long = { 0L },
+    bufferedRanges: () -> List<LongRange> = { emptyList() },
+    pendingSeekTargetMs: () -> Long? = { null },
     isBuffering: Boolean = false,
     seasonEpisodeLabel: String? = null,
     seriesName: String? = null,
@@ -289,6 +291,7 @@ fun ControlsOverlay(
     onAutoHideHoldChange: (Boolean) -> Unit = {},
     scrubPreviewFrame: Bitmap? = null,
     scrubPreviewSupported: Boolean = false,
+    scrubPreviewLoading: Boolean = false,
     externalScrubbing: Boolean = false,
     onScrubPreviewPositionChange: (Long?) -> Unit = {},
     onEnterPip: () -> Unit = {},
@@ -499,11 +502,14 @@ fun ControlsOverlay(
         OverlayBottomSection(
             positionMs = positionMs,
             bufferedMs = bufferedMs,
+            bufferedRanges = bufferedRanges,
+            pendingSeekTargetMs = pendingSeekTargetMs,
             duration = duration,
             scrubProgress = { scrubProgress },
             chapterMarkers = chapterMarkers,
             scrubPreviewFrame = scrubPreviewFrame,
             scrubPreviewSupported = scrubPreviewSupported,
+            scrubPreviewLoading = scrubPreviewLoading,
             landscape = landscape,
             edgeInset = edgeInset,
             accent = accent,
@@ -1292,11 +1298,14 @@ private fun steppedSpeed(speed: Float, delta: Float): Float =
 private fun OverlayBottomSection(
     positionMs: () -> Long,
     bufferedMs: () -> Long,
+    bufferedRanges: () -> List<LongRange>,
+    pendingSeekTargetMs: () -> Long?,
     duration: Long,
     scrubProgress: () -> Float?,
     chapterMarkers: List<ChapterMarker>,
     scrubPreviewFrame: Bitmap?,
     scrubPreviewSupported: Boolean,
+    scrubPreviewLoading: Boolean,
     landscape: Boolean,
     edgeInset: Dp,
     accent: Color,
@@ -1422,10 +1431,13 @@ private fun OverlayBottomSection(
             WavySeekBar(
                 progress = progressProvider,
                 bufferedProgress = bufferedProvider,
+                bufferedRanges = bufferedRanges,
+                pendingSeekTargetMs = pendingSeekTargetMs,
                 duration = duration,
                 chapterMarkers = chapterMarkers,
                 previewFrame = scrubPreviewFrame,
                 expectThumbnail = scrubPreviewSupported,
+                previewLoading = scrubPreviewLoading,
                 accent = accent,
                 animateWave = isPlaying,
                 onSeek = onSeek,
@@ -1702,10 +1714,13 @@ private fun OverlayCircleButton(
 private fun WavySeekBar(
     progress: () -> Float,
     bufferedProgress: () -> Float,
+    bufferedRanges: () -> List<LongRange>,
+    pendingSeekTargetMs: () -> Long?,
     duration: Long,
     chapterMarkers: List<ChapterMarker>,
     previewFrame: Bitmap?,
     expectThumbnail: Boolean,
+    previewLoading: Boolean,
     accent: Color,
     animateWave: Boolean,
     onSeek: (Float) -> Unit,
@@ -1805,9 +1820,23 @@ private fun WavySeekBar(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val targetProgress = pendingSeekTargetMs()?.takeIf { duration > 0L }?.let {
+                (it.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            }
+            val rangeFractions = if (duration > 0L) {
+                bufferedRanges().map { range ->
+                    val s = (range.first.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                    val e = (range.last.toFloat() / duration.toFloat()).coerceIn(s, 1f)
+                    s to e
+                }
+            } else {
+                emptyList()
+            }
             drawWavyTrack(
                 progress = renderedProgress(),
                 bufferedProgress = bufferedProgress(),
+                bufferedRangeFractions = rangeFractions,
+                pendingTargetProgress = targetProgress,
                 chapterFractions = chapterFractions,
                 trackThicknessPx = trackThickness.value.toPx(),
                 handleHeightPx = handleHeight.value.toPx(),
@@ -1844,6 +1873,7 @@ private fun WavySeekBar(
             ScrubPreviewCard(
                 frame = previewFrame,
                 expectThumbnail = expectThumbnail,
+                isLoading = previewLoading,
                 time = formatTime(targetMs),
                 delta = formatSignedOffset(deltaMs),
                 chapterLabel = chapterLabel,
@@ -1858,14 +1888,17 @@ private fun WavySeekBar(
 private const val WavePhaseRadiansPerSecond = (2 * PI / 1.6).toFloat()
 
 private val TrackHandle = Color.White
-private val TrackBuffered = Color.White.copy(alpha = 0.45f)
-private val TrackInactive = Color.White.copy(alpha = 0.22f)
+/** 已缓存段使用明显区分于底轨的浅银灰色，参考 Vela for iOS 的双灰层次。 */
+private val TrackBuffered = Color(0xFFC8C8CE).copy(alpha = 0.84f)
+/** 未缓存底轨使用中性深灰，在亮暗画面下均与已缓存浅灰拉开层次。 */
+private val TrackInactive = Color(0xFF5A5A60).copy(alpha = 0.50f)
 
 /**
  * 绘制进度条。
  *
  * - 已播放段：振幅 [amplitudePx] 的正弦波（振幅为 0 时退化为直线），波长 28dp，圆头描边；
- * - 未播放段：按章节点切成多段直线（间隔 3dp，过密的章节点忽略），先画缓冲再画剩余；
+ * - 未播放段：按章节点切成多段直线（间隔 3dp，过密的章节点忽略），先画中性深灰底轨，再叠画所有已缓存浅灰区间；
+ * - 挂起跳转预缓冲时，在目标位置绘制柔和光晕圆点提示正在准备目标段；
  * - 手柄两侧各留 4dp 空隙。
  *
  * @param path 复用的 Path，避免每帧分配
@@ -1873,6 +1906,8 @@ private val TrackInactive = Color.White.copy(alpha = 0.22f)
 private fun DrawScope.drawWavyTrack(
     progress: Float,
     bufferedProgress: Float,
+    bufferedRangeFractions: List<Pair<Float, Float>>,
+    pendingTargetProgress: Float?,
     chapterFractions: List<Float>,
     trackThicknessPx: Float,
     handleHeightPx: Float,
@@ -1956,9 +1991,38 @@ private fun DrawScope.drawWavyTrack(
         }
     }
 
+    // 1. 先绘制完整未缓冲深灰底轨
+    drawRange(inactiveStart, end, TrackInactive)
+
+    // 2. 叠画所有已落盘/内存缓存区间（浅银灰）
+    bufferedRangeFractions.forEach { (startFraction, endFraction) ->
+        val rangeStart = max(inactiveStart, start + width * startFraction)
+        val rangeEnd = min(end, start + width * endFraction)
+        if (rangeEnd > rangeStart) {
+            drawRange(rangeStart, rangeEnd, TrackBuffered)
+        }
+    }
+    // 3. 确保当前播放点向前的连续缓冲余量一定呈现
     val bufferedX = start + width * bufferedProgress
-    drawRange(inactiveStart, bufferedX, TrackBuffered)
-    drawRange(max(inactiveStart, bufferedX), end, TrackInactive)
+    if (bufferedX > inactiveStart) {
+        drawRange(inactiveStart, min(end, bufferedX), TrackBuffered)
+    }
+
+    // 4. 挂起跳转预缓冲的目标位置微光圆点
+    pendingTargetProgress?.let { targetFraction ->
+        val targetX = start + width * targetFraction
+        drawCircle(
+            color = accent.copy(alpha = 0.36f),
+            radius = trackThicknessPx * 1.45f,
+            center = Offset(targetX, centerY)
+        )
+        drawCircle(
+            color = Color.White,
+            radius = trackThicknessPx * 0.72f,
+            center = Offset(targetX, centerY)
+        )
+    }
+
     drawRoundRect(
         color = TrackHandle,
         topLeft = Offset(handleX - handleWidth / 2, centerY - handleHeightPx / 2),

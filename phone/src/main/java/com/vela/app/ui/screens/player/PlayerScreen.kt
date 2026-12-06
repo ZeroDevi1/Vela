@@ -88,6 +88,9 @@ class PlaybackProgressState {
 
     /** 已缓冲到的位置，毫秒。 */
     var bufferedMs by mutableLongStateOf(0L)
+
+    /** 所有已缓冲的时间区间（毫秒，含内存与多段磁盘缓存）。 */
+    var bufferedRanges by mutableStateOf<List<LongRange>>(emptyList())
 }
 
 /**

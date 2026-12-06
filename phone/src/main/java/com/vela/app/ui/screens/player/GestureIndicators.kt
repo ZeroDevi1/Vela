@@ -91,8 +91,10 @@ fun GestureIndicators(
     swipeSeekAnchorMs: Long? = null,
     swipeSeekDurationMs: Long = 0L,
     bufferedPositionMs: Long = 0L,
+    bufferedRanges: List<LongRange> = emptyList(),
     scrubPreviewFrame: Bitmap? = null,
     scrubPreviewSupported: Boolean = false,
+    scrubPreviewLoading: Boolean = false,
     chapterMarkers: List<ChapterMarker> = emptyList(),
     holdSpeedLabel: String? = null,
     controlsVisible: Boolean = false
@@ -175,8 +177,10 @@ fun GestureIndicators(
                 anchorMs = anchor,
                 durationMs = swipeSeekDurationMs,
                 bufferedMs = bufferedPositionMs,
+                bufferedRanges = bufferedRanges,
                 previewFrame = scrubPreviewFrame,
                 expectThumbnail = scrubPreviewSupported,
+                previewLoading = scrubPreviewLoading,
                 chapterLabel = chapterLabel,
                 accent = accent,
                 landscape = landscape
@@ -225,6 +229,7 @@ internal fun ScrubPreviewCard(
     delta: String,
     accent: Color,
     modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
     totalTime: String? = null,
     chapterLabel: String? = null,
     cardWidth: Dp = 184.dp
@@ -270,6 +275,23 @@ internal fun ScrubPreviewCard(
                                 )
                             )
                     )
+                    if (isLoading) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(6.dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.56f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 1.6.dp,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -386,8 +408,10 @@ private fun SwipeSeekHud(
     anchorMs: Long,
     durationMs: Long,
     bufferedMs: Long,
+    bufferedRanges: List<LongRange>,
     previewFrame: Bitmap?,
     expectThumbnail: Boolean,
+    previewLoading: Boolean,
     chapterLabel: String?,
     accent: Color,
     landscape: Boolean,
@@ -414,6 +438,7 @@ private fun SwipeSeekHud(
         ScrubPreviewCard(
             frame = previewFrame,
             expectThumbnail = expectThumbnail,
+            isLoading = previewLoading,
             time = formatPlaybackTime(positionMs),
             totalTime = formatPlaybackTime(durationMs),
             delta = formatSignedOffset(deltaMs),
@@ -422,7 +447,7 @@ private fun SwipeSeekHud(
             cardWidth = cardWidth
         )
 
-        // M3 Expressive 滑动进度轨道：同步显示长片段缓冲余量、目标进度与竖向胶囊手柄。
+        // M3 Expressive 滑动进度轨道：同步显示多段长片段缓冲余量、目标进度与竖向胶囊手柄。
         Surface(
             color = GestureFill,
             shape = CircleShape,
@@ -458,20 +483,34 @@ private fun SwipeSeekHud(
                         cornerRadius = CornerRadius(r, r)
                     )
                 }
-                if (bufferedX > inactiveStart) {
+                if (end > inactiveStart) {
                     drawRoundRect(
-                        color = Color.White.copy(alpha = 0.44f),
+                        color = Color(0xFF5A5A60).copy(alpha = 0.50f),
                         topLeft = Offset(inactiveStart, centerY - r),
-                        size = Size(bufferedX - inactiveStart, trackHeight),
+                        size = Size(end - inactiveStart, trackHeight),
                         cornerRadius = CornerRadius(r, r)
                     )
                 }
-                val tailStart = max(inactiveStart, bufferedX)
-                if (end > tailStart) {
+                val bufferedColor = Color(0xFFC8C8CE).copy(alpha = 0.84f)
+                if (durationMs > 0L) {
+                    bufferedRanges.forEach { range ->
+                        val rs = max(inactiveStart, start + span * (range.first.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f))
+                        val re = kotlin.math.min(end, start + span * (range.last.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f))
+                        if (re > rs) {
+                            drawRoundRect(
+                                color = bufferedColor,
+                                topLeft = Offset(rs, centerY - r),
+                                size = Size(re - rs, trackHeight),
+                                cornerRadius = CornerRadius(r, r)
+                            )
+                        }
+                    }
+                }
+                if (bufferedX > inactiveStart) {
                     drawRoundRect(
-                        color = Color.White.copy(alpha = 0.22f),
-                        topLeft = Offset(tailStart, centerY - r),
-                        size = Size(end - tailStart, trackHeight),
+                        color = bufferedColor,
+                        topLeft = Offset(inactiveStart, centerY - r),
+                        size = Size(kotlin.math.min(end, bufferedX) - inactiveStart, trackHeight),
                         cornerRadius = CornerRadius(r, r)
                     )
                 }

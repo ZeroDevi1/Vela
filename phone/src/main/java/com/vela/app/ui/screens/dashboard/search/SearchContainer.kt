@@ -1,7 +1,22 @@
 package com.vela.app.ui.screens.dashboard.search
 
 import com.vela.data.peach.PeachSuggestion
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vela.app.ui.components.privacy.rememberPrivateServerGuard
+import com.vela.app.ui.screens.auth.ServerSwitchViewModel
+import com.vela.shared.ui.components.common.velaPressScale
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.AssistChip
@@ -142,6 +157,7 @@ fun SearchContainer(
     onNavigateToDetail: (BaseItemDto) -> Unit = {},
     onNavigateToSearchCategory: (SearchMediaType, String, String) -> Unit = { _, _, _ -> },
     onCancel: () -> Unit = {},
+    onAddServer: () -> Unit = {},
     viewModel: SearchViewModel = hiltViewModel()
 ) {
     var multiSource by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -158,6 +174,11 @@ fun SearchContainer(
 
     val context = LocalContext.current
     val authRepository = remember(context) { AuthRepositoryProvider.getInstance(context) }
+    val serverSwitchViewModel: ServerSwitchViewModel = viewModel {
+        ServerSwitchViewModel(context.applicationContext as android.app.Application)
+    }
+    val guardPrivateServer = rememberPrivateServerGuard()
+    var serverMenuExpanded by remember { mutableStateOf(false) }
     val sessionSnapshot by authRepository.observeActiveSession().collectAsStateWithLifecycle(
         initialValue = authRepository.getActiveSessionSnapshot()
     )
@@ -316,19 +337,131 @@ fun SearchContainer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Surface(
-                    onClick = { multiSource = true },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AllInclusive,
-                        contentDescription = stringResource(R.string.catalog_source_title),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .padding(10.dp)
-                            .size(20.dp)
-                    )
+                    Surface(
+                        onClick = { multiSource = true },
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        tonalElevation = 2.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.AllInclusive,
+                                contentDescription = stringResource(R.string.catalog_source_title),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Box {
+                        val switcherInteraction = remember { MutableInteractionSource() }
+                        Surface(
+                            onClick = { serverMenuExpanded = true },
+                            interactionSource = switcherInteraction,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            tonalElevation = 2.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .velaPressScale(switcherInteraction, pressedScale = 0.92f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Dns,
+                                    contentDescription = stringResource(R.string.home_menu_switch_server),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = serverMenuExpanded,
+                            onDismissRequest = { serverMenuExpanded = false },
+                            shape = RoundedCornerShape(22.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            if (sessionSnapshot.savedServers.isNotEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.home_menu_switch_server),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                )
+                            }
+                            sessionSnapshot.savedServers.forEach { server ->
+                                val isCurrent = server.id == activeServerId
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = server.displayName(),
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (server.isPrivate) Icons.Rounded.Lock else Icons.Rounded.Dns,
+                                            contentDescription = null,
+                                            tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    trailingIcon = if (isCurrent) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        serverMenuExpanded = false
+                                        if (!isCurrent) {
+                                            guardPrivateServer(server) {
+                                                serverSwitchViewModel.switchServer(
+                                                    serverId = server.id,
+                                                    activeServerId = activeServerId
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                            if (sessionSnapshot.savedServers.isNotEmpty()) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.home_menu_add_server)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    serverMenuExpanded = false
+                                    onAddServer()
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

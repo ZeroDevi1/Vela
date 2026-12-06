@@ -63,24 +63,25 @@ fun PeachWebScreen(path: String, onBack: () -> Unit) {
         val view = webView
         if (view != null && view.canGoBack()) view.goBack() else onBack()
     }
+    val scheme = androidx.compose.material3.MaterialTheme.colorScheme
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = scheme.background,
         topBar = {
             CenterAlignedTopAppBar(
-                title = { Text(title, color = Color.White, maxLines = 1) },
+                title = { Text(title, color = scheme.onSurface, maxLines = 1) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back_button), tint = Color.White)
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back_button), tint = scheme.onSurface)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Black)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = scheme.background)
             )
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
             val current = entry
             when {
-                error != null -> Text(error.orEmpty(), color = Color.White)
+                error != null -> Text(error.orEmpty(), color = scheme.onSurface)
                 current == null -> CircularProgressIndicator()
                 else -> AndroidView(
                     modifier = Modifier.fillMaxSize(),

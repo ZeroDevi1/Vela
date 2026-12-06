@@ -281,7 +281,7 @@ private fun AwardCategoryRail(
         ) {
             Text(
                 text = row.title,
-                color = Color.White,
+                color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -291,7 +291,7 @@ private fun AwardCategoryRail(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                 contentDescription = stringResource(R.string.dashboard_view_all),
-                tint = Color.White.copy(alpha = 0.72f),
+                tint = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 4.dp).size(18.dp)
             )
         }
@@ -327,7 +327,7 @@ private fun NavPillSection(
     Column(modifier = Modifier.padding(top = 6.dp, bottom = 4.dp)) {
         Text(
             text = title,
-            color = Color.White,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
             fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
@@ -356,14 +356,15 @@ private fun PillRow(content: LazyListScope.() -> Unit) {
 
 @Composable
 private fun Pill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val scheme = androidx.compose.material3.MaterialTheme.colorScheme
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (selected) Color.White else Color.White.copy(alpha = 0.12f),
+        color = if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh,
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Text(
             text = label,
-            color = if (selected) Color.Black else Color.White,
+            color = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -400,7 +401,10 @@ private fun AwardRailSkeleton() {
                 .padding(start = 16.dp)
                 .width(150.dp)
                 .height(18.dp)
-                .background(Color.White.copy(alpha = 0.08f), RoundedCornerShape(6.dp))
+                .background(
+                    androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHighest,
+                    RoundedCornerShape(6.dp)
+                )
         )
         RailLoading()
     }
@@ -409,7 +413,12 @@ private fun AwardRailSkeleton() {
 @Composable
 private fun AwardsNotice(text: String) {
     Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-        Text(text = text, color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = text,
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 

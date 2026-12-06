@@ -55,6 +55,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vela.app.ui.screens.auth.ServerSwitchViewModel
 import com.vela.app.ui.screens.auth.UserSwitchDialog
 import com.vela.app.ui.screens.dashboard.home.AccountOverview
+import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.app.ui.screens.dashboard.home.Dashboard
 import com.vela.app.ui.screens.dashboard.home.ManageLibrariesSheet
 import com.vela.app.ui.screens.dashboard.settings.Settings
@@ -409,7 +410,16 @@ fun DashboardContainer(
                 showAccountSheet = false
                 scope.launch {
                     authRepository.logout()
-                    onLogout()
+                    val remaining = runCatching { authRepository.observeActiveSession().first() }.getOrNull()
+                    val fallbackServer = remaining?.savedServers?.firstOrNull { !it.isPrivate }
+                        ?: remaining?.savedServers?.firstOrNull()
+                    if (fallbackServer != null) {
+                        authRepository.switchSavedServer(fallbackServer.id)
+                        mediaRepository.clearPersistedHomeSnapshot()
+                        CachedData.clearAllCache()
+                    } else {
+                        onLogout()
+                    }
                 }
             }
         )
@@ -544,7 +554,8 @@ fun DashboardContainer(
                             },
                             onCancel = {
                                 navigateToDestination(DashboardDestination.Home)
-                            }
+                            },
+                            onAddServer = onAddServer
                         )
                     }
                 }
@@ -559,7 +570,9 @@ fun DashboardContainer(
                             onNavigateToViewAll = { contentType, parentId, title ->
                                 onNavigateToViewAll(contentType.name, parentId, title)
                             },
-                            onProfileClick = { showAccountSheet = true }
+                            onProfileClick = { showAccountSheet = true },
+                            onNavigateToDownloads = onNavigateToDownloads,
+                            onAddServer = onAddServer
                         )
                     }
                 }
@@ -924,7 +937,7 @@ fun GenreSectionSkeleton(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         repeat(sectionCount) {
             Column {

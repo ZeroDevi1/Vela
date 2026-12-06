@@ -261,6 +261,7 @@ internal fun PlayerScreenEffects(
             }
             playbackProgress.positionMs = 0L
             playbackProgress.bufferedMs = 0L
+            playbackProgress.bufferedRanges = emptyList()
             onUiStateChange(uiStateProvider().copy(isPlaying = false))
             if (!remoteMediaUrl.isNullOrBlank()) {
                 viewModel.initializeRemotePlayer(
@@ -296,11 +297,15 @@ internal fun PlayerScreenEffects(
         while (true) {
             val currentPosition = viewModel.getCurrentPosition()
             val bufferedPosition = viewModel.getBufferedPosition()
+            val bufferedRanges = viewModel.getBufferedRanges()
             val isPlayingNow = viewModel.isPlayingNow()
             val uiState = uiStateProvider()
             // 进度写入独立 state，只有读取它的进度条/时间会刷新；播放状态变化才更新整页 uiState。
             playbackProgress.positionMs = currentPosition
             playbackProgress.bufferedMs = bufferedPosition
+            if (playbackProgress.bufferedRanges != bufferedRanges) {
+                playbackProgress.bufferedRanges = bufferedRanges
+            }
             if (uiState.isPlaying != isPlayingNow) {
                 onUiStateChange(uiState.copy(isPlaying = isPlayingNow))
             }
@@ -527,6 +532,8 @@ internal fun BoxScope.PlayerOverlayHost(
             isBuffering = showLoadingOverlay,
             positionMs = { playbackProgress.positionMs },
             bufferedMs = { playbackProgress.bufferedMs },
+            bufferedRanges = { playbackProgress.bufferedRanges },
+            pendingSeekTargetMs = { viewModel.pendingSeekTargetMs },
             duration = viewModel.getDuration(),
             onBackClick = {
                 onBackPressed?.invoke()
@@ -550,6 +557,7 @@ internal fun BoxScope.PlayerOverlayHost(
             },
             scrubPreviewFrame = viewModel.scrubPreviewFrame,
             scrubPreviewSupported = viewModel.scrubPreviewSupported,
+            scrubPreviewLoading = viewModel.scrubPreviewLoading,
             externalScrubbing = uiState.swipeSeekPositionMs != null,
             onScrubPreviewPositionChange = { positionMs ->
                 if (positionMs == null) {
@@ -773,8 +781,10 @@ internal fun BoxScope.PlayerOverlayHost(
         swipeSeekAnchorMs = uiState.swipeSeekAnchorMs,
         swipeSeekDurationMs = playerState.duration.takeIf { it > 0L } ?: viewModel.getDuration(),
         bufferedPositionMs = playbackProgress.bufferedMs,
+        bufferedRanges = playbackProgress.bufferedRanges,
         scrubPreviewFrame = viewModel.scrubPreviewFrame,
         scrubPreviewSupported = viewModel.scrubPreviewSupported,
+        scrubPreviewLoading = viewModel.scrubPreviewLoading,
         chapterMarkers = if (chapterMarkersEnabled) playerState.chapterMarkers else emptyList(),
         holdSpeedLabel = uiState.holdSpeedLabel,
         controlsVisible = uiState.controlsVisible

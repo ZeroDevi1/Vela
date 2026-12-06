@@ -555,6 +555,7 @@ fun PlayerScreen(
                 chapterMarkers = if (chapterMarkersEnabled) playerState.chapterMarkers else emptyList(),
                 isPlaying = playerState.playWhenReady,
                 currentPosition = uiState.currentPosition,
+                bufferedPosition = viewModel.exoPlayer?.bufferedPosition?.coerceAtLeast(0L) ?: 0L,
                 duration = viewModel.getDuration(),
                 onBackClick = {
                     viewModel.releasePlayer()

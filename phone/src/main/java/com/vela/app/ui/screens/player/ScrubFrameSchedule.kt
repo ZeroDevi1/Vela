@@ -169,7 +169,7 @@ internal fun scrubSweepPositions(durationMs: Long): List<Long> {
 }
 
 /** 直链预生成要求主播放器至少有这么多前向缓冲，单位毫秒；不足时先让主播放下载。 */
-internal const val SCRUB_SWEEP_MIN_BUFFER_MS = 20_000L
+internal const val SCRUB_SWEEP_MIN_BUFFER_MS = 6_000L
 
 /** 接近片尾时从剩余时长里扣掉的余量，单位毫秒；demuxer 报告的缓冲通常到不了片尾最后一点。 */
 private const val SCRUB_SWEEP_END_MARGIN_MS = 2_000L
@@ -216,11 +216,11 @@ internal fun scrubPreviewSize(width: Int, height: Int, rotationDegrees: Int, max
 }
 
 /**
- * 预热/全片网格会另开解码器并随机读取关键帧，缩成 320px 也仍须解码原始 4K 帧。
- * 只对已知不超过 1440p 的普通片源投机抽帧；未知尺寸保守等待用户拖动。
- * 不影响主动预览，也不降低主画面的分辨率、HDR 精度或帧率。
+ * 预热/全片网格会另开解码器并随机读取关键帧，缩成 480px 预览图。
+ * 支持最高 4K（3840×2160）普通片源在主缓冲充裕时后台预生成；VR 与 5.7K/8K 超重片源跳过投机预生成，
+ * 不影响主动拖动预览，也不降低主画面的分辨率、HDR 精度或帧率。
  */
 internal fun shouldPrecomputeScrubFrames(width: Int?, height: Int?, vr: Boolean): Boolean {
     if (vr || width == null || height == null || width <= 0 || height <= 0) return false
-    return width.toLong() * height.toLong() <= 2560L * 1440L
+    return width.toLong() * height.toLong() <= 3840L * 2160L
 }

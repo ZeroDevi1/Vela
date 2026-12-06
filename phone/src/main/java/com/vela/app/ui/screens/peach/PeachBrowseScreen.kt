@@ -592,7 +592,7 @@ private fun PeachFollowTimelinePage(onBack: () -> Unit, onOpenItem: (BaseItemDto
     val actions = rememberPeachActions()
     PeachGridScaffold(title = stringResource(R.string.peach_browse_follow), onBack = onBack, minCellWidth = 160.dp, onReachEnd = pager::loadMore) {
         fullWidth {
-            TabRow(selectedTabIndex = tab, containerColor = Color.Black) {
+            TabRow(selectedTabIndex = tab, containerColor = MaterialTheme.colorScheme.background) {
                 FOLLOW_TABS.forEachIndexed { index, (_, label) ->
                     Tab(selected = tab == index, onClick = { tab = index }, text = { Text(stringResource(label)) })
                 }
@@ -712,16 +712,16 @@ private fun PeachJavDetailPage(code: String, onBack: () -> Unit, onOpenItem: (Ba
                         .fillMaxWidth()
                         .aspectRatio(1.5f)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF1A1A1A))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 )
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(listOfNotNull(work.code, work.title).joinToString(" "), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Text(listOfNotNull(work.code, work.title).joinToString(" "), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                     Text(
                         listOfNotNull(work.releaseDate, work.studio, work.director, work.durationMinutes?.let { "${it} min" }, work.score?.let { "★ $it" })
                             .joinToString(" · "),
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
                     work.message?.let { PeachHint(it) }

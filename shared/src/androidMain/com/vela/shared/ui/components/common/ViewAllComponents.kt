@@ -33,14 +33,15 @@ fun FilterChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(20.dp))
             .clickable { onClick() },
-        color = if (isSelected) Color(0xFF0080FF) else Color.Transparent,
+        color = if (isSelected) scheme.primaryContainer else Color.Transparent,
         border = BorderStroke(
             1.dp,
-            if (isSelected) Color(0xFF0080FF) else Color.White.copy(alpha = 0.3f)
+            if (isSelected) scheme.primary else scheme.outlineVariant
         ),
         shape = RoundedCornerShape(20.dp)
     ) {
@@ -52,16 +53,16 @@ fun FilterChip(
                 Icon(
                     imageVector = Icons.Filled.Check,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = scheme.onPrimaryContainer,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
             }
             Text(
                 text = label,
-                color = Color.White,
+                color = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface,
                 fontSize = 14.sp,
-                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
             )
         }
     }

@@ -16,6 +16,7 @@ import java.util.Locale
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 为进度预览保持一条独立的硬解抽帧管线。
@@ -29,6 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 @UnstableApi
 internal class ScrubFrameGrabber {
     private val alive = AtomicBoolean(true)
+    private val activeGeneration = AtomicLong(0L)
+    @Volatile
+    private var currentRequestGeneration: Long = 0L
     private val thread = HandlerThread("vela-scrub-frame").apply { start() }
     private val handler = Handler(thread.looper)
 
@@ -71,6 +75,11 @@ internal class ScrubFrameGrabber {
      *   结果的 [ScrubFrame.bitmap] 为 null
      * @return 关键帧时间与预览位图；片源打不开、定位失败或这一帧解不出来时为 null
      */
+    /** 通知正在进行中的旧抽帧请求尽快让位（例如用户继续拖动进度条）。 */
+    fun preempt() {
+        activeGeneration.incrementAndGet()
+    }
+
     fun frameAt(
         source: ScrubPreviewSource,
         positionMs: Long,
@@ -78,7 +87,12 @@ internal class ScrubFrameGrabber {
         isKnownKeyframe: (Long) -> Boolean = { false }
     ): ScrubFrame? {
         if (!alive.get()) return null
-        val task = FutureTask { grab(source, positionMs, maxEdgePx, isKnownKeyframe) }
+        val gen = activeGeneration.incrementAndGet()
+        val task = FutureTask {
+            if (activeGeneration.get() != gen) return@FutureTask null
+            currentRequestGeneration = gen
+            grab(source, positionMs, maxEdgePx, isKnownKeyframe, gen)
+        }
         if (!handler.post(task)) return null
         return runCatching { task.get(GRAB_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
     }
@@ -110,14 +124,21 @@ internal class ScrubFrameGrabber {
         source: ScrubPreviewSource,
         positionMs: Long,
         maxEdgePx: Int,
-        isKnownKeyframe: (Long) -> Boolean
+        isKnownKeyframe: (Long) -> Boolean,
+        generation: Long
     ): ScrubFrame? {
-        if (!alive.get()) return null
+        if (!alive.get() || activeGeneration.get() != generation) return null
         if (!ensureSource(source)) return null
+        if (activeGeneration.get() != generation) return null
         val extractor = extractor ?: return null
         val timeUs = positionMs.coerceAtLeast(0L) * 1_000L
         // 取前后最近的关键帧而不是前一张：长 GOP 片源上前一张可能落后目标近 10 秒，最近的平均误差减半。
-        extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        try {
+            extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        } catch (_: Exception) {
+            return null
+        }
+        if (activeGeneration.get() != generation) return null
         val syncUs = extractor.sampleTime
         if (syncUs < 0L) return null
         val keyframeMs = syncUs / 1_000L
@@ -154,7 +175,14 @@ internal class ScrubFrameGrabber {
         val opened = MediaExtractor()
         val cached = source.dataSourceFactory
             ?.takeIf { source.uri.scheme?.lowercase(Locale.ROOT) in REMOTE_SCHEMES }
-            ?.let { ScrubMediaDataSource(it, source.uri, source.cacheKey) }
+            ?.let {
+                ScrubMediaDataSource(
+                    factory = it,
+                    uri = source.uri,
+                    cacheKey = source.cacheKey,
+                    shouldCancel = { !alive.get() || activeGeneration.get() != currentRequestGeneration }
+                )
+            }
         try {
             if (cached != null) {
                 opened.setDataSource(cached)

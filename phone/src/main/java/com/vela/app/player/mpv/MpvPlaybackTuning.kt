@@ -6,13 +6,21 @@ internal object MpvPlaybackTuning {
     private const val SKIP_LOOP_FILTER_SPEED = 2.0
     private const val MAX_SURFACE_FRAME_RATE = 240.0
 
-    /** 高码率文件耗尽缓存后按码率分档攒够一段再恢复，避免 1 秒微缓存导致频繁碎片卡顿。 */
-    fun cachePauseWaitSeconds(bitrate: Int?, cacheTimeSeconds: Int): Int {
+    /** 高码率文件耗尽缓存后按码率分档攒够一段再恢复，避免 1 秒微缓存导致频繁碎片卡顿；有磁盘缓存时收紧恢复门槛。 */
+    fun cachePauseWaitSeconds(bitrate: Int?, cacheTimeSeconds: Int, hasDiskCache: Boolean = false): Int {
         val bps = bitrate ?: 0
-        val requested = when {
-            bps >= 40_000_000 -> 8
-            bps >= 15_000_000 -> 4
-            else -> 1
+        val requested = if (hasDiskCache) {
+            when {
+                bps >= 40_000_000 -> 4
+                bps >= 15_000_000 -> 2
+                else -> 1
+            }
+        } else {
+            when {
+                bps >= 40_000_000 -> 6
+                bps >= 15_000_000 -> 3
+                else -> 1
+            }
         }
         return requested.coerceAtMost(cacheTimeSeconds.coerceAtLeast(1))
     }
