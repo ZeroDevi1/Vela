@@ -209,19 +209,37 @@ fun MyMedia(
 
         if (idsToLoad.isEmpty()) return@LaunchedEffect
 
+        // 先走零协程同步快路径瞬间解析全部封面 URL，仅在冷启动未命中时回退异步 IO。
+        val unresolved = ArrayList<String>()
         for (itemId in idsToLoad) {
-            val url = withContext(Dispatchers.IO) {
-                runCatching {
-                    mediaRepository.getImageUrl(
-                        itemId = itemId,
-                        width = 600,
-                        height = 500,
-                        quality = 90,
-                        enableImageEnhancers = !disablePosterEnhancers
-                    ).first()
-                }.getOrNull()
+            val fastUrl = mediaRepository.getImageUrlStringFast(
+                itemId = itemId,
+                width = 600,
+                height = 500,
+                quality = 90,
+                enableImageEnhancers = !disablePosterEnhancers
+            )
+            if (fastUrl != null) {
+                libraryImageUrls[itemId] = fastUrl
+            } else {
+                unresolved.add(itemId)
             }
-            libraryImageUrls[itemId] = url
+        }
+        if (unresolved.isNotEmpty()) {
+            val resolved = withContext(Dispatchers.IO) {
+                unresolved.associateWith { itemId ->
+                    runCatching {
+                        mediaRepository.getImageUrlString(
+                            itemId = itemId,
+                            width = 600,
+                            height = 500,
+                            quality = 90,
+                            enableImageEnhancers = !disablePosterEnhancers
+                        )
+                    }.getOrNull()
+                }
+            }
+            resolved.forEach { (id, url) -> libraryImageUrls[id] = url }
         }
     }
 
@@ -617,7 +635,18 @@ private fun VisualLibraryCard(
         library.recursiveItemCount != null && library.recursiveItemCount!! > 0 -> library.recursiveItemCount!!
         else -> 0
     }
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardShape = RoundedCornerShape(18.dp)
+    val imageRequest = remember(context, imageUrl) {
+        imageUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .crossfade(false)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .build()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -631,7 +660,7 @@ private fun VisualLibraryCard(
             shape = cardShape,
             border = BorderStroke(
                 width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
             ),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -648,15 +677,9 @@ private fun VisualLibraryCard(
                     .fillMaxSize()
                     .clip(cardShape)
             ) {
-                if (imageUrl != null) {
+                if (imageRequest != null) {
                     AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(imageUrl)
-                            .crossfade(false)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .networkCachePolicy(CachePolicy.ENABLED)
-                            .build(),
+                        model = imageRequest,
                         contentDescription = library.name,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -673,6 +696,25 @@ private fun VisualLibraryCard(
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(32.dp)
+                        )
+                    }
+                }
+
+                if (itemCount > 0) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.56f),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.18f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                    ) {
+                        Text(
+                            text = itemCount.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }

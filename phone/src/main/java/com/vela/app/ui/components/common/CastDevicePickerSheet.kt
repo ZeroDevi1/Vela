@@ -70,12 +70,13 @@ fun CastDevicePicker(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = sheetState,
-        containerColor = Color(0xFF0E131A),
-        contentColor = Color.White,
-        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+        containerColor = scheme.surfaceContainerLow,
+        contentColor = scheme.onSurface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
@@ -92,14 +93,14 @@ fun CastDevicePicker(
                 Text(
                     text = stringResource(id = R.string.cast_to_device),
                     style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontWeight = FontWeight.SemiBold
                 )
                 IconButton(onClick = onDismissRequest) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.cast_close_picker),
-                        tint = Color.White
+                        tint = scheme.onSurfaceVariant
                     )
                 }
             }
@@ -107,13 +108,13 @@ fun CastDevicePicker(
             if (castState.isConnected) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF16222E)
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.primaryContainer
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -124,7 +125,7 @@ fun CastDevicePicker(
                             Text(
                                 text = castState.deviceName?.takeIf { it.isNotBlank() }
                                     ?: stringResource(R.string.cast_connected_device),
-                                color = Color.White,
+                                color = scheme.onPrimaryContainer,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                                 maxLines = 1,
@@ -132,7 +133,7 @@ fun CastDevicePicker(
                             )
                             Text(
                                 text = stringResource(R.string.cast_connected),
-                                color = Color(0xFF8AE9C9),
+                                color = scheme.primary,
                                 fontSize = 12.sp
                             )
                         }
@@ -142,8 +143,8 @@ fun CastDevicePicker(
                                 CastController.disconnect(context)
                                 onDismissRequest()
                             },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.onPrimaryContainer)
                         ) {
                             Text(stringResource(R.string.cast_disconnect))
                         }
@@ -154,8 +155,8 @@ fun CastDevicePicker(
             if (routes.isEmpty()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF121923)
+                    shape = RoundedCornerShape(16.dp),
+                    color = scheme.surfaceContainerHigh
                 ) {
                     Column(
                         modifier = Modifier
@@ -166,12 +167,12 @@ fun CastDevicePicker(
                     ) {
                         Text(
                             text = stringResource(R.string.cast_searching),
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = scheme.onSurface,
                             fontSize = 14.sp
                         )
                         Text(
                             text = stringResource(R.string.cast_same_wifi_hint),
-                            color = Color.White.copy(alpha = 0.65f),
+                            color = scheme.onSurfaceVariant,
                             fontSize = 12.sp
                         )
                     }
@@ -197,7 +198,7 @@ fun CastDevicePicker(
             castState.lastError?.takeIf { it.isNotBlank() }?.let { error ->
                 Text(
                     text = error,
-                    color = Color(0xFFFF8989),
+                    color = scheme.error,
                     fontSize = 12.sp
                 )
             }
@@ -212,17 +213,18 @@ private fun CastRouteListItem(
     route: CastRouteEntry,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val containerColor = when {
-        route.isSelected -> Color(0xFF17362D)
-        route.isEnabled -> Color(0xFF151B24)
-        else -> Color(0xFF10151D)
+        route.isSelected -> scheme.primaryContainer
+        route.isEnabled -> scheme.surfaceContainerHigh
+        else -> scheme.surfaceContainer
     }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = route.isEnabled && !route.isSelected, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = containerColor
     ) {
         Row(
@@ -234,14 +236,17 @@ private fun CastRouteListItem(
         ) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
-                    .background(Color.Black.copy(alpha = 0.3f), CircleShape),
+                    .size(32.dp)
+                    .background(
+                        if (route.isSelected) scheme.primary.copy(alpha = 0.16f) else scheme.surfaceContainerHighest,
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Cast,
                     contentDescription = null,
-                    tint = if (route.isSelected) Color(0xFF80F3C7) else Color.White.copy(alpha = 0.9f),
+                    tint = if (route.isSelected) scheme.primary else scheme.onSurfaceVariant,
                     modifier = Modifier.size(16.dp)
                 )
             }
@@ -252,7 +257,13 @@ private fun CastRouteListItem(
             ) {
                 Text(
                     text = route.name.ifBlank { stringResource(R.string.cast_unnamed_device) },
-                    color = if (route.isEnabled) Color.White else Color.White.copy(alpha = 0.5f),
+                    color = if (route.isSelected) {
+                        scheme.onPrimaryContainer
+                    } else if (route.isEnabled) {
+                        scheme.onSurface
+                    } else {
+                        scheme.onSurface.copy(alpha = 0.45f)
+                    },
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
                     maxLines = 1,
@@ -268,7 +279,7 @@ private fun CastRouteListItem(
 
                 Text(
                     text = subtitle,
-                    color = if (route.isSelected) Color(0xFF98F4D6) else Color.White.copy(alpha = 0.65f),
+                    color = if (route.isSelected) scheme.primary else scheme.onSurfaceVariant,
                     fontSize = 12.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -279,7 +290,7 @@ private fun CastRouteListItem(
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = null,
-                    tint = Color(0xFF80F3C7),
+                    tint = scheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
             }

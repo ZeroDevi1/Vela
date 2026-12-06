@@ -9,6 +9,8 @@ import coil3.disk.DiskCache
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
+import coil3.request.allowHardware
+import coil3.size.Precision
 import com.vela.data.DataModuleConfig
 import com.vela.data.datastore.DataStoreProvider
 import com.vela.data.model.AuthHeaderDto
@@ -19,7 +21,11 @@ import com.vela.data.preferences.NetworkPreferences
 import com.vela.data.security.AuthSessionIds
 import com.vela.data.security.LEGACY_ACCESS_TOKEN_KEY
 import com.vela.data.security.SecureSessionStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -30,6 +36,7 @@ import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 
@@ -60,7 +67,7 @@ object ImageLoaderConfig {
         }
 
         val calculatedSize = (availableBytes * percent).toLong()
-        val finalSize = max(50L * 1024 * 1024, min(500L * 1024 * 1024, calculatedSize))
+        val finalSize = max(80L * 1024 * 1024, min(800L * 1024 * 1024, calculatedSize))
 
         return finalSize
     }
@@ -82,13 +89,13 @@ object ImageLoaderConfig {
         val isLargeHeap = activityManager.memoryClass != activityManager.largeMemoryClass
 
         val basePercent = when {
-            totalRamMB >= 8192 -> if (isLargeHeap) 0.15 else 0.12
-            totalRamMB >= 4096 -> if (isLargeHeap) 0.12 else 0.10
-            totalRamMB >= 2048 -> if (isLargeHeap) 0.10 else 0.08
-            else -> if (isLargeHeap) 0.08 else 0.06
+            totalRamMB >= 8192 -> if (isLargeHeap) 0.28 else 0.24
+            totalRamMB >= 4096 -> if (isLargeHeap) 0.24 else 0.20
+            totalRamMB >= 2048 -> if (isLargeHeap) 0.18 else 0.14
+            else -> if (isLargeHeap) 0.12 else 0.10
         }
 
-        return max(0.08, min(0.30, basePercent))
+        return max(0.10, min(0.32, basePercent))
     }
 
     private fun ImageMemoryCacheBytes(context: Context): Long? {
@@ -99,70 +106,81 @@ object ImageLoaderConfig {
         return configuredMb * BYTES_PER_MB
     }
 
+    private data class CachedImageAuth(
+        val headers: Map<String, String>,
+        val peachHost: String?
+    )
+
     private fun createAuthenticatedOkHttpClient(context: Context): OkHttpClient {
-        val dataStore = DataStoreProvider.getDataStore(context)
-        val secureSessionStore = SecureSessionStore(context)
+        val appContext = context.applicationContext
+        val dataStore = DataStoreProvider.getDataStore(appContext)
+        val secureSessionStore = SecureSessionStore(appContext)
         val authHeaderLock = Any()
-        var cachedAuthHeaders: Map<String, String>? = null
-        var cachedPeachHost: String? = null
-        var cachedAuthHeaderAt = 0L
-        val authHeaderTtlMs = 1200L
+        val cachedAuth = AtomicReference<CachedImageAuth?>(null)
 
-        fun buildAuthHeaders(): Map<String, String> {
-            val now = System.currentTimeMillis()
-            synchronized(authHeaderLock) {
-                val existingHeaders = cachedAuthHeaders
-                if (existingHeaders != null && (now - cachedAuthHeaderAt) < authHeaderTtlMs) {
-                    return existingHeaders
+        fun computeAuth(preferences: androidx.datastore.preferences.core.Preferences?): CachedImageAuth {
+            val serverUrl = preferences?.get(SERVER_URL_KEY)
+            val userId = preferences?.get(USER_ID_KEY)
+            val accessToken = preferences?.get(ACTIVE_SERVER_ID_KEY)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { secureSessionStore.getToken(it) }
+                ?: if (!serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
+                    secureSessionStore.getToken(AuthSessionIds.buildServerId(serverUrl, userId))
+                } else {
+                    null
+                } ?: preferences?.get(LEGACY_ACCESS_TOKEN_KEY)
+            val serverType = preferences?.get(SERVER_TYPE_KEY)?.let {
+                runCatching { ServerType.valueOf(it) }.getOrNull()
+            }
+            return if (serverType == ServerType.PEACH) {
+                // Peach 的封面、预览与实体图都要鉴权：带口令头或会话 Cookie，只发给 Peach 自己的主机。
+                CachedImageAuth(
+                    headers = (PeachCredential.decode(accessToken) ?: PeachCredential.Open).headers(),
+                    peachHost = serverUrl?.toHttpUrlOrNull()?.host
+                )
+            } else {
+                val header = AuthHeaderDto.fromServerType(
+                    serverType = serverType,
+                    deviceId = deviceId,
+                    version = DataModuleConfig.CLIENT_VERSION,
+                    accessToken = accessToken
+                ).asHeaderValue()
+                CachedImageAuth(
+                    headers = mapOf("Authorization" to header, "X-Emby-Authorization" to header),
+                    peachHost = null
+                )
+            }
+        }
+
+        // 后台持续订阅会话变更并刷新内存快照：图片请求热路径零锁竞争、零 runBlocking、零重复 AES 解密。
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching {
+                dataStore.data.collect { prefs ->
+                    cachedAuth.set(computeAuth(prefs))
                 }
+            }
+        }
 
+        fun resolveAuth(): CachedImageAuth {
+            cachedAuth.get()?.let { return it }
+            synchronized(authHeaderLock) {
+                cachedAuth.get()?.let { return it }
                 val preferences = runBlocking {
                     runCatching { dataStore.data.first() }.getOrNull()
                 }
-                val serverUrl = preferences?.get(SERVER_URL_KEY)
-                val userId = preferences?.get(USER_ID_KEY)
-                val accessToken = preferences?.get(ACTIVE_SERVER_ID_KEY)
-                    ?.takeIf { it.isNotBlank() }
-                    ?.let { secureSessionStore.getToken(it) }
-                    ?: if (!serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
-                        secureSessionStore.getToken(AuthSessionIds.buildServerId(serverUrl, userId))
-                    } else {
-                        null
-                    } ?: preferences?.get(LEGACY_ACCESS_TOKEN_KEY)
-                val serverType = preferences?.get(SERVER_TYPE_KEY)?.let {
-                    runCatching { ServerType.valueOf(it) }.getOrNull()
-                }
-                val headers = if (serverType == ServerType.PEACH) {
-                    // Peach 的封面、预览与实体图都要鉴权：带口令头或会话 Cookie，只发给 Peach 自己的主机。
-                    cachedPeachHost = serverUrl?.toHttpUrlOrNull()?.host
-                    (PeachCredential.decode(accessToken) ?: PeachCredential.Open).headers()
-                } else {
-                    cachedPeachHost = null
-                    val header = AuthHeaderDto.fromServerType(
-                        serverType = serverType,
-                        deviceId = deviceId,
-                        version = DataModuleConfig.CLIENT_VERSION,
-                        accessToken = accessToken
-                    ).asHeaderValue()
-                    mapOf("Authorization" to header, "X-Emby-Authorization" to header)
-                }
-                cachedAuthHeaders = headers
-                cachedAuthHeaderAt = now
-                return headers
+                return computeAuth(preferences).also { cachedAuth.set(it) }
             }
         }
 
         val authInterceptor = Interceptor { chain ->
             val originalRequest = chain.request()
             val requestBuilder = originalRequest.newBuilder()
-            val headers = buildAuthHeaders()
-            val peachHost = cachedPeachHost
+            val auth = resolveAuth()
+            val peachHost = auth.peachHost
             if (peachHost == null || originalRequest.url.host.equals(peachHost, ignoreCase = true)) {
-                headers.forEach { (name, value) -> requestBuilder.addHeader(name, value) }
+                auth.headers.forEach { (name, value) -> requestBuilder.addHeader(name, value) }
             }
-            val newRequest = requestBuilder
-                .addHeader("Content-Type", "application/json")
-                .build()
+            val newRequest = requestBuilder.build()
 
             var response = chain.proceed(newRequest)
             var retryCount = 0
@@ -207,6 +225,8 @@ object ImageLoaderConfig {
 
         val builder = ImageLoader.Builder(context)
             .components(componentRegistry)
+            .precision(Precision.INEXACT)
+            .allowHardware(true)
             .memoryCache {
                 val memoryCacheBuilder = MemoryCache.Builder()
                 if (configuredMemoryCacheBytes != null) {

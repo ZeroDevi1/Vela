@@ -46,6 +46,7 @@ fun AmoledSelectionDialog(
     onOptionSelected: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     AmoledDialogFrame(
         dismissOnRequest = true,
         onDismiss = onDismiss
@@ -58,7 +59,7 @@ fun AmoledSelectionDialog(
                 text = title,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = scheme.onSurface
             )
 
             Spacer(modifier = Modifier.height(20.dp))
@@ -66,7 +67,7 @@ fun AmoledSelectionDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp)
+                    .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -75,25 +76,25 @@ fun AmoledSelectionDialog(
                     val containerColor = if (isSelected)
                         accentColor.copy(alpha = 0.14f)
                     else
-                        Color.White.copy(alpha = 0.04f)
+                        scheme.surfaceContainerHigh.copy(alpha = 0.72f)
                     val borderColor = if (isSelected)
                         accentColor.copy(alpha = 0.7f)
                     else
-                        Color.White.copy(alpha = 0.1f)
+                        scheme.outlineVariant.copy(alpha = 0.45f)
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
                                 color = containerColor,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(16.dp)
                             )
                             .border(
                                 width = 1.dp,
                                 color = borderColor,
-                                shape = RoundedCornerShape(14.dp)
+                                shape = RoundedCornerShape(16.dp)
                             )
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onOptionSelected(option.value) }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -107,7 +108,7 @@ fun AmoledSelectionDialog(
                                     text = option.label,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (isSelected) accentColor else Color.White
+                                    color = if (isSelected) accentColor else scheme.onSurface
                                 )
                                 if (option.isDefault) {
                                     Text(
@@ -117,7 +118,7 @@ fun AmoledSelectionDialog(
                                         modifier = Modifier
                                             .background(
                                                 color = accentColor.copy(alpha = 0.15f),
-                                                shape = RoundedCornerShape(4.dp)
+                                                shape = RoundedCornerShape(6.dp)
                                             )
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
@@ -127,7 +128,7 @@ fun AmoledSelectionDialog(
                                 Text(
                                     text = option.description,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.6f)
+                                    color = scheme.onSurfaceVariant
                                 )
                             }
                         }

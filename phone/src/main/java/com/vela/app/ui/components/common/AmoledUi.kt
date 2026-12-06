@@ -63,26 +63,9 @@ fun AmoledDialogFrame(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = topPadding)
-                    .widthIn(max = 880.dp),
+                    .widthIn(max = 560.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                        .blur(64.dp)
-                        .background(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f),
-                                    Color.Transparent
-                                )
-                            ),
-                            shape = RoundedCornerShape(36.dp)
-                        )
-                )
-
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -90,22 +73,16 @@ fun AmoledDialogFrame(
                             indication = null,
                             interactionSource = sheetInteractionSource
                         ) {},
-                    shape = MaterialTheme.shapes.extraLarge,
+                    shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    tonalElevation = 6.dp,
+                    shadowElevation = 16.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        MaterialTheme.colorScheme.surfaceContainerLow
-                                    )
-                                )
-                            )
-                            .padding(horizontal = 24.dp, vertical = 28.dp)
+                            .padding(horizontal = 24.dp, vertical = 24.dp)
                     ) {
                         content()
                     }

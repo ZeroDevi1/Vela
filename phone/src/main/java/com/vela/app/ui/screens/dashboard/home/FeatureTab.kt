@@ -1261,7 +1261,8 @@ private fun FeatureHeroCard(
     }
     val isCompactHero = heroSizing.isCompact
     val isPortraitPoster = heroSizing.isPortraitPoster
-    val centerDistanceFraction by remember(listState, itemIndex) {
+    // 延迟到 graphicsLayer 绘制阶段再读取滑动中心偏移，轮播横向滑动全程零重组。
+    val centerDistanceFractionState = remember(listState, itemIndex) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val visibleItemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == itemIndex }
@@ -1274,14 +1275,83 @@ private fun FeatureHeroCard(
             }
         }
     }
-    val scrollInfluence = if (isCompactHero) 0f else centerDistanceFraction.coerceIn(0f, 1f)
-    val contentAlpha = 1f - (0.35f * scrollInfluence)
-    val contentScale = 1f - (0.05f * scrollInfluence)
-    val contentShift = 12f * scrollInfluence
 
     val heroInteraction = remember { MutableInteractionSource() }
     val backgroundColor = MaterialTheme.colorScheme.background
-    val cardElevation = if (isPortraitPoster) 8.dp else 0.dp
+    val cardElevation = if (isPortraitPoster) 10.dp else 0.dp
+    val cardBorder = if (isPortraitPoster) {
+        BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+    } else {
+        null
+    }
+
+    val lowImageRequest = remember(context, lowBackdropUrl) {
+        lowBackdropUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .crossfade(false)
+                .allowHardware(true)
+                .allowRgb565(true)
+                .build()
+        }
+    }
+    val highImageRequest = remember(context, backdropUrl) {
+        backdropUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .crossfade(true)
+                .allowHardware(true)
+                .allowRgb565(true)
+                .build()
+        }
+    }
+    val logoImageRequest = remember(context, logoUrl) {
+        logoUrl?.takeIf { it.isNotBlank() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .crossfade(false)
+                .allowHardware(true)
+                .allowRgb565(false)
+                .build()
+        }
+    }
+    val overlayGradient = remember(heroSizing.lowerGradientAlpha, heroSizing.bottomGradientAlpha) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Black.copy(alpha = 0.18f),
+                0.50f to Color.Transparent,
+                0.78f to Color.Black.copy(alpha = heroSizing.lowerGradientAlpha),
+                1.0f to Color.Black.copy(alpha = heroSizing.bottomGradientAlpha)
+            )
+        )
+    }
+    val bottomFadeGradient = remember(heroSizing.bottomGradientAlpha) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.Black.copy(alpha = heroSizing.bottomGradientAlpha)
+            )
+        )
+    }
+    val bottomEdgeGradient = remember(backgroundColor, heroSizing.bottomEdgeAlpha) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Transparent,
+                0.45f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.28f),
+                0.78f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.72f),
+                1.0f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha)
+            )
+        )
+    }
 
     Card(
         onClick = onClick,
@@ -1291,7 +1361,7 @@ private fun FeatureHeroCard(
             .height(heroSizing.height)
             .graphicsLayer {
                 if (isPortraitPoster) {
-                    val depth = centerDistanceFraction.coerceIn(0f, 1f)
+                    val depth = centerDistanceFractionState.value.coerceIn(0f, 1f)
                     val s = 1f - 0.065f * depth
                     scaleX = s
                     scaleY = s
@@ -1301,22 +1371,13 @@ private fun FeatureHeroCard(
             }
             .velaPressScale(heroInteraction, pressedScale = 0.975f),
         shape = RoundedCornerShape(heroSizing.cardCornerRadius),
+        border = cardBorder,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         elevation = CardDefaults.cardElevation(defaultElevation = cardElevation)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (!lowBackdropUrl.isNullOrBlank()) {
-                val lowPainter = rememberAsyncImagePainter(
-                    model = ImageRequest.Builder(context)
-                        .data(lowBackdropUrl)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .networkCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(false)
-                        .allowHardware(true)
-                        .allowRgb565(true)
-                        .build()
-                )
+            if (lowImageRequest != null) {
+                val lowPainter = rememberAsyncImagePainter(model = lowImageRequest)
                 val lowState by lowPainter.state.collectAsState()
                 LaunchedEffect(lowState) {
                     if (lowState is AsyncImagePainter.State.Success ||
@@ -1332,32 +1393,22 @@ private fun FeatureHeroCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(
-                            translationY = backdropParallaxShift,
-                            scaleX = heroSizing.backdropScale,
+                        .graphicsLayer {
+                            translationY = backdropParallaxShift
+                            scaleX = heroSizing.backdropScale
                             scaleY = heroSizing.backdropScale
-                        )
+                        }
                 )
             } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 )
             }
 
-            if (!backdropUrl.isNullOrBlank() && lowResImage) {
-                val highPainter = rememberAsyncImagePainter(
-                    model = ImageRequest.Builder(context)
-                        .data(backdropUrl)
-                        .memoryCachePolicy(CachePolicy.ENABLED)
-                        .diskCachePolicy(CachePolicy.ENABLED)
-                        .networkCachePolicy(CachePolicy.ENABLED)
-                        .crossfade(true)
-                        .allowHardware(true)
-                        .allowRgb565(true)
-                        .build()
-                )
+            if (highImageRequest != null && lowResImage) {
+                val highPainter = rememberAsyncImagePainter(model = highImageRequest)
                 val highState by highPainter.state.collectAsState()
                 val highResImage = highState is AsyncImagePainter.State.Success
                 val highAlpha by animateFloatAsState(
@@ -1371,42 +1422,26 @@ private fun FeatureHeroCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(
-                            translationY = backdropParallaxShift,
-                            alpha = highAlpha,
-                            scaleX = heroSizing.backdropScale,
+                        .graphicsLayer {
+                            translationY = backdropParallaxShift
+                            alpha = highAlpha
+                            scaleX = heroSizing.backdropScale
                             scaleY = heroSizing.backdropScale
-                        )
+                        }
                 )
             }
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.18f),
-                                0.50f to Color.Transparent,
-                                0.78f to Color.Black.copy(alpha = heroSizing.lowerGradientAlpha),
-                                1.0f to Color.Black.copy(alpha = heroSizing.bottomGradientAlpha)
-                            )
-                        )
-                    )
+                    .background(overlayGradient)
             )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(heroSizing.bottomFadeHeight)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.Black.copy(alpha = heroSizing.bottomGradientAlpha)
-                            )
-                        )
-                    )
+                    .background(bottomFadeGradient)
             )
             if (heroSizing.bottomEdgeHeight > 0.dp) {
                 Box(
@@ -1414,16 +1449,7 @@ private fun FeatureHeroCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(heroSizing.bottomEdgeHeight)
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.45f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.28f),
-                                    0.78f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha * 0.72f),
-                                    1.0f to backgroundColor.copy(alpha = heroSizing.bottomEdgeAlpha)
-                                )
-                            )
-                        )
+                        .background(bottomEdgeGradient)
                 )
             }
             Box(
@@ -1464,28 +1490,22 @@ private fun FeatureHeroCard(
                         horizontal = heroSizing.contentHorizontalPadding,
                         vertical = heroSizing.contentVerticalPadding
                     )
-                    .graphicsLayer(
-                        alpha = contentAlpha,
-                        scaleX = contentScale,
-                        scaleY = contentScale,
-                        translationY = contentShift
-                    ),
+                    .graphicsLayer {
+                        val influence = if (isCompactHero) 0f else centerDistanceFractionState.value.coerceIn(0f, 1f)
+                        alpha = 1f - (0.35f * influence)
+                        val s = 1f - (0.05f * influence)
+                        scaleX = s
+                        scaleY = s
+                        translationY = 12f * influence
+                    },
                 verticalArrangement = Arrangement.spacedBy(heroSizing.contentSpacing),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                if (!logoUrl.isNullOrBlank()) {
+                if (logoImageRequest != null) {
                     var logoFailed by remember(logoUrl) { mutableStateOf(false) }
                     if (!logoFailed) {
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(logoUrl)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .networkCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(false)
-                                .allowHardware(true)
-                                .allowRgb565(false)
-                                .build(),
+                            model = logoImageRequest,
                             contentDescription = stringResource(
                                 R.string.feature_logo_content_description,
                                 itemName
@@ -1495,7 +1515,7 @@ private fun FeatureHeroCard(
                             modifier = Modifier
                                 .height(heroSizing.logoHeight)
                                 .fillMaxWidth(heroSizing.logoWidthFraction)
-                                .graphicsLayer(alpha = logoAlpha)
+                                .graphicsLayer { alpha = logoAlpha }
                         )
                     } else if (isPortraitPoster) {
                         Text(

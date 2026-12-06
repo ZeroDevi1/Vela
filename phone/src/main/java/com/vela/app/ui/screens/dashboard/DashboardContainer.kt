@@ -628,12 +628,12 @@ fun DashboardContainer(
             ) {
                 HorizontalDivider(
                     thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
                 )
                 ShortNavigationBar(
                     // M3 Expressive flexible navigation bar 统一选中态、语义和系统栏 inset；
                     // 图标配合 fastSpatialSpec 做轻微弹性放大，兼顾触感与规范。
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     navigationDestinations.forEach { destination ->
                         val isSelected = currentRoute == destination.route

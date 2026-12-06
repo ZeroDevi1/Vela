@@ -140,23 +140,15 @@ fun AuthScreen(
         }
     }
 
+    val scheme = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color.Black
+        color = scheme.background
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black,
-                            Color.Black,
-                            Color(0xFF030406),
-                            Color.Black
-                        )
-                    )
-                )
+                .background(scheme.background)
                 .imePadding()
                 .statusBarsPadding()
                 .navigationBarsPadding()
@@ -327,7 +319,7 @@ fun AuthScreen(
                 Icon(
                     imageVector = Icons.Rounded.Translate,
                     contentDescription = stringResource(R.string.settings_language),
-                    tint = Color.White,
+                    tint = scheme.onSurface,
                     modifier = Modifier.size(24.dp)
                 )
             }
@@ -382,7 +374,7 @@ private fun AnimatedBrandHero(
 
         Text(
             text = title,
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center
@@ -390,7 +382,7 @@ private fun AnimatedBrandHero(
 
         Text(
             text = subtitle,
-            color = Color.White.copy(alpha = 0.78f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth(0.88f)
@@ -425,8 +417,8 @@ private fun ServerConnectionContent(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -435,7 +427,7 @@ private fun ServerConnectionContent(
                     contentAlignment = Alignment.Center
                 ) {
                     CircularProgressIndicator(
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.primary,
                         strokeWidth = 2.dp
                     )
                 }
@@ -518,8 +510,8 @@ private fun ConnectionForm(
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -527,14 +519,14 @@ private fun ConnectionForm(
         ) {
             Text(
                 text = stringResource(R.string.auth_connection_settings),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
 
             Text(
                 text = stringResource(R.string.auth_server_type),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.labelLarge
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -644,8 +636,8 @@ private fun LoginForm(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0A0A0A)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -655,7 +647,7 @@ private fun LoginForm(
                 Text(
                     text = stringResource(R.string.auth_peach_secret_hint),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else OutlinedTextField(
                 value = username,

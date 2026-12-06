@@ -11,6 +11,7 @@ import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.vela.data.network.ServerTrust.applyServerTrust
 import com.vela.player.core.PlayerUtils
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
@@ -38,18 +39,32 @@ internal object MpvPlaybackCache {
         .build()
     private val contentRange = Regex("bytes 0-0/([1-9][0-9]*)", RegexOption.IGNORE_CASE)
 
-    /** 确认服务端接受 Range，并读取未压缩的文件总长度。 */
-    suspend fun probeSize(source: ScrubPreviewSource): Long? = runInterruptible(Dispatchers.IO) {
-        val request = Request.Builder().url(source.uri.toString()).apply {
-            source.requestHeaders.forEach { (key, value) -> header(key, value) }
-            header("Accept-Encoding", "identity")
-            header("Range", "bytes=0-0")
-        }.build()
-        rangeProbe.newCall(request).execute().use { response ->
-            val encoding = response.header("Content-Encoding")
-            if (response.code != 206 || (encoding != null && !encoding.equals("identity", true))) return@use null
-            contentRange.matchEntire(response.header("Content-Range").orEmpty())
-                ?.groupValues?.get(1)?.toLongOrNull()
+    private const val MAX_CACHED_SIZES = 128
+    private val probedSizeCache = ConcurrentHashMap<String, Long>()
+
+    private fun sizeCacheKey(source: ScrubPreviewSource): String =
+        source.cacheKey?.takeIf { it.isNotBlank() } ?: source.uri.toString()
+
+    /** 确认服务端接受 Range，并读取未压缩的文件总长度；同一资源命中内存缓存时 0ms 直接返回。 */
+    suspend fun probeSize(source: ScrubPreviewSource): Long? {
+        val key = sizeCacheKey(source)
+        probedSizeCache[key]?.let { return it }
+        return runInterruptible(Dispatchers.IO) {
+            val request = Request.Builder().url(source.uri.toString()).apply {
+                source.requestHeaders.forEach { (k, v) -> header(k, v) }
+                header("Accept-Encoding", "identity")
+                header("Range", "bytes=0-0")
+            }.build()
+            rangeProbe.newCall(request).execute().use { response ->
+                val encoding = response.header("Content-Encoding")
+                if (response.code != 206 || (encoding != null && !encoding.equals("identity", true))) return@use null
+                contentRange.matchEntire(response.header("Content-Range").orEmpty())
+                    ?.groupValues?.get(1)?.toLongOrNull()
+                    ?.also { size ->
+                        if (probedSizeCache.size >= MAX_CACHED_SIZES) probedSizeCache.clear()
+                        probedSizeCache[key] = size
+                    }
+            }
         }
     }
 

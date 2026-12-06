@@ -282,20 +282,18 @@ private fun AddServerLineDialog(
     var url by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
 
+    val scheme = MaterialTheme.colorScheme
     AmoledDialogFrame(
         dismissOnRequest = true,
         onDismiss = onDismiss
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF111111), RoundedCornerShape(24.dp))
-                .padding(20.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(
                 text = stringResource(R.string.settings_server_line_add),
                 style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
+                color = scheme.onSurface,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(modifier = Modifier.height(16.dp))
@@ -326,13 +324,16 @@ private fun AddServerLineDialog(
                 horizontalArrangement = Arrangement.End
             ) {
                 TextButton(onClick = onDismiss) {
-                    Text(stringResource(R.string.cancel), color = Color.White.copy(alpha = 0.8f))
+                    Text(stringResource(R.string.cancel), color = scheme.onSurfaceVariant)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = { onConfirm(url.trim(), name.trim()) },
                     enabled = url.trim().isNotEmpty(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF97316))
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.primary,
+                        contentColor = scheme.onPrimary
+                    )
                 ) {
                     Text(stringResource(R.string.save))
                 }

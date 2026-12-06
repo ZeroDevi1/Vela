@@ -484,7 +484,18 @@ class PlayerViewModel @Inject constructor(
                         quality = 90,
                         enableImageEnhancers = false
                     )
-                } ?: itemDetails?.let { mediaRepository.getTmdbLogoUrl(it) }
+                }
+                // TMDB 远端 Logo 探测不阻塞起播主链路，异步回填到播放器标题区。
+                if (mediaLogoUrl.isNullOrBlank() && itemDetails != null) {
+                    val targetMediaId = mediaId
+                    val targetDetails = itemDetails
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val tmdbLogo = runCatching { mediaRepository.getTmdbLogoUrl(targetDetails) }.getOrNull()
+                        if (!tmdbLogo.isNullOrBlank() && playbackSession.mediaId == targetMediaId) {
+                            _playerState.value = _playerState.value.copy(mediaLogoUrl = tmdbLogo)
+                        }
+                    }
+                }
                 val posterItemId = if (itemDetails?.type.equals("Episode", ignoreCase = true)) {
                     itemDetails?.seriesId ?: itemDetails?.id
                 } else {
@@ -706,15 +717,6 @@ class PlayerViewModel @Inject constructor(
                 ) ?: vrLayoutFromParts(mediaId)
 
                 if (isMpvPlayback()) {
-                    mpvExternalSubtitleUrls = withContext(Dispatchers.IO) {
-                        MPVPlayer.materializeSubtitleFiles(
-                            cacheDir = context.cacheDir,
-                            urls = mpvExternalSubtitleUrls
-                        )
-                    }
-                }
-
-                if (isMpvPlayback()) {
                     val opticalDisc = isOpticalDiscPlayback(
                         itemDetails, primaryMediaSource, mediaItem.localConfiguration?.uri
                     )
@@ -722,14 +724,31 @@ class PlayerViewModel @Inject constructor(
                         !opticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
                             it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
                     }
-                    val sourceSize = if (source == null) null else try {
-                        MpvPlaybackCache.probeSize(source)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        Log.w(TAG, "MPV playback cache probe failed: ${error.javaClass.simpleName}")
-                        null
+                    // 外挂字幕落地与 Range 长度探测并行执行，显著缩短 MPV 起播等待时间。
+                    val (materializedSubs, sourceSize) = kotlinx.coroutines.coroutineScope {
+                        val subsDeferred = kotlinx.coroutines.async(Dispatchers.IO) {
+                            MPVPlayer.materializeSubtitleFiles(
+                                cacheDir = context.cacheDir,
+                                urls = mpvExternalSubtitleUrls
+                            )
+                        }
+                        val sizeDeferred = kotlinx.coroutines.async(Dispatchers.IO) {
+                            if (source == null) {
+                                null
+                            } else {
+                                try {
+                                    MpvPlaybackCache.probeSize(source)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    Log.w(TAG, "MPV playback cache probe failed: ${error.javaClass.simpleName}")
+                                    null
+                                }
+                            }
+                        }
+                        subsDeferred.await() to sizeDeferred.await()
                     }
+                    mpvExternalSubtitleUrls = materializedSubs
                     val selectedAudioStreamIndex = _preferredStreamIndexes.value.audioStreamIndex
                         ?: defaultAudioStreamIndex
                     val selectedSubtitleStreamIndex = MPVPlayer.resolvedSubtitleStreamIndex(

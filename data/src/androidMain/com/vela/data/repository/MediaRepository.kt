@@ -159,7 +159,7 @@ class MediaRepository(private val context: Context) {
     @Volatile
     private var cachedSessionConfig: SessionConfig? = null
 
-    private val imageAuthCacheTtlMs = 1500L
+    private val imageAuthCacheTtlMs = 5_000L
 
     /** 剧集按季、集序号排列，用来确定上一集和下一集。 */
     private val episodeOrder = compareBy<BaseItemDto>(
@@ -1533,6 +1533,38 @@ class MediaRepository(private val context: Context) {
         return state
     }
 
+    /**
+     * 零协程同步构建图片 URL 快路径：直接读取内存会话快照，避免每张海报卡片在滚动时额外启动 IO 协程与二次重组。
+     * 仅在冷启动尚未预热会话时返回 null，由调用方回退到挂起版 [getImageUrlString]。
+     */
+    fun getImageUrlStringFast(
+        itemId: String,
+        imageType: String = "Primary",
+        width: Int? = null,
+        height: Int? = null,
+        quality: Int? = 90,
+        enableImageEnhancers: Boolean = true,
+        imageTag: String? = null
+    ): String? {
+        if (itemId.isBlank()) return null
+        val authState = cachedImageAuthState
+            ?: cachedSessionConfig?.let { ImageAuthState(it.serverUrl, it.serverType) }
+            ?: AuthRepositoryProvider.getInstance(context).getActiveSessionSnapshot().let { snap ->
+                val url = snap.serverUrl?.takeIf { it.isNotBlank() } ?: return null
+                ImageAuthState(serverUrl = url, serverType = serverTypeOf(snap.serverType))
+            }
+        return buildImageUrlString(
+            authState = authState,
+            itemId = itemId,
+            imageType = imageType,
+            width = width,
+            height = height,
+            quality = quality,
+            enableImageEnhancers = enableImageEnhancers,
+            imageTag = imageTag
+        )
+    }
+
     suspend fun getImageUrlString(
         itemId: String,
         imageType: String = "Primary",
@@ -1542,7 +1574,28 @@ class MediaRepository(private val context: Context) {
         enableImageEnhancers: Boolean = true,
         imageTag: String? = null
     ): String? {
-        val authState = getImageAuthState()
+        return buildImageUrlString(
+            authState = getImageAuthState(),
+            itemId = itemId,
+            imageType = imageType,
+            width = width,
+            height = height,
+            quality = quality,
+            enableImageEnhancers = enableImageEnhancers,
+            imageTag = imageTag
+        )
+    }
+
+    private fun buildImageUrlString(
+        authState: ImageAuthState,
+        itemId: String,
+        imageType: String,
+        width: Int?,
+        height: Int?,
+        quality: Int?,
+        enableImageEnhancers: Boolean,
+        imageTag: String?
+    ): String? {
         val serverUrl = authState.serverUrl
         if (serverUrl.isNullOrEmpty() || itemId.isBlank()) {
             return null
@@ -1551,7 +1604,7 @@ class MediaRepository(private val context: Context) {
             return peachImageUrl(serverUrl, itemId, imageType, imageTag)
         }
 
-        val queryParams = mutableListOf<Pair<String, String?>>()
+        val queryParams = ArrayList<Pair<String, String?>>(6)
         width?.let { queryParams.add((if (height == null) "maxWidth" else "fillWidth") to it.toString()) }
         height?.let { queryParams.add((if (width == null) "maxHeight" else "fillHeight") to it.toString()) }
         quality?.let { queryParams.add("quality" to it.toString()) }

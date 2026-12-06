@@ -114,10 +114,11 @@ internal fun ServerConfigScreen(
             usePlatformDefaultWidth = false
         )
     ) {
+        val scheme = MaterialTheme.colorScheme
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(scheme.background)
                 .statusBarsPadding()
                 .imePadding()
         ) {
@@ -134,12 +135,12 @@ internal fun ServerConfigScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(R.string.cancel),
-                        tint = Color.White
+                        tint = scheme.onSurface
                     )
                 }
                 Text(
                     text = stringResource(R.string.settings_server_config),
-                    color = Color.White,
+                    color = scheme.onSurface,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
@@ -150,7 +151,7 @@ internal fun ServerConfigScreen(
                             .padding(end = 16.dp)
                             .size(18.dp),
                         strokeWidth = 2.dp,
-                        color = Color(0xFFB8C7FF)
+                        color = scheme.primary
                     )
                 } else {
                     TextButton(
@@ -161,7 +162,7 @@ internal fun ServerConfigScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.save),
-                            color = Color(0xFFB8C7FF),
+                            color = scheme.primary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -202,7 +203,7 @@ internal fun ServerConfigScreen(
                 Spacer(modifier = Modifier.height(16.dp))
                 Text(
                     text = stringResource(R.string.settings_server_login),
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = scheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelLarge
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -233,10 +234,10 @@ internal fun ServerConfigScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.server_private_title), color = Color.White,
+                        Text(stringResource(R.string.server_private_title), color = scheme.onSurface,
                             style = MaterialTheme.typography.titleMedium)
                         Text(stringResource(R.string.server_private_description),
-                            color = Color.White.copy(alpha = 0.55f),
+                            color = scheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     Switch(checked = isPrivate, enabled = !isBusy,
@@ -319,18 +320,13 @@ internal fun ServerAddressFields(
     ) {
         Text(
             text = stringResource(R.string.settings_server_https),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.titleMedium
         )
         Switch(
             checked = https,
             onCheckedChange = onHttpsChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = Color(0xFF4FD06B),
-                checkedBorderColor = Color(0xFF4FD06B)
-            )
+            enabled = enabled
         )
     }
 }
@@ -354,7 +350,7 @@ private fun AdvancedStrmSection(
         ) {
             Text(
                 text = stringResource(R.string.settings_server_advanced),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
@@ -365,7 +361,7 @@ private fun AdvancedStrmSection(
                     Icons.Rounded.KeyboardArrowDown
                 },
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.7f)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         if (expanded) {
@@ -377,24 +373,19 @@ private fun AdvancedStrmSection(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = stringResource(R.string.settings_server_strm_original),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
                         text = stringResource(R.string.settings_server_strm_original_subtitle),
-                        color = Color.White.copy(alpha = 0.55f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
                 Switch(
                     checked = preferStrmOriginalPath,
                     onCheckedChange = onPreferStrmChange,
-                    enabled = enabled,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = Color(0xFF4FD06B),
-                        checkedBorderColor = Color(0xFF4FD06B)
-                    )
+                    enabled = enabled
                 )
             }
         }

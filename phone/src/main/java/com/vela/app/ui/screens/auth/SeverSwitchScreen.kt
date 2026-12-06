@@ -552,6 +552,7 @@ internal fun SavedServersGrid(
                 items(serverGroups, key = { it.serverUrl + it.serverName }) { group ->
                     val hasMultipleUsers = group.users.size > 1
                     val singleUser = group.users.firstOrNull()
+                    val scheme = MaterialTheme.colorScheme
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -563,20 +564,20 @@ internal fun SavedServersGrid(
                                     singleUser?.let(onServerSelected)
                                 }
                             },
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = if (group.activeUser != null) {
-                                Color(0xFF1B2430)
+                                scheme.primaryContainer
                             } else {
-                                Color(0xFF141414)
+                                scheme.surfaceContainerLow
                             }
                         ),
                         border = BorderStroke(
                             1.dp,
                             if (group.activeUser != null) {
-                                Color(0xFF4FD06B).copy(alpha = 0.55f)
+                                scheme.primary.copy(alpha = 0.6f)
                             } else {
-                                Color.White.copy(alpha = 0.08f)
+                                scheme.outlineVariant.copy(alpha = 0.5f)
                             }
                         )
                     ) {
@@ -596,14 +597,18 @@ internal fun SavedServersGrid(
                                     text = group.serverName.ifBlank {
                                         stringResource(R.string.settings_media_server)
                                     },
-                                    color = Color.White,
+                                    color = if (group.activeUser != null) scheme.onPrimaryContainer else scheme.onSurface,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = group.serverUrl,
-                                    color = Color.White.copy(alpha = 0.62f),
+                                    color = if (group.activeUser != null) {
+                                        scheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                    } else {
+                                        scheme.onSurfaceVariant
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -952,11 +957,12 @@ internal fun RemoveServerConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.Black,
-        titleContentColor = Color.White,
-        textContentColor = Color.White,
+        containerColor = scheme.surfaceContainerHigh,
+        titleContentColor = scheme.onSurface,
+        textContentColor = scheme.onSurface,
         title = { Text(stringResource(R.string.settings_remove_saved_account)) },
         text = {
             Text(
@@ -966,7 +972,7 @@ internal fun RemoveServerConfirmDialog(
                     server.serverName
                 ),
                 style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.85f)
+                color = scheme.onSurfaceVariant
             )
         },
         confirmButton = {
@@ -978,10 +984,10 @@ internal fun RemoveServerConfirmDialog(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = Color(0xFFFF6B6B)
+                        color = scheme.error
                     )
                 } else {
-                    Text(stringResource(R.string.settings_remove), color = Color(0xFFFF6B6B))
+                    Text(stringResource(R.string.settings_remove), color = scheme.error)
                 }
             }
         },

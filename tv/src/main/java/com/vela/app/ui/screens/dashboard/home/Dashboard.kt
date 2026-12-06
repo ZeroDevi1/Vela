@@ -889,8 +889,39 @@ fun ImageLoader(
             )
         }
     }
-    val initialUrl = remember(initialRenderedUrl, initialCachedUrl) {
-        initialRenderedUrl ?: initialCachedUrl
+    val initialUrl = remember(
+        actualItemId,
+        currentImageType,
+        width,
+        height,
+        quality,
+        hasImageEnhancers,
+        selectedImageTag,
+        initialRenderedUrl,
+        initialCachedUrl
+    ) {
+        initialRenderedUrl ?: initialCachedUrl ?: actualItemId?.takeIf { it.isNotBlank() }?.let { id ->
+            mediaRepository.getImageUrlStringFast(
+                itemId = id,
+                imageType = currentImageType,
+                width = width,
+                height = height,
+                quality = quality,
+                enableImageEnhancers = hasImageEnhancers,
+                imageTag = selectedImageTag
+            )?.also { fastUrl ->
+                ImagePreloader.putCachedImageUrl(
+                    itemId = id,
+                    imageType = currentImageType,
+                    width = width,
+                    height = height,
+                    quality = quality,
+                    hasImageEnhancers = hasImageEnhancers,
+                    imageTag = selectedImageTag,
+                    imageUrl = fastUrl
+                )
+            }
+        }
     }
     var imageUrl by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(initialUrl) }
     var hasError by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(false) }
@@ -985,19 +1016,26 @@ fun ImageLoader(
         }
     }
 
+    val activeImageUrl = imageUrl
+    val rememberedRequest = remember(context, activeImageUrl, allowRgb565, crossfadeMillis) {
+        activeImageUrl?.takeIf { it.isNotEmpty() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .precision(Precision.INEXACT)
+                .allowHardware(true)
+                .allowRgb565(allowRgb565)
+                .crossfade(crossfadeMillis)
+                .build()
+        }
+    }
+
     Box(modifier = modifier) {
-        if (!imageUrl.isNullOrEmpty() && !hasError) {
+        if (rememberedRequest != null && !hasError) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(imageUrl)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .networkCachePolicy(CachePolicy.ENABLED)
-                    .precision(Precision.INEXACT)
-                    .allowHardware(true)
-                    .allowRgb565(allowRgb565)
-                    .crossfade(crossfadeMillis)
-                    .build(),
+                model = rememberedRequest,
                 contentDescription = contentDescription,
                 modifier = Modifier
                     .fillMaxSize()

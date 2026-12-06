@@ -845,22 +845,15 @@ fun ImageLoader(
             targetItemId = actualItemId
         ) ?: imageTag
     }
-    val initialCachedUrl = remember(actualItemId, currentImageType, width, height, hasImageEnhancers, selectedImageTag) {
-        if (actualItemId.isNullOrBlank()) {
-            null
-        } else {
-            ImagePreloader.getCachedImageUrl(
-                itemId = actualItemId,
-                imageType = currentImageType,
-                width = width,
-                height = height,
-                quality = quality,
-                hasImageEnhancers = hasImageEnhancers,
-                imageTag = selectedImageTag
-            )
-        }
-    }
-    val initialRenderedUrl = remember(actualItemId, currentImageType, width, height, hasImageEnhancers, selectedImageTag) {
+    val initialFastUrl = remember(
+        actualItemId,
+        currentImageType,
+        width,
+        height,
+        quality,
+        hasImageEnhancers,
+        selectedImageTag
+    ) {
         if (actualItemId.isNullOrBlank()) {
             null
         } else {
@@ -872,19 +865,43 @@ fun ImageLoader(
                 quality = quality,
                 hasImageEnhancers = hasImageEnhancers,
                 imageTag = selectedImageTag
-            )
+            ) ?: ImagePreloader.getCachedImageUrl(
+                itemId = actualItemId,
+                imageType = currentImageType,
+                width = width,
+                height = height,
+                quality = quality,
+                hasImageEnhancers = hasImageEnhancers,
+                imageTag = selectedImageTag
+            ) ?: mediaRepository.getImageUrlStringFast(
+                itemId = actualItemId,
+                imageType = currentImageType,
+                width = width,
+                height = height,
+                quality = quality,
+                enableImageEnhancers = hasImageEnhancers,
+                imageTag = selectedImageTag
+            )?.also { fastUrl ->
+                ImagePreloader.putCachedImageUrl(
+                    itemId = actualItemId,
+                    imageType = currentImageType,
+                    width = width,
+                    height = height,
+                    quality = quality,
+                    hasImageEnhancers = hasImageEnhancers,
+                    imageTag = selectedImageTag,
+                    imageUrl = fastUrl
+                )
+            }
         }
     }
-    val initialUrl = remember(initialRenderedUrl, initialCachedUrl) {
-        initialRenderedUrl ?: initialCachedUrl
-    }
-    var imageUrl by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(initialUrl) }
+    var imageUrl by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(initialFastUrl) }
     var hasError by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(false) }
     var isImageLoaded by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
-        mutableStateOf(!initialUrl.isNullOrBlank())
+        mutableStateOf(!initialFastUrl.isNullOrBlank())
     }
     var hasRenderedSuccess by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
-        mutableStateOf(!initialUrl.isNullOrBlank())
+        mutableStateOf(!initialFastUrl.isNullOrBlank())
     }
     val context = LocalContext.current
 
@@ -971,19 +988,26 @@ fun ImageLoader(
         }
     }
 
+    val activeImageUrl = imageUrl
+    val rememberedRequest = remember(context, activeImageUrl, allowRgb565, crossfadeMillis) {
+        activeImageUrl?.takeIf { it.isNotEmpty() }?.let { url ->
+            ImageRequest.Builder(context)
+                .data(url)
+                .memoryCachePolicy(CachePolicy.ENABLED)
+                .diskCachePolicy(CachePolicy.ENABLED)
+                .networkCachePolicy(CachePolicy.ENABLED)
+                .precision(Precision.INEXACT)
+                .allowHardware(true)
+                .allowRgb565(allowRgb565)
+                .crossfade(crossfadeMillis)
+                .build()
+        }
+    }
+
     Box(modifier = modifier) {
-        if (!imageUrl.isNullOrEmpty() && !hasError) {
+        if (rememberedRequest != null && !hasError) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(imageUrl)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .networkCachePolicy(CachePolicy.ENABLED)
-                    .precision(Precision.INEXACT)
-                    .allowHardware(true)
-                    .allowRgb565(allowRgb565)
-                    .crossfade(crossfadeMillis)
-                    .build(),
+                model = rememberedRequest,
                 contentDescription = contentDescription,
                 modifier = Modifier
                     .fillMaxSize()
