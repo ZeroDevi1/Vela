@@ -46,6 +46,10 @@ private struct VelaShimmerModifier: ViewModifier {
     @State private var phase: CGFloat = -1
 
     func body(content: Content) -> some View {
+        #if os(macOS)
+        // macOS 大屏同时可见数十张卡片，避免每张占位图挂 GeometryReader + repeatForever 动画造成滚动掉帧。
+        content
+        #else
         if reduceMotion {
             content
         } else {
@@ -76,6 +80,7 @@ private struct VelaShimmerModifier: ViewModifier {
                     }
                 }
         }
+        #endif
     }
 }
 
@@ -86,6 +91,20 @@ private struct VelaArtworkFrameModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
+        #if os(macOS)
+        // macOS 滚动列表内对复合视图加动态 `.shadow()` 会触发每卡一次离屏渲染；
+        // 改为纯 GPU 裁切 + 细微边缘高光描边，确保 120Hz 滚动零离屏合成开销。
+        content
+            .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.08),
+                        lineWidth: 0.65
+                    )
+                    .allowsHitTesting(false)
+            }
+        #else
         content
             .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
@@ -107,6 +126,7 @@ private struct VelaArtworkFrameModifier: ViewModifier {
                 radius: 8,
                 y: 4
             )
+        #endif
     }
 }
 

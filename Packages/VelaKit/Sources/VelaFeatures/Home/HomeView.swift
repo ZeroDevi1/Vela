@@ -52,8 +52,9 @@ struct HomeView: View {
             #if os(macOS)
             .ignoresSafeArea(edges: showsImmersiveHero ? .top : [])
             .toolbarBackgroundVisibility(showsImmersiveHero ? .hidden : .automatic, for: .windowToolbar)
-            #endif
+            #else
             .animation(VelaTheme.Motion.snappy, value: category)
+            #endif
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
@@ -257,8 +258,13 @@ struct HomeView: View {
                         .foregroundStyle(.white)
                         .offset(x: 1)
                         .frame(width: 44, height: 44)
+                        #if os(macOS)
+                        .background(Color.black.opacity(0.58), in: .circle)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.7))
+                        #else
                         .glassEffect(.regular.interactive(), in: .circle)
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 3)
+                        #endif
                 }
                 .buttonStyle(.velaPress)
                 .frame(height: width * 9 / 16)
@@ -423,12 +429,13 @@ private struct HomeCarousel: View {
                 } else {
                     proxy.size.width * (compact ? 0.82 : 0.62)
                 }
+                let isImmersive = immersive
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: immersive ? 0 : 10) {
+                    LazyHStack(spacing: isImmersive ? 0 : 10) {
                         ForEach(slots, id: \.self) { slot in
                             NavigationLink(value: items[slot.index]) {
                                 Group {
-                                    if immersive {
+                                    if isImmersive {
                                         ImmersiveHeroCard(item: items[slot.index], margin: layout.pageMargin)
                                     } else {
                                         CarouselCard(item: items[slot.index], style: style)
@@ -444,22 +451,13 @@ private struct HomeCarousel: View {
                                             trailerPlaying = false
                                             advance()
                                         }
-                                        .clipShape(.rect(cornerRadius: immersive ? 0 : VelaTheme.Radius.hero, style: .continuous))
+                                        .clipShape(.rect(cornerRadius: isImmersive ? 0 : VelaTheme.Radius.hero, style: .continuous))
                                     }
                                 }
                             }
                             .buttonStyle(.velaCard)
-                            // 非宽屏沉浸模式增加轻盈的横向景深过渡，滑动切换更有空间感与苹果原生质感。
-                            .scrollTransition(.interactive, axis: .horizontal) { content, phase in
-                                let amount: Double = immersive ? 0 : min(abs(phase.value), 1)
-                                let scale = CGFloat(1 - 0.065 * amount)
-                                let opacity = 1 - 0.18 * amount
-                                let yOffset = CGFloat(6 * amount)
-                                return content
-                                    .scaleEffect(scale)
-                                    .opacity(opacity)
-                                    .offset(y: yOffset)
-                            }
+                            // 非宽屏沉浸模式增加轻盈的横向景深过渡；沉浸模式跳过 scrollTransition 避免无效每帧计算。
+                            .modifier(CarouselDepthTransition(enabled: !isImmersive))
                         }
                     }
                     .scrollTargetLayout()
@@ -500,7 +498,12 @@ private struct HomeCarousel: View {
                     PageDots(count: items.count, current: visible?.index ?? 0)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
+                        #if os(macOS)
+                        .background(Color.black.opacity(0.55), in: .capsule)
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                        #else
                         .glassEffect(.regular, in: .capsule)
+                        #endif
                         .padding(.trailing, layout.pageMargin)
                         .padding(.bottom, VelaTheme.Spacing.l)
                 }
@@ -520,7 +523,9 @@ private struct HomeCarousel: View {
                 )
                 .scaleEffect(x: 1.5, y: 1.25)
                 .offset(y: -16)
+                #if !os(macOS)
                 .blur(radius: 36)
+                #endif
                 .allowsHitTesting(false)
                 .transition(.opacity)
             }
@@ -569,11 +574,11 @@ private struct HomeCarousel: View {
     private func carouselStepButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.body.weight(.semibold))
+                .font(.system(size: 14, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 34, height: 34)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .environment(\.colorScheme, .dark)
+                .background(Color.black.opacity(0.60), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
         }
         .buttonStyle(.velaPress)
         .accessibilityLabel(label)
@@ -588,6 +593,25 @@ private struct HomeCarousel: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) { position.scrollTo(id: target, anchor: .center) }
         self.visible = target
+    }
+}
+
+/// 仅在非沉浸卡片轮播时挂载 `scrollTransition`，沉浸大头图零每帧闭包计算。
+private struct CarouselDepthTransition: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.scrollTransition(.interactive, axis: .horizontal) { view, phase in
+                let amount = min(abs(phase.value), 1)
+                return view
+                    .scaleEffect(CGFloat(1 - 0.065 * amount))
+                    .opacity(1 - 0.18 * amount)
+                    .offset(y: CGFloat(6 * amount))
+            }
+        } else {
+            content
+        }
     }
 }
 

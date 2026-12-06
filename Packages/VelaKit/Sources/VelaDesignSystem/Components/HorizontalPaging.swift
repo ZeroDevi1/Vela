@@ -55,56 +55,70 @@ private struct PagingButtons: ViewModifier {
             page(forward)
         } label: {
             Image(systemName: forward ? "chevron.right" : "chevron.left")
-                .font(.title3.weight(.semibold))
-                .frame(width: 36, height: 36)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Color.black.opacity(0.62), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
         .help(forward ? "下一页" : "上一页")
         .transition(.opacity)
     }
+}
+
+/// 滚动偏移的非响应式缓存：避免 `onScrollGeometryChange` 每帧写入 `@State` 引发整行货架 120Hz 重建。
+@MainActor
+private final class ScrollMetricsStore {
+    var offset: CGFloat = 0
+    var visibleWidth: CGFloat = 0
+    var minOffset: CGFloat = 0
+    var maxOffset: CGFloat = 0
 }
 #endif
 
 private struct OffsetPagingModifier: ViewModifier {
     #if os(macOS)
     @State private var position = ScrollPosition()
-    @State private var metrics = Metrics()
+    @State private var edgeState = EdgeState()
+    @State private var store = ScrollMetricsStore()
 
-    /// 滚动区域的偏移与尺寸（pt）；`minOffset` / `maxOffset` 已计入内容边距。
-    struct Metrics: Equatable {
-        var offset: CGFloat = 0
-        var visibleWidth: CGFloat = 0
-        var minOffset: CGFloat = 0
-        var maxOffset: CGFloat = 0
+    /// 仅追踪首尾边界布尔状态：滚动全程最多变化两次，避免逐像素触发 SwiftUI body 重绘。
+    struct EdgeState: Equatable {
+        var canGoBack = false
+        var canGoForward = false
     }
 
     func body(content: Content) -> some View {
         content
             .scrollPosition($position)
-            .onScrollGeometryChange(for: Metrics.self) { geometry in
-                Metrics(
-                    offset: geometry.contentOffset.x,
-                    visibleWidth: geometry.containerSize.width,
-                    minOffset: -geometry.contentInsets.leading,
-                    maxOffset: max(
-                        -geometry.contentInsets.leading,
-                        geometry.contentSize.width + geometry.contentInsets.trailing - geometry.containerSize.width
-                    )
+            .onScrollGeometryChange(for: EdgeState.self) { geometry in
+                let minOffset = -geometry.contentInsets.leading
+                let maxOffset = max(
+                    minOffset,
+                    geometry.contentSize.width + geometry.contentInsets.trailing - geometry.containerSize.width
+                )
+                store.offset = geometry.contentOffset.x
+                store.visibleWidth = geometry.containerSize.width
+                store.minOffset = minOffset
+                store.maxOffset = maxOffset
+                // 留 1pt 容差，避免浮点误差导致到头后按钮不消失。
+                return EdgeState(
+                    canGoBack: geometry.contentOffset.x > minOffset + 1,
+                    canGoForward: geometry.contentOffset.x < maxOffset - 1
                 )
             } action: { _, new in
-                metrics = new
+                edgeState = new
             }
-            // 留 1pt 容差，避免浮点误差导致到头后按钮不消失。
             .modifier(PagingButtons(
-                canGoBack: metrics.offset > metrics.minOffset + 1,
-                canGoForward: metrics.offset < metrics.maxOffset - 1
+                canGoBack: edgeState.canGoBack,
+                canGoForward: edgeState.canGoForward
             ) { forward in
                 // 每次滚动可见宽度的 85%，保留一小段上一屏的内容作为衔接。
-                let step = metrics.visibleWidth * 0.85 * (forward ? 1 : -1)
-                let target = min(max(metrics.offset + step, metrics.minOffset), metrics.maxOffset)
-                withAnimation(.snappy) { position.scrollTo(x: target) }
+                let step = store.visibleWidth * 0.85 * (forward ? 1 : -1)
+                let target = min(max(store.offset + step, store.minOffset), store.maxOffset)
+                withAnimation(.easeOut(duration: 0.24)) { position.scrollTo(x: target) }
             })
     }
     #else

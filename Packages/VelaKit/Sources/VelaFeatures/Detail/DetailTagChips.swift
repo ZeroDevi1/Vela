@@ -77,7 +77,11 @@ struct DetailTagChips: View {
         .font(.footnote.weight(.semibold))
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        #if os(macOS)
+        .background(Color.primary.opacity(0.06), in: .capsule)
+        #else
         .background(.ultraThinMaterial, in: .capsule)
+        #endif
         .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.6))
         .contentShape(.capsule)
         #if os(macOS)

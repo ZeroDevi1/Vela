@@ -66,8 +66,6 @@ struct WideDetailHero<Actions: View>: View {
                     .allowsHitTesting(false)
                 }
                 .clipped()
-                // 剧照镜像延伸到 Mac 侧边栏玻璃下方，避免边栏背后出现空白断层。
-                .backgroundExtensionEffect()
             }
             .overlay(alignment: .bottom) {
                 HStack(alignment: .bottom, spacing: 36) {
@@ -91,7 +89,6 @@ struct WideDetailHero<Actions: View>: View {
             if let logo = client?.logoURL(for: item, maxWidth: 1000) {
                 CachedImage(url: logo, contentMode: .fit) { macTitleText }
                     .frame(maxWidth: 420, maxHeight: 128, alignment: .bottomLeading)
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 2)
                     .accessibilityLabel(item.seriesName ?? item.name)
             } else {
                 macTitleText
@@ -100,7 +97,6 @@ struct WideDetailHero<Actions: View>: View {
                 Text(subtitle)
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.4), radius: 3, y: 1)
             }
             Text(metadataLine)
                 .font(.subheadline.weight(.medium))
@@ -120,7 +116,6 @@ struct WideDetailHero<Actions: View>: View {
             .font(.system(size: 38, weight: .bold))
             .lineLimit(2)
             .minimumScaleFactor(0.65)
-            .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
     }
     #endif
 
@@ -322,10 +317,9 @@ struct WidePlayButtonLabel: View {
             }
         }
         .clipShape(.rect(cornerRadius: 12, style: .continuous))
-        .shadow(color: .black.opacity(hovering ? 0.34 : 0.24), radius: hovering ? 14 : 10, y: 4)
         .contentShape(.rect(cornerRadius: 12, style: .continuous))
         .onHover { hovering = $0 }
-        .animation(.snappy(duration: 0.16), value: hovering)
+        .animation(.easeOut(duration: 0.14), value: hovering)
         .accessibilityElement(children: .combine)
     }
     #endif
@@ -780,7 +774,11 @@ struct WideMediaInfoSection: View {
         }
         .padding(VelaTheme.Spacing.l)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        #if os(macOS)
+        .background(Color.primary.opacity(0.045), in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        #else
         .background(.regularMaterial, in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
+        #endif
         .overlay(
             RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
                 .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
@@ -1072,10 +1070,9 @@ private struct SourceCard: View {
                     lineWidth: isSelected ? 1.4 : 0.75
                 )
         )
-        .shadow(color: .black.opacity(colorScheme == .light ? (hovering ? 0.08 : 0.04) : 0), radius: hovering ? 8 : 4, y: 2)
         .contentShape(.rect(cornerRadius: 12, style: .continuous))
         .onHover { hovering = $0 }
-        .animation(.snappy(duration: 0.16), value: hovering)
+        .animation(.easeOut(duration: 0.14), value: hovering)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

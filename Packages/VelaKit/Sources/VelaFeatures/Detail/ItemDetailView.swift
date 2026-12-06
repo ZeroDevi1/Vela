@@ -101,13 +101,14 @@ struct ItemDetailView: View {
     }
 
     /// iPad / Mac：沉浸式头图（左信息、右操作列），剧集在页内列出当前季单集，其余分区铺满宽度。
+    /// 使用 `LazyVStack` 按滚动按需构建下方分区（演职人员、剧照、相似推荐），避免进页与滚动首帧卡顿。
     private var wideContent: some View {
         #if os(macOS)
         let sectionSpacing: CGFloat = VelaTheme.Spacing.xl
         #else
         let sectionSpacing: CGFloat = VelaTheme.Spacing.xxl
         #endif
-        return VStack(alignment: .leading, spacing: sectionSpacing) {
+        return LazyVStack(alignment: .leading, spacing: sectionSpacing) {
             WideDetailHero(item: item, client: client, details: model.details, style: prefs.detailHeaderStyle) {
                 wideActionColumn
             }
@@ -182,12 +183,16 @@ struct ItemDetailView: View {
                     Image(systemName: "ellipsis")
                         #if os(macOS)
                         .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: moreSize, height: moreSize)
+                        .background(Color.white.opacity(0.14), in: .circle)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
                         #else
                         .font(.title3)
-                        #endif
                         .foregroundStyle(.primary)
                         .frame(width: moreSize, height: moreSize)
                         .glassEffect(.regular.interactive(), in: .circle)
+                        #endif
                 }
                 .menuIndicator(.hidden)
                 .buttonStyle(.velaPress)
@@ -220,14 +225,20 @@ struct ItemDetailView: View {
             Image(systemName: systemImage)
                 #if os(macOS)
                 .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: bounceTrigger)
+                .frame(width: size, height: size)
+                .background(Color.white.opacity(0.14), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
                 #else
                 .font(.title3)
-                #endif
                 .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.bounce, value: bounceTrigger)
                 .frame(width: size, height: size)
                 .glassEffect(.regular.interactive(), in: .circle)
+                #endif
         }
         .buttonStyle(.velaPress)
         #if os(macOS)
@@ -469,6 +480,27 @@ struct ItemDetailView: View {
             VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
                 Text("外部链接").font(.title3.weight(.semibold)).velaPageMargin()
                 ScrollView(.horizontal) {
+                    #if os(macOS)
+                    HStack(spacing: VelaTheme.Spacing.s) {
+                        ForEach(links) { link in
+                            Button { openURL(link.url) } label: {
+                                HStack(spacing: 5) {
+                                    Text(link.name)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.caption2.weight(.bold))
+                                        .opacity(0.7)
+                                }
+                                .font(.subheadline.weight(.medium))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 7)
+                                .background(Color.primary.opacity(0.06), in: .capsule)
+                                .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.6))
+                            }
+                            .buttonStyle(.velaPress)
+                        }
+                    }
+                    .velaPageMargin()
+                    #else
                     GlassEffectContainer(spacing: 8) {
                         HStack(spacing: VelaTheme.Spacing.s) {
                             ForEach(links) { link in
@@ -489,6 +521,7 @@ struct ItemDetailView: View {
                         }
                     }
                     .velaPageMargin()
+                    #endif
                 }
                 .scrollClipDisabled()
                 .velaHideHorizontalScrollIndicators()
@@ -642,6 +675,21 @@ private struct DetailBackdrop: View {
         ZStack {
             if colorScheme == .dark {
                 Color.black
+                #if os(macOS)
+                // macOS 避免在滚动内容背后常驻全屏 60pt 实时高斯模糊，改用零开销海报主色深色渐变。
+                if let darkTone {
+                    LinearGradient(
+                        stops: [
+                            .init(color: darkTone, location: 0),
+                            .init(color: darkTone.opacity(0.45), location: 0.42),
+                            .init(color: .black, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .transition(.opacity)
+                }
+                #else
                 if let darkTone {
                     LinearGradient(colors: [darkTone, .black], startPoint: .top, endPoint: .bottom)
                         .transition(.opacity)
@@ -650,6 +698,7 @@ private struct DetailBackdrop: View {
                     .blur(radius: 60)
                     .opacity(0.45)
                 LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+                #endif
             } else {
                 Color.homeBackground
                 #if os(macOS)

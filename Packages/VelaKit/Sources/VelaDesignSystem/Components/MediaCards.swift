@@ -21,6 +21,7 @@ public struct CachedImage<Placeholder: View>: View {
             if let image = currentImage {
                 Image(decorative: image, scale: 1)
                     .resizable()
+                    .interpolation(.medium)
                     .aspectRatio(contentMode: contentMode)
                     .transition(.opacity)
             } else {
@@ -160,16 +161,21 @@ public struct PosterCard: View {
     @ViewBuilder
     private var topBadge: some View {
         if display.showUnplayedCount, let count = badges.unplayedCount, count > 0 {
-            // 未看集数：磨砂暗色胶囊，超过 99 显示「99+」。
+            // 未看集数：超过 99 显示「99+」。macOS 避免在滚动卡片内叠加几十个实时背景模糊层，改用高对比半透明暗底。
             Text(count > 99 ? "99+" : "\(count)")
                 .font(.caption2.weight(.bold).monospacedDigit())
                 .foregroundStyle(.white)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 22, minHeight: 22)
+                #if os(macOS)
+                .background(Color.black.opacity(0.68), in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                #else
                 .background(.ultraThinMaterial, in: .capsule)
                 .background(.black.opacity(0.35), in: .capsule)
                 .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
                 .environment(\.colorScheme, .dark)
+                #endif
                 .padding(6)
                 .accessibilityLabel("\(count) 集未看")
         } else if display.showPlayedMark, badges.isPlayed {
@@ -177,7 +183,9 @@ public struct PosterCard: View {
                 .font(.title3)
                 .symbolRenderingMode(.palette)
                 .foregroundStyle(.white, VelaTheme.accent)
+                #if !os(macOS)
                 .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                #endif
                 .padding(6)
                 .accessibilityLabel("已看")
         }
@@ -191,10 +199,15 @@ public struct PosterCard: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
+                #if os(macOS)
+                .background(Color.black.opacity(0.68), in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                #else
                 .background(.ultraThinMaterial, in: .capsule)
                 .background(.black.opacity(0.35), in: .capsule)
                 .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
                 .environment(\.colorScheme, .dark)
+                #endif
                 .padding(6)
         }
     }
@@ -212,10 +225,15 @@ public struct PosterCard: View {
             }
             .padding(.horizontal, 6.5)
             .padding(.vertical, 3)
+            #if os(macOS)
+            .background(Color.black.opacity(0.68), in: .capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+            #else
             .background(.ultraThinMaterial, in: .capsule)
             .background(.black.opacity(0.38), in: .capsule)
             .overlay(Capsule().strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
             .environment(\.colorScheme, .dark)
+            #endif
             .padding(6)
             .accessibilityLabel("评分 \(rating.formatted(.number.precision(.fractionLength(1))))")
         }
@@ -252,10 +270,15 @@ public struct LandscapeCard: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
+                            #if os(macOS)
+                            .background(Color.black.opacity(0.68), in: .capsule)
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                            #else
                             .background(.ultraThinMaterial, in: .capsule)
                             .background(.black.opacity(0.38), in: .capsule)
                             .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.5))
                             .environment(\.colorScheme, .dark)
+                            #endif
                             .padding(8)
                     }
                 }

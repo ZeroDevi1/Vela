@@ -140,7 +140,8 @@ struct DownloadButton: View {
                         .foregroundStyle(records.contains(where: { $0.state == .completed }) ? VelaTheme.accentLight : .white)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 36, height: 36)
-                        .glassEffect(.regular.interactive(), in: .circle)
+                        .background(Color.white.opacity(0.14), in: .circle)
+                        .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
                 }
                 .buttonStyle(.velaPress)
                 .help("下载")

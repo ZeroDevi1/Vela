@@ -103,7 +103,11 @@ public final class ImagePipeline: Sendable {
         private let cache: NSCache<NSURL, CGImage> = {
             let cache = NSCache<NSURL, CGImage>()
             let budget = Int64(ProcessInfo.processInfo.physicalMemory / 32)
+            #if os(macOS)
+            cache.totalCostLimit = Int(min(max(budget, 128 * 1024 * 1024), 512 * 1024 * 1024))
+            #else
             cache.totalCostLimit = Int(min(max(budget, 64 * 1024 * 1024), 256 * 1024 * 1024))
+            #endif
             return cache
         }()
 

@@ -224,10 +224,15 @@ private struct CardHover: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(macOS)
+        // 纯 GPU transform + 高光描边，避免每张卡片常驻离屏 shadow 滤镜拖慢滚动帧率。
         content
-            .scaleEffect(hovering ? 1.025 : 1)
-            .shadow(color: .black.opacity(hovering ? 0.22 : 0), radius: 10, y: 5)
-            .animation(.snappy(duration: 0.16), value: hovering)
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(.white.opacity(hovering ? 0.34 : 0), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .scaleEffect(hovering ? 1.022 : 1)
+            .animation(.easeOut(duration: 0.14), value: hovering)
             .onHover { hovering = $0 }
         #else
         content
