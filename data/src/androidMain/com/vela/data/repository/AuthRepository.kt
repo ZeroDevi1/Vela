@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -106,7 +107,6 @@ class AuthRepository(private val context: Context) {
 
     init {
         observeActiveSession()
-            .onEach { cachedSnapshot = it }
             .launchIn(scope)
         startAutoRouting()
     }
@@ -430,7 +430,17 @@ class AuthRepository(private val context: Context) {
             savedServers = currentSavedServers,
             activeServerId = selectedServerId
         )
+    }.onEach { snapshot ->
+        cachedSnapshot = snapshot
     }
+
+    /**
+     * 在 IO 线程读取当前持久化会话并同步刷新内存缓存，供冷启动等依赖首帧完整状态的场景使用。
+     */
+    suspend fun loadActiveSessionSnapshot(): ActiveSessionSnapshot =
+        withContext(Dispatchers.IO) {
+            observeActiveSession().first()
+        }
 
     fun getActiveSessionSnapshot(): ActiveSessionSnapshot {
         return cachedSnapshot ?: ActiveSessionSnapshot(

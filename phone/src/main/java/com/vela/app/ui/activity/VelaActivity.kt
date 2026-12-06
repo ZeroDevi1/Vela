@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import androidx.activity.ComponentActivity
@@ -39,10 +40,12 @@ import com.vela.app.ui.navigation.AppNavigation
 import com.vela.app.ui.splash.SplashScreen
 import com.vela.app.ui.splash.SplashViewModel
 import com.vela.auth.AuthStateManager
+import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepositoryProvider
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 @UnstableApi
@@ -51,7 +54,7 @@ class VelaActivity : ComponentActivity() {
     private var openMusic by mutableStateOf(false)
     private var currentDarkTheme: Boolean = true
     private var appliedWindowBackgroundDarkTheme: Boolean? = null
-    private var startupSessionLoaded by mutableStateOf(false)
+    private var startupSessionSnapshot by mutableStateOf<AuthRepository.ActiveSessionSnapshot?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -102,21 +105,38 @@ class VelaActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch {
-            // 冷启动时先加载持久化会话并确保已保存服务器处于激活态，避免 NavHost 误落入服务器选择页。
+            // 冷启动时在 IO 线程加载持久化会话并刷新内存缓存，确保 NavHost 首帧不会因竞态误落入服务器连接页。
             val authRepository = AuthRepositoryProvider.getInstance(this@VelaActivity)
-            val snapshot = runCatching { authRepository.observeActiveSession().first() }.getOrNull()
+            var snapshot = runCatching { authRepository.loadActiveSessionSnapshot() }
+                .onFailure { error ->
+                    Log.w(TAG, "Failed to load persisted auth session on startup", error)
+                }
+                .getOrNull()
             if (snapshot != null && snapshot.savedServers.isNotEmpty()) {
                 val hasActive = snapshot.activeServerId != null &&
                     snapshot.savedServers.any { it.id == snapshot.activeServerId }
                 if (!hasActive) {
                     val preferred = snapshot.savedServers.firstOrNull { !it.isPrivate }
                         ?: snapshot.savedServers.first()
-                    runCatching { authRepository.switchServer(preferred.id) }
-                    runCatching { authRepository.observeActiveSession().first() }
+                    runCatching {
+                        withContext(Dispatchers.IO) {
+                            authRepository.switchServer(preferred.id)
+                        }
+                    }.onFailure { error ->
+                        Log.w(TAG, "Failed to activate saved server on startup", error)
+                    }
+                    snapshot = runCatching { authRepository.loadActiveSessionSnapshot() }
+                        .onFailure { error ->
+                            Log.w(TAG, "Failed to reload auth session after switching server", error)
+                        }
+                        .getOrNull()
+                        ?: snapshot
                 }
             }
-            authStateManager.checkAuthenticationState()
-            startupSessionLoaded = true
+            withContext(Dispatchers.IO) {
+                authStateManager.checkAuthenticationState()
+            }
+            startupSessionSnapshot = snapshot ?: authRepository.getActiveSessionSnapshot()
             authCheckCompleted.set(true)
         }
 
@@ -137,8 +157,9 @@ class VelaActivity : ComponentActivity() {
                 else -> systemDark
             }
             VelaTheme(darkTheme = darkTheme) {
-                LaunchedEffect(startupSessionLoaded) {
-                    if (startupSessionLoaded) {
+                val initialSessionSnapshot = startupSessionSnapshot
+                LaunchedEffect(initialSessionSnapshot != null) {
+                    if (initialSessionSnapshot != null) {
                         withFrameNanos { }
                         firstComposeCommitted.set(true)
                     }
@@ -158,8 +179,12 @@ class VelaActivity : ComponentActivity() {
                     val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
 
                     Box(modifier = Modifier.fillMaxSize()) {
-                        if (startupSessionLoaded) {
-                            AppNavigation(openMusic = openMusic, onMusicOpened = { openMusic = false })
+                        if (initialSessionSnapshot != null) {
+                            AppNavigation(
+                                initialSessionSnapshot = initialSessionSnapshot,
+                                openMusic = openMusic,
+                                onMusicOpened = { openMusic = false }
+                            )
                         }
                         if (shouldShowSplash) {
                             SplashScreen(
@@ -231,6 +256,7 @@ class VelaActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "VelaActivity"
         private const val PREFS_NAME = "vela_app_prefs"
         private const val KEY_NOTIFICATION_PERMISSION_PROMPTED = "notification_permission_prompted"
     }

@@ -34,6 +34,7 @@ import com.vela.app.ui.player.findActivity
 import com.vela.app.ui.screens.dashboard.DashboardContainer
 import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.data.network.ServerLineSwitchReason
+import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.shared.R
@@ -286,7 +287,11 @@ private fun NavController.openMediaItem(item: BaseItemDto, mergeVersions: Boolea
 
 @UnstableApi
 @Composable
-fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
+fun AppNavigation(
+    initialSessionSnapshot: AuthRepository.ActiveSessionSnapshot? = null,
+    openMusic: Boolean = false,
+    onMusicOpened: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val context = LocalContext.current
     val authRepository = remember(context) { AuthRepositoryProvider.getInstance(context) }
@@ -369,9 +374,11 @@ fun AppNavigation(openMusic: Boolean = false, onMusicOpened: () -> Unit = {}) {
 
     // 参考 Vela for iOS：有已保存服务器时直接进入当前服务器主界面（取消首页选服务器环节），
     // 仅在首次使用或已清空全部服务器时进入添加服务器页。
-    val initialSessionSnapshot = remember(authRepository) { authRepository.getActiveSessionSnapshot() }
-    val initialStartDestination = remember(initialSessionSnapshot) {
-        if (initialSessionSnapshot.savedServers.isNotEmpty()) "dashboard" else "server_connection"
+    val resolvedInitialSessionSnapshot = remember(authRepository, initialSessionSnapshot) {
+        initialSessionSnapshot ?: authRepository.getActiveSessionSnapshot()
+    }
+    val initialStartDestination = remember(resolvedInitialSessionSnapshot) {
+        if (resolvedInitialSessionSnapshot.savedServers.isNotEmpty()) "dashboard" else "server_connection"
     }
 
     NavHost(
