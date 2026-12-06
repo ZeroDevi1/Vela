@@ -664,23 +664,7 @@ struct PlayerControlsView: View {
                         .font(.headline.weight(.semibold))
                         .lineLimit(1)
                     if let hdr = session.dynamicRangeLabel {
-                        let isDolby = hdr.localizedCaseInsensitiveContains("Dolby")
-                        Text(hdr)
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .tracking(0.3)
-                            .lineLimit(1)
-                            .foregroundStyle(isDolby ? Color(red: 1.0, green: 0.86, blue: 0.56) : Color.white.opacity(0.92))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2.5)
-                            .fixedSize()
-                            .background(
-                                Capsule()
-                                    .fill(isDolby ? Color.orange.opacity(0.22) : Color.white.opacity(0.14))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(isDolby ? Color.orange.opacity(0.45) : Color.white.opacity(0.28), lineWidth: 0.6)
-                            )
+                        dynamicRangeBadge(hdr)
                     }
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -695,6 +679,23 @@ struct PlayerControlsView: View {
         .buttonStyle(.plain)
         .accessibilityHint("查看单集信息")
         .playerPanelPopover([.episodeInfo], panel: $panel, session: session, arrowEdge: .top)
+    }
+
+    private func dynamicRangeBadge(_ hdr: String) -> some View {
+        let isDolby = hdr.localizedCaseInsensitiveContains("Dolby")
+        let textColor: Color = isDolby ? Color(red: 1.0, green: 0.86, blue: 0.56) : Color.white.opacity(0.92)
+        let fillColor: Color = isDolby ? Color.orange.opacity(0.22) : Color.white.opacity(0.14)
+        let strokeColor: Color = isDolby ? Color.orange.opacity(0.45) : Color.white.opacity(0.28)
+        return Text(hdr)
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .tracking(0.3)
+            .lineLimit(1)
+            .foregroundStyle(textColor)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .fixedSize()
+            .background(Capsule().fill(fillColor))
+            .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.6))
     }
 
     /// 串流画质 / 剧集或分段 / 音轨 / 字幕（与 Android 版顺序一致）。
