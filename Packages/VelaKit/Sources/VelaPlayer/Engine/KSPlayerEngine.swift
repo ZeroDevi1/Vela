@@ -23,6 +23,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     public private(set) var bufferedRanges: [ClosedRange<TimeInterval>] = []
     public private(set) var pendingSeekPosition: TimeInterval?
     public private(set) var isPrebufferingSeek = false
+    public private(set) var seekTransitionOpacity: Double = 0
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
@@ -59,6 +60,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored private var seekPrefetchToken: KSMEPlayer.SeekPrefetchToken?
     @ObservationIgnored private var prefetchWaiter: SignalWaiter?
     @ObservationIgnored private var playableWaiter: SignalWaiter?
+    @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
+    @ObservationIgnored private var savedPlaybackVolume: Float?
     @ObservationIgnored private var seekRevision = UUID()
     @ObservationIgnored private var isLocalMedia = false
     @ObservationIgnored private var pollTimer: Timer?
@@ -247,6 +250,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     public func pause() {
         wantsPlay = false
         interruptSeekWaiters()
+        restoreTransitionImmediately()
         player?.pause()
         updateStatus()
     }
@@ -288,17 +292,20 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         // FFmpeg 同时只保留一个 seek 回调。先等当前跳转返回，再处理最新目标，避免回调被覆盖。
         while let target = pendingSeekPosition, !Task.isCancelled {
             let revision = seekRevision
-            // 正在流畅播放且跳转目标是未缓存的远端位置时：保持当前画面与声音正常播放，
-            // 由后台独立连接按容器精确索引把目标关键帧预读进磁盘，事件驱动 0ms 唤醒后瞬间切换。
+            let currentAhead = max(0, player.playableTime - currentTime)
+            let canPrefetchWithoutStarving = player.hasDedicatedPrefetch || currentAhead >= 3.0
+            // 正在流畅播放且跳转目标是未缓存的远端位置时：保持当前画面与声音持续正常播放，
+            // 由后台独立连接按容器真实关键帧索引把目标完整区间预读进磁盘，事件驱动 0ms 唤醒后平滑淡入切帧。
             if !isLocalMedia, wantsPlay, player.playbackState == .playing, player.loadState == .playable,
-               player.supportsSeekPrefetch, !player.isTimeBuffered(target, seconds: 1.2) {
+               player.supportsSeekPrefetch, canPrefetchWithoutStarving, !player.isTimeBuffered(target, seconds: 1.5) {
                 isPrebufferingSeek = true
                 updateStatus()
+                var prefetchReachedReady = false
                 await withCheckedContinuation { continuation in
                     let waiter = SignalWaiter(continuation: continuation)
                     prefetchWaiter = waiter
                     let timeoutTask = Task { [weak waiter] in
-                        try? await Task.sleep(for: .milliseconds(2500))
+                        try? await Task.sleep(for: .milliseconds(8000))
                         waiter?.signal()
                     }
                     waiter.onComplete = { timeoutTask.cancel() }
@@ -307,26 +314,52 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                     }) {
                         seekPrefetchToken = token
                         if player.isSeekPrefetchReady(token) {
+                            prefetchReachedReady = true
                             waiter.signal()
                         }
                     } else {
                         waiter.signal()
                     }
                 }
-                if let token = seekPrefetchToken {
-                    player.cancelSeekPrefetch(token)
-                    seekPrefetchToken = nil
+                if let token = seekPrefetchToken, !prefetchReachedReady {
+                    prefetchReachedReady = player.isSeekPrefetchReady(token)
                 }
                 prefetchWaiter = nil
                 isPrebufferingSeek = false
-                guard !Task.isCancelled else { return }
-                guard revision == seekRevision else { continue }
+                guard !Task.isCancelled else {
+                    restoreTransitionImmediately()
+                    return
+                }
+                guard revision == seekRevision else {
+                    if let token = seekPrefetchToken {
+                        player.cancelSeekPrefetch(token)
+                        seekPrefetchToken = nil
+                    }
+                    continue
+                }
+                // 命中预读后保留 priorityPrefetch 继续填充后续区间，直至本次跳转完成后由新位置自然接管。
+                if !prefetchReachedReady, let token = seekPrefetchToken {
+                    player.cancelSeekPrefetch(token)
+                    seekPrefetchToken = nil
+                }
             }
 
-            // 本地文件或已落盘命中的目标采用极短 0.25s 起播门槛，把切解码器的静帧窗口压到极限；
-            // 未命中缓存的远端位置保留 0.8s 缓冲以防刚起播即二次卡顿。
-            let cachedAtTarget = isLocalMedia || player.isTimeBuffered(target, seconds: 1.0)
-            options?.seekForwardBufferDuration = cachedAtTarget ? 0.25 : 0.8
+            // 本地文件或已落盘命中的目标采用极短 0.15s 起播门槛，把切解码器的静帧窗口压到极限；
+            // 未命中缓存的远端位置保留 0.7s 缓冲以防刚起播即二次卡顿。
+            let cachedAtTarget = isLocalMedia || player.isTimeBuffered(target, seconds: 1.2)
+            options?.seekForwardBufferDuration = cachedAtTarget ? 0.15 : 0.7
+
+            // 切帧瞬间执行电影级微淡出（暗场 0.88 + 音频平滑降到 0），彻底遮蔽切解码器与首帧硬解窗口。
+            let usedFadeTransition = wantsPlay && player.playbackState == .playing
+            if usedFadeTransition {
+                beginSeekFadeOut(player: player)
+                await rampVolume(of: player, to: 0, durationMs: cachedAtTarget ? 75 : 90, revision: revision)
+                guard !Task.isCancelled else {
+                    restoreTransitionImmediately()
+                    return
+                }
+                guard revision == seekRevision else { continue }
+            }
 
             if isImageSubtitle {
                 activeSubtitleParts = []
@@ -340,20 +373,23 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 }
                 updateStatus()
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                restoreTransitionImmediately()
+                return
+            }
             seekAttempt = nil
             guard revision == seekRevision else { continue }
 
             if status == .ended { status = .paused }
             if wantsPlay {
                 player.play()
-                // 等首批对齐帧就绪（由 changeLoadState 事件即时唤醒，无轮询），避免跳转态提前结束导致界面闪烁。
+                // 等首批对齐帧就绪（由 changeLoadState 事件即时唤醒，无轮询），避免跳转态提前结束或淡入露出冻帧。
                 if finished, player.loadState != .playable {
                     await withCheckedContinuation { continuation in
                         let waiter = SignalWaiter(continuation: continuation)
                         playableWaiter = waiter
                         let timeoutTask = Task { [weak waiter] in
-                            try? await Task.sleep(for: .milliseconds(1500))
+                            try? await Task.sleep(for: .milliseconds(3500))
                             waiter?.signal()
                         }
                         waiter.onComplete = { timeoutTask.cancel() }
@@ -362,13 +398,21 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                         }
                     }
                     playableWaiter = nil
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else {
+                        restoreTransitionImmediately()
+                        return
+                    }
                     guard revision == seekRevision else { continue }
                 }
             } else {
+                restoreTransitionImmediately()
                 player.pause()
             }
 
+            if let token = seekPrefetchToken {
+                player.cancelSeekPrefetch(token)
+                seekPrefetchToken = nil
+            }
             pendingSeekPosition = nil
             seekTask = nil
             if finished {
@@ -378,8 +422,72 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 bufferedTime = (playable.isFinite && playable >= currentTime) ? playable : currentTime
                 bufferedRanges = player.bufferedTimeRanges
             }
+            if usedFadeTransition, wantsPlay {
+                finishSeekFadeIn(player: player, revision: revision)
+            } else {
+                restoreTransitionImmediately()
+            }
             updateStatus()
             return
+        }
+    }
+
+    private func beginSeekFadeOut(player: KSMEPlayer) {
+        audioFadeTask?.cancel()
+        audioFadeTask = nil
+        if savedPlaybackVolume == nil {
+            savedPlaybackVolume = player.playbackVolume > 0.01 ? player.playbackVolume : 1
+        }
+        seekTransitionOpacity = 0.88
+    }
+
+    private func rampVolume(of player: KSMEPlayer, to target: Float, durationMs: Int, revision: UUID) async {
+        let start = player.playbackVolume
+        guard !isMuted, abs(start - target) > 0.01 else {
+            player.playbackVolume = target
+            return
+        }
+        let steps = 5
+        let stepMs = max(10, durationMs / steps)
+        for i in 1...steps {
+            try? await Task.sleep(for: .milliseconds(stepMs))
+            guard !Task.isCancelled, seekRevision == revision else { return }
+            let t = Float(i) / Float(steps)
+            player.playbackVolume = start + (target - start) * t
+        }
+        player.playbackVolume = target
+    }
+
+    private func finishSeekFadeIn(player: KSMEPlayer, revision: UUID) {
+        let restore = savedPlaybackVolume ?? 1
+        savedPlaybackVolume = nil
+        seekTransitionOpacity = 0
+        audioFadeTask?.cancel()
+        audioFadeTask = Task { [weak self, weak player] in
+            guard let self, let player else { return }
+            if self.isMuted {
+                player.playbackVolume = restore
+                return
+            }
+            let start = player.playbackVolume
+            let steps = 6
+            for i in 1...steps {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled, self.seekRevision == revision else { return }
+                let t = Float(i) / Float(steps)
+                player.playbackVolume = start + (restore - start) * t
+            }
+            player.playbackVolume = restore
+        }
+    }
+
+    private func restoreTransitionImmediately() {
+        audioFadeTask?.cancel()
+        audioFadeTask = nil
+        seekTransitionOpacity = 0
+        if let restore = savedPlaybackVolume {
+            player?.playbackVolume = restore
+            savedPlaybackVolume = nil
         }
     }
 
@@ -387,6 +495,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         seekTask?.cancel()
         seekTask = nil
         interruptSeekWaiters()
+        restoreTransitionImmediately()
         isPrebufferingSeek = false
         seekAttempt?.complete(false)
         seekAttempt = nil

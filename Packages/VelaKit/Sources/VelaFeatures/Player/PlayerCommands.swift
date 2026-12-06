@@ -58,6 +58,9 @@ public struct PlayerCommands: Commands {
         Button(controller.engine.isMuted ? "取消静音" : "静音") { controller.engine.setMuted(!controller.engine.isMuted) }
             .keyboardShortcut("m", modifiers: [])
         // Mac 的画中画是置顶小窗（`MiniPlayerWindow`）。
+        Button(controller.isAlwaysOnTop ? "取消窗口置顶" : "窗口置顶") { controller.toggleAlwaysOnTop() }
+            .keyboardShortcut("t", modifiers: [.command, .option])
+            .disabled(controller.isMiniWindow)
         Button(controller.isMiniWindow ? "退出画中画" : "画中画") { controller.requestPictureInPictureToggle() }
             .keyboardShortcut("p", modifiers: [.command, .option])
         // 系统画中画：可浮在其他应用的全屏空间之上（置顶小窗做不到），只支持系统内核，字幕靠码流字幕轨。

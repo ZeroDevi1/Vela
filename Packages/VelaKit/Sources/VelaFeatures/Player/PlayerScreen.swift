@@ -55,6 +55,9 @@ public struct PlayerScreen: View {
                     .allowsHitTesting(false)
             }
 
+            // 跳转切帧瞬间的电影级暗场微过渡层（独立订阅，仅操作单层 GPU 透明度，零视图树重绘）。
+            SeekTransitionVeil(controller: session.controller)
+
             // 「进度条预览：全屏模式」：拖动时预览帧铺满画面，提取为独立子视图以免 `scrubPreview.image` 刷新整页。
             if session.controller.isScrubbing, app.playerPreferences.scrubPreview == .fullscreen {
                 FullscreenScrubPreview(controller: session.controller)
@@ -126,7 +129,16 @@ public struct PlayerScreen: View {
         #if os(iOS)
         .onAppear(perform: adoptSession)
         #else
-        .background(PlayerWindowReader { window = $0 })
+        .background(PlayerWindowReader { captured in
+            window = captured
+            if let captured {
+                applyWindowPinning(to: captured, pinned: session.controller.isAlwaysOnTop)
+            }
+        })
+        .onChange(of: session.controller.isAlwaysOnTop) { _, pinned in
+            guard let window else { return }
+            applyWindowPinning(to: window, pinned: pinned)
+        }
         .onChange(of: session.controller.isMiniWindow) { _, mini in
             guard let window else { return }
             if mini {
@@ -134,6 +146,7 @@ public struct PlayerScreen: View {
                 miniWindow.enter(window, videoSize: session.controller.engine.videoSize)
             } else {
                 miniWindow.exit()
+                applyWindowPinning(to: window, pinned: session.controller.isAlwaysOnTop)
             }
         }
         // 小窗里放不下错误卡片与重试按钮：出错时回到播放器窗口。
@@ -163,6 +176,7 @@ public struct PlayerScreen: View {
             arrowHold.cancel()
             rightClicks.cancel()
             miniWindow.teardown()
+            window?.level = .normal
         }
         #endif
         #if os(iOS)
@@ -281,6 +295,12 @@ public struct PlayerScreen: View {
     #endif
 
     #if os(macOS)
+    /// 应用 macOS 播放窗口置顶（小窗模式下由 `MiniPlayerWindow` 统一维护 `.floating`）。
+    private func applyWindowPinning(to window: NSWindow, pinned: Bool) {
+        guard !session.controller.isMiniWindow else { return }
+        window.level = pinned ? .floating : .normal
+    }
+
     /// 窗口模式下 Esc 到不了菜单栏的快捷键（SwiftUI 宿主视图先处理掉了），在本窗口的按键事件进入分发前拦截。
     /// 只处理不带修饰键、发往本播放器窗口的 Esc；面板打开时交给面板（Esc 关闭面板）。
     private func installEscapeMonitor() {
@@ -513,6 +533,20 @@ private struct PlayerWindowReader: NSViewRepresentable {
     }
 }
 #endif
+
+/// 独立订阅 `engine.seekTransitionOpacity`，在跳转切帧瞬间以轻量 GPU 暗场淡出/淡入掩盖切解码器的静帧。
+private struct SeekTransitionVeil: View {
+    let controller: PlayerController
+
+    var body: some View {
+        let opacity = controller.engine.seekTransitionOpacity
+        Color.black
+            .opacity(opacity)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(opacity > 0 ? .easeIn(duration: 0.085) : .easeOut(duration: 0.17), value: opacity)
+    }
+}
 
 /// 独立订阅 `scrubPreview.image`，避免全屏预览换帧时重建 `PlayerScreen`。
 private struct FullscreenScrubPreview: View {

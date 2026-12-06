@@ -72,6 +72,8 @@ public final class PlayerController {
     /// 另有菜单项「系统画中画」（`requestSystemPictureInPicture`）：只支持系统内核的原生画中画（样本缓冲区画中画在
     /// macOS 上不随小窗缩放，见 PLAN 第 13 轮），字幕靠码流自带的字幕轨（`manifestSubtitle`）。
     public var isMiniWindow = false
+    /// macOS 常规播放窗口置顶（浮在其他普通应用窗口之上）；退出画中画小窗后仍保持该状态。
+    public var isAlwaysOnTop = false
     #endif
     /// 当前字幕在码流自带字幕组中的位置（序号与名称，见 `ManifestSubtitleSelecting`）；没有对应轨时返回 nil。
     /// 由会话提供，系统画中画（macOS）开始时据此选中字幕轨。
@@ -555,6 +557,12 @@ public final class PlayerController {
     public func requestSystemPictureInPicture() {
         isMiniWindow = false
         pictureInPictureToggleRequest &+= 1
+    }
+
+    /// 切换 macOS 播放窗口置顶并弹出轻提示。
+    public func toggleAlwaysOnTop() {
+        isAlwaysOnTop.toggle()
+        flash(isAlwaysOnTop ? "窗口已置顶" : "已取消窗口置顶", symbol: isAlwaysOnTop ? "pin.fill" : "pin.slash")
     }
     #endif
 

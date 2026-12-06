@@ -18,6 +18,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public private(set) var bufferedRanges: [ClosedRange<TimeInterval>] = []
     public private(set) var pendingSeekPosition: TimeInterval?
     public let isPrebufferingSeek = false
+    public private(set) var seekTransitionOpacity: Double = 0
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
@@ -36,6 +37,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     public let player = AVPlayer()
     @ObservationIgnored private var seekRevision = UUID()
+    @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
     @ObservationIgnored private var wantsPlay = false
     @ObservationIgnored private var activeSource: PlaybackSource?
     @ObservationIgnored private var timeObserver: Any?
@@ -138,6 +140,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     public func pause() {
         wantsPlay = false
+        restoreTransitionImmediately()
         player.pause()
         if pendingSeekPosition != nil {
             status = .paused
@@ -161,10 +164,15 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         let targetBufferEnd = Self.bufferEnd(in: item, at: time)
         let targetAlreadyBuffered = isLocalFile || (targetBufferEnd.map { $0 - target >= 0.5 } ?? false)
 
-        // 未缓冲的网络跳转先同步暂停，彻底消除 AVPlayer seek 期间画面停住但声音尾音继续播放；
+        // 未缓冲的网络跳转先做 75ms 音频与画面微淡出再同步暂停，消除生硬断音与画停声播；
         // 已在缓冲区内或本地文件直接热跳转，不暂停管线，达到毫秒级响应。
         let pausedForColdSeek = !targetAlreadyBuffered && wantsPlay && player.timeControlStatus != .paused
         if pausedForColdSeek {
+            if !forMusic {
+                seekTransitionOpacity = 0.82
+                await rampAudioVolume(to: 0, durationMs: 75, revision: revision)
+                guard seekRevision == revision, !Task.isCancelled else { return }
+            }
             player.pause()
             status = .buffering
         }
@@ -191,15 +199,69 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             if pausedForColdSeek || player.timeControlStatus == .paused {
                 player.play()
             }
+            if pausedForColdSeek, player.timeControlStatus == .playing {
+                finishSeekFadeIn(revision: revision)
+            }
         } else {
+            restoreTransitionImmediately()
             player.pause()
         }
         apply(timeControlStatus: player.timeControlStatus)
     }
 
+    private func rampAudioVolume(to target: Float, durationMs: Int, revision: UUID) async {
+        audioFadeTask?.cancel()
+        audioFadeTask = nil
+        let start = player.volume
+        guard abs(start - target) > 0.01, !isMuted else {
+            player.volume = target
+            return
+        }
+        let steps = 5
+        let stepNs = max(10, durationMs / steps)
+        for i in 1...steps {
+            try? await Task.sleep(for: .milliseconds(stepNs))
+            guard seekRevision == revision, !Task.isCancelled else { return }
+            let t = Float(i) / Float(steps)
+            player.volume = start + (target - start) * t
+        }
+        player.volume = target
+    }
+
+    private func finishSeekFadeIn(revision: UUID? = nil) {
+        guard seekTransitionOpacity > 0 || player.volume < 0.99 else { return }
+        seekTransitionOpacity = 0
+        let targetRevision = revision ?? seekRevision
+        audioFadeTask?.cancel()
+        audioFadeTask = Task { [weak self] in
+            guard let self else { return }
+            let start = self.player.volume
+            if self.isMuted || start >= 0.99 {
+                self.player.volume = 1
+                return
+            }
+            let steps = 6
+            for i in 1...steps {
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled, self.seekRevision == targetRevision else { return }
+                let t = Float(i) / Float(steps)
+                self.player.volume = start + (1 - start) * t
+            }
+            self.player.volume = 1
+        }
+    }
+
+    private func restoreTransitionImmediately() {
+        audioFadeTask?.cancel()
+        audioFadeTask = nil
+        seekTransitionOpacity = 0
+        if player.volume != 1 { player.volume = 1 }
+    }
+
     private func cancelSeek() {
         seekRevision = UUID()
         pendingSeekPosition = nil
+        restoreTransitionImmediately()
         player.currentItem?.cancelPendingSeeks()
     }
 
@@ -524,9 +586,12 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         }
         let previous = status
         switch timeControlStatus {
-        case .playing: status = .playing
+        case .playing:
+            status = .playing
+            finishSeekFadeIn()
         case .waitingToPlayAtSpecifiedRate: status = .buffering
         case .paused:
+            if pendingSeekPosition == nil { restoreTransitionImmediately() }
             if status != .ended && status != .loading {
                 status = .paused
             }

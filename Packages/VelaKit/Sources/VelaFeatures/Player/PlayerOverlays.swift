@@ -201,11 +201,14 @@ struct PlaybackStateOverlay: View {
                     Text(engine.isPrebufferingSeek ? "预缓冲至" : "跳转至")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(1)
                     Text(PlayerTime.format(target))
                         .font(.subheadline.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
+                        .lineLimit(1)
                         .contentTransition(.numericText())
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 9)
                 .glassEffect(.regular, in: .capsule)
@@ -243,13 +246,16 @@ struct PlaybackStateOverlay: View {
                 Text(session.isSwitchingStream ? "切换码流" : "正在缓冲")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                 if let throughput, throughput > 8_000 {
                     Text(Self.formatSpeed(throughput / 8))
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(VelaTheme.accentLight)
+                        .lineLimit(1)
                         .contentTransition(.numericText())
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .glassEffect(.regular, in: .capsule)
@@ -316,7 +322,11 @@ enum PlayerLayout {
     /// 竖屏：标题行 + 进度行 + 下方按钮行；横屏按钮并入进度行，只有标题行 + 进度行，
     /// 若沿用竖屏的高度，横屏字幕会被抬到画面约 1/4 处。
     static func controlsBottomInset(landscape: Bool) -> CGFloat {
-        landscape ? 112 : 180
+        #if os(macOS)
+        148
+        #else
+        landscape ? 116 : 180
+        #endif
     }
 }
 

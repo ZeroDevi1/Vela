@@ -43,13 +43,14 @@ struct PlayerControlsView: View {
             if visible {
                 GeometryReader { proxy in
                     let landscape = proxy.size.width > proxy.size.height
+                    let compactWidth = proxy.size.width < 520
                     if controller.isLocked {
                         lockedOverlay(landscape: landscape)
                     } else {
                         #if os(macOS)
                         macControls
                         #else
-                        fullControls(landscape: landscape)
+                        fullControls(landscape: landscape, compact: compactWidth)
                         #endif
                     }
                 }
@@ -74,7 +75,7 @@ struct PlayerControlsView: View {
         return false
     }
 
-    private func fullControls(landscape: Bool) -> some View {
+    private func fullControls(landscape: Bool, compact: Bool) -> some View {
         let isGestureScrub = controller.isScrubbing && controller.scrubSource == .gesture
         let chrome: Double = controller.isScrubbing ? 0 : 1
         let edge: CGFloat = landscape ? 20 : 12
@@ -82,7 +83,7 @@ struct PlayerControlsView: View {
             && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
         return ZStack {
             VStack(spacing: 0) {
-                topSection(landscape: landscape)
+                topSection(landscape: landscape, compact: compact)
                     .opacity(chrome)
                     .overlay(alignment: .top) {
                         if showTopScrubTime {
@@ -97,14 +98,14 @@ struct PlayerControlsView: View {
             // 播放出错时中央显示错误与重试按钮，不再叠放传输控件与两侧按钮。
             if !hasFailed {
                 HStack {
-                    leftColumn(landscape: landscape)
+                    leftColumn(landscape: landscape, compact: compact)
                     Spacer(minLength: 0)
-                    if buttons.speed { speedControl(landscape: landscape) }
+                    if buttons.speed { speedControl(landscape: landscape, compact: compact) }
                 }
                 .padding(.horizontal, edge)
                 .opacity(chrome)
 
-                transportControls(landscape: landscape)
+                transportControls(landscape: landscape, compact: compact)
                     .opacity(chrome)
             }
         }
@@ -147,13 +148,15 @@ struct PlayerControlsView: View {
 
     // MARK: - 顶部
 
-    private func topSection(landscape: Bool) -> some View {
+    private func topSection(landscape: Bool, compact: Bool = false) -> some View {
         #if os(macOS)
         let size = Self.barButtonSize
+        let spacing: CGFloat = 8
         #else
-        let size: CGFloat = landscape ? 48 : 40
+        let size: CGFloat = compact ? 38 : (landscape ? 46 : 40)
+        let spacing: CGFloat = compact ? 7 : 10
         #endif
-        return HStack(spacing: landscape ? 10 : 4) {
+        return HStack(spacing: spacing) {
             #if os(macOS)
             // Esc 由菜单栏「播放」处理：全屏时先退出全屏。
             circleButton("xmark", label: "关闭播放器", size: size, action: onClose)
@@ -161,16 +164,28 @@ struct PlayerControlsView: View {
             circleButton("chevron.backward", label: "关闭播放器", size: size, action: onClose)
                 .keyboardShortcut(.cancelAction)
             #endif
-            if landscape, let logo = session.logoURL {
+            if landscape, !compact, let logo = session.logoURL {
                 CachedImage(url: logo, contentMode: .fit) { EmptyView() }
-                    .frame(maxWidth: 200, maxHeight: 48, alignment: .leading)
+                    .frame(maxWidth: 200, maxHeight: 44, alignment: .leading)
                     .padding(.leading, 6)
                     .accessibilityHidden(true)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 6)
             if session.canSwitchEngine {
                 engineBadge(size: size)
             }
+            #if os(macOS)
+            circleButton(
+                controller.isAlwaysOnTop ? "pin.fill" : "pin",
+                label: controller.isAlwaysOnTop ? "取消窗口置顶" : "窗口置顶",
+                size: size,
+                isActive: controller.isAlwaysOnTop
+            ) {
+                controller.toggleAlwaysOnTop()
+                controller.touchControls()
+            }
+            .help(controller.isAlwaysOnTop ? "取消窗口置顶（⌥⌘T）" : "窗口置顶（⌥⌘T）")
+            #endif
             if buttons.cast {
                 AirPlayButton()
                     .frame(width: size, height: size)
@@ -187,12 +202,15 @@ struct PlayerControlsView: View {
                     controller.requestPictureInPictureToggle()
                 }
             }
-            circleButton("info.circle", label: "媒体信息", size: size) { open(.info) }
-                .playerPanelPopover([.info], panel: $panel, session: session, arrowEdge: .bottom)
-            if buttons.zoom {
-                circleButton(controller.videoGravity.symbol, label: "画面比例：\(controller.videoGravity.title)", size: size) {
-                    controller.cycleVideoGravity()
-                    controller.touchControls()
+            // 窄屏竖屏时将次要顶栏按钮收纳到「更多」菜单，保证顶栏绝不挤压换行或被屏幕裁切。
+            if !compact {
+                circleButton("info.circle", label: "媒体信息", size: size) { open(.info) }
+                    .playerPanelPopover([.info], panel: $panel, session: session, arrowEdge: .bottom)
+                if buttons.zoom {
+                    circleButton(controller.videoGravity.symbol, label: "画面比例：\(controller.videoGravity.title)", size: size) {
+                        controller.cycleVideoGravity()
+                        controller.touchControls()
+                    }
                 }
             }
             #if os(iOS)
@@ -203,18 +221,23 @@ struct PlayerControlsView: View {
                 }
             }
             #endif
-            if buttons.chapters, session.chapters.count > 1 {
+            if !compact, buttons.chapters, session.chapters.count > 1 {
                 circleButton("book", label: "章节", size: size) { open(.chapters) }
                     .playerPanelPopover([.chapters], panel: $panel, session: session, arrowEdge: .bottom)
             }
             moreMenu(size: size)
                 .playerPanelPopover([.subtitleStyle, .subtitleDelay], panel: $panel, session: session, arrowEdge: .bottom)
         }
-        .padding(.horizontal, landscape ? 12 : 12)
+        #if os(macOS)
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        #else
+        .padding(.horizontal, landscape ? 16 : 14)
         .padding(.top, landscape ? 8 : 4)
+        #endif
     }
 
-    /// 当前内核的胶囊标签（与顶栏圆形按钮同源材质与描边），点按选择其他内核并从当前位置继续。
+    /// 当前内核的胶囊标签（与顶栏圆形按钮同源材质与描边），固定单行尺寸防止窄屏挤压换行。
     private func engineBadge(size: CGFloat) -> some View {
         let current = controller.engine.kind
         let dotColor: Color = current == .avFoundation ? VelaTheme.accentLight : VelaTheme.accentSecondary
@@ -224,13 +247,15 @@ struct PlayerControlsView: View {
             HStack(spacing: 5) {
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 5.5, height: 5.5)
                 Text(Self.badgeText(current))
-                    .font(.system(size: max(11, size * 0.32), weight: .bold, design: .rounded))
-                    .tracking(0.4)
+                    .font(.system(size: max(11, size * 0.31), weight: .bold, design: .rounded))
+                    .tracking(0.3)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, max(10, size * 0.28))
-            .frame(minWidth: size, minHeight: size)
+            .padding(.horizontal, max(9, size * 0.25))
+            .frame(height: size)
+            .fixedSize(horizontal: true, vertical: false)
             .background {
                 Capsule()
                     .fill(Self.buttonFill)
@@ -241,6 +266,7 @@ struct PlayerControlsView: View {
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
+        .fixedSize()
         .disabled(!session.canSwitchEngine)
         .accessibilityLabel("当前\(current.title)内核，点按切换内核")
     }
@@ -268,8 +294,19 @@ struct PlayerControlsView: View {
             if session.canSwitchEngine {
                 Menu("切换内核", systemImage: "arrow.left.arrow.right") { engineChoices }
             }
+            #if os(macOS)
+            Toggle(isOn: Binding(
+                get: { controller.isAlwaysOnTop },
+                set: { _ in controller.toggleAlwaysOnTop() }
+            )) {
+                Label("窗口置顶", systemImage: "pin")
+            }
+            #endif
             sleepTimerMenu
             Button("媒体信息", systemImage: "info.circle") { open(.info) }
+            if session.chapters.count > 1 {
+                Button("章节", systemImage: "book") { open(.chapters) }
+            }
             Picker("调整画面尺寸", systemImage: "aspectratio", selection: Binding(
                 get: { controller.videoGravity },
                 set: { controller.videoGravity = $0 }
@@ -454,9 +491,9 @@ struct PlayerControlsView: View {
 
     // MARK: - 两侧
 
-    private func leftColumn(landscape: Bool) -> some View {
-        let size: CGFloat = landscape ? 52 : 44
-        return VStack(spacing: 20) {
+    private func leftColumn(landscape: Bool, compact: Bool) -> some View {
+        let size: CGFloat = compact ? 40 : (landscape ? 50 : 44)
+        return VStack(spacing: compact ? 16 : 20) {
             if buttons.screenshot {
                 circleButton("camera", label: "截图", size: size) { session.captureScreenshot() }
             }
@@ -468,10 +505,10 @@ struct PlayerControlsView: View {
     }
 
     /// 右侧倍速：胶囊控制簇（上/下微调 0.25×，中间点按展开预设），呈现连贯的 iOS 悬浮控制感。
-    private func speedControl(landscape: Bool) -> some View {
-        let size: CGFloat = landscape ? 44 : 38
+    private func speedControl(landscape: Bool, compact: Bool) -> some View {
+        let size: CGFloat = compact ? 34 : (landscape ? 44 : 38)
         let rate = controller.engine.rate
-        return VStack(spacing: 4) {
+        return VStack(spacing: compact ? 3 : 4) {
             Button { stepSpeed(Self.speedStep) } label: {
                 Image(systemName: "plus")
                     .font(.system(size: size * 0.4, weight: .semibold))
@@ -496,9 +533,11 @@ struct PlayerControlsView: View {
             } label: {
                 Text("\(rate.formatted())×")
                     .font(.footnote.weight(rate == 1 ? .semibold : .bold).monospacedDigit())
+                    .lineLimit(1)
                     .foregroundStyle(rate == 1 ? Color.white : VelaTheme.accentLight)
                     .padding(.horizontal, 6)
-                    .frame(minWidth: size, minHeight: 30)
+                    .frame(minWidth: size, minHeight: compact ? 26 : 30)
+                    .fixedSize(horizontal: true, vertical: false)
                     .background(Capsule().fill(.white.opacity(rate == 1 ? 0.12 : 0.18)))
                     .contentShape(.capsule)
             }
@@ -534,18 +573,20 @@ struct PlayerControlsView: View {
 
     // MARK: - 中央
 
-    private func transportControls(landscape: Bool) -> some View {
-        HStack(spacing: landscape ? 48 : 28) {
+    private func transportControls(landscape: Bool, compact: Bool) -> some View {
+        let skipSize: CGFloat = compact ? 48 : 56
+        let playSize: CGFloat = compact ? 64 : 74
+        return HStack(spacing: compact ? 20 : (landscape ? 48 : 28)) {
             if buttons.seek {
-                circleButton(Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds), label: "快退", size: 56, iconScale: 0.5) {
+                circleButton(Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds), label: "快退", size: skipSize, iconScale: 0.5) {
                     controller.skipBackward()
                 }
             }
             if buttons.playPause {
-                PlayPauseControl(session: session, onClose: onClose)
+                PlayPauseControl(session: session, size: playSize, onClose: onClose)
             }
             if buttons.seek {
-                circleButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", size: 56, iconScale: 0.5) {
+                circleButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", size: skipSize, iconScale: 0.5) {
                     controller.skipForward()
                 }
             }
@@ -583,7 +624,7 @@ struct PlayerControlsView: View {
                     .opacity(chrome)
             }
         }
-        .padding(.horizontal, landscape ? 12 : 12)
+        .padding(.horizontal, landscape ? 16 : 14)
         .padding(.bottom, landscape ? 8 : 12)
     }
 
@@ -606,47 +647,49 @@ struct PlayerControlsView: View {
         }
     }
 
-    /// 标题块：剧名（次要）+ 单集 / 片名 + HDR 标记；点按打开单集信息。
+    /// 标题块：剧名（次要）+ 单集 / 片名 + HDR 微型胶囊 + 箭头；左缘与下方时间轴严格齐平。
     private var titleBlock: some View {
         let title = controller.source?.title ?? ""
         let subtitle = controller.source?.subtitle
         return Button { open(.episodeInfo) } label: {
-            HStack(spacing: 4) {
-                VStack(alignment: .leading, spacing: 1) {
-                    if subtitle != nil {
-                        Text(title)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white.opacity(0.72))
-                    }
-                    HStack(spacing: 8) {
-                        Text(subtitle ?? title)
-                            .font(.headline.weight(.semibold))
-                        if let hdr = session.dynamicRangeLabel {
-                            let isDolby = hdr.localizedCaseInsensitiveContains("Dolby")
-                            Text(hdr)
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .tracking(0.3)
-                                .foregroundStyle(isDolby ? Color(red: 1.0, green: 0.86, blue: 0.56) : Color.white.opacity(0.92))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2.5)
-                                .background(
-                                    Capsule()
-                                        .fill(isDolby ? Color.orange.opacity(0.22) : Color.white.opacity(0.14))
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(isDolby ? Color.orange.opacity(0.45) : Color.white.opacity(0.28), lineWidth: 0.6)
-                                )
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 2) {
+                if subtitle != nil {
+                    Text(title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
                 }
-                .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.72))
+                HStack(spacing: 7) {
+                    Text(subtitle ?? title)
+                        .font(.headline.weight(.semibold))
+                        .lineLimit(1)
+                    if let hdr = session.dynamicRangeLabel {
+                        let isDolby = hdr.localizedCaseInsensitiveContains("Dolby")
+                        Text(hdr)
+                            .font(.system(size: 10, weight: .bold, design: .rounded))
+                            .tracking(0.3)
+                            .lineLimit(1)
+                            .foregroundStyle(isDolby ? Color(red: 1.0, green: 0.86, blue: 0.56) : Color.white.opacity(0.92))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .fixedSize()
+                            .background(
+                                Capsule()
+                                    .fill(isDolby ? Color.orange.opacity(0.22) : Color.white.opacity(0.14))
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(isDolby ? Color.orange.opacity(0.45) : Color.white.opacity(0.28), lineWidth: 0.6)
+                            )
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.68))
+                        .fixedSize()
+                }
             }
-            .padding(.horizontal, 8)
-            .frame(minHeight: 44)
+            .padding(.trailing, 4)
+            .frame(minHeight: 40, alignment: .leading)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -771,6 +814,7 @@ private extension View {
 /// 独立订阅播放 / 缓冲状态的中央按钮（iOS）：状态切换与按压动画只刷新自身，不牵动整层控制栏。
 private struct PlayPauseControl: View {
     let session: PlayerSession
+    var size: CGFloat = 74
     let onClose: () -> Void
     @State private var isPressed = false
 
@@ -787,12 +831,12 @@ private struct PlayPauseControl: View {
                 ProgressView().controlSize(.large).tint(.white)
             } else {
                 Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 32, weight: .semibold))
+                    .font(.system(size: size * 0.43, weight: .semibold))
                     .offset(x: controller.isPlaying ? 0 : 2)
                     .contentTransition(.symbolEffect(.replace))
             }
         }
-        .frame(width: 74, height: 74)
+        .frame(width: size, height: size)
         .scaleEffect(isPressed ? 0.88 : 1)
         .animation(VelaTheme.Motion.bouncy, value: isPressed)
         .contentShape(.circle)
@@ -886,6 +930,8 @@ private struct PlaybackTimeLabel: View {
         let total = duration <= 0 ? "--:--" : remaining ? "-" + PlayerTime.format(max(0, duration - position)) : PlayerTime.format(duration)
         Text("\(PlayerTime.format(position))\(Text(" / \(total)").foregroundStyle(.white.opacity(0.72)))")
             .font(.footnote.weight(.medium).monospacedDigit())
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.vertical, 6)
             .contentShape(.rect)
             .onTapGesture {

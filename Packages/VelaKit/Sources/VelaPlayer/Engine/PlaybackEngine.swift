@@ -21,6 +21,8 @@ public protocol PlaybackEngine: AnyObject {
     var pendingSeekPosition: TimeInterval? { get }
     /// 是否正在「保持原视频继续播放、后台预缓冲目标位置」阶段。
     var isPrebufferingSeek: Bool { get }
+    /// 跳转切帧瞬间的轻量暗场过渡遮罩透明度（0 = 正常画面），配合音频平滑淡出/淡入实现电影级无缝过渡。
+    var seekTransitionOpacity: Double { get }
     var rate: Float { get }
     /// 最近测得的下载速度（bit/s）；未知时为 nil。用于「播放信息」判断卡顿是否因网络带宽不足。
     var networkThroughput: Double? { get }
@@ -191,6 +193,7 @@ extension PlaybackEngine {
     }
     public var pendingSeekPosition: TimeInterval? { nil }
     public var isPrebufferingSeek: Bool { false }
+    public var seekTransitionOpacity: Double { 0 }
 
     /// 画面经 `AVPlayerLayer` 输出，可用系统原生画中画（含切后台自动进入）；否则需内核实现 `EnginePictureInPictureProviding`。
     public var supportsLayerPictureInPicture: Bool {
