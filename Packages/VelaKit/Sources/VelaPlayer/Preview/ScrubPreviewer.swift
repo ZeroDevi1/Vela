@@ -228,7 +228,8 @@ public final class ScrubPreviewer {
 
     private var supportsLocalSweep: Bool {
         switch source {
-        case .file: true
+        // 仅允许本地文件后台全片扫帧；远端 HTTP(S) 直链严禁另起 AVURLAsset 扫帧，防止与 AVPlayer 争抢带宽。
+        case .file(let url): url.isFileURL
         case .keyframe(let url, _): url.isFileURL
         case .stream, nil: false
         }

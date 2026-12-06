@@ -1480,6 +1480,10 @@ final class PlayerSession {
             if isRemux, now - (systemBufferingSince ?? now) >= 30,
                fallBackToKSPlayerIfNeeded(after: .bufferingTimeout(width: width),
                                          detail: "转封装 HLS 连续缓冲 30 秒且播放位置没有推进") { return }
+            let recentStalls = midPlaybackStallTimestamps.count(where: { now - $0 <= 90 })
+            if isRemux, hasStartedPlayingItem, recentStalls >= 4,
+               fallBackToKSPlayerIfNeeded(after: .bufferingTimeout(width: width),
+                                         detail: "转封装 HLS 90 秒内反复缓冲 \(recentStalls) 次") { return }
         } else {
             systemBufferingSince = nil
             systemBufferingPosition = nil

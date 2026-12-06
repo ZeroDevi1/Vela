@@ -155,7 +155,7 @@ public struct DeviceProfile: Encodable, Sendable {
                     context: "Streaming",
                     protocol: "hls",
                     maxAudioChannels: String(caps.maxAudioChannels),
-                    minSegments: 2,
+                    minSegments: 3,
                     breakOnNonKeyFrames: true
                 )
             ],

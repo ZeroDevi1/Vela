@@ -24,6 +24,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
+    public private(set) var bufferingProgress: Int?
     @ObservationIgnored public var preciseSeeking = false
     /// 多声道音频交给系统空间音频处理；false 时只允许单声道 / 立体声空间化（下次加载生效）。
     @ObservationIgnored public var allowsMultichannelSpatialization = true
@@ -40,6 +41,17 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     @ObservationIgnored private var playingTicks = 0
 
     public let player = AVPlayer()
+    @ObservationIgnored private var loadGeneration = UUID()
+    @ObservationIgnored private var resourceLoader: AVMediaResourceLoader?
+    @ObservationIgnored private var directFallbackAttempted = false
+    @ObservationIgnored private var weakNetworkPolicy = WeakNetworkBufferPolicy()
+    @ObservationIgnored private var isRebufferHolding = false
+    @ObservationIgnored private var rebufferTargetDuration: TimeInterval = 0
+    @ObservationIgnored private var rebufferStartedAt: CFTimeInterval = 0
+    @ObservationIgnored private var rebufferLastAhead: TimeInterval = 0
+    @ObservationIgnored private var rebufferLastProgressAt: CFTimeInterval = 0
+    @ObservationIgnored private var rebufferMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var baseAllowsPausedNetworking = false
     @ObservationIgnored private var seekRevision = UUID()
     @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
     @ObservationIgnored private var bridgeDelayTask: Task<Void, Never>?
@@ -68,7 +80,8 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     /// 等待中的连续缓冲从当前条目实时读取，暂停推进时的进度回调不会更新 bufferedTime。
     public var isWaitingWithBufferedVideo: Bool {
-        guard player.timeControlStatus == .waitingToPlayAtSpecifiedRate, pendingSeekPosition == nil,
+        guard !isRebufferHolding,
+              player.timeControlStatus == .waitingToPlayAtSpecifiedRate, pendingSeekPosition == nil,
               !player.isExternalPlaybackActive,
               let item = player.currentItem, item.status == .readyToPlay, !item.isPlaybackBufferEmpty,
               item.tracks.contains(where: { $0.isEnabled && $0.assetTrack?.mediaType == .video }) else { return false }
@@ -98,11 +111,17 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public func load(_ source: PlaybackSource, asset preparedAsset: AVURLAsset?) {
         if timeObserver == nil { observePlayer() }
         cancelSeek()
+        cancelRebufferHold()
+        teardownResourceLoader()
+        let generation = UUID()
+        loadGeneration = generation
+        directFallbackAttempted = false
         status = .loading
         duration = 0
         bufferedTime = 0
         bufferedRanges = []
         networkThroughput = nil
+        bufferingProgress = nil
         throughputTick = 0
         mediaInfo = nil
         videoDecodeIssue = nil
@@ -112,6 +131,39 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         // 时间回调要等开始播放才更新；起播即失败时换内核 / 重试要从这里取位置，不能沿用上一条目的时间或 0。
         currentTime = source.startTime
         activateAudioSession()
+
+        if !source.url.isFileURL {
+            let isHeavy = (source.bitrate ?? 0) >= 40_000_000 || source.vrLayout != nil
+            weakNetworkPolicy.reset(
+                baseRebufferDuration: isHeavy ? 4 : 3,
+                maxBufferDuration: max(source.forwardBufferDuration, 20),
+                bitrate: source.bitrate,
+                packetBufferByteLimit: 0,
+                isVR: source.vrLayout != nil
+            )
+        }
+
+        let asset: AVURLAsset
+        if let preparedAsset {
+            asset = preparedAsset
+        } else if !forMusic, AVMediaResourceLoader.supports(source),
+                  let loader = AVMediaResourceLoader(source: source, onFallbackToDirectURL: { [weak self] in
+                      Task { @MainActor [weak self] in
+                          self?.fallbackToDirectAssetIfNeeded(generation: generation)
+                      }
+                  }) {
+            resourceLoader = loader
+            asset = loader.makeAsset(mimeType: source.mimeType)
+            Log.player.info("AVPlayer 启用 4 路并发磁盘缓存代理：diskMB=\(source.diskCacheByteLimit / 1_048_576) prefetch=\(source.allowsBackgroundPrefetch) forwardBuffer=\(source.forwardBufferDuration)s")
+        } else {
+            asset = makeDirectAsset(for: source)
+        }
+
+        installItem(for: asset, source: source, startTime: source.startTime)
+        play()
+    }
+
+    private func makeDirectAsset(for source: PlaybackSource) -> AVURLAsset {
         var options: [String: Any] = [:]
         if !source.httpHeaders.isEmpty {
             options["AVURLAssetHTTPHeaderFieldsKey"] = source.httpHeaders
@@ -119,7 +171,10 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         if let mimeType = source.mimeType {
             options[AVURLAssetOverrideMIMETypeKey] = mimeType
         }
-        let asset = preparedAsset ?? AVURLAsset(url: source.url, options: options)
+        return AVURLAsset(url: source.url, options: options)
+    }
+
+    private func installItem(for asset: AVURLAsset, source: PlaybackSource, startTime: TimeInterval) {
         let item = AVPlayerItem(asset: asset)
         item.allowedAudioSpatializationFormats = allowsMultichannelSpatialization ? .monoStereoAndMultichannel : .monoAndStereo
         // 预缓冲时长（秒）；低内存/低电量/高热时自动收紧上限，避免 AVPlayer 在低端机缓存膨胀引发卡顿或 OOM。
@@ -129,15 +184,36 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         } else {
             item.preferredForwardBufferDuration = source.forwardBufferDuration
         }
-        item.canUseNetworkResourcesForLiveStreamingWhilePaused = !source.isMetered && !profile.isPowerOrThermalConstrained
+        baseAllowsPausedNetworking = !source.isMetered && !profile.isPowerOrThermalConstrained
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = baseAllowsPausedNetworking
         observeItem(item)
         player.replaceCurrentItem(with: item)
-        if source.startTime > 0 {
+        if startTime > 0 {
             // 普通续播允许小幅靠近关键帧，减少起播时的额外解码；精准定位仍从记录的位置继续。
             let tolerance = preciseSeeking ? CMTime.zero : CMTime(value: 1, timescale: 2)
-            player.seek(to: CMTime(seconds: source.startTime, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance)
+            player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600), toleranceBefore: tolerance, toleranceAfter: tolerance)
         }
-        play()
+    }
+
+    /// 远端不支持 206 字节区间或代理首包探测失败时，无缝回退系统直连，不向用户暴露错误。
+    private func fallbackToDirectAssetIfNeeded(generation: UUID) {
+        guard loadGeneration == generation, !directFallbackAttempted, let source = activeSource else { return }
+        directFallbackAttempted = true
+        teardownResourceLoader()
+        cancelRebufferHold()
+        status = .loading
+        let resumeAt = currentTime > 0 ? currentTime : source.startTime
+        Log.player.info("AVPlayer 缓存代理回退直连：resumeAt=\(resumeAt)s")
+        let asset = makeDirectAsset(for: source)
+        installItem(for: asset, source: source, startTime: resumeAt)
+        if wantsPlay {
+            play()
+        }
+    }
+
+    private func teardownResourceLoader() {
+        resourceLoader?.invalidate()
+        resourceLoader = nil
     }
 
     public func play() {
@@ -149,12 +225,18 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             status = .buffering
             return
         }
+        if isRebufferHolding {
+            status = .buffering
+            evaluateRebufferHold()
+            return
+        }
         player.defaultRate = preferredRate
         player.play()
     }
 
     public func pause() {
         wantsPlay = false
+        cancelRebufferHold()
         restoreTransitionImmediately()
         player.pause()
         if pendingSeekPosition != nil {
@@ -164,6 +246,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     public func seek(to seconds: TimeInterval) async {
         guard seconds.isFinite, !Task.isCancelled, let item = player.currentItem else { return }
+        cancelRebufferHold()
         let target = duration > 0 ? min(max(0, seconds), duration) : max(0, seconds)
         let time = CMTime(seconds: target, preferredTimescale: 600)
         guard time.isNumeric else { return }
@@ -511,10 +594,14 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     }
 
     public func stop() {
+        loadGeneration = UUID()
         cancelSeek()
+        cancelRebufferHold()
+        teardownResourceLoader()
         wantsPlay = false
         activeSource = nil
         playingTicks = 0
+        bufferingProgress = nil
         player.pause()
         removePlayerObservers()
         itemObservations.removeAll()
@@ -551,17 +638,27 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                 // 拖动或 HLS 切换后可能存在不连续的缓冲，同时上报完整缓冲区间与连续终点。
                 self.updateBufferedMetrics(from: item, at: time)
                 self.throughputTick += 1
-                if self.throughputTick % 8 == 0,
-                   let observed = item.accessLog()?.events.last?.observedBitrate,
-                   observed > 0, self.networkThroughput != observed {
-                    self.networkThroughput = observed
+                if self.throughputTick % 4 == 0 {
+                    if let proxyThroughput = self.resourceLoader?.measuredThroughputBps, proxyThroughput > 0 {
+                        if self.networkThroughput != proxyThroughput { self.networkThroughput = proxyThroughput }
+                    } else if self.throughputTick % 8 == 0,
+                              let observed = item.accessLog()?.events.last?.observedBitrate,
+                              observed > 0, self.networkThroughput != observed {
+                        self.networkThroughput = observed
+                    }
                 }
                 if self.status == .playing && self.pendingSeekPosition == nil && player.timeControlStatus == .playing {
                     self.playingTicks += 1
                 }
                 if self.throughputTick % 8 == 0 { self.checkVideoDecoding() }
                 if self.throughputTick % 20 == 0 {
-                    Log.player.info("AVPlayer 供流：time=\(self.currentTime)s ahead=\(max(0, self.bufferedTime - self.currentTime))s inputMbps=\((self.networkThroughput ?? 0) / 1_000_000) status=\(String(describing: self.status), privacy: .public)")
+                    let ahead = max(0, self.bufferedTime - self.currentTime)
+                    if self.status == .playing, !self.isRebufferHolding, self.activeSource?.url.isFileURL == false,
+                       let relaxed = self.weakNetworkPolicy.recordSmoothPlayback(at: ProcessInfo.processInfo.systemUptime, ahead: ahead) {
+                        Log.player.info("AVPlayer 弱网恢复流畅：蓄水恢复门槛回落至 \(relaxed)s")
+                    }
+                    let diskAheadMB = Double(self.resourceLoader?.contiguousCachedAheadBytes ?? 0) / 1_048_576
+                    Log.player.info("AVPlayer 供流：time=\(self.currentTime)s ahead=\(ahead)s diskAheadMB=\(diskAheadMB) inputMbps=\((self.networkThroughput ?? 0) / 1_000_000) status=\(String(describing: self.status), privacy: .public)")
                 }
             }
         }
@@ -591,10 +688,14 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                 let time = self.player.currentTime()
                 guard time.isNumeric else { return }
                 self.updateBufferedMetrics(from: item, at: time)
+                if self.isRebufferHolding {
+                    self.evaluateRebufferHold()
+                }
             }
         }, item.observe(\.status, options: [.new]) { [weak self] item, _ in
             let status = item.status
-            let message = item.error?.localizedDescription
+            let itemError = item.error
+            let message = itemError?.localizedDescription
             let seconds = item.duration.seconds
             Task { @MainActor in
                 guard let self, self.player.currentItem === item else { return }
@@ -605,7 +706,14 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                     self.readMediaInfo(of: item)
                     self.deselectAutomaticSubtitles(of: item)
                 case .failed:
+                    // 代理探测不支持 Range 触发的回退错误不展示给用户，静默改走系统直连。
+                    if self.resourceLoader != nil, !self.directFallbackAttempted,
+                       self.isCacheFallbackError(itemError) {
+                        self.fallbackToDirectAssetIfNeeded(generation: self.loadGeneration)
+                        return
+                    }
                     self.cancelSeek()
+                    self.cancelRebufferHold()
                     let detail = self.forMusic ? "无法播放音频" : message ?? "无法播放"
                     self.status = .failed(detail)
                     Log.player.error("AVPlayerItem 失败：\(detail, privacy: .public)")
@@ -694,9 +802,111 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         }
     }
 
+    private func isCacheFallbackError(_ error: Error?) -> Bool {
+        guard let error else { return false }
+        if error is AVMediaCacheError { return true }
+        let nsError = error as NSError
+        return nsError.userInfo[NSUnderlyingErrorKey] is AVMediaCacheError
+    }
+
+    // MARK: - 弱网防锯齿蓄水闸门
+
+    /// 播放中途缓冲耗尽时主动暂停并蓄足动态目标余量，避免系统在仅够 1–2 秒时急于复播引发反复 loading。
+    private func enterRebufferHold(targetSeconds: TimeInterval) {
+        guard !isRebufferHolding, wantsPlay, let item = player.currentItem, item.status == .readyToPlay else { return }
+        let pos = player.currentTime().seconds.isFinite ? player.currentTime().seconds : currentTime
+        updateBufferedMetrics(from: item, at: player.currentTime())
+        var effectiveTarget = max(2.0, targetSeconds)
+        if duration > 0 {
+            effectiveTarget = min(effectiveTarget, max(1.5, duration - pos - 1.5))
+        }
+        if item.preferredForwardBufferDuration > 0 {
+            effectiveTarget = min(effectiveTarget, max(2.0, item.preferredForwardBufferDuration * 0.85))
+        }
+        let ahead = max(0, bufferedTime - pos)
+        guard ahead < effectiveTarget, !item.isPlaybackBufferFull else { return }
+
+        isRebufferHolding = true
+        rebufferTargetDuration = effectiveTarget
+        let now = ProcessInfo.processInfo.systemUptime
+        rebufferStartedAt = now
+        rebufferLastAhead = ahead
+        rebufferLastProgressAt = now
+        bufferingProgress = Int(min(99, max(1, (ahead / max(0.5, effectiveTarget)) * 100)))
+        status = .buffering
+
+        // 蓄水期间强制允许暂停态继续网络拉流，确保转封装/直播 HLS 也能持续填充缓冲不死锁。
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        player.pause()
+
+        Log.player.info("AVPlayer 弱网自适应蓄水：近期卡顿 \(self.weakNetworkPolicy.recentStallCount) 次，蓄水目标 \(effectiveTarget)s（当前 ahead=\(ahead)s）")
+
+        rebufferMonitorTask?.cancel()
+        rebufferMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self, self.isRebufferHolding else { return }
+                self.evaluateRebufferHold()
+            }
+        }
+    }
+
+    private func evaluateRebufferHold() {
+        guard isRebufferHolding, wantsPlay, let item = player.currentItem else {
+            cancelRebufferHold()
+            return
+        }
+        let time = player.currentTime()
+        updateBufferedMetrics(from: item, at: time)
+        if let proxyThroughput = resourceLoader?.measuredThroughputBps, proxyThroughput > 0,
+           networkThroughput != proxyThroughput {
+            networkThroughput = proxyThroughput
+        }
+
+        let pos = time.seconds.isFinite ? time.seconds : currentTime
+        let ahead = max(0, bufferedTime - pos)
+        let now = ProcessInfo.processInfo.systemUptime
+        if ahead > rebufferLastAhead + 0.15 {
+            rebufferLastAhead = ahead
+            rebufferLastProgressAt = now
+        }
+        let pct = Int(min(99, max(1, (ahead / max(0.5, rebufferTargetDuration)) * 100)))
+        if bufferingProgress != pct { bufferingProgress = pct }
+
+        let reachedTarget = ahead >= rebufferTargetDuration
+        let reachedEOF = duration > 0 && bufferedTime >= duration - 1.0
+        let bufferFull = item.isPlaybackBufferFull
+        // 系统内部缓冲触顶 4 秒无增长但已有基础余量，或最长兜底 20 秒已到，立即复播防止死等。
+        let stalledAtCap = (now - rebufferLastProgressAt) >= 4.0 && ahead >= 1.5
+        let timedOut = (now - rebufferStartedAt) >= 20.0 && ahead >= 1.0
+
+        if reachedTarget || reachedEOF || bufferFull || stalledAtCap || timedOut {
+            Log.player.info("AVPlayer 蓄水完成复播：ahead=\(ahead)s target=\(self.rebufferTargetDuration)s full=\(bufferFull) cap=\(stalledAtCap)")
+            cancelRebufferHold()
+            player.defaultRate = preferredRate
+            player.play()
+        }
+    }
+
+    private func cancelRebufferHold() {
+        rebufferMonitorTask?.cancel()
+        rebufferMonitorTask = nil
+        guard isRebufferHolding else {
+            if bufferingProgress != nil { bufferingProgress = nil }
+            return
+        }
+        isRebufferHolding = false
+        bufferingProgress = nil
+        player.currentItem?.canUseNetworkResourcesForLiveStreamingWhilePaused = baseAllowsPausedNetworking
+    }
+
     private func apply(timeControlStatus: AVPlayer.TimeControlStatus) {
         if case .failed = status { return }
         if pendingSeekPosition != nil && !isPrebufferingSeek {
+            status = wantsPlay ? .buffering : .paused
+            return
+        }
+        if isRebufferHolding {
             status = wantsPlay ? .buffering : .paused
             return
         }
@@ -704,8 +914,23 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         switch timeControlStatus {
         case .playing:
             status = .playing
+            bufferingProgress = nil
             scheduleSeekTransitionCompletion()
-        case .waitingToPlayAtSpecifiedRate: status = .buffering
+        case .waitingToPlayAtSpecifiedRate:
+            status = .buffering
+            // 非起播、非手动跳转时从正常播放跌入等待缓冲：触发弱网自适应蓄水，打破播几秒卡几秒循环。
+            if previous == .playing, wantsPlay,
+               activeSource?.url.isFileURL == false,
+               !player.isExternalPlaybackActive,
+               player.reasonForWaitingToPlay == .toMinimizeStalls,
+               !isSeekTransitionActive,
+               duration <= 0 || currentTime < duration - 4 {
+                let target = weakNetworkPolicy.recordMidPlaybackStall(
+                    at: ProcessInfo.processInfo.systemUptime,
+                    throughput: networkThroughput
+                )
+                enterRebufferHold(targetSeconds: target)
+            }
         case .paused:
             if pendingSeekPosition == nil { restoreTransitionImmediately() }
             if status != .ended && status != .loading {
