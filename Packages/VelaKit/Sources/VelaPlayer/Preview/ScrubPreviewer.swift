@@ -129,6 +129,11 @@ public final class ScrubPreviewer {
         guard isEnabled, time.isFinite else { return }
         let time = max(0, time)
         if duration.isFinite, duration > 0 { self.duration = duration }
+        // 120 Hz 拖动去重：同一微距内若已有目标或正在解码，避免每帧重复查表与重建精修 Task。
+        if let previousTarget = target, abs(time - previousTarget) < 0.15,
+           displayedFrame != nil || workerTask != nil {
+            return
+        }
         target = time
 
         if let cached = cache.exact(time, maxDistance: Self.exactMatchDistance)
@@ -140,11 +145,11 @@ public final class ScrubPreviewer {
             let elapsed = ContinuousClock.now - started
             let shouldPreempt: Bool = switch source {
             case .stream:
-                elapsed > .milliseconds(350) && abs(time - requested) > 20
+                elapsed > .milliseconds(250) && abs(time - requested) > 12
             case .keyframe(let url, _) where !url.isFileURL:
-                elapsed > .milliseconds(220) && abs(time - requested) > 12
+                elapsed > .milliseconds(120) && abs(time - requested) > 6
             case .file(let url) where !url.isFileURL:
-                elapsed > .milliseconds(280) && abs(time - requested) > 15
+                elapsed > .milliseconds(150) && abs(time - requested) > 8
             default:
                 false
             }
@@ -480,15 +485,60 @@ public final class ScrubPreviewer {
         })
     }
 
+    @MainActor
+    private final class ReadyWaiter {
+        private var continuation: CheckedContinuation<Bool, Never>?
+        var observation: NSKeyValueObservation?
+        var timeoutTask: Task<Void, Never>?
+
+        init(continuation: CheckedContinuation<Bool, Never>) {
+            self.continuation = continuation
+        }
+
+        func resolve(_ ready: Bool) {
+            guard let continuation else { return }
+            self.continuation = nil
+            observation?.invalidate()
+            observation = nil
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            continuation.resume(returning: ready)
+        }
+    }
+
     private func waitUntilReady(_ item: AVPlayerItem) async -> Bool {
-        for _ in 0..<100 where !Task.isCancelled {
-            switch item.status {
-            case .readyToPlay: return true
-            case .failed: return false
-            default: try? await Task.sleep(for: .milliseconds(100))
+        if item.status == .readyToPlay { return true }
+        if item.status == .failed || Task.isCancelled { return false }
+        let waiterBox = ReadyWaiterBox()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let waiter = ReadyWaiter(continuation: continuation)
+                waiterBox.waiter = waiter
+                if Task.isCancelled {
+                    waiter.resolve(false)
+                    return
+                }
+                waiter.timeoutTask = Task { [weak waiter] in
+                    try? await Task.sleep(for: .seconds(8))
+                    waiter?.resolve(false)
+                }
+                waiter.observation = item.observe(\.status, options: [.initial, .new]) { item, _ in
+                    let status = item.status
+                    guard status == .readyToPlay || status == .failed else { return }
+                    Task { @MainActor [weak waiter] in
+                        waiter?.resolve(status == .readyToPlay)
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in
+                waiterBox.waiter?.resolve(false)
             }
         }
-        return false
+    }
+
+    private final class ReadyWaiterBox: @unchecked Sendable {
+        @MainActor var waiter: ReadyWaiter?
     }
 
     private func isUsable(_ frame: ScrubPreviewFrameSample, at time: TimeInterval) -> Bool {

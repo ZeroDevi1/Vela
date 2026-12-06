@@ -17,7 +17,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public private(set) var bufferedTime: TimeInterval = 0
     public private(set) var bufferedRanges: [ClosedRange<TimeInterval>] = []
     public private(set) var pendingSeekPosition: TimeInterval?
-    public private(set) var isPrebufferingSeek = false
+    public let isPrebufferingSeek = false
     public private(set) var rate: Float = 1
     public private(set) var isMuted = false
     public private(set) var networkThroughput: Double?
@@ -31,17 +31,12 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     /// 有视频轨、已播放数秒却始终没有画面（只有声音）：系统解码器打不开该视频，常见于超过本机硬解上限的分辨率
     /// （如 8192 宽的 8K VR）或 MP4 中 `hev1` 标签的 HEVC。界面据此提示并提供改用 KSPlayer / 服务器缩放转码。
     public private(set) var videoDecodeIssue: String?
-    /// 本条目起播位置，用于判断「已播放数秒」。
-    @ObservationIgnored private var loadedAt: TimeInterval = 0
+    /// 本次加载或跳转后持续处于 `.playing` 的 4 Hz 采样次数，满 20 次（约 5 秒）仍无画面才判定解码失败。
+    @ObservationIgnored private var playingTicks = 0
 
-    public private(set) var player = AVPlayer()
-    /// 渲染宿主注入：允许在安全条件下（非画中画 / 非 VR / 无字幕小窗源）无缝替换底层 AVPlayer。
-    @ObservationIgnored var canSwapPresentationPlayer: (@MainActor () -> Bool)?
-    @ObservationIgnored var onReplacePresentationPlayer: (@MainActor (AVPlayer) -> Void)?
+    public let player = AVPlayer()
     @ObservationIgnored private var seekRevision = UUID()
-    @ObservationIgnored private var prebufferPlayer: AVPlayer?
     @ObservationIgnored private var wantsPlay = false
-    @ObservationIgnored private var isDirectNetworkMedia = false
     @ObservationIgnored private var activeSource: PlaybackSource?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var playerObservations: [NSKeyValueObservation] = []
@@ -99,11 +94,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         throughputTick = 0
         mediaInfo = nil
         videoDecodeIssue = nil
-        loadedAt = source.startTime
+        playingTicks = 0
         wantsPlay = true
         activeSource = source
-        let scheme = source.url.scheme?.lowercased() ?? ""
-        isDirectNetworkMedia = !forMusic && ["http", "https"].contains(scheme) && source.url.pathExtension.lowercased() != "m3u8"
         // 时间回调要等开始播放才更新；起播即失败时换内核 / 重试要从这里取位置，不能沿用上一条目的时间或 0。
         currentTime = source.startTime
         activateAudioSession()
@@ -145,7 +138,6 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     public func pause() {
         wantsPlay = false
-        discardPrebufferPlayer()
         player.pause()
         if pendingSeekPosition != nil {
             status = .paused
@@ -159,241 +151,62 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         guard time.isNumeric else { return }
         let revision = UUID()
         seekRevision = revision
-        discardPrebufferPlayer()
+        playingTicks = 0
         pendingSeekPosition = target
+        // 立刻取消在途旧跳转，连续快进 / 点击进度条时直接抢占到最新目标。
+        item.cancelPendingSeeks()
 
         let tolerance: CMTime = preciseSeeking ? .zero : CMTime(value: 1, timescale: 2)
+        let isLocalFile = activeSource?.url.isFileURL == true
         let targetBufferEnd = Self.bufferEnd(in: item, at: time)
-        let targetAlreadyBuffered = targetBufferEnd.map { $0 - target >= 1.0 } ?? false
-        let remainingAfterTarget = duration > 0 ? max(0, duration - target) : 2.0
+        let targetAlreadyBuffered = isLocalFile || (targetBufferEnd.map { $0 - target >= 0.5 } ?? false)
 
-        // 路径 A：直放网络视频正在流畅播放、目标位置尚未缓存且渲染层允许切换时，
-        // 保持当前视频与声音继续正常播放，后台新建预缓冲项完成 seek + preroll 后原子切换，彻底消除卡顿与音画分离。
-        if isDirectNetworkMedia, wantsPlay, !targetAlreadyBuffered, remainingAfterTarget > 0.5,
-           player.timeControlStatus == .playing, !player.isExternalPlaybackActive,
-           canSwapPresentationPlayer?() == true {
-            isPrebufferingSeek = true
-            let promoted = await prebufferAndPromote(from: item, to: time, target: target, tolerance: tolerance, revision: revision)
-            guard seekRevision == revision else { return }
-            isPrebufferingSeek = false
-            if promoted {
-                pendingSeekPosition = nil
-                return
-            }
-        }
-
-        // 路径 B：原地跳转。先同步暂停音视频，防止 AVPlayer 在 seek 期间画面冻结但音频尾音继续播放。
-        let shouldResume = wantsPlay
-        if player.timeControlStatus != .paused {
+        // 未缓冲的网络跳转先同步暂停，彻底消除 AVPlayer seek 期间画面停住但声音尾音继续播放；
+        // 已在缓冲区内或本地文件直接热跳转，不暂停管线，达到毫秒级响应。
+        let pausedForColdSeek = !targetAlreadyBuffered && wantsPlay && player.timeControlStatus != .paused
+        if pausedForColdSeek {
             player.pause()
-            if shouldResume { status = .buffering }
+            status = .buffering
         }
+
         let finished = await player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance)
         guard seekRevision == revision else { return }
-        guard finished else {
-            pendingSeekPosition = nil
-            if shouldResume {
-                player.defaultRate = preferredRate
-                player.play()
-            }
-            apply(timeControlStatus: player.timeControlStatus)
-            return
-        }
 
-        // 恢复播放前等待目标位置有基本连续缓冲并完成 preroll，确保音画首帧在同一瞬间同步出现。
-        if shouldResume, !forMusic, !player.isExternalPlaybackActive, item.status == .readyToPlay {
-            let needed = min(1.5, remainingAfterTarget)
-            let bufferDeadline = ContinuousClock.now + .milliseconds(3000)
-            while seekRevision == revision, wantsPlay, !Task.isCancelled, ContinuousClock.now < bufferDeadline {
-                let pos = player.currentTime()
-                let ahead = (Self.bufferEnd(in: item, at: pos) ?? pos.seconds) - pos.seconds
-                updateBufferedMetrics(from: item, at: pos)
-                if item.isPlaybackLikelyToKeepUp || (!item.isPlaybackBufferEmpty && ahead >= needed) {
-                    break
-                }
-                try? await Task.sleep(for: .milliseconds(60))
-            }
-            guard seekRevision == revision else { return }
-            if wantsPlay, player.status == .readyToPlay {
-                _ = await prerollPlayer(player, atRate: preferredRate, timeout: .milliseconds(800))
-            }
-        }
-
-        guard seekRevision == revision else { return }
         pendingSeekPosition = nil
-
         let position = player.currentTime()
-        currentTime = position.isNumeric ? position.seconds : target
-        updateBufferedMetrics(from: item, at: position)
+        if finished {
+            currentTime = position.isNumeric ? position.seconds : target
+        } else if position.isNumeric {
+            currentTime = position.seconds
+        }
+        updateBufferedMetrics(from: item, at: position.isNumeric ? position : time)
         if status == .ended, duration <= 0 || currentTime < duration - 0.5 {
             status = .paused
         }
+
+        // 不在暂停态轮询缓冲、不调用 playImmediately：交给 AVPlayer 原生
+        // automaticallyWaitsToMinimizeStalling 在全速供流后于同一主时钟同步拉起音画。
         if wantsPlay {
             player.defaultRate = preferredRate
-            player.play()
+            if pausedForColdSeek || player.timeControlStatus == .paused {
+                player.play()
+            }
         } else {
             player.pause()
         }
         apply(timeControlStatus: player.timeControlStatus)
     }
 
-    private func prebufferAndPromote(
-        from currentItem: AVPlayerItem, to time: CMTime, target: TimeInterval, tolerance: CMTime, revision: UUID
-    ) async -> Bool {
-        let candidateItem = AVPlayerItem(asset: currentItem.asset)
-        candidateItem.allowedAudioSpatializationFormats = currentItem.allowedAudioSpatializationFormats
-        candidateItem.preferredForwardBufferDuration = currentItem.preferredForwardBufferDuration
-        candidateItem.canUseNetworkResourcesForLiveStreamingWhilePaused = currentItem.canUseNetworkResourcesForLiveStreamingWhilePaused
-
-        let candidatePlayer = AVPlayer(playerItem: candidateItem)
-        candidatePlayer.automaticallyWaitsToMinimizeStalling = true
-        candidatePlayer.appliesMediaSelectionCriteriaAutomatically = true
-        candidatePlayer.isMuted = true
-        candidatePlayer.volume = player.volume
-        candidatePlayer.defaultRate = preferredRate
-        #if os(iOS)
-        candidatePlayer.allowsExternalPlayback = player.allowsExternalPlayback
-        #endif
-        prebufferPlayer = candidatePlayer
-
-        let deadline = ContinuousClock.now + .milliseconds(4000)
-        while seekRevision == revision, wantsPlay, !Task.isCancelled, ContinuousClock.now < deadline {
-            guard canSwapPresentationPlayer?() == true, !player.isExternalPlaybackActive else {
-                discardPrebufferPlayer()
-                return false
-            }
-            if candidateItem.status == .readyToPlay { break }
-            if candidateItem.status == .failed {
-                discardPrebufferPlayer()
-                return false
-            }
-            try? await Task.sleep(for: .milliseconds(40))
-        }
-        guard seekRevision == revision, wantsPlay, !Task.isCancelled, candidateItem.status == .readyToPlay else {
-            discardPrebufferPlayer()
-            return false
-        }
-
-        // 复制当前音轨 / 字幕轨选择，避免切换后音轨复位。
-        if let audibleGroup = try? await currentItem.asset.loadMediaSelectionGroup(for: .audible),
-           let selectedAudio = currentItem.currentMediaSelection.selectedMediaOption(in: audibleGroup) {
-            candidateItem.select(selectedAudio, in: audibleGroup)
-        }
-        if let legibleGroup = try? await currentItem.asset.loadMediaSelectionGroup(for: .legible) {
-            let selectedSub = currentItem.currentMediaSelection.selectedMediaOption(in: legibleGroup)
-            candidateItem.select(selectedSub, in: legibleGroup)
-        }
-        guard seekRevision == revision, wantsPlay, !Task.isCancelled else {
-            discardPrebufferPlayer()
-            return false
-        }
-
-        let seekOK = await candidatePlayer.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance)
-        guard seekOK, seekRevision == revision, wantsPlay, !Task.isCancelled else {
-            discardPrebufferPlayer()
-            return false
-        }
-
-        let remaining = duration > 0 ? max(0, duration - target) : 2.0
-        let requiredBuffer = min(max(1.5, Double(max(1, preferredRate)) * 1.5), remaining)
-        while seekRevision == revision, wantsPlay, !Task.isCancelled, ContinuousClock.now < deadline {
-            guard canSwapPresentationPlayer?() == true, !player.isExternalPlaybackActive else {
-                discardPrebufferPlayer()
-                return false
-            }
-            let pos = candidatePlayer.currentTime()
-            let ahead = (Self.bufferEnd(in: candidateItem, at: pos) ?? pos.seconds) - pos.seconds
-            if candidateItem.isPlaybackLikelyToKeepUp || (!candidateItem.isPlaybackBufferEmpty && ahead >= requiredBuffer) {
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(60))
-        }
-        guard seekRevision == revision, wantsPlay, !Task.isCancelled,
-              canSwapPresentationPlayer?() == true, !player.isExternalPlaybackActive else {
-            discardPrebufferPlayer()
-            return false
-        }
-
-        let prerollReady = await prerollPlayer(candidatePlayer, atRate: preferredRate, timeout: .milliseconds(900))
-        guard prerollReady, seekRevision == revision, wantsPlay, !Task.isCancelled,
-              canSwapPresentationPlayer?() == true, !player.isExternalPlaybackActive else {
-            discardPrebufferPlayer()
-            return false
-        }
-
-        // 原子无缝替换呈现层播放器：新播放器已完成缓冲与 preroll，旧播放器立即释放。
-        let previousPlayer = player
-        prebufferPlayer = nil
-        removePlayerObservers()
-        itemObservations.removeAll()
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
-        endObserver = nil
-
-        candidatePlayer.isMuted = isMuted
-        candidatePlayer.volume = previousPlayer.volume
-        self.player = candidatePlayer
-        observePlayer()
-        observeItem(candidateItem)
-        onReplacePresentationPlayer?(candidatePlayer)
-
-        let pos = candidatePlayer.currentTime()
-        currentTime = pos.isNumeric ? pos.seconds : target
-        updateBufferedMetrics(from: candidateItem, at: pos)
-        candidatePlayer.defaultRate = preferredRate
-        candidatePlayer.playImmediately(atRate: preferredRate)
-        apply(timeControlStatus: candidatePlayer.timeControlStatus)
-
-        previousPlayer.pause()
-        previousPlayer.replaceCurrentItem(with: nil)
-        return true
-    }
-
-    @MainActor
-    private final class PrerollGate {
-        var result: Bool?
-    }
-
-    private func prerollPlayer(_ targetPlayer: AVPlayer, atRate rate: Float, timeout: Duration) async -> Bool {
-        guard targetPlayer.status == .readyToPlay, targetPlayer.timeControlStatus == .paused else { return false }
-        let gate = PrerollGate()
-        targetPlayer.preroll(atRate: rate) { [weak gate] ready in
-            Task { @MainActor in
-                gate?.result = ready
-            }
-        }
-        let deadline = ContinuousClock.now + timeout
-        while gate.result == nil, !Task.isCancelled, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        if let ready = gate.result {
-            return ready
-        }
-        targetPlayer.cancelPendingPrerolls()
-        return false
-    }
-
-    private func discardPrebufferPlayer() {
-        guard let prebufferPlayer else { return }
-        self.prebufferPlayer = nil
-        prebufferPlayer.cancelPendingPrerolls()
-        prebufferPlayer.currentItem?.cancelPendingSeeks()
-        prebufferPlayer.pause()
-        prebufferPlayer.replaceCurrentItem(with: nil)
-    }
-
     private func cancelSeek() {
         seekRevision = UUID()
         pendingSeekPosition = nil
-        isPrebufferingSeek = false
-        discardPrebufferPlayer()
-        player.cancelPendingPrerolls()
         player.currentItem?.cancelPendingSeeks()
     }
 
     private func updateBufferedMetrics(from item: AVPlayerItem, at time: CMTime) {
         let ranges = Self.mergedBufferedRanges(in: item)
         if bufferedRanges != ranges { bufferedRanges = ranges }
-        if let end = Self.bufferEnd(in: item, at: time), end.isFinite {
+        if let end = Self.bufferEnd(in: ranges, at: time.seconds), end.isFinite {
             if abs(bufferedTime - end) >= 0.1 { bufferedTime = end }
         } else if time.isNumeric, time.seconds.isFinite {
             if abs(bufferedTime - time.seconds) >= 0.1 { bufferedTime = time.seconds }
@@ -423,35 +236,22 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         return merged
     }
 
-    private static func bufferEnd(in item: AVPlayerItem, at time: CMTime) -> TimeInterval? {
-        let current = time.seconds
+    private static func bufferEnd(in ranges: [ClosedRange<TimeInterval>], at current: TimeInterval) -> TimeInterval? {
         guard current.isFinite else { return nil }
-        // 按起点排序并合并相邻/微小间隙（≤ 0.5 秒，常见于 HLS 分片或关键帧边界）的缓冲段，
-        // 反映当前位置之后真正可供连续播放的缓冲终点。
-        let ranges = item.loadedTimeRanges
-            .map(\.timeRangeValue)
-            .compactMap { range -> (start: TimeInterval, end: TimeInterval)? in
-                let start = range.start.seconds
-                let end = range.end.seconds
-                guard start.isFinite, end.isFinite, end > start else { return nil }
-                return (start, end)
-            }
-            .sorted { $0.start < $1.start }
-
         let gapTolerance: TimeInterval = 0.5
-        var horizon: TimeInterval?
         for range in ranges {
-            if let currentHorizon = horizon {
-                if range.start <= currentHorizon + gapTolerance {
-                    horizon = max(currentHorizon, range.end)
-                } else {
-                    break
-                }
-            } else if range.start <= current + gapTolerance && range.end >= current {
-                horizon = range.end
+            if range.lowerBound <= current + gapTolerance && range.upperBound >= current {
+                return range.upperBound
+            }
+            if range.lowerBound > current + gapTolerance {
+                break
             }
         }
-        return horizon
+        return nil
+    }
+
+    private static func bufferEnd(in item: AVPlayerItem, at time: CMTime) -> TimeInterval? {
+        bufferEnd(in: mergedBufferedRanges(in: item), at: time.seconds)
     }
 
     public func currentFrameRate() -> Double? {
@@ -539,7 +339,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         cancelSeek()
         wantsPlay = false
         activeSource = nil
-        isDirectNetworkMedia = false
+        playingTicks = 0
         player.pause()
         removePlayerObservers()
         itemObservations.removeAll()
@@ -580,6 +380,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                    let observed = item.accessLog()?.events.last?.observedBitrate,
                    observed > 0, self.networkThroughput != observed {
                     self.networkThroughput = observed
+                }
+                if self.status == .playing && self.pendingSeekPosition == nil && player.timeControlStatus == .playing {
+                    self.playingTicks += 1
                 }
                 if self.throughputTick % 8 == 0 { self.checkVideoDecoding() }
                 if self.throughputTick % 20 == 0 {
@@ -657,9 +460,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         }
     }
 
-    /// 播放 5 秒后仍没有画面尺寸且存在视频轨，即判定系统解码器没有输出画面（只检查一次结果，直到下次加载）。
+    /// 连续真实播放满 5 秒后仍没有画面尺寸且存在视频轨，即判定系统解码器没有输出画面（只检查一次结果，直到下次加载）。
     private func checkVideoDecoding() {
-        guard videoDecodeIssue == nil, status == .playing, currentTime - loadedAt > 5,
+        guard videoDecodeIssue == nil, status == .playing, playingTicks >= 20,
               let item = player.currentItem, item.presentationSize == .zero,
               let video = item.tracks.first(where: { $0.assetTrack?.mediaType == .video }) else { return }
         videoDecodeIssue = "AVPlayer 内核无法解码该视频画面：可能超过本机硬件解码上限（如 8K）或编码标签不受支持"

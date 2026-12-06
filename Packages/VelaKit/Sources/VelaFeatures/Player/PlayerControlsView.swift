@@ -21,7 +21,6 @@ struct PlayerControlsView: View {
     let onClose: () -> Void
     /// 「更多 → 添加本地字幕」的文件选择器。
     @State private var isImportingSubtitle = false
-    @State private var isPlayButtonPressed = false
 
     private var controller: PlayerController { session.controller }
     /// 「自定义播放器按钮」。
@@ -115,14 +114,32 @@ struct PlayerControlsView: View {
         .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
     }
 
-    /// 上下渐变遮罩：保证白色控件在亮画面上的对比度。
+    /// 上下多段缓出渐变遮罩：在暗场与高亮 HDR 画面上都平滑无断层，保证白色控件清晰易读。
     private func scrims(landscape: Bool) -> some View {
         VStack {
-            LinearGradient(colors: [.black.opacity(0.66), .black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom)
-                .frame(height: landscape ? 150 : 200)
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.72), location: 0),
+                    .init(color: .black.opacity(0.38), location: 0.42),
+                    .init(color: .black.opacity(0.10), location: 0.78),
+                    .init(color: .clear, location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: landscape ? 148 : 196)
             Spacer()
-            LinearGradient(colors: [.clear, .black.opacity(0.3), .black.opacity(0.66)], startPoint: .top, endPoint: .bottom)
-                .frame(height: landscape ? 200 : 300)
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .black.opacity(0.12), location: 0.28),
+                    .init(color: .black.opacity(0.46), location: 0.65),
+                    .init(color: .black.opacity(0.78), location: 1)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: landscape ? 196 : 286)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -157,7 +174,12 @@ struct PlayerControlsView: View {
             if buttons.cast {
                 AirPlayButton()
                     .frame(width: size, height: size)
-                    .background(Circle().fill(Self.buttonFill))
+                    .background {
+                        Circle()
+                            .fill(Self.buttonFill)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
+                            .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                    }
                     .accessibilityLabel("AirPlay")
             }
             if buttons.pictureInPicture {
@@ -192,16 +214,30 @@ struct PlayerControlsView: View {
         .padding(.top, landscape ? 8 : 4)
     }
 
-    /// 当前内核的文字标签（对应 Android 顶栏的解码模式标签），点按选择其他内核并从当前位置继续。
+    /// 当前内核的胶囊标签（与顶栏圆形按钮同源材质与描边），点按选择其他内核并从当前位置继续。
     private func engineBadge(size: CGFloat) -> some View {
         let current = controller.engine.kind
+        let dotColor: Color = current == .avFoundation ? VelaTheme.accentLight : VelaTheme.accentSecondary
         return Menu {
             engineChoices
         } label: {
-            Text(Self.badgeText(current))
-                .font(.system(size: size * 0.36, weight: .semibold, design: .rounded))
-                .frame(minWidth: size, minHeight: size)
-                .contentShape(.rect)
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+                Text(Self.badgeText(current))
+                    .font(.system(size: max(11, size * 0.32), weight: .bold, design: .rounded))
+                    .tracking(0.4)
+            }
+            .padding(.horizontal, max(10, size * 0.28))
+            .frame(minWidth: size, minHeight: size)
+            .background {
+                Capsule()
+                    .fill(Self.buttonFill)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+            }
+            .contentShape(.capsule)
         }
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
@@ -350,7 +386,7 @@ struct PlayerControlsView: View {
                             controller.skipBackward()
                         }
                     }
-                    macPlayPauseButton
+                    MacPlayPauseControl(session: session)
                     if buttons.seek {
                         circleButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", size: Self.barButtonSize) {
                             controller.skipForward()
@@ -380,23 +416,10 @@ struct PlayerControlsView: View {
         .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
     }
 
-    /// 底栏的播放 / 暂停；缓冲时显示小号转圈。
-    @ViewBuilder
-    private var macPlayPauseButton: some View {
-        let status = controller.engine.status
-        if (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream {
-            ProgressView().controlSize(.small).tint(.white)
-                .frame(width: 40, height: 40)
-        } else {
-            circleButton(controller.isPlaying ? "pause.fill" : "play.fill", label: controller.isPlaying ? "暂停" : "播放", size: 40, iconScale: 0.5) {
-                controller.togglePlayPause()
-            }
-        }
-    }
-
-    /// 倍速：当前倍速文字，点按选择预设（± 微调在「播放」菜单）。
+    /// 倍速：当前倍速胶囊，非 1× 时以品牌高亮提示，与同排圆形按钮统一描边与阴影。
     private var macSpeedMenu: some View {
         let rate = controller.engine.rate
+        let isCustom = abs(rate - 1) > 0.001
         return Menu {
             Picker("播放速度", selection: Binding(
                 get: { controller.engine.rate },
@@ -409,10 +432,16 @@ struct PlayerControlsView: View {
             pinWhileOpen
         } label: {
             Text("\(rate.formatted())×")
-                .font(.callout.weight(rate == 1 ? .medium : .bold).monospacedDigit())
-                .padding(.horizontal, 8)
+                .font(.callout.weight(isCustom ? .bold : .semibold).monospacedDigit())
+                .foregroundStyle(isCustom ? VelaTheme.accentLight : Color.white)
+                .padding(.horizontal, 10)
                 .frame(minWidth: Self.barButtonSize, minHeight: Self.barButtonSize)
-                .background(Capsule().fill(Self.buttonFill))
+                .background {
+                    Capsule()
+                        .fill(Self.buttonFill)
+                        .overlay(Capsule().strokeBorder(isCustom ? VelaTheme.accentLight.opacity(0.45) : Color.white.opacity(0.18), lineWidth: 0.6))
+                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                }
                 .contentShape(.capsule)
         }
         .menuIndicator(.hidden)
@@ -513,7 +542,7 @@ struct PlayerControlsView: View {
                 }
             }
             if buttons.playPause {
-                playPauseButton
+                PlayPauseControl(session: session, onClose: onClose)
             }
             if buttons.seek {
                 circleButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", size: 56, iconScale: 0.5) {
@@ -526,40 +555,6 @@ struct PlayerControlsView: View {
     /// SF Symbols 只提供部分秒数的快进 / 快退图标，其余用通用图标。
     private static func seekSymbol(_ base: String, _ seconds: Int) -> String {
         [5, 10, 15, 30, 45, 60, 75, 90].contains(seconds) ? "\(base).\(seconds)" : base
-    }
-
-    /// 播放 / 暂停；缓冲时转圈占据按钮位置。开启「长按播放暂停键退出播放器」时长按关闭播放器。
-    private var playPauseButton: some View {
-        let status = controller.engine.status
-        let buffering = (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream
-        return ZStack {
-            Circle()
-                .fill(Self.buttonFill)
-                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-            if buffering {
-                ProgressView().controlSize(.large).tint(.white)
-            } else {
-                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 32, weight: .semibold))
-                    .offset(x: controller.isPlaying ? 0 : 2)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-        }
-        .frame(width: 74, height: 74)
-        .scaleEffect(isPlayButtonPressed ? 0.88 : 1)
-        .animation(VelaTheme.Motion.bouncy, value: isPlayButtonPressed)
-        .contentShape(.circle)
-        .onTapGesture { controller.togglePlayPause() }
-        .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
-            isPlayButtonPressed = pressing
-        }) {
-            if controller.preferences.longPressPlayPauseExits { onClose() }
-        }
-        .accessibilityElement()
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
-        .accessibilityAction { controller.togglePlayPause() }
     }
 
     // MARK: - 底部
@@ -625,12 +620,23 @@ struct PlayerControlsView: View {
                     }
                     HStack(spacing: 8) {
                         Text(subtitle ?? title)
-                            .font(.headline)
+                            .font(.headline.weight(.semibold))
                         if let hdr = session.dynamicRangeLabel {
+                            let isDolby = hdr.localizedCaseInsensitiveContains("Dolby")
                             Text(hdr)
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 4)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.72), lineWidth: 1))
+                                .font(.system(size: 10, weight: .bold, design: .rounded))
+                                .tracking(0.3)
+                                .foregroundStyle(isDolby ? Color(red: 1.0, green: 0.86, blue: 0.56) : Color.white.opacity(0.92))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(
+                                    Capsule()
+                                        .fill(isDolby ? Color.orange.opacity(0.22) : Color.white.opacity(0.14))
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(isDolby ? Color.orange.opacity(0.45) : Color.white.opacity(0.28), lineWidth: 0.6)
+                                )
                         }
                     }
                 }
@@ -653,7 +659,12 @@ struct PlayerControlsView: View {
         HStack(spacing: 12) {
             // 串流画质只对服务器条目有意义（由服务器按码率上限转码）。
             if session.item != nil {
-                circleButton(session.maxBitrateOverride == nil ? "sparkles.tv" : "sparkles.tv.fill", label: "串流画质", size: Self.barButtonSize) { open(.quality) }
+                circleButton(
+                    session.maxBitrateOverride == nil ? "sparkles.tv" : "sparkles.tv.fill",
+                    label: "串流画质",
+                    size: Self.barButtonSize,
+                    isActive: session.maxBitrateOverride != nil
+                ) { open(.quality) }
                     .disabled(session.isSwitchingStream)
                     .playerPanelPopover([.quality], panel: $panel, session: session, arrowEdge: .top)
             }
@@ -671,7 +682,12 @@ struct PlayerControlsView: View {
                     .disabled(session.isSwitchingStream)
                     .playerPanelPopover([.audio], panel: $panel, session: session, arrowEdge: .top)
             }
-            circleButton(session.selectedSubtitleIndex == nil ? "captions.bubble" : "captions.bubble.fill", label: "字幕", size: Self.barButtonSize) {
+            circleButton(
+                session.selectedSubtitleIndex == nil ? "captions.bubble" : "captions.bubble.fill",
+                label: "字幕",
+                size: Self.barButtonSize,
+                isActive: session.selectedSubtitleIndex != nil
+            ) {
                 open(.subtitle)
             }
             .disabled(session.isSwitchingStream)
@@ -691,13 +707,14 @@ struct PlayerControlsView: View {
     static let barButtonSize: CGFloat = 44
     #endif
 
-    private func circleButton(_ symbol: String, label: String, size: CGFloat, iconScale: CGFloat = 0.45, action: @escaping () -> Void) -> some View {
+    private func circleButton(_ symbol: String, label: String, size: CGFloat, iconScale: CGFloat = 0.45, isActive: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: size * iconScale, weight: .medium))
+                .foregroundStyle(isActive ? VelaTheme.accentLight : Color.white)
                 .contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(OverlayCircleButtonStyle(size: size))
+        .buttonStyle(OverlayCircleButtonStyle(size: size, isActive: isActive))
         .accessibilityLabel(label)
     }
 
@@ -751,17 +768,87 @@ private extension View {
     }
 }
 
-/// 半透明圆底按钮：按下时轻微缩小；禁用时降低不透明度。
+/// 独立订阅播放 / 缓冲状态的中央按钮（iOS）：状态切换与按压动画只刷新自身，不牵动整层控制栏。
+private struct PlayPauseControl: View {
+    let session: PlayerSession
+    let onClose: () -> Void
+    @State private var isPressed = false
+
+    var body: some View {
+        let controller = session.controller
+        let status = controller.engine.status
+        let buffering = (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream
+        ZStack {
+            Circle()
+                .fill(PlayerControlsView.buttonFill)
+                .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.40), radius: 12, y: 4)
+            if buffering {
+                ProgressView().controlSize(.large).tint(.white)
+            } else {
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 32, weight: .semibold))
+                    .offset(x: controller.isPlaying ? 0 : 2)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+        }
+        .frame(width: 74, height: 74)
+        .scaleEffect(isPressed ? 0.88 : 1)
+        .animation(VelaTheme.Motion.bouncy, value: isPressed)
+        .contentShape(.circle)
+        .onTapGesture { controller.togglePlayPause() }
+        .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
+            isPressed = pressing
+        }) {
+            if controller.preferences.longPressPlayPauseExits { onClose() }
+        }
+        .accessibilityElement()
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+        .accessibilityAction { controller.togglePlayPause() }
+    }
+}
+
+#if os(macOS)
+/// 独立订阅播放 / 缓冲状态的 macOS 底栏播放按钮。
+private struct MacPlayPauseControl: View {
+    let session: PlayerSession
+
+    var body: some View {
+        let controller = session.controller
+        let status = controller.engine.status
+        if (status == .buffering && controller.engine.pendingSeekPosition == nil) || status == .loading || session.isSwitchingStream {
+            ProgressView().controlSize(.small).tint(.white)
+                .frame(width: 40, height: 40)
+        } else {
+            Button {
+                controller.togglePlayPause()
+            } label: {
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 20, weight: .medium))
+                    .offset(x: controller.isPlaying ? 0 : 1)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(OverlayCircleButtonStyle(size: 40))
+            .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+        }
+    }
+}
+#endif
+
+/// 半透明圆底按钮：按下时轻微缩小；激活态带品牌高光描边；禁用时降低不透明度。
 private struct OverlayCircleButtonStyle: ButtonStyle {
     let size: CGFloat
+    var isActive = false
 
     func makeBody(configuration: Configuration) -> some View {
-        CircleLabel(configuration: configuration, size: size)
+        CircleLabel(configuration: configuration, size: size, isActive: isActive)
     }
 
     private struct CircleLabel: View {
         let configuration: Configuration
         let size: CGFloat
+        let isActive: Bool
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
@@ -770,7 +857,10 @@ private struct OverlayCircleButtonStyle: ButtonStyle {
                 .background {
                     Circle()
                         .fill(PlayerControlsView.buttonFill)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(isActive ? VelaTheme.accentLight.opacity(0.45) : Color.white.opacity(0.18), lineWidth: 0.6)
+                        )
                         .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
                 }
                 .contentShape(.circle)
@@ -819,11 +909,9 @@ fileprivate struct PlayerScrubber: View {
     /// 预览卡底边距进度条顶部的距离：越过手指与次级按钮行，避免遮挡操作区。
     private static let previewLift: CGFloat = 34
     private static let height: CGFloat = 32
-    /// 未缓存底轨与已缓存进度的分层灰色：对比清晰，在暗/亮画面上都可一眼分辨缓存区段。
-    fileprivate static let unbufferedTrackColor = Color(white: 0.35, opacity: 0.50)
-    fileprivate static let bufferedTrackColor = Color(white: 0.78, opacity: 0.82)
-
-    private var chapterStarts: [TimeInterval] { chapters.map(\.start) }
+    /// 未缓存底轨与已缓存进度的分层色调：通透熏黑底轨 + 清澈银白缓冲段，暗场与亮场均清晰可读。
+    fileprivate static let unbufferedTrackColor = Color.white.opacity(0.22)
+    fileprivate static let bufferedTrackColor = Color.white.opacity(0.58)
 
     var body: some View {
         GeometryReader { proxy in
@@ -837,7 +925,7 @@ fileprivate struct PlayerScrubber: View {
             let bufferedRanges = controller.engine.bufferedRanges
             let targetFraction = prebufferingTarget.map { fraction($0, of: duration) }
             let isBarScrubbing = controller.isScrubbing && controller.scrubSource == .bar
-            let knobSize: CGFloat = isBarScrubbing ? 18 : 13
+            let knobSize: CGFloat = isBarScrubbing ? 18 : 12.5
 
             Canvas { context, size in
                 draw(
@@ -846,13 +934,21 @@ fileprivate struct PlayerScrubber: View {
                     duration: duration, thick: isBarScrubbing
                 )
             }
-            .frame(height: 10)
+            .frame(height: 12)
             .overlay(alignment: .leading) {
-                Circle()
-                    .fill(.white)
-                    .frame(width: knobSize, height: knobSize)
-                    .shadow(color: .black.opacity(0.4), radius: isBarScrubbing ? 6 : 3, y: 1)
-                    .offset(x: min(max(0, width * progress - knobSize / 2), max(0, width - knobSize)))
+                ZStack {
+                    if isBarScrubbing {
+                        Circle()
+                            .fill(VelaTheme.accentLight.opacity(0.32))
+                            .frame(width: knobSize + 10, height: knobSize + 10)
+                    }
+                    Circle()
+                        .fill(.white)
+                        .frame(width: knobSize, height: knobSize)
+                        .shadow(color: .black.opacity(0.45), radius: isBarScrubbing ? 6 : 3, y: 1.5)
+                }
+                .frame(width: knobSize, height: knobSize)
+                .offset(x: min(max(0, width * progress - knobSize / 2), max(0, width - knobSize)))
             }
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
@@ -906,8 +1002,26 @@ fileprivate struct PlayerScrubber: View {
     }
 
     private func chapterTitle(at time: TimeInterval) -> String? {
+        Self.binarySearchChapterTitle(in: chapters, at: time)
+    }
+
+    fileprivate static func binarySearchChapterTitle(in chapters: [MediaChapter], at time: TimeInterval) -> String? {
         guard !chapters.isEmpty else { return nil }
-        guard let name = chapters.last(where: { $0.start <= time + 0.5 })?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+        let target = time + 0.5
+        var lo = 0
+        var hi = chapters.count - 1
+        var matched = -1
+        while lo <= hi {
+            let mid = (lo + hi) >> 1
+            if chapters[mid].start <= target {
+                matched = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        guard matched >= 0,
+              let name = chapters[matched].name?.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.isEmpty else { return nil }
         return name
     }
@@ -924,9 +1038,15 @@ fileprivate struct PlayerScrubber: View {
         let playedX = width * progress
         let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
 
-        let bounds = [0] + chapterStarts
-            .filter { duration > 0 && $0 > 0 && $0 < duration }
-            .map { CGFloat($0 / duration) * width } + [width]
+        var bounds: [CGFloat] = []
+        bounds.reserveCapacity(chapters.count + 2)
+        bounds.append(0)
+        if duration > 0 {
+            for chapter in chapters where chapter.start > 0 && chapter.start < duration {
+                bounds.append(CGFloat(chapter.start / duration) * width)
+            }
+        }
+        bounds.append(width)
 
         var cachedSpans: [(CGFloat, CGFloat)] = []
         if duration > 0 {
@@ -942,29 +1062,34 @@ fileprivate struct PlayerScrubber: View {
             }
         }
 
-        // 第一层：未缓存深灰底轨；第二层：所有已缓存区段（清晰亮银灰）。
-        for (a, b) in zip(bounds, bounds.dropFirst()) {
+        // 批处理合并所有章节底轨与缓存段路径：整条进度条仅需 3 次 stroke，120 Hz 拖动零卡顿。
+        var trackPath = Path()
+        var cachedPath = Path()
+        for index in 0..<(bounds.count - 1) {
+            let a = bounds[index]
+            let b = bounds[index + 1]
             let segStart = a + (a > 0 ? Self.segmentGap / 2 : halfCap)
             let segEnd = b - (b < width ? Self.segmentGap / 2 : halfCap)
             guard segEnd > segStart else { continue }
 
-            var track = Path()
-            track.move(to: CGPoint(x: segStart, y: midY))
-            track.addLine(to: CGPoint(x: segEnd, y: midY))
-            context.stroke(track, with: .color(Self.unbufferedTrackColor), style: style)
+            trackPath.move(to: CGPoint(x: segStart, y: midY))
+            trackPath.addLine(to: CGPoint(x: segEnd, y: midY))
 
             for (spanStart, spanEnd) in cachedSpans {
                 let clippedStart = max(segStart, spanStart)
                 let clippedEnd = min(segEnd, spanEnd)
                 guard clippedEnd > clippedStart + 0.5 else { continue }
-                var loaded = Path()
-                loaded.move(to: CGPoint(x: clippedStart, y: midY))
-                loaded.addLine(to: CGPoint(x: clippedEnd, y: midY))
-                context.stroke(loaded, with: .color(Self.bufferedTrackColor), style: style)
+                cachedPath.move(to: CGPoint(x: clippedStart, y: midY))
+                cachedPath.addLine(to: CGPoint(x: clippedEnd, y: midY))
             }
         }
 
-        // 第三层：已播放渐变高亮段。
+        context.stroke(trackPath, with: .color(Self.unbufferedTrackColor), style: style)
+        if !cachedPath.isEmpty {
+            context.stroke(cachedPath, with: .color(Self.bufferedTrackColor), style: style)
+        }
+
+        // 第三层：已播放品牌渐变高亮段。
         if playedX > halfCap {
             var played = Path()
             played.move(to: CGPoint(x: halfCap, y: midY))
@@ -980,14 +1105,14 @@ fileprivate struct PlayerScrubber: View {
             )
         }
 
-        // 后台预缓冲目标位置标记点：提示用户目标正在就绪。
+        // 后台预缓冲目标位置信标：提示目标关键帧正在预读就绪。
         if let targetFraction {
             let targetX = min(max(halfCap, width * targetFraction), width - halfCap)
-            let haloRadius: CGFloat = lineWidth * 0.85
-            let dotRadius: CGFloat = lineWidth * 0.48
+            let haloRadius: CGFloat = lineWidth * 1.05
+            let dotRadius: CGFloat = lineWidth * 0.52
             context.fill(
                 Path(ellipseIn: CGRect(x: targetX - haloRadius, y: midY - haloRadius, width: haloRadius * 2, height: haloRadius * 2)),
-                with: .color(VelaTheme.accentLight.opacity(0.45))
+                with: .color(VelaTheme.accentLight.opacity(0.42))
             )
             context.fill(
                 Path(ellipseIn: CGRect(x: targetX - dotRadius, y: midY - dotRadius, width: dotRadius * 2, height: dotRadius * 2)),
@@ -1043,29 +1168,37 @@ private struct ScrubPreviewFrame: View {
                     .strokeBorder(.white.opacity(0.24), lineWidth: 0.75)
             )
 
-            VStack(spacing: 2) {
+            VStack(spacing: 3) {
                 HStack(spacing: 6) {
                     Text(PlayerTime.format(time))
                         .font(.footnote.weight(.bold).monospacedDigit())
                         .foregroundStyle(.white)
+                        .contentTransition(.numericText())
                     if abs(delta) >= 1 {
                         Text((delta >= 0 ? "+" : "-") + PlayerTime.format(abs(delta)))
-                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .font(.caption2.weight(.bold).monospacedDigit())
                             .foregroundStyle(VelaTheme.accentLight)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(VelaTheme.accentLight.opacity(0.18), in: .capsule)
                     }
                 }
                 if let chapterTitle {
                     Text(chapterTitle)
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.76))
                         .lineLimit(1)
                 }
             }
             .frame(maxWidth: size.width)
         }
-        .padding(6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+        .padding(7)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.46), radius: 16, y: 6)
     }
 }
 
@@ -1147,7 +1280,11 @@ struct PlayerSeekPreviewOverlay: View {
         }
         .padding(showThumbnail ? 10 : 14)
         .glassEffect(.regular, in: .rect(cornerRadius: 20))
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.46), radius: 18, y: 8)
     }
 
     @ViewBuilder
@@ -1183,7 +1320,11 @@ struct PlayerSeekPreviewOverlay: View {
         }
         .padding(9)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
-        .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.44), radius: 16, y: 6)
     }
 
     private func thumbnailBox(size: CGSize) -> some View {
@@ -1237,10 +1378,7 @@ struct PlayerSeekPreviewOverlay: View {
     }
 
     private func chapterTitle(at time: TimeInterval) -> String? {
-        guard !chapters.isEmpty else { return nil }
-        guard let name = chapters.last(where: { $0.start <= time + 0.5 })?.name?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty else { return nil }
-        return name
+        PlayerScrubber.binarySearchChapterTitle(in: chapters, at: time)
     }
 }
 
@@ -1300,35 +1438,54 @@ private struct ScrubTimeIndicator: View {
         if let time = controller.scrubTime {
             let duration = controller.engine.duration
             let offset = time - controller.scrubOrigin
-            VStack(spacing: 5) {
+            let progress = duration > 0 ? min(1, max(0, time / duration)) : 0
+            let buffered = duration > 0 ? min(1, max(progress, controller.engine.bufferedTime / duration)) : progress
+            VStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Text(PlayerTime.format(time))
                         .font(.headline.weight(.bold).monospacedDigit())
+                        .contentTransition(.numericText())
                     if duration > 0 {
                         Text("/ \(PlayerTime.format(duration))")
                             .font(.subheadline.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.white.opacity(0.68))
                     }
                     if abs(offset) >= 1 {
                         Text((offset >= 0 ? "+" : "-") + PlayerTime.format(abs(offset)))
                             .font(.caption.weight(.bold).monospacedDigit())
                             .foregroundStyle(VelaTheme.accentLight)
+                            .padding(.horizontal, 6.5)
+                            .padding(.vertical, 2)
+                            .background(VelaTheme.accentLight.opacity(0.18), in: .capsule)
                     }
                 }
                 if duration > 0 {
-                    Capsule()
-                        .fill(.white.opacity(0.28))
-                        .frame(width: 176, height: 3.5)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(VelaTheme.accentLight)
-                                .frame(width: 176 * min(1, max(0, time / duration)), height: 3.5)
-                        }
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(PlayerScrubber.unbufferedTrackColor)
+                        Capsule()
+                            .fill(PlayerScrubber.bufferedTrackColor)
+                            .frame(width: 184 * buffered)
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [VelaTheme.accentDeep, VelaTheme.accentLight],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                            )
+                            .frame(width: max(4, 184 * progress))
+                    }
+                    .frame(width: 184, height: 4)
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+            )
+            .shadow(color: .black.opacity(0.42), radius: 14, y: 6)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
@@ -1347,7 +1504,8 @@ struct PlayerHUDView: View {
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
                     .glassEffect(.regular, in: .capsule)
-                    .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     .allowsHitTesting(false)
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -1390,15 +1548,22 @@ struct PlayerHUDView: View {
                 .frame(width: 22)
                 .contentTransition(.symbolEffect(.replace))
             Capsule()
-                .fill(.white.opacity(0.24))
-                .frame(width: 108, height: 6)
+                .fill(.white.opacity(0.22))
+                .frame(width: 112, height: 6)
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(.white)
-                        .frame(width: max(6, 108 * clamped), height: 6)
+                        .fill(
+                            LinearGradient(
+                                colors: [tint.opacity(0.85), .white],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: max(6, 112 * clamped), height: 6)
                 }
             Text("\(Int((clamped * 100).rounded()))%")
                 .font(.caption.weight(.bold).monospacedDigit())
+                .contentTransition(.numericText())
                 .frame(width: 36, alignment: .trailing)
         }
     }

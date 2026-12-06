@@ -40,6 +40,7 @@ struct SubtitleOverlay: View {
                 let isPlaying = controller.engine.status == .playing
                 // 只在暂停时订阅进度，播放中由时间线驱动，避免两路同时刷新。
                 let pausedTime = isPlaying ? nil : controller.engine.currentTime
+                let bottomPad = anchor == nil ? bottomPadding(in: proxy, scale: scale) : 0
                 TimelineView(.animation(minimumInterval: 0.05, paused: !isPlaying)) { _ in
                     let time = pausedTime ?? controller.engine.preciseCurrentTime
                     let images = track == nil ? embedded?.embeddedSubtitleImages(at: time) ?? [] : []
@@ -50,7 +51,7 @@ struct SubtitleOverlay: View {
                             subtitleText(text, scale: scale)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: anchor == nil ? .bottom : .top)
                                 .padding(.top, anchor ?? 0)
-                                .padding(.bottom, anchor == nil ? bottomPadding(in: proxy, scale: scale) : 0)
+                                .padding(.bottom, bottomPad)
                         }
                     }
                 }
@@ -133,18 +134,26 @@ struct SkipSegmentButton: View {
             Button {
                 controller.skip(segment)
             } label: {
-                Label(title(segment.kind), systemImage: "forward.end.fill")
-                    .font(.headline)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
+                HStack(spacing: 7) {
+                    Image(systemName: "forward.end.fill")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(VelaTheme.accentLight)
+                    Text(title(segment.kind))
+                        .font(.subheadline.weight(.semibold))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .glassEffect(.regular, in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.36), radius: 12, y: 4)
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.velaPress)
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(.trailing, 24)
             .modifier(ControlsAwareBottomPadding(controlsVisible: controller.controlsVisible, hidden: 40))
             .transition(.move(edge: .trailing).combined(with: .opacity))
-            .animation(.snappy, value: controller.controlsVisible)
+            .animation(VelaTheme.Motion.snappy, value: controller.controlsVisible)
         }
     }
 
@@ -155,6 +164,104 @@ struct SkipSegmentButton: View {
         case .preview: "跳过预告"
         case .outro: "跳过片尾"
         }
+    }
+}
+
+/// 独立订阅跳转 / 缓冲 / 播放错误状态的浮层，避免 `engine.status` 与 `pendingSeekPosition` 变化重建整页 `PlayerScreen`。
+struct PlaybackStateOverlay: View {
+    let session: PlayerSession
+    let isMiniWindow: Bool
+    let onClose: () -> Void
+
+    var body: some View {
+        let controller = session.controller
+        let engine = controller.engine
+        ZStack {
+            if case .failed(let message) = engine.status {
+                ContentUnavailableView {
+                    Label("播放出错", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(message)
+                } actions: {
+                    Button("从当前位置重试") { session.retryAfterFailure() }
+                        .buttonStyle(.glass)
+                    if session.item != nil, engine.kind == .avFoundation {
+                        Button("用 KSPlayer 内核重试") { session.retryWithKSPlayer() }
+                            .buttonStyle(.glass)
+                    }
+                    Button("关闭", action: onClose)
+                        .buttonStyle(.glass)
+                }
+                .foregroundStyle(.white)
+            } else if let target = engine.pendingSeekPosition, !isMiniWindow, controller.jumpPreview == nil {
+                HStack(spacing: 9) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(VelaTheme.accentLight)
+                    Text(engine.isPrebufferingSeek ? "预缓冲至" : "跳转至")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Text(PlayerTime.format(target))
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .contentTransition(.numericText())
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 56)
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
+                .allowsHitTesting(false)
+            } else if !controller.controlsVisible || controller.isLocked || isMiniWindow,
+                      session.isSwitchingStream || engine.status == .buffering || engine.status == .loading {
+                bufferingBadge(throughput: engine.networkThroughput)
+                    .transition(.scale(scale: 0.92).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(VelaTheme.Motion.snappy, value: engine.pendingSeekPosition != nil)
+        .animation(VelaTheme.Motion.snappy, value: engine.status == .buffering)
+    }
+
+    @ViewBuilder
+    private func bufferingBadge(throughput: Double?) -> some View {
+        if isMiniWindow {
+            ProgressView()
+                .controlSize(.regular)
+                .tint(.white)
+                .padding(10)
+                .glassEffect(.regular, in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.6))
+        } else {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                Text(session.isSwitchingStream ? "切换码流" : "正在缓冲")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                if let throughput, throughput > 8_000 {
+                    Text(Self.formatSpeed(throughput / 8))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(VelaTheme.accentLight)
+                        .contentTransition(.numericText())
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .glassEffect(.regular, in: .capsule)
+            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+            .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
+        }
+    }
+
+    private static func formatSpeed(_ bytesPerSecond: Double) -> String {
+        bytesPerSecond >= 1_000_000
+            ? String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+            : String(format: "%.0f KB/s", bytesPerSecond / 1000)
     }
 }
 
@@ -188,12 +295,17 @@ struct UpNextCard: View {
             .foregroundStyle(.white)
             .padding(12)
             .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+            )
+            .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
             .frame(maxWidth: 420)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .padding(.trailing, 20)
             .modifier(ControlsAwareBottomPadding(controlsVisible: controller.controlsVisible, hidden: 32))
             .transition(.move(edge: .trailing).combined(with: .opacity))
-            .animation(.snappy, value: upNext.countdown)
+            .animation(VelaTheme.Motion.snappy, value: upNext.countdown)
         }
     }
 }
@@ -252,6 +364,11 @@ struct ScreenshotToast: View {
             .foregroundStyle(.white)
             .padding(12)
             .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+            )
+            .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .padding(.top, 64)
             .padding(.trailing, 20)

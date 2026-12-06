@@ -83,7 +83,17 @@ public struct PlayerScreen: View {
 
             switch session.phase {
             case .preparing:
-                ProgressView().controlSize(.large).tint(.white)
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small).tint(.white)
+                    Text("正在准备播放")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+                .glassEffect(.regular, in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
             case .failed(let message):
                 ContentUnavailableView {
                     Label("无法播放", systemImage: "exclamationmark.triangle")
@@ -97,43 +107,7 @@ public struct PlayerScreen: View {
                 }
                 .foregroundStyle(.white)
             case .ready:
-                if case .failed(let message) = session.controller.engine.status {
-                    ContentUnavailableView {
-                        Label("播放出错", systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(message)
-                    } actions: {
-                        Button("从当前位置重试") { session.retryAfterFailure() }
-                            .buttonStyle(.glass)
-                        if session.item != nil, session.controller.engine.kind == .avFoundation {
-                            Button("用 KSPlayer 内核重试") { session.retryWithKSPlayer() }
-                                .buttonStyle(.glass)
-                        }
-                        Button("关闭", action: close)
-                            .buttonStyle(.glass)
-                    }
-                    .foregroundStyle(.white)
-                }
-                if let target = session.controller.engine.pendingSeekPosition, !isMiniWindow, session.controller.jumpPreview == nil {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small).tint(.white)
-                        Text("\(session.controller.engine.isPrebufferingSeek ? "正在缓冲" : "正在跳转到") \(PlayerTime.format(target))").monospacedDigit()
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 9)
-                    .glassEffect(.regular, in: .capsule)
-                    .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 56)
-                    .transition(.scale(scale: 0.92).combined(with: .opacity))
-                    .allowsHitTesting(false)
-                } else if !session.controller.controlsVisible || session.controller.isLocked || isMiniWindow,
-                          session.isSwitchingStream || session.controller.engine.status == .buffering
-                            || session.controller.engine.status == .loading {
-                    ProgressView().controlSize(isMiniWindow ? .regular : .large).tint(.white).allowsHitTesting(false)
-                }
+                PlaybackStateOverlay(session: session, isMiniWindow: isMiniWindow, onClose: close)
                 if !isMiniWindow {
                     fullControls
                 }
@@ -614,8 +588,13 @@ private struct VideoIssueCard<Extra: View>: View {
             }
         }
         .foregroundStyle(.white)
-        .padding(12)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .padding(14)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
+        )
+        .shadow(color: .black.opacity(0.42), radius: 16, y: 6)
         .padding(.horizontal, 24)
     }
 }

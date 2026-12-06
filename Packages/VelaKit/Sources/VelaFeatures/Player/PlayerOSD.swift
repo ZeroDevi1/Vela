@@ -18,17 +18,22 @@ struct PlayerOSD: View {
             if options.hasContent, !options.landscapeOnly || isLandscape {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let lines = lines(options: options, date: context.date)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         ForEach(lines, id: \.self) { Text($0) }
                     }
-                    .font(font(options.textSize).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(options.textBackground ? 0 : 0.9), radius: 2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                    .font(font(options.textSize).weight(.medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.94))
+                    .shadow(color: .black.opacity(options.textBackground ? 0 : 0.9), radius: 2, y: 1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
                     .background {
                         if options.textBackground {
-                            RoundedRectangle(cornerRadius: 8).fill(.black.opacity(0.45))
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(.black.opacity(0.48))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(.white.opacity(0.16), lineWidth: 0.6)
+                                )
                         }
                     }
                 }
