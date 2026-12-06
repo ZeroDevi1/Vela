@@ -30,10 +30,11 @@ struct VelaApp: App {
         #endif
 
         #if os(macOS)
-        // macOS 播放器使用独立窗口，可与浏览窗口并排、单独全屏。
-        WindowGroup("播放器", id: PlayerScreen.windowID, for: PlaybackRequest.self) { $request in
-            if let request {
-                PlayerScreen(request: request)
+        // macOS 播放器使用单一可复用独立窗口，可与浏览窗口并排、单独全屏；点击不同视频原地切片不重复开窗。
+        Window("播放器", id: PlayerScreen.windowID) {
+            if let presentation = app.macPlayerPresentation {
+                PlayerScreen(request: presentation.request)
+                    .id(presentation.id)
                     .environment(app)
             }
         }

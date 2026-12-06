@@ -16,8 +16,9 @@ let package = Package(
     ],
     dependencies: [
         // 第二播放内核 KSPlayer（FFmpeg + VideoToolbox + Metal，GPL-3.0），与本项目 GPLv3 兼容。
-        // 本地镜像：由 scripts/fetch-ksplayer.sh 拉取到 Packages/KSPlayer 与 Packages/FFmpegKit。
-        .package(path: "../KSPlayer")
+        // 本地镜像：由 scripts/fetch-ksplayer.sh 拉取到 Packages/KSPlayer、Packages/FFmpegKit 与 Packages/LibDovi。
+        .package(path: "../KSPlayer"),
+        .package(path: "../LibDovi")
     ],
     targets: [
         .target(name: "VelaCore"),
@@ -25,7 +26,8 @@ let package = Package(
         .target(name: "VelaData", dependencies: ["VelaCore", "VelaNetwork"]),
         .target(name: "VelaPlayer", dependencies: [
             "VelaCore",
-            .product(name: "KSPlayer", package: "KSPlayer")
+            .product(name: "KSPlayer", package: "KSPlayer"),
+            .product(name: "Dovi", package: "LibDovi")
         ]),
         .target(name: "VelaDesignSystem", dependencies: ["VelaCore"]),
         .target(

@@ -242,16 +242,18 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 Log.player.info("KSPlayer 音频直通：\(track.description, privacy: .public) atmos=\(track.isDolbyAtmos)")
                 return true
             }
+            options.convertDolbyVisionRPU = DolbyVisionConverter.convertProfile7RPUTo81
             options.videoPassthrough = { track in
-                // 杜比视界 P5（IPTPQc2，无回退层）/ P8（HDR10 / HLG / SDR 兼容层）由系统解码并做杜比视界映射；
-                // P7（蓝光双层）系统不支持，仍按基础层解码（HDR10）。
-                var passthrough = track.doviProfile == 5 || track.doviProfile == 8
+                // 杜比视界 P5（IPTPQc2）/ P8（HDR10/HLG/SDR 兼容层）直接交由系统解码映射；
+                // P7（蓝光双层）经 libdovi 实时剥离 EL 并将 RPU 改写为 P8.1 后送显，同样点亮真杜比视界。
+                var passthrough = track.doviProfile == 5 || track.doviProfile == 7 || track.doviProfile == 8
                 #if DEBUG
                 // `VELA_DEBUG_VIDEO_PASSTHROUGH=1`：任意 HEVC 都走直通（没有杜比视界片源时验证通路本身）。
                 if ProcessInfo.processInfo.environment["VELA_DEBUG_VIDEO_PASSTHROUGH"] == "1" { passthrough = true }
                 #endif
-                guard passthrough, track.passthroughVideoFormatDescription != nil else { return false }
-                Log.player.info("KSPlayer 视频直通：\(track.description, privacy: .public) dovi=\(track.doviProfile.map(String.init) ?? "-", privacy: .public)")
+                let convertP7 = track.doviProfile == 7
+                guard passthrough, track.passthroughVideoFormatDescription(convertProfile7To81: convertP7) != nil else { return false }
+                Log.player.info("KSPlayer 视频直通：\(track.description, privacy: .public) dovi=\(track.doviProfile.map(String.init) ?? "-", privacy: .public)\(convertP7 ? " (P7→P8.1)" : "", privacy: .public)")
                 return true
             }
         }
@@ -263,9 +265,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             let rebuffer = PlayerPreferences.rebufferDuration(
                 bitrate: source.bitrate, maximumDuration: options.maxBufferDuration
             )
-            // 已有磁盘独立预读兜底时，将初始恢复门槛收紧到 2~4 秒；弱网中若反复干涸再由 WeakNetworkBufferPolicy 动态抬高。
+            // 已有磁盘多路并发预读兜底时，将初始恢复门槛收紧到 2~3 秒；弱网中若反复干涸再由 WeakNetworkBufferPolicy 平滑抬高。
             options.preferredForwardBufferDuration = source.diskCacheByteLimit >= 64 * 1_048_576
-                ? min(rebuffer, isHeavyStream ? 4 : 2)
+                ? min(rebuffer, isHeavyStream ? 3 : 2)
                 : rebuffer
         }
         if shadowPrewarm {
@@ -279,6 +281,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         options.formatContextOptions["reconnect_delay_max"] = 5
         options.formatContextOptions["rw_timeout"] = 20_000_000
         options.formatContextOptions["tcp_nodelay"] = 1
+        options.formatContextOptions["recv_buffer_size"] = 2 * 1_048_576
         if !source.httpHeaders.isEmpty { options.appendHeader(source.httpHeaders) }
         if source.allowsByteRangeCaching, ["http", "https"].contains(source.url.scheme?.lowercased() ?? ""),
            source.url.pathExtension.lowercased() != "m3u8" {
@@ -905,7 +908,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         let video = promoted.tracks(mediaType: .video).first { $0.isEnabled }
         let audio = promoted.tracks(mediaType: .audio).first { $0.isEnabled }
         let range: String? = video?.dovi?.dv_profile == 7
-            ? "HDR10（Dolby Vision P7 基础层）"
+            ? (configuration.dolbyPassthrough ? "Dolby Vision（P7 → P8.1）" : "HDR10（Dolby Vision P7 基础层）")
             : video?.formatDescription.map(PlaybackMediaInfo.dynamicRange)
         mediaInfo = PlaybackMediaInfo(
             video: (video as? FFmpegAssetTrack)?.codecName ?? video?.formatDescription.map(PlaybackMediaInfo.codecName),
@@ -1431,9 +1434,11 @@ extension KSPlayerEngine: MediaPlayerDelegate {
         let video = player.tracks(mediaType: .video).first { $0.isEnabled }
         let audio = player.tracks(mediaType: .audio).first { $0.isEnabled }
         let range: String?
-        if video?.dovi?.dv_profile == 7 { range = "HDR10（Dolby Vision P7 基础层）" } else {
+        if video?.dovi?.dv_profile == 7 {
+            range = configuration.dolbyPassthrough ? "Dolby Vision（P7 → P8.1）" : "HDR10（Dolby Vision P7 基础层）"
+        } else {
             range = video?.formatDescription.map(PlaybackMediaInfo.dynamicRange)
-            // P5 / P8 直通时系统收到 Dolby Vision；P7 始终只解基础层。
+            // P5 / P8 直通、P7 经 libdovi 转 P8.1 直通时系统均按 Dolby Vision 映射。
         }
         mediaInfo = PlaybackMediaInfo(
             video: (video as? FFmpegAssetTrack)?.codecName ?? video?.formatDescription.map(PlaybackMediaInfo.codecName),

@@ -80,8 +80,12 @@ private struct PlaybackEnvironmentModifier: ViewModifier {
 
     private var action: PlayMediaAction {
         #if os(macOS)
+        let app = app
         let openWindow = openWindow
-        return PlayMediaAction { request in openWindow(id: PlayerScreen.windowID, value: request) }
+        return PlayMediaAction { request in
+            app.openMacPlayer(request)
+            openWindow(id: PlayerScreen.windowID)
+        }
         #else
         let app = app
         return PlayMediaAction { request in app.present(request) }

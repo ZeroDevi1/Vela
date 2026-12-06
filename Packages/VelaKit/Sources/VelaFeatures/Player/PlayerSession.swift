@@ -348,10 +348,6 @@ final class PlayerSession {
         }
         if let limitation {
             Log.player.info("片源限制：\(String(describing: limitation), privacy: .public) 请求 \(String(describing: requested), privacy: .public) 实际 \(String(describing: engine), privacy: .public)")
-            // 用户要求 KSPlayer（设置或手动切换）时说明差异；原盘即使要求 KSPlayer 也由系统内核播放。
-            if requested == .ksPlayer, engine == .ksPlayer || limitation == .discImage {
-                controller.showMessage(limitation.message, symbol: "info.circle", duration: .seconds(6))
-            }
         }
         apply(stream: stream, item: item, startTime: startTime, resetMetadata: true)
         if let initialSubtitle {
@@ -703,7 +699,7 @@ final class PlayerSession {
         if controller.engine.kind == .avFoundation, (engineOverride ?? app?.playerPreferences.engineMode) != .system,
            maxVideoWidthOverride?.itemID != item.id,
            localPGS || (needsPlayerSideSubtitle(index, in: stream) && ksPlayerLimitation(for: stream, audioStreamIndex: selectedAudioIndex)?.prefersSystem != true) {
-            controller.showMessage("切换到 KSPlayer，直接读取内嵌字幕", symbol: "captions.bubble", duration: .seconds(3))
+            Log.player.info("自动切换到 KSPlayer 直接读取内嵌字幕 #\(index)")
             restart(with: .ksPlayer, subtitle: index)
             return
         }
@@ -1003,7 +999,6 @@ final class PlayerSession {
                   alreadyFellBack: item != nil && ksPlayerFallbackItemID == item?.id
               ) else { return false }
         Log.player.error("系统内核失败，自动改用 KSPlayer：\(detail, privacy: .public)")
-        controller.showMessage("系统内核无法播放，已自动改用 KSPlayer", symbol: "arrow.triangle.2.circlepath", duration: .seconds(3))
         if let item {
             ksPlayerFallbackItemID = item.id
             restart(with: nil)

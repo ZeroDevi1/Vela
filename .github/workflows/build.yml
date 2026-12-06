@@ -47,6 +47,7 @@ jobs:
           path: |
             Packages/KSPlayer
             Packages/FFmpegKit
+            Packages/LibDovi
           key: player-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-ksplayer.sh', 'scripts/ksplayer-patches/*.patch') }}
 
       - name: Prepare player dependencies

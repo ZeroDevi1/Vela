@@ -157,17 +157,16 @@ struct PlayerControlsView: View {
         let spacing: CGFloat = compact ? 7 : 10
         #endif
         return HStack(spacing: spacing) {
-            #if os(macOS)
-            // Esc 由菜单栏「播放」处理：全屏时先退出全屏。
-            circleButton("xmark", label: "关闭播放器", size: size, action: onClose)
-            #else
+            #if !os(macOS)
             circleButton("chevron.backward", label: "关闭播放器", size: size, action: onClose)
                 .keyboardShortcut(.cancelAction)
             #endif
             if landscape, !compact, let logo = session.logoURL {
                 CachedImage(url: logo, contentMode: .fit) { EmptyView() }
                     .frame(maxWidth: 200, maxHeight: 44, alignment: .leading)
+                    #if !os(macOS)
                     .padding(.leading, 6)
+                    #endif
                     .accessibilityHidden(true)
             }
             Spacer(minLength: 6)

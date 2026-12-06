@@ -180,7 +180,7 @@ public enum KSPlayerLimitation: Sendable, Equatable {
         case .atmosObjects:
             "KSPlayer 下杜比全景声只输出 5.1 声道，完整全景声请使用系统内核"
         case .dolbyVisionProfile7:
-            "杜比视界 Profile 7 按 HDR10 基础层播放（系统不支持 Profile 7）"
+            "杜比视界 Profile 7 已实时转换为 Profile 8.1 播放（保留动态映射，丢弃增强层）"
         }
     }
 }

@@ -37,6 +37,18 @@ public final class AppModel {
 
     /// iPhone / iPad 上全屏呈现的播放请求；macOS 使用独立窗口，不经过此属性。
     public var presentedPlayback: PlaybackRequest?
+    #if os(macOS)
+    /// macOS 单一复用播放器窗口的当前播放请求与令牌；点击不同视频时原地切片并前置同一窗口，不重复开窗。
+    public struct MacPlayerPresentation: Equatable, Sendable {
+        public var id: UUID
+        public var request: PlaybackRequest
+    }
+    public var macPlayerPresentation: MacPlayerPresentation?
+
+    public func openMacPlayer(_ request: PlaybackRequest) {
+        macPlayerPresentation = MacPlayerPresentation(id: UUID(), request: request)
+    }
+    #endif
     /// 画中画中的播放会话：播放页收起后由这里持有，使播放继续；从小窗恢复时交还给重新呈现的播放页。
     @ObservationIgnored var pictureInPictureSession: PlayerSession?
     @ObservationIgnored private(set) var pendingPictureInPicturePlayback: PlaybackRequest?

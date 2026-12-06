@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 # 固定版本：升级时同时修改这里并验证构建与播放。
 KSPLAYER_COMMIT="be7f60d3b94a0941c643fe8699113cfce4f08e83"
 FFMPEGKIT_TAG="6.1.4"
+LIBDOVI_TAG="2.2.0"
 
 fetch_commit() {
   local url=$1 dest=$2 commit=$3
@@ -39,6 +40,7 @@ fetch_tag() {
 }
 
 fetch_tag https://github.com/kingslay/FFmpegKit.git Packages/FFmpegKit "$FFMPEGKIT_TAG"
+fetch_tag https://github.com/superuser404notfound/LibDovi.git Packages/LibDovi "$LIBDOVI_TAG"
 fetch_commit https://github.com/kingslay/KSPlayer.git Packages/KSPlayer "$KSPLAYER_COMMIT"
 
 # 依赖改为本地 FFmpegKit（幂等）。
@@ -88,4 +90,4 @@ for fw in Packages/FFmpegKit/Sources/*.xcframework/macos-*/*.framework; do
 done
 
 echo "完成："
-du -sh Packages/FFmpegKit Packages/KSPlayer
+du -sh Packages/FFmpegKit Packages/LibDovi Packages/KSPlayer

@@ -37,7 +37,7 @@ struct WeakNetworkBufferPolicy: Sendable {
         self.baseRebufferDuration = max(1, baseRebufferDuration)
         self.currentRebufferDuration = self.baseRebufferDuration
 
-        let hardCeiling: TimeInterval = isHeavyStream ? 30 : 22
+        let hardCeiling: TimeInterval = isHeavyStream ? 18 : 12
         var cap = maxBufferDuration > 0 ? min(maxBufferDuration, hardCeiling) : hardCeiling
         if packetBufferByteLimit > 0 {
             let bytesPerSecond = Double(max(effectiveBitrate, 1_000_000)) / 8.0
@@ -61,31 +61,31 @@ struct WeakNetworkBufferPolicy: Sendable {
         let ladderTarget: TimeInterval
         if isHeavyStream {
             switch count {
-            case 1: ladderTarget = 8
-            case 2: ladderTarget = 15
-            case 3: ladderTarget = 22
-            default: ladderTarget = 30
+            case 1: ladderTarget = 6
+            case 2: ladderTarget = 10
+            case 3: ladderTarget = 14
+            default: ladderTarget = 18
             }
         } else if bitrate >= 15_000_000 {
             switch count {
-            case 1: ladderTarget = 6
-            case 2: ladderTarget = 12
-            default: ladderTarget = 20
+            case 1: ladderTarget = 5
+            case 2: ladderTarget = 8
+            default: ladderTarget = 12
             }
         } else {
             switch count {
             case 1: ladderTarget = 4
-            case 2: ladderTarget = 8
-            default: ladderTarget = 14
+            case 2: ladderTarget = 7
+            default: ladderTarget = 10
             }
         }
 
         var target = max(baseRebufferDuration, ladderTarget)
-        // 若已知实时下载速度显著低于片源码率，按带宽缺口直接多蓄一点水，减少下一次中断频率。
-        if let throughput, throughput > 100_000, throughput < Double(bitrate) * 0.9 {
+        // 若已知实时下载速度显著低于片源码率，温和追加少量余量（最多 +3s），避免首次卡顿就一步跳到 20+ 秒干等。
+        if let throughput, throughput > 100_000, throughput < Double(bitrate) * 0.85 {
             let deficitRatio = Double(bitrate) / throughput
-            let throughputCushion = baseRebufferDuration * min(deficitRatio * 2.5, 6.0)
-            target = max(target, throughputCushion)
+            let extra = min(3.0, max(1.0, (deficitRatio - 1.0) * 1.5))
+            target = max(target, ladderTarget + extra)
         }
 
         currentRebufferDuration = min(maxSafeRebufferDuration, max(currentRebufferDuration, target))
