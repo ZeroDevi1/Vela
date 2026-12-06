@@ -48,7 +48,7 @@ index b27daa7..552069a 100644
          if time >= currentPlaybackTime - 0.5, time + min(seconds, 1.0) <= playableTime {
              return true
 diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
-index a661ab0..a25a6ab 100644
+index a661ab0..d146d9e 100644
 --- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
 +++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
 @@ -367,11 +367,15 @@ extension MEPlayerItem {
@@ -169,7 +169,7 @@ index a661ab0..a25a6ab 100644
          guard duration > 0, cache.fileLength > 0, time.isFinite else { return nil }
          let clamped = min(max(0, time), duration)
          let bytesPerSecond = max(256_000, estimatedBytesPerSecond(cache: cache))
-@@ -533,24 +561,30 @@ extension MEPlayerItem {
+@@ -533,24 +561,31 @@ extension MEPlayerItem {
              // Exact container keyframe offset: small 128 KB lead-in covers container cluster/audio interleaving.
              let leadIn: Int64 = 128 * 1024
              let start = max(0, keyframePos - leadIn)
@@ -203,8 +203,9 @@ index a661ab0..a25a6ab 100644
 -        let end = min(cache.fileLength, start + span)
 -        guard end > start else { return nil }
 -        return (start, end, false)
-+        let readySpan = Int64(min(8_388_608, max(2_097_152, bytesPerSecond * max(1.5, seconds))))
-+        let prefetchSpan = Int64(min(12_582_912, max(readySpan, bytesPerSecond * max(3.0, seconds + 1.5))))
++        let readySpan = Int64(min(8_388_608.0, max(2_097_152.0, bytesPerSecond * max(1.5, seconds))))
++        let estimatedPrefetchSpan = Int64(bytesPerSecond * max(3.0, seconds + 1.5))
++        let prefetchSpan = min(Int64(12_582_912), max(readySpan, estimatedPrefetchSpan))
 +        let readyEnd = min(cache.fileLength, start + readySpan)
 +        let prefetchEnd = min(cache.fileLength, start + prefetchSpan)
 +        guard prefetchEnd > start else { return nil }
