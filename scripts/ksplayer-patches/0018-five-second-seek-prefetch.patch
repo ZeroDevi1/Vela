@@ -1,0 +1,43 @@
+Widen KSPlayer seek prefetch byte caps to accommodate 5-second high-bitrate target buffers.
+
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -375,7 +375,7 @@
+         guard let cache = cachedHTTPInput, let target = targetByteRange(for: time, seconds: seconds, cache: cache) else {
+             return false
+         }
+-        let needed = max(Int64(512 * 1024), min(target.readyEnd - target.start, Int64(4_194_304)))
++        let needed = max(Int64(512 * 1024), min(target.readyEnd - target.start, Int64(12_582_912)))
+         return cache.contiguousCachedBytes(from: target.start, limit: needed) >= needed
+     }
+ 
+@@ -563,12 +563,12 @@
+             let start = max(0, keyframePos - leadIn)
+             let readyHorizon = min(duration, clamped + max(1.5, seconds))
+             let prefetchHorizon = min(duration, clamped + max(3.5, seconds + 2.0))
+-            let estimatedReadySpan = Int64(min(10_485_760, max(1_572_864, bytesPerSecond * max(1.5, seconds))))
+-            let estimatedPrefetchSpan = Int64(min(16_777_216, max(3_145_728, bytesPerSecond * max(3.5, seconds + 2.0))))
++            let estimatedReadySpan = Int64(min(33_554_432.0, max(1_572_864.0, bytesPerSecond * max(1.5, seconds))))
++            let estimatedPrefetchSpan = Int64(min(46_137_344.0, max(3_145_728.0, bytesPerSecond * max(3.5, seconds + 2.0))))
+             let readySpan = indexedEndOffset(for: readyHorizon, fileLength: cache.fileLength, index: indexSnapshot)
+-                .map { min(14_680_064, max(Int64(1_572_864), ($0 - start) + 262_144)) } ?? estimatedReadySpan
++                .map { min(Int64(37_748_736), max(Int64(1_572_864), ($0 - start) + 262_144)) } ?? estimatedReadySpan
+             let prefetchSpan = indexedEndOffset(for: prefetchHorizon, fileLength: cache.fileLength, index: indexSnapshot)
+-                .map { min(20_971_520, max(readySpan, ($0 - start) + 524_288)) } ?? max(readySpan, estimatedPrefetchSpan)
++                .map { min(Int64(50_331_648), max(readySpan, ($0 - start) + 524_288)) } ?? max(readySpan, estimatedPrefetchSpan)
+             let readyEnd = min(cache.fileLength, start + readySpan)
+             let prefetchEnd = min(cache.fileLength, start + prefetchSpan)
+             guard prefetchEnd > start else { return nil }
+@@ -579,9 +579,9 @@
+         let approxOffset = Int64(Double(cache.fileLength) * ratio)
+         let leadIn: Int64 = 512 * 1024
+         let start = max(0, approxOffset - leadIn)
+-        let readySpan = Int64(min(8_388_608.0, max(2_097_152.0, bytesPerSecond * max(1.5, seconds))))
++        let readySpan = Int64(min(25_165_824.0, max(2_097_152.0, bytesPerSecond * max(1.5, seconds))))
+         let estimatedPrefetchSpan = Int64(bytesPerSecond * max(3.0, seconds + 1.5))
+-        let prefetchSpan = min(Int64(12_582_912), max(readySpan, estimatedPrefetchSpan))
++        let prefetchSpan = min(Int64(37_748_736), max(readySpan, estimatedPrefetchSpan))
+         let readyEnd = min(cache.fileLength, start + readySpan)
+         let prefetchEnd = min(cache.fileLength, start + prefetchSpan)
+         guard prefetchEnd > start else { return nil }

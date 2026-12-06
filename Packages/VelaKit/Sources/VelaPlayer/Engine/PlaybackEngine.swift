@@ -35,6 +35,20 @@ public struct SeekTransitionState: Equatable, @unchecked Sendable {
 public enum SeekTransitionPolicy {
     /// 跳转距离超过该值且目标未缓存时，启用后台预缓冲后再跳转。
     public static let prebufferMinJump: TimeInterval = 1.5
+    /// AVPlayer 后台预缓冲跳转要求目标位置至少具备的连续可播缓冲时长（秒），临近片尾时自动按剩余时长下调。
+    public static let avPrebufferTargetDuration: TimeInterval = 5.0
+    /// AVPlayer 后台预缓冲等待的最长兜底时间（毫秒）；超时后若已具备基础可播缓冲仍平滑切换，否则回退直接跳转。
+    public static let avPrebufferTimeoutMs: Int = 10_000
+    /// AVPlayer 后台预缓冲超时兜底时，仍可直接切换的最小连续缓冲时长（秒）。
+    public static let avPrebufferFallbackMinDuration: TimeInterval = 1.5
+    /// AVPlayer 启用后台预缓冲时，当前播放位置至少需保留的连续缓冲时长（秒），避免后台拉流把当前画面拖卡。
+    public static let avPrebufferMinCurrentAhead: TimeInterval = 2.0
+    /// KSPlayer 后台预缓冲跳转目标时长（秒），临近片尾时按剩余时长自动下调。
+    public static let ksPrebufferTargetDuration: TimeInterval = 5.0
+    /// KSPlayer 后台预缓冲（磁盘预读 / macOS 影子双解码器）最长兜底等待时间（毫秒）。
+    public static let ksPrebufferTimeoutMs: Int = 10_000
+    /// macOS KSPlayer 影子双解码器预热时，当前播放位置至少需保留的连续缓冲时长（秒）。
+    public static let ksShadowMinCurrentAhead: TimeInterval = 2.0
     /// 播放中跳转距离超过该值时，启用余弦音频微衰减与自适应视觉衔接，消除切点爆音。
     public static let audioSoftenMinJump: TimeInterval = 0.6
     /// 后台预缓冲超过该宽限时再展示轻量目标时间胶囊，快网场景保持零打扰。

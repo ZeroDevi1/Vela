@@ -4,6 +4,7 @@ import CoreVideo
 import Foundation
 @preconcurrency import KSPlayer
 import Observation
+import os
 import VelaCore
 
 /// KSPlayer 内核（KSMEPlayer：FFmpeg 解封装 + VideoToolbox 硬解 + `AVSampleBufferDisplayLayer` 显示）。
@@ -57,6 +58,16 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored public let containerView = PlayerPlatformView()
     @ObservationIgnored private var player: KSMEPlayer?
     @ObservationIgnored private var options: KSOptions?
+    @ObservationIgnored private var activeSource: PlaybackSource?
+    @ObservationIgnored private var selectedAudioOrdinal: Int?
+    #if os(macOS)
+    /// macOS 实验性影子双解码器：后台静音预解目标时间 ≥5s 自然帧，就绪后原子切换渲染视图与音频。
+    @ObservationIgnored private var shadowPlayer: KSMEPlayer?
+    @ObservationIgnored private var shadowOptions: KSOptions?
+    @ObservationIgnored private var shadowWaiter: SignalWaiter?
+    @ObservationIgnored private var shadowFailed = false
+    @ObservationIgnored private var shadowPrebufferDisabledForSource = false
+    #endif
     @ObservationIgnored private var seekTask: Task<Void, Never>?
     @ObservationIgnored private var seekAttempt: SeekAttempt?
     @ObservationIgnored private var seekPrefetchToken: KSMEPlayer.SeekPrefetchToken?
@@ -123,6 +134,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         cancelSeek()
         status = .loading
         updatePolling()
+        activeSource = source
+        selectedAudioOrdinal = nil
+        #if os(macOS)
+        shadowPrebufferDisabledForSource = false
+        #endif
         currentTime = source.startTime
         duration = 0
         bufferedTime = 0
@@ -140,6 +156,46 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         pendingSubtitleOrdinal = selectedSubtitleOrdinal
         activateAudioSession()
 
+        let options = makeOptions(for: source, startTime: source.startTime)
+        Log.player.info("KSPlayer 缓冲策略：resume=\(options.preferredForwardBufferDuration)s max=\(options.maxBufferDuration)s ramMB=\(options.maxPacketBufferBytes / 1_048_576) diskMB=\(options.httpSeekCacheSize / 1_048_576) prefetch=\(options.httpPrefetchEnabled) fastOpen=\(options.isSecondOpen) bitrate=\(source.bitrate ?? 0)")
+        self.options = options
+
+        // 音频输出在创建 KSMEPlayer 时按全局的 `KSOptions.audioPlayerType` 确定，替换片源时沿用；
+        // 直通设置改变时须重建播放器，否则压缩帧会送进不能渲染它的输出。
+        let audioOutputType = preferredAudioOutputType()
+        if let player, type(of: player.audioOutput) != audioOutputType {
+            player.delegate = nil
+            player.shutdown()
+            player.view?.removeFromSuperview()
+            self.player = nil
+        }
+        if let player {
+            // replace 会停止旧片源，忽略它在替换时同步发出的状态变化。
+            player.delegate = nil
+            player.replace(url: source.url, options: options)
+            player.delegate = self
+        } else {
+            KSOptions.audioPlayerType = audioOutputType
+            let player = KSMEPlayer(url: source.url, options: options)
+            player.delegate = self
+            self.player = player
+        }
+        player?.isMuted = isMuted
+        player?.playbackRate = rate
+        player?.suppressesDisplayEnqueue = suppressesDisplayEnqueue
+        attachVideoView()
+        player?.prepareToPlay()
+    }
+
+    private func preferredAudioOutputType() -> AudioOutput.Type {
+        var dolbyPassthrough = configuration.dolbyPassthrough
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["VELA_DEBUG_NO_PASSTHROUGH"] == "1" { dolbyPassthrough = false }
+        #endif
+        return dolbyPassthrough ? AudioRendererPlayer.self : AudioEnginePlayer.self
+    }
+
+    private func makeOptions(for source: PlaybackSource, startTime: TimeInterval, shadowPrewarm: Bool = false) -> KSOptions {
         let options = KSOptions()
         options.cachesVideoPreviewPackets = cachesVideoPreviewPackets
         options.hardwareDecode = configuration.hardwareDecoding
@@ -147,9 +203,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         options.decoderOptions["threads"] = configuration.decodeThreads > 0 ? String(configuration.decodeThreads) : "auto"
         options.isAccurateSeek = preciseSeeking
         options.seekForwardBufferDuration = source.url.isFileURL ? 0.25 : 0.8
-        options.startPlayTime = source.startTime
-        // 常规网络流与本地文件保持秒开；超高码率仅保留紧凑首播门槛，后台独立连接立即满速灌盘。
-        options.isSecondOpen = source.forwardBufferDuration <= 0 || (source.bitrate ?? 0) < 60_000_000
+        options.startPlayTime = startTime
+        // 常规网络流与本地文件保持秒开；影子预热须解码完整自然帧队列，关闭秒开抢跑。
+        options.isSecondOpen = shadowPrewarm
+            ? false
+            : (source.forwardBufferDuration <= 0 || (source.bitrate ?? 0) < 60_000_000)
         // 由 Vela 显式选轨后统一渲染文字 / PGS，不让内核按默认轨自动开启。
         options.autoSelectEmbedSubtitle = false
         options.isSeekImageSubtitle = true
@@ -192,6 +250,13 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 ? min(rebuffer, (source.bitrate ?? 0) >= 40_000_000 ? 4 : 2)
                 : rebuffer
         }
+        if shadowPrewarm {
+            let remaining = duration > 0 ? max(0, duration - startTime) : SeekTransitionPolicy.ksPrebufferTargetDuration
+            let targetBuffer = min(SeekTransitionPolicy.ksPrebufferTargetDuration, max(1.0, remaining - 0.5))
+            options.preferredForwardBufferDuration = max(options.preferredForwardBufferDuration, targetBuffer)
+            options.maxBufferDuration = max(options.maxBufferDuration, targetBuffer + 12)
+            options.seekForwardBufferDuration = 0.25
+        }
         options.maxPacketBufferBytes = source.packetBufferByteLimit
         options.formatContextOptions["reconnect_delay_max"] = 5
         options.formatContextOptions["rw_timeout"] = 20_000_000
@@ -209,34 +274,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             }
             options.httpPrefetchEnabled = source.allowsBackgroundPrefetch && options.httpSeekCacheSize >= 64 * 1_048_576
         }
-        Log.player.info("KSPlayer 缓冲策略：resume=\(options.preferredForwardBufferDuration)s max=\(options.maxBufferDuration)s ramMB=\(options.maxPacketBufferBytes / 1_048_576) diskMB=\(options.httpSeekCacheSize / 1_048_576) prefetch=\(options.httpPrefetchEnabled) fastOpen=\(options.isSecondOpen) bitrate=\(source.bitrate ?? 0)")
-        self.options = options
-
-        // 音频输出在创建 KSMEPlayer 时按全局的 `KSOptions.audioPlayerType` 确定，替换片源时沿用；
-        // 直通设置改变时须重建播放器，否则压缩帧会送进不能渲染它的输出。
-        let audioOutputType: AudioOutput.Type = dolbyPassthrough ? AudioRendererPlayer.self : AudioEnginePlayer.self
-        if let player, type(of: player.audioOutput) != audioOutputType {
-            player.delegate = nil
-            player.shutdown()
-            player.view?.removeFromSuperview()
-            self.player = nil
-        }
-        if let player {
-            // replace 会停止旧片源，忽略它在替换时同步发出的状态变化。
-            player.delegate = nil
-            player.replace(url: source.url, options: options)
-            player.delegate = self
-        } else {
-            KSOptions.audioPlayerType = audioOutputType
-            let player = KSMEPlayer(url: source.url, options: options)
-            player.delegate = self
-            self.player = player
-        }
-        player?.isMuted = isMuted
-        player?.playbackRate = rate
-        player?.suppressesDisplayEnqueue = suppressesDisplayEnqueue
-        attachVideoView()
-        player?.prepareToPlay()
+        return options
     }
 
     public func play() {
@@ -278,7 +316,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         interruptSeekWaiters()
         if seekTask == nil {
             seekTask = Task { [weak self] in
-                await self?.performSeeks(player: player)
+                await self?.performSeeks()
             }
         }
         await seekTask?.value
@@ -300,15 +338,20 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             player?.cancelSeekPrefetch(token)
             seekPrefetchToken = nil
         }
+        #if os(macOS)
+        teardownShadowPlayer()
+        shadowWaiter?.signal()
+        shadowWaiter = nil
+        #endif
         prefetchWaiter?.signal()
         prefetchWaiter = nil
         playableWaiter?.signal()
         playableWaiter = nil
     }
 
-    private func performSeeks(player: KSMEPlayer) async {
+    private func performSeeks() async {
         // FFmpeg 同时只保留一个 seek 回调。先等当前跳转返回，再处理最新目标，避免回调被覆盖。
-        while let target = pendingSeekPosition, !Task.isCancelled {
+        while let target = pendingSeekPosition, let player = self.player, !Task.isCancelled {
             let revision = seekRevision
             let alreadyBridged = seekTransitionState.bridgeVisible
             let alreadyTransitioning = isSeekTransitionActive || alreadyBridged
@@ -316,7 +359,87 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             let playingOrTransitioning = wantsPlay && (player.playbackState == .playing || alreadyTransitioning)
             let currentAhead = max(0, player.playableTime - currentTime)
             let canPrefetchWithoutStarving = player.hasDedicatedPrefetch || currentAhead >= 3.0
-            // 1. 目标未缓存且跨度超过 1.5s：保持当前画面与声音自然续播，仅在后台高优预缓冲；
+            let targetPrebufferSeconds = min(
+                SeekTransitionPolicy.ksPrebufferTargetDuration,
+                max(1.5, duration - target - 0.5)
+            )
+            #if os(macOS)
+            // macOS 实验性影子双解码器：在直链远程媒体上启用后台静音 KSMEPlayer 预解 ≥5s 自然帧，
+            // 真正实现解码完再切、消除单解码器重建时的静帧空窗；失败或受限时自动无缝回退磁盘预读。
+            let shouldUseShadowDecoder: Bool = {
+                guard !isLocalMedia,
+                      !shadowPrebufferDisabledForSource,
+                      pictureInPictureBurner == nil,
+                      let source = activeSource,
+                      source.allowsByteRangeCaching,
+                      ["http", "https"].contains(source.url.scheme?.lowercased() ?? ""),
+                      source.url.pathExtension.lowercased() != "m3u8",
+                      playingOrTransitioning,
+                      duration > 0,
+                      jumpDistance > SeekTransitionPolicy.prebufferMinJump,
+                      player.playbackState == .playing,
+                      player.loadState == .playable,
+                      currentAhead >= SeekTransitionPolicy.ksShadowMinCurrentAhead,
+                      !player.isTimeBuffered(target, seconds: 2.0) else { return false }
+                return true
+            }()
+            if shouldUseShadowDecoder, let source = activeSource {
+                isPrebufferingSeek = true
+                updateStatus()
+                prebufferHintTask?.cancel()
+                prebufferHintTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.prebufferHintDelayMs))
+                    guard !Task.isCancelled, let self, self.seekRevision == revision, self.isPrebufferingSeek else { return }
+                    self.seekTransitionState.prebufferingTarget = target
+                }
+                let promoted = await prewarmShadowPlayer(
+                    source: source,
+                    target: target,
+                    requiredAhead: targetPrebufferSeconds,
+                    revision: revision
+                )
+                prebufferHintTask?.cancel()
+                prebufferHintTask = nil
+                isPrebufferingSeek = false
+                if seekTransitionState.prebufferingTarget == target {
+                    seekTransitionState.prebufferingTarget = nil
+                }
+                guard !Task.isCancelled else {
+                    if let promoted {
+                        promoted.player.delegate = nil
+                        promoted.player.shutdown()
+                    }
+                    restoreTransitionImmediately()
+                    return
+                }
+                guard revision == seekRevision else {
+                    if let promoted {
+                        promoted.player.delegate = nil
+                        promoted.player.shutdown()
+                    }
+                    continue
+                }
+                if let promoted, wantsPlay {
+                    let completed = await swapToShadowPlayer(
+                        oldPlayer: player,
+                        shadow: promoted.player,
+                        shadowOptions: promoted.options,
+                        target: target,
+                        alreadyBridged: alreadyBridged,
+                        revision: revision
+                    )
+                    if completed {
+                        return
+                    }
+                    continue
+                } else if let promoted {
+                    promoted.player.delegate = nil
+                    promoted.player.shutdown()
+                }
+            }
+            #endif
+
+            // 1. 目标未缓存且跨度超过 1.5s：保持当前画面与声音自然续播，在后台高优预缓冲至多 5s；
             //    若预缓冲超过 350ms 宽限期，再浮现顶部轻量目标时间胶囊，快网场景零打扰。
             let shouldPrebufferBeforeJump = !isLocalMedia
                 && playingOrTransitioning
@@ -326,7 +449,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 && player.loadState == .playable
                 && player.supportsSeekPrefetch
                 && canPrefetchWithoutStarving
-                && !player.isTimeBuffered(target, seconds: 1.5)
+                && !player.isTimeBuffered(target, seconds: 2.0)
             let shouldUseNaturalTransition = playingOrTransitioning
                 && duration > 0
                 && (shouldPrebufferBeforeJump || jumpDistance >= SeekTransitionPolicy.audioSoftenMinJump || alreadyTransitioning)
@@ -349,11 +472,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                     let waiter = SignalWaiter(continuation: continuation)
                     prefetchWaiter = waiter
                     let timeoutTask = Task { [weak waiter] in
-                        try? await Task.sleep(for: .milliseconds(8000))
+                        try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.ksPrebufferTimeoutMs))
                         waiter?.signal()
                     }
                     waiter.onComplete = { timeoutTask.cancel() }
-                    if let token = player.startSeekPrefetch(time: target, seconds: 2.0, onReady: { [weak waiter] in
+                    if let token = player.startSeekPrefetch(time: target, seconds: targetPrebufferSeconds, onReady: { [weak waiter] in
                         Task { @MainActor in waiter?.signal() }
                     }) {
                         seekPrefetchToken = token
@@ -541,6 +664,238 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         }
     }
 
+    #if os(macOS)
+    // MARK: - macOS 实验性影子双解码器预热
+
+    /// 后台创建静音 `KSMEPlayer` 实例直接定位到 `target` 并解码出 ≥ `requiredAhead`（5s）可播帧；
+    /// 期间主播放器完全不中断。就绪后移交所有权给调用方原子替换视图与音频。
+    private func prewarmShadowPlayer(
+        source: PlaybackSource,
+        target: TimeInterval,
+        requiredAhead: TimeInterval,
+        revision: UUID
+    ) async -> (player: KSMEPlayer, options: KSOptions)? {
+        teardownShadowPlayer()
+        let shadowOpts = makeOptions(for: source, startTime: target, shadowPrewarm: true)
+        KSOptions.audioPlayerType = preferredAudioOutputType()
+        let shadow = KSMEPlayer(url: source.url, options: shadowOpts)
+        shadow.delegate = self
+        shadow.isMuted = true
+        shadow.playbackVolume = 0
+        shadow.playbackRate = rate
+        shadow.contentMode = contentMode
+        shadow.suppressesDisplayEnqueue = suppressesDisplayEnqueue
+
+        shadowPlayer = shadow
+        shadowOptions = shadowOpts
+        shadowFailed = false
+        shadow.prepareToPlay()
+
+        let deadline = ContinuousClock.now + .milliseconds(SeekTransitionPolicy.ksPrebufferTimeoutMs)
+        let minFallbackAhead = min(1.5, requiredAhead)
+
+        while true {
+            guard !Task.isCancelled, seekRevision == revision, wantsPlay, shadowPlayer === shadow else {
+                teardownShadowPlayer(ifMatches: shadow)
+                return nil
+            }
+            if shadowFailed {
+                shadowPrebufferDisabledForSource = true
+                Log.player.info("KSPlayer macOS 影子双解码器失败，本片源自动回退磁盘预读跳转")
+                teardownShadowPlayer(ifMatches: shadow)
+                return nil
+            }
+            let ahead = max(0, shadow.playableTime - shadow.currentPlaybackTime)
+            if shadow.isReadyToPlay && shadow.loadState == .playable && ahead >= requiredAhead {
+                break
+            }
+            let remainingWait = deadline - ContinuousClock.now
+            guard remainingWait > .zero else {
+                // 超时但影子实例已具备基础可播帧时仍直接切换，避免丢弃已解码数据再走一次完整解码。
+                if shadow.isReadyToPlay && shadow.loadState == .playable && ahead >= minFallbackAhead {
+                    break
+                }
+                teardownShadowPlayer(ifMatches: shadow)
+                return nil
+            }
+            await waitForShadowSignal(timeout: remainingWait)
+        }
+
+        guard !Task.isCancelled, seekRevision == revision, wantsPlay, shadowPlayer === shadow,
+              shadow.isReadyToPlay, !shadowFailed else {
+            teardownShadowPlayer(ifMatches: shadow)
+            return nil
+        }
+        // 移交所有权前清空影子槽位，防止后续中断逻辑误关已晋升实例。
+        shadowPlayer = nil
+        shadowOptions = nil
+        return (shadow, shadowOpts)
+    }
+
+    private func swapToShadowPlayer(
+        oldPlayer: KSMEPlayer,
+        shadow: KSMEPlayer,
+        shadowOptions: KSOptions,
+        target: TimeInterval,
+        alreadyBridged: Bool,
+        revision: UUID
+    ) async -> Bool {
+        isSeekTransitionActive = true
+        bridgeCleanupTask?.cancel()
+        bridgeCleanupTask = nil
+        if savedPlaybackVolume == nil {
+            savedPlaybackVolume = oldPlayer.playbackVolume > 0.01 ? oldPlayer.playbackVolume : 1
+        }
+        let baseVolume = savedPlaybackVolume ?? 1
+        let proactiveBridgeFrame = seekBridgeFrameProvider?(target)
+        if proactiveBridgeFrame != nil || alreadyBridged {
+            seekTransitionState = SeekTransitionState(
+                bridgeVisible: true,
+                previewFrame: proactiveBridgeFrame ?? seekTransitionState.previewFrame,
+                prebufferingTarget: nil
+            )
+        }
+        await fadeAudioGain(
+            of: oldPlayer,
+            to: SeekTransitionPolicy.audioDuckFloor,
+            durationMs: SeekTransitionPolicy.audioDuckOutLongMs,
+            revision: revision
+        )
+        guard !Task.isCancelled else {
+            shadow.delegate = nil
+            shadow.shutdown()
+            restoreTransitionImmediately()
+            return true
+        }
+        guard revision == seekRevision, wantsPlay else {
+            shadow.delegate = nil
+            shadow.shutdown()
+            return false
+        }
+
+        // 先将已预热视图叠到容器顶层并拉起播放，留 24ms 提交真实帧后再摘除旧视图，确保零黑帧。
+        if let shadowView = shadow.view {
+            shadowView.removeFromSuperview()
+            shadowView.frame = containerView.bounds
+            shadowView.autoresizingMask = [.width, .height]
+            containerView.addSubview(shadowView)
+        }
+        shadow.contentMode = contentMode
+        shadow.suppressesDisplayEnqueue = suppressesDisplayEnqueue
+        shadow.playbackRate = rate
+        shadow.isMuted = isMuted
+        shadow.playbackVolume = isMuted ? 0 : baseVolume * SeekTransitionPolicy.audioDuckFloor
+        shadow.play()
+
+        oldPlayer.delegate = nil
+        oldPlayer.pause()
+
+        self.player = shadow
+        self.options = shadowOptions
+        if isImageSubtitle {
+            activeSubtitleParts = []
+            subtitleImageCache = [:]
+        }
+        refreshPromotedMetadata(from: shadow)
+
+        let bridgeWasShown = seekTransitionState.bridgeVisible
+        try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.postReadySettleMs))
+        oldPlayer.view?.removeFromSuperview()
+        oldPlayer.shutdown()
+
+        guard !Task.isCancelled else {
+            restoreTransitionImmediately()
+            return true
+        }
+        guard revision == seekRevision else { return false }
+
+        pendingSeekPosition = nil
+        seekTask = nil
+        let actual = shadow.currentPlaybackTime
+        currentTime = actual.isFinite ? actual : target
+        let playable = shadow.playableTime
+        bufferedTime = (playable.isFinite && playable >= currentTime) ? playable : currentTime
+        bufferedRanges = shadow.bufferedTimeRanges
+        if status == .ended { status = .paused }
+
+        finishSeekTransition(player: shadow, bridgeWasShown: bridgeWasShown, revision: revision)
+        updateStatus()
+        Log.player.info("KSPlayer macOS 影子双解码器切换完成：target=\(target)s actual=\(self.currentTime)s ahead=\(max(0, self.bufferedTime - self.currentTime))s")
+        return true
+    }
+
+    private func waitForShadowSignal(timeout: Duration) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let waiter = SignalWaiter(continuation: continuation)
+                shadowWaiter = waiter
+                let timeoutTask = Task { [weak waiter] in
+                    try? await Task.sleep(for: timeout)
+                    waiter?.signal()
+                }
+                waiter.onComplete = { timeoutTask.cancel() }
+                if Task.isCancelled { waiter.signal() }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.shadowWaiter?.signal()
+            }
+        }
+        shadowWaiter = nil
+    }
+
+    private func teardownShadowPlayer(ifMatches target: KSMEPlayer? = nil) {
+        if let target, shadowPlayer !== target { return }
+        if let shadow = shadowPlayer {
+            shadow.delegate = nil
+            shadow.view?.removeFromSuperview()
+            shadow.shutdown()
+        }
+        shadowPlayer = nil
+        shadowOptions = nil
+        shadowFailed = false
+    }
+
+    private func applySavedTracks(to targetPlayer: KSMEPlayer) {
+        if let audioOrdinal = selectedAudioOrdinal {
+            let tracks = targetPlayer.tracks(mediaType: .audio)
+            if tracks.count > 1, tracks.indices.contains(audioOrdinal) {
+                targetPlayer.select(track: tracks[audioOrdinal])
+            }
+        }
+        if let subOrdinal = selectedSubtitleOrdinal {
+            let tracks = embeddedSubtitleTracks(targetPlayer)
+            tracks.forEach { $0.isEnabled = false }
+            if tracks.indices.contains(subOrdinal) {
+                targetPlayer.select(track: tracks[subOrdinal])
+            }
+        }
+    }
+
+    private func refreshPromotedMetadata(from promoted: KSMEPlayer) {
+        if let subOrdinal = selectedSubtitleOrdinal {
+            let tracks = embeddedSubtitleTracks(promoted)
+            if tracks.indices.contains(subOrdinal) {
+                embeddedSubtitle = tracks[subOrdinal] as? (any SubtitleInfo)
+                isImageSubtitle = tracks[subOrdinal].isImageSubtitle
+                hasEmbeddedSubtitle = true
+            }
+        }
+        let video = promoted.tracks(mediaType: .video).first { $0.isEnabled }
+        let audio = promoted.tracks(mediaType: .audio).first { $0.isEnabled }
+        let range: String? = video?.dovi?.dv_profile == 7
+            ? "HDR10（Dolby Vision P7 基础层）"
+            : video?.formatDescription.map(PlaybackMediaInfo.dynamicRange)
+        mediaInfo = PlaybackMediaInfo(
+            video: (video as? FFmpegAssetTrack)?.codecName ?? video?.formatDescription.map(PlaybackMediaInfo.codecName),
+            videoParameters: video?.description,
+            dynamicRange: video?.dovi?.dv_profile == 5 || video?.dovi?.dv_profile == 8 ? "Dolby Vision" : range,
+            audio: audio?.description,
+            audioStreamIndex: audio.map { Int($0.trackID) }
+        )
+    }
+    #endif
+
     /// 从当前真实增益 `currentAudioGainFactor` 按起止零斜率余弦 S 曲线渐变至目标增益，消除切点爆音。
     private func fadeAudioGain(of player: KSMEPlayer, to targetFactor: Float, durationMs: Int, revision: UUID) async {
         audioFadeTask?.cancel()
@@ -706,6 +1061,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         let tracks = player.tracks(mediaType: .audio)
         guard tracks.count > 1, tracks.indices.contains(ordinal) else { return false }
         player.select(track: tracks[ordinal])
+        selectedAudioOrdinal = ordinal
         mediaInfo?.audio = tracks[ordinal].description
         mediaInfo?.audioStreamIndex = Int(tracks[ordinal].trackID)
         return true
@@ -848,6 +1204,12 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
 
     public func stop() {
         cancelSeek()
+        #if os(macOS)
+        teardownShadowPlayer()
+        shadowPrebufferDisabledForSource = false
+        #endif
+        activeSource = nil
+        selectedAudioOrdinal = nil
         pollTimer?.invalidate()
         pollTimer = nil
         wantsPlay = false
@@ -989,6 +1351,13 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
 
 extension KSPlayerEngine: MediaPlayerDelegate {
     public func readyToPlay(player: some MediaPlayerProtocol) {
+        #if os(macOS)
+        if let shadow = shadowPlayer, player === shadow {
+            applySavedTracks(to: shadow)
+            shadowWaiter?.signal()
+            return
+        }
+        #endif
         guard player === self.player else { return }
         duration = player.duration.isFinite ? player.duration : 0
         videoSize = player.naturalSize
@@ -1014,6 +1383,12 @@ extension KSPlayerEngine: MediaPlayerDelegate {
     }
 
     public func changeLoadState(player: some MediaPlayerProtocol) {
+        #if os(macOS)
+        if let shadow = shadowPlayer, player === shadow {
+            shadowWaiter?.signal()
+            return
+        }
+        #endif
         guard player === self.player else { return }
         if player.loadState == .playable {
             playableWaiter?.signal()
@@ -1021,11 +1396,24 @@ extension KSPlayerEngine: MediaPlayerDelegate {
         updateStatus()
     }
 
-    public func changeBuffering(player: some MediaPlayerProtocol, progress: Int) {}
+    public func changeBuffering(player: some MediaPlayerProtocol, progress: Int) {
+        #if os(macOS)
+        if let shadow = shadowPlayer, player === shadow {
+            shadowWaiter?.signal()
+        }
+        #endif
+    }
 
     public func playBack(player: some MediaPlayerProtocol, loopCount: Int) {}
 
     public func finish(player: some MediaPlayerProtocol, error: Error?) {
+        #if os(macOS)
+        if let shadow = shadowPlayer, player === shadow {
+            shadowFailed = true
+            shadowWaiter?.signal()
+            return
+        }
+        #endif
         guard player === self.player else { return }
         if let error {
             cancelSeek()

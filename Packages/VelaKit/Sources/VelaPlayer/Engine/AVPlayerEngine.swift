@@ -17,7 +17,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     public private(set) var bufferedTime: TimeInterval = 0
     public private(set) var bufferedRanges: [ClosedRange<TimeInterval>] = []
     public private(set) var pendingSeekPosition: TimeInterval?
-    public let isPrebufferingSeek = false
+    public private(set) var isPrebufferingSeek = false
     public private(set) var seekTransitionState = SeekTransitionState()
     public private(set) var isSeekTransitionActive = false
     @ObservationIgnored public var seekBridgeFrameProvider: (@MainActor (TimeInterval) -> CGImage?)?
@@ -42,10 +42,24 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
     @ObservationIgnored private var bridgeDelayTask: Task<Void, Never>?
     @ObservationIgnored private var bridgeCleanupTask: Task<Void, Never>?
+    @ObservationIgnored private var prebufferHintTask: Task<Void, Never>?
     @ObservationIgnored private var settleTask: Task<Void, Never>?
     @ObservationIgnored private var currentAudioGainFactor: Float = 1
     @ObservationIgnored private var transitionAudioAttenuated = false
     @ObservationIgnored private var seekStartedAt: ContinuousClock.Instant?
+    /// 后台预缓冲专用静音播放器与待切换条目：在主 `player` 保持流畅续播的同时预读目标位置并预热解码帧。
+    @ObservationIgnored private var stagingPlayer: AVPlayer?
+    @ObservationIgnored private var stagingItem: AVPlayerItem?
+    @ObservationIgnored private var stagingObservations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var stagingWaiter: SignalWaiter?
+    @ObservationIgnored private var stagingPrerollRequested = false
+    @ObservationIgnored private var stagingPrerollCompleted = false
+    @ObservationIgnored private var playableWaiter: SignalWaiter?
+    /// 当前片源在后台并发预缓冲失败时（如服务器限制单连接），本片源期间自动退回直接跳转。
+    @ObservationIgnored private var stagingPrebufferDisabledForSource = false
+    /// 记住当前片源选中的音轨与码流字幕轨，后台预缓冲新建 `AVPlayerItem` 切换时自动继承。
+    @ObservationIgnored private var selectedAudioOrdinal: Int?
+    @ObservationIgnored private var selectedManifestSubtitle: (ordinal: Int?, name: String?)?
     @ObservationIgnored private var wantsPlay = false
     @ObservationIgnored private var activeSource: PlaybackSource?
     @ObservationIgnored private var timeObserver: Any?
@@ -105,6 +119,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         mediaInfo = nil
         videoDecodeIssue = nil
         playingTicks = 0
+        selectedAudioOrdinal = nil
+        selectedManifestSubtitle = nil
+        stagingPrebufferDisabledForSource = false
         wantsPlay = true
         activeSource = source
         // 时间回调要等开始播放才更新；起播即失败时换内核 / 重试要从这里取位置，不能沿用上一条目的时间或 0。
@@ -148,6 +165,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     public func pause() {
         wantsPlay = false
+        cancelStagingPrebuffer()
+        playableWaiter?.signal()
+        playableWaiter = nil
         restoreTransitionImmediately()
         player.pause()
         if pendingSeekPosition != nil {
@@ -164,8 +184,11 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         seekRevision = revision
         playingTicks = 0
         pendingSeekPosition = target
-        // 立刻取消在途旧跳转与过渡计时器，连续快进 / 点击进度条时平滑抢占到最新目标。
+        // 立刻取消在途旧跳转、后台预缓冲与过渡计时器，连续快进 / 点击进度条时 0ms 抢占到最新目标。
+        cancelStagingPrebuffer()
         cancelTransitionTimers()
+        playableWaiter?.signal()
+        playableWaiter = nil
         item.cancelPendingSeeks()
 
         let tolerance: CMTime = preciseSeeking ? .zero : CMTime(value: 1, timescale: 2)
@@ -175,14 +198,145 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         let alreadyBridged = seekTransitionState.bridgeVisible
         let alreadyTransitioning = isSeekTransitionActive || alreadyBridged
         let jumpDistance = abs(target - currentTime)
-        let playingOrTransitioning = wantsPlay && (player.timeControlStatus != .paused || alreadyTransitioning)
-        let shouldUseNaturalTransition = !forMusic
-            && playingOrTransitioning
+        let currentPos = player.currentTime()
+        let currentAhead: TimeInterval = {
+            guard currentPos.isNumeric, currentPos.seconds.isFinite,
+                  let end = Self.bufferEnd(in: item, at: currentPos) else { return 0 }
+            return max(0, end - currentPos.seconds)
+        }()
+        // 仅在直链 HTTP(S) 片源上启用影子预缓冲：服务器转码 HLS（allowsByteRangeCaching == false）共享 PlaySessionId，
+        // 并发请求远端分片会中断正在播放的服务器端转码进程；AirPlay 期间也不替换 currentItem。
+        let canStagePrebuffer: Bool = {
+            guard !forMusic,
+                  !isLocalFile,
+                  !stagingPrebufferDisabledForSource,
+                  !player.isExternalPlaybackActive,
+                  let source = activeSource,
+                  source.allowsByteRangeCaching,
+                  let scheme = source.url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { return false }
+            return true
+        }()
+        let shouldPrebufferBeforeJump = canStagePrebuffer
+            && wantsPlay
+            && player.timeControlStatus == .playing
             && duration > 0
-            && (!targetAlreadyBuffered || jumpDistance >= SeekTransitionPolicy.audioSoftenMinJump || alreadyTransitioning)
+            && jumpDistance > SeekTransitionPolicy.prebufferMinJump
+            && !targetAlreadyBuffered
+            && currentAhead >= SeekTransitionPolicy.avPrebufferMinCurrentAhead
+
+        // 1. 目标未缓存且跨度超过 1.5s：保持主播放器原画面与声音自然续播，在静音影子条目上预读 ≥5s 连续缓冲并预热解码帧；
+        //    若预缓冲超过 350ms 宽限期，再展示顶部轻量目标时间胶囊，快网场景零打扰。
+        var preparedItem: AVPlayerItem?
+        if shouldPrebufferBeforeJump, let source = activeSource {
+            isPrebufferingSeek = true
+            prebufferHintTask?.cancel()
+            prebufferHintTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.prebufferHintDelayMs))
+                guard !Task.isCancelled, let self, self.seekRevision == revision, self.isPrebufferingSeek else { return }
+                self.seekTransitionState.prebufferingTarget = target
+            }
+            preparedItem = await prebufferTargetItem(
+                from: item,
+                source: source,
+                target: target,
+                tolerance: tolerance,
+                revision: revision
+            )
+            guard seekRevision == revision else { return }
+            prebufferHintTask?.cancel()
+            prebufferHintTask = nil
+            isPrebufferingSeek = false
+            if seekTransitionState.prebufferingTarget == target {
+                seekTransitionState.prebufferingTarget = nil
+            }
+            if Task.isCancelled {
+                restoreTransitionImmediately()
+                return
+            }
+        }
+
+        let stillPlayingOrTransitioning = wantsPlay && (player.timeControlStatus != .paused || alreadyTransitioning)
+        let shouldUseNaturalTransition = !forMusic
+            && stillPlayingOrTransitioning
+            && duration > 0
+            && (preparedItem != nil || !targetAlreadyBuffered || jumpDistance >= SeekTransitionPolicy.audioSoftenMinJump || alreadyTransitioning)
 
         if !shouldUseNaturalTransition, alreadyTransitioning || transitionAudioAttenuated {
             restoreTransitionImmediately()
+        }
+
+        // 2. 命中影子预缓冲：余弦微衰减后原子替换已预热条目，立即以主时钟同步拉起音画；
+        //    未命中或未启用预缓冲：沿用直接跳转路径。
+        if let readyItem = preparedItem {
+            if shouldUseNaturalTransition {
+                isSeekTransitionActive = true
+                let proactiveBridgeFrame = seekBridgeFrameProvider?(target)
+                if proactiveBridgeFrame != nil || alreadyBridged {
+                    seekTransitionState = SeekTransitionState(
+                        bridgeVisible: true,
+                        previewFrame: proactiveBridgeFrame ?? seekTransitionState.previewFrame,
+                        prebufferingTarget: nil
+                    )
+                }
+                await fadeAudioGain(
+                    to: SeekTransitionPolicy.audioDuckFloor,
+                    durationMs: SeekTransitionPolicy.audioDuckOutLongMs,
+                    revision: revision
+                )
+                guard seekRevision == revision, !Task.isCancelled else { return }
+                if !seekTransitionState.bridgeVisible {
+                    bridgeDelayTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.visualBridgeDelayMs))
+                        guard !Task.isCancelled, let self, self.seekRevision == revision,
+                              !self.seekTransitionState.bridgeVisible else { return }
+                        let delayedFrame = self.seekBridgeFrameProvider?(target)
+                        self.seekTransitionState = SeekTransitionState(
+                            bridgeVisible: true,
+                            previewFrame: delayedFrame,
+                            prebufferingTarget: nil
+                        )
+                    }
+                }
+            }
+
+            seekStartedAt = ContinuousClock.now
+            observeItem(readyItem, preserveMetadata: true)
+            player.replaceCurrentItem(with: readyItem)
+            if wantsPlay {
+                player.defaultRate = preferredRate
+                player.play()
+                if player.timeControlStatus != .playing {
+                    await waitForPlaying(timeoutMs: SeekTransitionPolicy.readyWaitTimeoutMs, revision: revision)
+                    guard seekRevision == revision else { return }
+                    if Task.isCancelled {
+                        restoreTransitionImmediately()
+                        return
+                    }
+                }
+            } else {
+                restoreTransitionImmediately()
+                player.pause()
+            }
+
+            pendingSeekPosition = nil
+            let position = player.currentTime()
+            currentTime = position.isNumeric ? position.seconds : target
+            updateBufferedMetrics(from: readyItem, at: position.isNumeric ? position : time)
+            if status == .ended, duration <= 0 || currentTime < duration - 0.5 {
+                status = .paused
+            }
+            if wantsPlay {
+                if player.timeControlStatus == .playing {
+                    scheduleSeekTransitionCompletion(revision: revision)
+                }
+            } else {
+                restoreTransitionImmediately()
+                player.pause()
+            }
+            apply(timeControlStatus: player.timeControlStatus)
+            Log.player.info("AVPlayer 预缓冲切换：target=\(target)s actual=\(self.currentTime)s ahead=\(max(0, self.bufferedTime - self.currentTime))s")
+            return
         }
 
         // 未缓冲的网络跳转在余弦微衰减后同步暂停，消除生硬断音与画停声播；
@@ -239,7 +393,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         } else if position.isNumeric {
             currentTime = position.seconds
         }
-        updateBufferedMetrics(from: item, at: position.isNumeric ? position : time)
+        if let activeItem = player.currentItem {
+            updateBufferedMetrics(from: activeItem, at: position.isNumeric ? position : time)
+        }
         if status == .ended, duration <= 0 || currentTime < duration - 0.5 {
             status = .paused
         }
@@ -261,7 +417,315 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         apply(timeControlStatus: player.timeControlStatus)
     }
 
+    // MARK: - 影子预缓冲跳转
+
+    /// 在后台静音 `AVPlayer` 上复用同一 `AVURLAsset` 创建影子 `AVPlayerItem`，定位到目标时间并等待
+    /// 至少 `avPrebufferTargetDuration`（5s，临近片尾按剩余时长下调）连续缓冲与 `preroll` 帧预热就绪后返回。
+    private func prebufferTargetItem(
+        from activeItem: AVPlayerItem,
+        source: PlaybackSource,
+        target: TimeInterval,
+        tolerance: CMTime,
+        revision: UUID
+    ) async -> AVPlayerItem? {
+        let remaining = max(0, duration - target)
+        let requiredAhead = min(
+            SeekTransitionPolicy.avPrebufferTargetDuration,
+            max(0.5, remaining - 0.5)
+        )
+        let minAcceptableAhead = min(
+            SeekTransitionPolicy.avPrebufferFallbackMinDuration,
+            requiredAhead
+        )
+        let deadline = ContinuousClock.now + .milliseconds(SeekTransitionPolicy.avPrebufferTimeoutMs)
+
+        let item = AVPlayerItem(asset: activeItem.asset)
+        item.allowedAudioSpatializationFormats = allowsMultichannelSpatialization ? .monoStereoAndMultichannel : .monoAndStereo
+        // 略高于目标门槛，避免系统在刚好 4.x 秒时提前停止后台拉流。
+        item.preferredForwardBufferDuration = max(source.forwardBufferDuration, requiredAhead + 3.0)
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+
+        let staging = ensureStagingPlayer()
+        stagingItem = item
+        stagingPrerollRequested = false
+        stagingPrerollCompleted = false
+        installStagingObservers(player: staging, item: item, revision: revision)
+        staging.replaceCurrentItem(with: item)
+
+        // 阶段 A：等待影子条目就绪（复用已解析的 AVURLAsset，通常在数十毫秒内完成）。
+        while item.status == .unknown {
+            guard seekRevision == revision, !Task.isCancelled, wantsPlay, stagingItem === item else {
+                cleanupStaging(ifItemMatches: item)
+                return nil
+            }
+            let remainingWait = deadline - ContinuousClock.now
+            guard remainingWait > .zero else {
+                cleanupStaging(ifItemMatches: item)
+                return nil
+            }
+            await waitForStagingSignal(timeout: remainingWait)
+        }
+
+        guard seekRevision == revision, !Task.isCancelled, wantsPlay, stagingItem === item else {
+            cleanupStaging(ifItemMatches: item)
+            return nil
+        }
+        guard item.status == .readyToPlay else {
+            // 服务器拒绝并发连接或流异常时，本片源不再重复尝试影子预缓冲。
+            stagingPrebufferDisabledForSource = true
+            Log.player.info("AVPlayer 预缓冲回退：影子条目加载失败，本片源改用直接跳转")
+            cleanupStaging(ifItemMatches: item)
+            return nil
+        }
+
+        // 同步已选音轨与字幕轨选择，避免切换后音轨/字幕回退为默认轨。
+        await applySavedTrackSelections(to: item)
+        guard seekRevision == revision, !Task.isCancelled, wantsPlay, stagingItem === item, item.status == .readyToPlay else {
+            cleanupStaging(ifItemMatches: item)
+            return nil
+        }
+
+        // 阶段 B：影子条目定位到目标时间点。
+        let seekTime = CMTime(seconds: target, preferredTimescale: 600)
+        let seekFinished = await staging.seek(to: seekTime, toleranceBefore: tolerance, toleranceAfter: tolerance)
+        guard seekFinished, seekRevision == revision, !Task.isCancelled, wantsPlay,
+              stagingItem === item, item.status == .readyToPlay else {
+            cleanupStaging(ifItemMatches: item)
+            return nil
+        }
+
+        // 阶段 C：触发 preroll 预解码首批自然帧，并等待目标位置具备 ≥5s 连续可播缓冲。
+        requestStagingPrerollIfPossible(staging: staging, item: item, revision: revision)
+        while true {
+            guard seekRevision == revision, !Task.isCancelled, wantsPlay, stagingItem === item else {
+                cleanupStaging(ifItemMatches: item)
+                return nil
+            }
+            if item.status == .failed {
+                stagingPrebufferDisabledForSource = true
+                cleanupStaging(ifItemMatches: item)
+                return nil
+            }
+            requestStagingPrerollIfPossible(staging: staging, item: item, revision: revision)
+            let metrics = stagingReadiness(of: item, fallbackTarget: target)
+            let hasDecodedReadiness = stagingPrerollCompleted || metrics.likelyToKeepUp
+            let reachedTarget = !metrics.bufferEmpty
+                && (metrics.bufferFull || (metrics.ahead >= requiredAhead && hasDecodedReadiness))
+            if reachedTarget {
+                break
+            }
+            let remainingWait = deadline - ContinuousClock.now
+            guard remainingWait > .zero else {
+                // 超时前若已具备基础可播缓冲仍平滑切换，避免白白丢弃已下载数据重新拉流。
+                let usableFallback = !metrics.bufferEmpty
+                    && (metrics.bufferFull || metrics.ahead >= minAcceptableAhead || (metrics.likelyToKeepUp && stagingPrerollCompleted))
+                if usableFallback {
+                    break
+                }
+                cleanupStaging(ifItemMatches: item)
+                return nil
+            }
+            await waitForStagingSignal(timeout: remainingWait)
+        }
+
+        guard seekRevision == revision, !Task.isCancelled, wantsPlay, stagingItem === item, item.status == .readyToPlay else {
+            cleanupStaging(ifItemMatches: item)
+            return nil
+        }
+
+        // 必须先从影子播放器摘除条目，再交给主播放器，避免 AVFoundation 抛多宿主异常。
+        stagingObservations.removeAll()
+        staging.cancelPendingPrerolls()
+        staging.replaceCurrentItem(with: nil)
+        stagingItem = nil
+        stagingPrerollRequested = false
+        stagingPrerollCompleted = false
+        item.preferredForwardBufferDuration = source.forwardBufferDuration
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = !source.isMetered
+        return item
+    }
+
+    private func ensureStagingPlayer() -> AVPlayer {
+        if let stagingPlayer { return stagingPlayer }
+        let staging = AVPlayer()
+        staging.isMuted = true
+        staging.volume = 0
+        staging.automaticallyWaitsToMinimizeStalling = true
+        staging.appliesMediaSelectionCriteriaAutomatically = true
+        #if os(iOS)
+        staging.allowsExternalPlayback = false
+        #endif
+        stagingPlayer = staging
+        return staging
+    }
+
+    private func installStagingObservers(player staging: AVPlayer, item: AVPlayerItem, revision: UUID) {
+        stagingObservations.removeAll()
+        let notify: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self, self.seekRevision == revision else { return }
+            self.stagingWaiter?.signal()
+        }
+        stagingObservations = [
+            staging.observe(\.status, options: [.new]) { _, _ in
+                Task { @MainActor in notify() }
+            },
+            item.observe(\.status, options: [.new]) { _, _ in
+                Task { @MainActor in notify() }
+            },
+            item.observe(\.loadedTimeRanges, options: [.new]) { _, _ in
+                Task { @MainActor in notify() }
+            },
+            item.observe(\.isPlaybackLikelyToKeepUp, options: [.new]) { _, _ in
+                Task { @MainActor in notify() }
+            },
+            item.observe(\.isPlaybackBufferFull, options: [.new]) { _, _ in
+                Task { @MainActor in notify() }
+            },
+            item.observe(\.isPlaybackBufferEmpty, options: [.new]) { _, _ in
+                Task { @MainActor in notify() }
+            }
+        ]
+    }
+
+    private func requestStagingPrerollIfPossible(staging: AVPlayer, item: AVPlayerItem, revision: UUID) {
+        guard !stagingPrerollRequested,
+              stagingItem === item,
+              staging.status == .readyToPlay,
+              staging.rate == 0,
+              item.status == .readyToPlay else { return }
+        stagingPrerollRequested = true
+        let targetRate = preferredRate
+        staging.preroll(atRate: targetRate) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, self.seekRevision == revision else { return }
+                self.stagingPrerollCompleted = finished
+                self.stagingWaiter?.signal()
+            }
+        }
+    }
+
+    private func stagingReadiness(
+        of item: AVPlayerItem,
+        fallbackTarget: TimeInterval
+    ) -> (ahead: TimeInterval, likelyToKeepUp: Bool, bufferFull: Bool, bufferEmpty: Bool) {
+        let current = item.currentTime()
+        let pos = (current.isNumeric && current.seconds.isFinite) ? current.seconds : fallbackTarget
+        let end = Self.bufferEnd(in: item, at: CMTime(seconds: pos, preferredTimescale: 600))
+        let ahead = end.map { max(0, $0 - pos) } ?? 0
+        return (ahead, item.isPlaybackLikelyToKeepUp, item.isPlaybackBufferFull, item.isPlaybackBufferEmpty)
+    }
+
+    private func applySavedTrackSelections(to item: AVPlayerItem) async {
+        if let ordinal = selectedAudioOrdinal,
+           let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+           group.options.count > 1,
+           group.options.indices.contains(ordinal) {
+            item.select(group.options[ordinal], in: group)
+        }
+        if let saved = selectedManifestSubtitle {
+            if let group = try? await item.asset.loadMediaSelectionGroup(for: .legible) {
+                if let ordinal = saved.ordinal {
+                    let options = group.options
+                    let byName = saved.name.flatMap { name in options.filter { $0.displayName == name } }
+                    if let option = byName?.count == 1 ? byName?.first : (options.indices.contains(ordinal) ? options[ordinal] : nil) {
+                        item.select(option, in: group)
+                    }
+                } else {
+                    item.select(nil, in: group)
+                }
+            }
+        } else {
+            deselectAutomaticSubtitles(of: item)
+        }
+    }
+
+    private func waitForStagingSignal(timeout: Duration) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let waiter = SignalWaiter(continuation: continuation)
+                stagingWaiter = waiter
+                let timeoutTask = Task { [weak waiter] in
+                    try? await Task.sleep(for: timeout)
+                    waiter?.signal()
+                }
+                waiter.onComplete = { timeoutTask.cancel() }
+                if Task.isCancelled { waiter.signal() }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.stagingWaiter?.signal()
+            }
+        }
+        stagingWaiter = nil
+    }
+
+    private func waitForPlaying(timeoutMs: Int, revision: UUID) async {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let waiter = SignalWaiter(continuation: continuation)
+                playableWaiter = waiter
+                let timeoutTask = Task { [weak waiter] in
+                    try? await Task.sleep(for: .milliseconds(timeoutMs))
+                    waiter?.signal()
+                }
+                waiter.onComplete = { timeoutTask.cancel() }
+                if player.timeControlStatus == .playing || seekRevision != revision || !wantsPlay || Task.isCancelled {
+                    waiter.signal()
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.playableWaiter?.signal()
+            }
+        }
+        playableWaiter = nil
+    }
+
+    private func cleanupStaging(ifItemMatches item: AVPlayerItem? = nil) {
+        if let item, stagingItem !== item { return }
+        stagingObservations.removeAll()
+        stagingPlayer?.cancelPendingPrerolls()
+        stagingPlayer?.replaceCurrentItem(with: nil)
+        stagingItem?.cancelPendingSeeks()
+        stagingItem = nil
+        stagingPrerollRequested = false
+        stagingPrerollCompleted = false
+    }
+
+    private func cancelStagingPrebuffer() {
+        prebufferHintTask?.cancel()
+        prebufferHintTask = nil
+        if seekTransitionState.prebufferingTarget != nil {
+            seekTransitionState.prebufferingTarget = nil
+        }
+        isPrebufferingSeek = false
+        cleanupStaging()
+        stagingWaiter?.signal()
+        stagingWaiter = nil
+    }
+
+    @MainActor
+    private final class SignalWaiter {
+        private var continuation: CheckedContinuation<Void, Never>?
+        var onComplete: (() -> Void)?
+
+        init(continuation: CheckedContinuation<Void, Never>) {
+            self.continuation = continuation
+        }
+
+        func signal() {
+            guard let continuation else { return }
+            self.continuation = nil
+            let cleanup = onComplete
+            onComplete = nil
+            cleanup?()
+            continuation.resume()
+        }
+    }
+
     private func cancelTransitionTimers() {
+        prebufferHintTask?.cancel()
+        prebufferHintTask = nil
         bridgeDelayTask?.cancel()
         bridgeDelayTask = nil
         bridgeCleanupTask?.cancel()
@@ -367,6 +831,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     private func cancelSeek() {
         seekRevision = UUID()
         pendingSeekPosition = nil
+        cancelStagingPrebuffer()
+        playableWaiter?.signal()
+        playableWaiter = nil
         restoreTransitionImmediately()
         player.currentItem?.cancelPendingSeeks()
     }
@@ -448,6 +915,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
               group.options.indices.contains(ordinal) else { return false }
         guard let current = player.currentItem, current.asset === item.asset else { return false }
         current.select(group.options[ordinal], in: group)
+        selectedAudioOrdinal = ordinal
         return true
     }
 
@@ -466,6 +934,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         guard let current = player.currentItem, current.asset === item.asset else { return false }
         guard let ordinal else {
             current.select(nil, in: group)
+            selectedManifestSubtitle = (nil, nil)
             return true
         }
         let options = group.options
@@ -473,6 +942,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         let option = byName?.count == 1 ? byName?.first : (options.indices.contains(ordinal) ? options[ordinal] : nil)
         guard let option else { return false }
         current.select(option, in: group)
+        selectedManifestSubtitle = (ordinal, name)
         return true
     }
 
@@ -505,8 +975,12 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     public func stop() {
         cancelSeek()
+        stagingPlayer = nil
         wantsPlay = false
         activeSource = nil
+        selectedAudioOrdinal = nil
+        selectedManifestSubtitle = nil
+        stagingPrebufferDisabledForSource = false
         playingTicks = 0
         player.pause()
         removePlayerObservers()
@@ -566,8 +1040,10 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         })
     }
 
-    private func observeItem(_ item: AVPlayerItem) {
-        videoSize = item.presentationSize
+    private func observeItem(_ item: AVPlayerItem, preserveMetadata: Bool = false) {
+        if !preserveMetadata || item.presentationSize != .zero {
+            videoSize = item.presentationSize
+        }
         itemObservations = [item.observe(\.presentationSize, options: [.new]) { [weak self] item, _ in
             let size = item.presentationSize
             Task { @MainActor in
@@ -686,6 +1162,9 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
 
     private func apply(timeControlStatus: AVPlayer.TimeControlStatus) {
         if case .failed = status { return }
+        if timeControlStatus == .playing {
+            playableWaiter?.signal()
+        }
         if pendingSeekPosition != nil && !isPrebufferingSeek {
             status = wantsPlay ? .buffering : .paused
             return
