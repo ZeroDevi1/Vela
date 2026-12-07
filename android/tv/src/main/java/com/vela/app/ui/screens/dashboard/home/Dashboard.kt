@@ -1864,6 +1864,7 @@ fun Dashboard(
                             selectedCategory = selectedCategory,
                             verticalParallaxOffsetPx = featureParallaxOffsetPx,
                             onItemClick = onNavigateToDetail,
+                            onPlayMediaId = onNavigateToPlayer,
                             onCategorySelected = { category ->
                                 selectedCategory = category
                             },

@@ -22,15 +22,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
@@ -41,6 +44,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
@@ -91,6 +95,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 internal object CachedData {
     var featuredItems: List<BaseItemDto> = emptyList()
@@ -136,6 +141,7 @@ fun FeatureTab(
     selectedCategory: String = HomeCategory.HOME,
     verticalParallaxOffsetPx: Float = 0f,
     onItemClick: (BaseItemDto) -> Unit = {},
+    onPlayMediaId: ((String) -> Unit)? = null,
     onProfileClick: () -> Unit = {},
     onCategorySelected: (String) -> Unit = {},
     sidebarFocusRequester: FocusRequester? = null,
@@ -225,7 +231,10 @@ fun FeatureTab(
     }
     var autoScroll by rememberSaveable(selectedCategory) { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
-    val heroHeight = (configuration.screenHeightDp.dp * 0.62f).coerceIn(380.dp, 620.dp)
+    // TV 影院展台收敛高度，确保 1080p 首屏下方自然露出第一行内容卡片。
+    val heroHeight = (configuration.screenHeightDp.dp * 0.50f).coerceIn(300.dp, 380.dp)
+    val playScope = rememberCoroutineScope()
+    var resolvingPlayItemId by remember { mutableStateOf<String?>(null) }
 
     var currentHeroIndex by rememberSaveable(selectedCategory) { mutableStateOf(0) }
 
@@ -416,13 +425,95 @@ fun FeatureTab(
         }
     }
 
+    val onPlayFeatured: (BaseItemDto) -> Unit = { item ->
+        val itemId = item.id
+        if (onPlayMediaId == null || itemId.isNullOrBlank()) {
+            onItemClick(item)
+        } else if (!item.type.equals("Series", ignoreCase = true)) {
+            onPlayMediaId(itemId)
+        } else if (resolvingPlayItemId == null) {
+            resolvingPlayItemId = itemId
+            playScope.launch {
+                try {
+                    val targetId = withContext(Dispatchers.IO) {
+                        mediaRepository.getNextUpItems(seriesId = itemId, limit = 1)
+                            .getOrNull()
+                            ?.firstOrNull()
+                            ?.id
+                            ?: mediaRepository.getEpisodes(seriesId = itemId, limit = 1)
+                                .getOrNull()
+                                ?.firstOrNull()
+                                ?.id
+                    }
+                    if (!targetId.isNullOrBlank()) {
+                        onPlayMediaId(targetId)
+                    } else {
+                        onItemClick(item)
+                    }
+                } finally {
+                    resolvingPlayItemId = null
+                }
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
     ) {
+        // 顶栏稳定排布在影院展台上方，不遮挡影片画面且焦点动线清晰。
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(start = 24.dp, end = 32.dp, top = 12.dp, bottom = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CategoryBubbleTabs(
+                selectedCategory = selectedCategory,
+                onCategorySelected = onCategorySelected,
+                sidebarFocusRequester = sidebarFocusRequester,
+                initialChipFocusRequester = initialChipFocusRequester,
+                profileFocusRequester = profileFocusRequester,
+                lastChipFocusRequester = lastChipFocusRequester,
+                onHeroZoneFocused = onHeroZoneFocused,
+                contentFocusRequester = resolvedHeroActionFocusRequester
+            )
+
+            UserProfileAvatar(
+                imageUrl = userProfileImageUrl,
+                serverTypeRaw = sessionSnapshot.serverType,
+                onClick = onProfileClick,
+                modifier = Modifier
+                    .focusRequester(profileFocusRequester)
+                    .focusProperties {
+                        left = lastChipFocusRequester ?: initialChipFocusRequester ?: FocusRequester.Default
+                        down = resolvedHeroActionFocusRequester
+                    }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown &&
+                            keyEvent.key == Key.DirectionDown
+                        ) {
+                            resolvedHeroActionFocusRequester.requestFocus()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            onHeroZoneFocused?.invoke()
+                        }
+                    }
+                    .size(32.dp)
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = 24.dp)
                 .height(heroHeight)
         ) {
             when {
@@ -433,6 +524,7 @@ fun FeatureTab(
                             item = activeItem,
                             verticalParallaxOffsetPx = verticalParallaxOffsetPx,
                             images = activeItem.id?.let { imageCacheByItemId[it] },
+                            sidebarFocusRequester = sidebarFocusRequester,
                             headerFocusRequester = initialChipFocusRequester,
                             entryActionFocusRequester = resolvedHeroActionFocusRequester,
                             belowContentFocusRequester = contentFocusRequester,
@@ -444,6 +536,8 @@ fun FeatureTab(
                                     resolvedHeroActionFocusRequester.requestFocus()
                                 }
                             },
+                            onPlayClick = { onPlayFeatured(activeItem) },
+                            isResolvingPlay = resolvingPlayItemId != null && resolvingPlayItemId == activeItem.id,
                             onClick = { onItemClick(activeItem) },
                             heroHeight = heroHeight,
                             modifier = Modifier.fillMaxSize()
@@ -458,56 +552,17 @@ fun FeatureTab(
                 else -> FeatureHeroError(error = "No featured content available", heroHeight = heroHeight)
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(start = 48.dp, end = 16.dp, top = 12.dp)
-                    .align(Alignment.TopStart),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                CategoryBubbleTabs(
-                    selectedCategory = selectedCategory,
-                    onCategorySelected = onCategorySelected,
-                    sidebarFocusRequester = sidebarFocusRequester,
-                    initialChipFocusRequester = initialChipFocusRequester,
-                    profileFocusRequester = profileFocusRequester,
-                    lastChipFocusRequester = lastChipFocusRequester,
-                    onHeroZoneFocused = onHeroZoneFocused,
-                    contentFocusRequester = resolvedHeroActionFocusRequester
-                )
-
-                UserProfileAvatar(
-                    imageUrl = userProfileImageUrl,
-                    serverTypeRaw = sessionSnapshot.serverType,
-                    onClick = onProfileClick,
+            if (resolvedFeaturedItems.value.size > 1) {
+                TvHeroPageIndicator(
+                    count = resolvedFeaturedItems.value.size,
+                    activeIndex = currentHeroIndex,
                     modifier = Modifier
-                        .focusRequester(profileFocusRequester)
-                        .focusProperties {
-                            left = lastChipFocusRequester ?: initialChipFocusRequester ?: FocusRequester.Default
-                            down = resolvedHeroActionFocusRequester
-                        }
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type == KeyEventType.KeyDown &&
-                                keyEvent.key == Key.DirectionDown
-                            ) {
-                                resolvedHeroActionFocusRequester.requestFocus()
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .onFocusChanged { state ->
-                            if (state.isFocused) {
-                                onHeroZoneFocused?.invoke()
-                            }
-                        }
-                        .size(30.dp)
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 24.dp, bottom = 22.dp)
                 )
             }
         }
-
+        Spacer(modifier = Modifier.height(10.dp))
     }
 }
 
@@ -617,10 +672,10 @@ private fun CategoryBubbleTabs(
                 Box(
                     modifier = Modifier
                         .width(if (isSelected) 18.dp else 0.dp)
-                        .height(2.dp)
+                        .height(2.5.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(
-                            if (isSelected) Color.White.copy(alpha = 0.80f) else Color.Transparent
+                            if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
                         )
                 )
             }
@@ -635,9 +690,21 @@ internal fun UserProfileAvatar(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.12f else 1f,
+        label = "tv_avatar_scale"
+    )
     Box(
         modifier = modifier
+            .graphicsLayer(scaleX = scale, scaleY = scale)
+            .onFocusChanged { isFocused = it.isFocused }
             .clip(CircleShape)
+            .border(
+                width = if (isFocused) 2.dp else 1.dp,
+                color = if (isFocused) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.24f),
+                shape = CircleShape
+            )
             .background(Color.White.copy(alpha = 0.1f))
             .clickable(onClick = onClick)
             .focusable(),
@@ -656,11 +723,14 @@ private fun FeatureHeroCard(
     item: BaseItemDto,
     verticalParallaxOffsetPx: Float,
     images: FeatureCardImages?,
+    sidebarFocusRequester: FocusRequester?,
     headerFocusRequester: FocusRequester?,
     entryActionFocusRequester: FocusRequester?,
     belowContentFocusRequester: FocusRequester?,
     onHeroZoneFocused: (() -> Unit)?,
     onAdvanceToNextFeature: (() -> Unit)?,
+    onPlayClick: () -> Unit,
+    isResolvingPlay: Boolean,
     onClick: () -> Unit,
     heroHeight: Dp,
     modifier: Modifier = Modifier
@@ -685,18 +755,18 @@ private fun FeatureHeroCard(
     val backdropUrl = images?.backdropUrl
     val logoUrl = images?.logoUrl
     var lowResImage by remember(item.id, lowBackdropUrl) { mutableStateOf(false) }
-    val backdropParallaxShift = remember(verticalParallaxOffsetPx) { verticalParallaxOffsetPx * 0.4f }
+    val backdropParallaxShift = remember(verticalParallaxOffsetPx) { verticalParallaxOffsetPx * 0.25f }
     val localPlayFocusRequester = remember(item.id) { FocusRequester() }
     val playFocusRequester = entryActionFocusRequester ?: localPlayFocusRequester
-    val favoriteFocusRequester = remember(item.id) { FocusRequester() }
     val moreInfoFocusRequester = remember(item.id) { FocusRequester() }
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .height(heroHeight),
-        shape = RoundedCornerShape(0.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF12141A))
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (!lowBackdropUrl.isNullOrBlank()) {
@@ -776,34 +846,16 @@ private fun FeatureHeroCard(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.25f))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.60f),
-                                0.10f to Color.Black.copy(alpha = 0.30f),
-                                0.22f to Color.Transparent
-                            )
-                        )
-                    )
-            )
+            // 局部左下与底沿暗角：保留右上与影片主体通透，仅压暗文字与按钮承载区。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.horizontalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.80f),
-                                0.18f to Color.Black.copy(alpha = 0.60f),
-                                0.35f to Color.Black.copy(alpha = 0.30f),
-                                0.50f to Color.Transparent
+                                0.0f to Color.Black.copy(alpha = 0.72f),
+                                0.36f to Color.Black.copy(alpha = 0.34f),
+                                0.64f to Color.Transparent
                             )
                         )
                     )
@@ -815,10 +867,9 @@ private fun FeatureHeroCard(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color.Transparent,
-                                0.55f to Color.Black.copy(alpha = 0.20f),
-                                0.75f to Color.Black.copy(alpha = 0.55f),
-                                0.90f to Color.Black.copy(alpha = 0.85f),
-                                1.0f to Color.Black
+                                0.36f to Color.Transparent,
+                                0.68f to Color.Black.copy(alpha = 0.44f),
+                                1.0f to Color.Black.copy(alpha = 0.86f)
                             )
                         )
                     )
@@ -827,9 +878,9 @@ private fun FeatureHeroCard(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .fillMaxWidth(0.42f)
-                    .widthIn(max = 460.dp)
-                    .padding(start = 42.dp, end = 20.dp, bottom = 24.dp),
+                    .fillMaxWidth(0.54f)
+                    .widthIn(max = 500.dp)
+                    .padding(start = 28.dp, end = 20.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.Start
             ) {
@@ -851,7 +902,7 @@ private fun FeatureHeroCard(
                         contentScale = ContentScale.Fit,
                         alignment = Alignment.CenterStart,
                         modifier = Modifier
-                            .height(56.dp)
+                            .height(54.dp)
                             .fillMaxWidth(0.80f)
                             .graphicsLayer(alpha = logoAlpha)
                     )
@@ -859,17 +910,16 @@ private fun FeatureHeroCard(
                     Text(
                         text = itemName,
                         color = Color.White,
-                        fontSize = 20.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 2,
-                        lineHeight = 24.sp,
+                        lineHeight = 28.sp,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(0.85f)
+                        modifier = Modifier.fillMaxWidth(0.90f)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-
+                // 统一单行元数据：★ 评分 · 年份 · 时长 · 类型 · 分级。
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -880,10 +930,30 @@ private fun FeatureHeroCard(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val ratingValue = item.communityRating
+                    if (ratingValue != null && ratingValue > 0f) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFFCA28),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f", ratingValue),
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
                     val resolvedYear = item.productionYear ?: item.premiereDate
                         ?.take(4)
                         ?.toIntOrNull()
-
                     resolvedYear?.let { year ->
                         Text(
                             text = year.toString(),
@@ -893,17 +963,7 @@ private fun FeatureHeroCard(
                         )
                     }
 
-                    if (item.type == "Series") {
-                        val seasonCount = item.childCount
-                        if (seasonCount != null && seasonCount > 0) {
-                            Text(
-                                text = if (seasonCount == 1) "1 Season" else "$seasonCount Seasons",
-                                color = Color.White.copy(alpha = 0.90f),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    } else {
+                    if (item.type != "Series") {
                         item.runTimeTicks
                             ?.takeIf { it > 0L }
                             ?.let { runtimeTicks ->
@@ -911,14 +971,10 @@ private fun FeatureHeroCard(
                                 if (totalMinutes > 0) {
                                     val hours = totalMinutes / 60
                                     val minutes = totalMinutes % 60
-                                    val runtimeText = if (hours > 0) {
-                                        "${hours}h ${minutes}m"
-                                    } else {
-                                        "${minutes}m"
-                                    }
+                                    val runtimeText = if (hours > 0) "${hours}h ${minutes}m" else "${minutes}m"
                                     Text(
                                         text = runtimeText,
-                                        color = Color.White.copy(alpha = 0.90f),
+                                        color = Color.White.copy(alpha = 0.88f),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -926,49 +982,31 @@ private fun FeatureHeroCard(
                             }
                     }
 
-                    val firstGenre = item.genres.orEmpty().firstOrNull()
-                    if (!firstGenre.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.White.copy(alpha = 0.14f))
-                                .border(
-                                    width = 1.dp,
-                                    color = Color.White.copy(alpha = 0.20f),
-                                    shape = RoundedCornerShape(4.dp)
-                                )
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = firstGenre,
-                                color = Color.White.copy(alpha = 0.95f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                    val genresText = item.genres.orEmpty().take(3).joinToString("/")
+                    if (genresText.isNotBlank()) {
+                        Text(
+                            text = genresText,
+                            color = Color.White.copy(alpha = 0.86f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
                     }
 
-                    val ratingValue = item.communityRating
-                    if (ratingValue != null && ratingValue > 0f) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    val officialRating = item.officialRating?.takeIf { it.isNotBlank() }
+                    if (officialRating != null) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.16f),
+                            border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.40f))
                         ) {
-                            val fullStars = (ratingValue / 2f).toInt().coerceIn(0, 5)
-                            repeat(fullStars) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = null,
-                                    tint = Color(0xFFFFB800),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = String.format("%.1f", ratingValue),
-                                color = Color.White.copy(alpha = 0.90f),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = officialRating,
+                                color = Color.White.copy(alpha = 0.95f),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -979,56 +1017,42 @@ private fun FeatureHeroCard(
                     ?.let { overview ->
                         Text(
                             text = overview,
-                            color = Color.White.copy(alpha = 0.75f),
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                            maxLines = 3,
+                            color = Color.White.copy(alpha = 0.80f),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(0.90f)
+                            modifier = Modifier.fillMaxWidth(0.92f)
                         )
                     }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
+                // Vela TV 展台操作坞：主按钮品牌强调色一键起播，次按钮半透玻璃胶囊进详情（右键继续切下一部）。
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
                 ) {
                     FeatureHeroPlayButton(
                         text = stringResource(R.string.play),
+                        isLoading = isResolvingPlay,
                         onFocusChanged = { isFocused ->
                             if (isFocused) onHeroZoneFocused?.invoke()
                         },
                         modifier = Modifier
                             .focusRequester(playFocusRequester)
                             .focusProperties {
+                                if (sidebarFocusRequester != null) {
+                                    left = sidebarFocusRequester
+                                }
                                 up = headerFocusRequester ?: FocusRequester.Default
-                                right = favoriteFocusRequester
-                                down = belowContentFocusRequester ?: FocusRequester.Default
-                            },
-                        onClick = onClick
-                    )
-
-                    FeatureHeroCircleButton(
-                        icon = Icons.Rounded.FavoriteBorder,
-                        contentDescription = "Favorite",
-                        onFocusChanged = { isFocused ->
-                            if (isFocused) onHeroZoneFocused?.invoke()
-                        },
-                        modifier = Modifier
-                            .focusRequester(favoriteFocusRequester)
-                            .focusProperties {
-                                up = headerFocusRequester ?: FocusRequester.Default
-                                left = playFocusRequester
                                 right = moreInfoFocusRequester
                                 down = belowContentFocusRequester ?: FocusRequester.Default
                             },
-                        onClick = {}
+                        onClick = onPlayClick
                     )
 
-                    FeatureHeroCircleButton(
-                        icon = Icons.Rounded.Info,
-                        contentDescription = stringResource(R.string.dashboard_more_info),
+                    FeatureHeroSecondaryButton(
+                        text = stringResource(R.string.dashboard_more_info),
                         onFocusChanged = { isFocused ->
                             if (isFocused) onHeroZoneFocused?.invoke()
                         },
@@ -1037,7 +1061,7 @@ private fun FeatureHeroCard(
                             .focusRequester(moreInfoFocusRequester)
                             .focusProperties {
                                 up = headerFocusRequester ?: FocusRequester.Default
-                                left = favoriteFocusRequester
+                                left = playFocusRequester
                                 down = belowContentFocusRequester ?: FocusRequester.Default
                             },
                         onClick = onClick
@@ -1051,55 +1075,58 @@ private fun FeatureHeroCard(
 @Composable
 private fun FeatureHeroPlayButton(
     text: String,
+    isLoading: Boolean = false,
     onFocusChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.08f else 1f,
+        targetValue = if (isFocused) 1.06f else 1f,
         label = "play_btn_scale"
     )
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
 
     Row(
         modifier = modifier
             .graphicsLayer(scaleX = scale, scaleY = scale)
             .clip(RoundedCornerShape(999.dp))
-            .background(if (isFocused) Color.White else Color.White.copy(alpha = 0.95f))
+            .background(if (isFocused) Color.White else primaryColor)
             .border(
-                width = if (isFocused) 2.dp else 0.dp,
-                color = if (isFocused) Color.White else Color.Transparent,
+                width = if (isFocused) 2.dp else 0.75.dp,
+                color = if (isFocused) primaryColor else Color.White.copy(alpha = 0.24f),
                 shape = RoundedCornerShape(999.dp)
             )
             .onFocusChanged { state ->
                 isFocused = state.isFocused
                 onFocusChanged?.invoke(state.isFocused)
             }
-            .clickable(onClick = onClick)
+            .clickable(enabled = !isLoading, onClick = onClick)
             .focusable()
-            .padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 2.dp,
+                color = if (isFocused) Color.Black else onPrimaryColor
+            )
+        } else {
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(16.dp)
+                tint = if (isFocused) Color.Black else onPrimaryColor,
+                modifier = Modifier.size(17.dp)
             )
         }
         Text(
             text = text,
-            color = Color.Black,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
+            color = if (isFocused) Color.Black else onPrimaryColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1107,9 +1134,8 @@ private fun FeatureHeroPlayButton(
 }
 
 @Composable
-private fun FeatureHeroCircleButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
+private fun FeatureHeroSecondaryButton(
+    text: String,
     onFocusChanged: ((Boolean) -> Unit)? = null,
     onRightPressed: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -1117,23 +1143,22 @@ private fun FeatureHeroCircleButton(
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.12f else 1f,
-        label = "circle_btn_scale"
+        targetValue = if (isFocused) 1.06f else 1f,
+        label = "secondary_btn_scale"
     )
 
-    Box(
+    Row(
         modifier = modifier
-            .size(34.dp)
             .graphicsLayer(scaleX = scale, scaleY = scale)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(999.dp))
             .background(
                 if (isFocused) Color.White.copy(alpha = 0.28f)
-                else Color.White.copy(alpha = 0.12f)
+                else Color.White.copy(alpha = 0.14f)
             )
             .border(
-                width = if (isFocused) 2.dp else 1.dp,
+                width = if (isFocused) 2.dp else 0.8.dp,
                 color = if (isFocused) Color.White else Color.White.copy(alpha = 0.30f),
-                shape = CircleShape
+                shape = RoundedCornerShape(999.dp)
             )
             .onFocusChanged { state ->
                 isFocused = state.isFocused
@@ -1151,15 +1176,65 @@ private fun FeatureHeroCircleButton(
                 }
             }
             .clickable(onClick = onClick)
-            .focusable(),
-        contentAlignment = Alignment.Center
+            .focusable()
+            .padding(horizontal = 15.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
+            imageVector = Icons.Rounded.Info,
+            contentDescription = null,
             tint = Color.White,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(15.dp)
         )
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun TvHeroPageIndicator(
+    count: Int,
+    activeIndex: Int,
+    modifier: Modifier = Modifier
+) {
+    val visibleCount = minOf(count, 10)
+    val mappedActive = if (count > visibleCount) {
+        ((activeIndex.toFloat() / maxOf(1, count - 1)) * (visibleCount - 1)).toInt()
+    } else {
+        activeIndex.coerceIn(0, visibleCount - 1)
+    }
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.45f))
+            .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        for (i in 0 until visibleCount) {
+            val isActive = i == mappedActive
+            val dotWidth by animateDpAsState(
+                targetValue = if (isActive) 18.dp else 6.dp,
+                label = "tv_hero_dot_width"
+            )
+            Box(
+                modifier = Modifier
+                    .width(dotWidth)
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isActive) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.42f)
+                    )
+            )
+        }
     }
 }
 
@@ -1169,14 +1244,10 @@ private fun FeatureHeroSkeleton(heroHeight: Dp) {
         modifier = Modifier
             .fillMaxWidth()
             .height(heroHeight),
-        shape = RoundedCornerShape(0.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent)
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF14161C))
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        )
+        Box(modifier = Modifier.fillMaxSize())
     }
 }
 
@@ -1186,8 +1257,8 @@ private fun FeatureHeroError(error: String, heroHeight: Dp) {
         modifier = Modifier
             .fillMaxWidth()
             .height(heroHeight),
-        shape = RoundedCornerShape(0.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF141414))
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF14161C))
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),
