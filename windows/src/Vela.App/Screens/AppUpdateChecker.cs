@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -9,12 +10,13 @@ public abstract record AppUpdateState
     public sealed record Idle : AppUpdateState;
     public sealed record Checking : AppUpdateState;
     public sealed record UpToDate(string Current) : AppUpdateState;
-    public sealed record Available(string Latest, Uri ReleaseUrl, Uri? InstallerUrl) : AppUpdateState;
+    public sealed record Available(string Latest, Uri ReleaseUrl, Uri? InstallerUrl, string? InstallerName, string? ReleaseNotes) : AppUpdateState;
+    public sealed record Downloading(string Latest, double Progress) : AppUpdateState;
     public sealed record Failed(string Message) : AppUpdateState;
 }
 
 /// <summary>
-/// 查询 GitHub Releases 最新 <c>windows-v*</c> 正式发行版并对比当前版本（与 Apple <c>AppUpdateChecker</c>、Android 更新检查语义对齐）。
+/// 查询 GitHub Releases 最新 <c>windows-v*</c> 正式发行版、对比当前版本并支持一键下载启动 <c>.exe</c> / <c>.msi</c> 安装包。
 /// </summary>
 public sealed class AppUpdateChecker
 {
@@ -26,11 +28,11 @@ public sealed class AppUpdateChecker
     public event Action? StateChanged;
 
     public static string CurrentVersion =>
-        typeof(AppUpdateChecker).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+        typeof(AppUpdateChecker).Assembly.GetName().Version?.ToString(3) ?? "1.3.45";
 
     public async Task CheckAsync(CancellationToken cancellationToken = default)
     {
-        if (State is AppUpdateState.Checking) return;
+        if (State is AppUpdateState.Checking or AppUpdateState.Downloading) return;
         SetState(new AppUpdateState.Checking());
         var current = CurrentVersion;
         try
@@ -52,10 +54,12 @@ public sealed class AppUpdateChecker
             var remote = latest.TagName[TagPrefix.Length..];
             if (IsNewer(remote, current))
             {
-                var msi = latest.Assets?
-                    .FirstOrDefault(a => a.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase))?.DownloadUrl;
-                Uri.TryCreate(msi, UriKind.Absolute, out var installerUrl);
-                SetState(new AppUpdateState.Available(remote, releaseUrl, installerUrl));
+                // 优先选择 Setup.exe 安装程序，其次任意 .exe，最后回退 .msi。
+                var asset = latest.Assets?.FirstOrDefault(a => a.Name.EndsWith("-Setup.exe", StringComparison.OrdinalIgnoreCase))
+                    ?? latest.Assets?.FirstOrDefault(a => a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    ?? latest.Assets?.FirstOrDefault(a => a.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase));
+                Uri.TryCreate(asset?.DownloadUrl, UriKind.Absolute, out var installerUrl);
+                SetState(new AppUpdateState.Available(remote, releaseUrl, installerUrl, asset?.Name, latest.Body));
             }
             else
             {
@@ -69,6 +73,60 @@ public sealed class AppUpdateChecker
         catch (Exception error) when (error is HttpRequestException or JsonException or TaskCanceledException)
         {
             SetState(new AppUpdateState.Failed(error.Message));
+        }
+    }
+
+    /// <summary>下载最新安装包至临时更新目录并直接启动安装程序。</summary>
+    public async Task DownloadAndInstallAsync(AppUpdateState.Available available, CancellationToken cancellationToken = default)
+    {
+        if (available.InstallerUrl is not { } url) return;
+        if (State is AppUpdateState.Downloading) return;
+        SetState(new AppUpdateState.Downloading(available.Latest, 0));
+        try
+        {
+            var directory = Path.Combine(Path.GetTempPath(), "Vela", "updates");
+            Directory.CreateDirectory(directory);
+            var fileName = string.IsNullOrWhiteSpace(available.InstallerName)
+                ? $"Vela-{available.Latest}-win-x64-Setup.exe"
+                : Path.GetFileName(available.InstallerName);
+            var targetPath = Path.Combine(directory, fileName);
+
+            using var downloader = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            downloader.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Vela-Windows", CurrentVersion));
+            using var response = await downloader.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? -1L;
+
+            await using (var remoteStream = await response.Content.ReadAsStreamAsync(cancellationToken))
+            await using (var fileStream = File.Create(targetPath))
+            {
+                var buffer = new byte[65536];
+                long received = 0;
+                var lastReport = DateTime.MinValue;
+                int read;
+                while ((read = await remoteStream.ReadAsync(buffer, cancellationToken)) > 0)
+                {
+                    await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    received += read;
+                    var now = DateTime.UtcNow;
+                    if (total > 0 && (now - lastReport).TotalMilliseconds >= 120)
+                    {
+                        lastReport = now;
+                        SetState(new AppUpdateState.Downloading(available.Latest, Math.Clamp((double)received / total, 0, 1)));
+                    }
+                }
+            }
+
+            SetState(available);
+            Process.Start(new ProcessStartInfo(targetPath) { UseShellExecute = true });
+        }
+        catch (OperationCanceledException)
+        {
+            SetState(available);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or TaskCanceledException)
+        {
+            SetState(new AppUpdateState.Failed($"下载或启动安装包失败：{error.Message}"));
         }
     }
 
@@ -110,6 +168,7 @@ public sealed class AppUpdateChecker
     {
         [JsonPropertyName("tag_name")] public string TagName { get; set; } = "";
         [JsonPropertyName("html_url")] public string HtmlUrl { get; set; } = "";
+        [JsonPropertyName("body")] public string? Body { get; set; }
         [JsonPropertyName("draft")] public bool Draft { get; set; }
         [JsonPropertyName("prerelease")] public bool Prerelease { get; set; }
         [JsonPropertyName("assets")] public List<GitHubAsset>? Assets { get; set; }

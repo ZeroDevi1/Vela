@@ -71,14 +71,19 @@ internal sealed class MpvSession : IDisposable
             }
             else
             {
-                // 默认启用前向 + 后向预缓冲与弱网重连，显著减少拖动回看与波动卡顿。
+                // 默认启用前向 + 后向可跳转内存预缓冲与弱网优化，显著减少拖动回看与波动卡顿。
                 TrySetOption("cache", "yes");
+                TrySetOption("cache-on-disk", "no");
+                TrySetOption("demuxer-seekable-cache", "yes");
+                TrySetOption("force-seekable", "yes");
+                TrySetOption("stream-buffer-size", "2MiB");
+                TrySetOption("demuxer-lavf-buffersize", "131072");
                 TrySetOption("demuxer-max-bytes", "256MiB");
                 TrySetOption("demuxer-max-back-bytes", "128MiB");
                 TrySetOption("demuxer-readahead-secs", "60");
                 TrySetOption("cache-secs", "60");
                 TrySetOption("cache-pause-initial", "yes");
-                TrySetOption("cache-pause-wait", "1.0");
+                TrySetOption("cache-pause-wait", "1.5");
                 TrySetOption("network-timeout", "25");
             }
             if (renderingOptions is not null)

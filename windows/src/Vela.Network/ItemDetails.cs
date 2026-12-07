@@ -166,7 +166,9 @@ public sealed partial class MediaServerClient
         [.. item.BackdropImageTags.Select((tag, index) => ImageUrl(item.Id, $"Backdrop/{index}", tag, maxWidth))];
 
     public Uri? ChapterImageUrl(string itemId, int index, MediaChapter chapter, int maxWidth) =>
-        chapter.ImageTag is { } tag ? ImageUrl(itemId, $"Chapter/{index}", tag, maxWidth) : null;
+        !string.IsNullOrEmpty(chapter.ImageTag)
+            ? ImageUrl(itemId, $"Chapter/{index}", chapter.ImageTag, maxWidth)
+            : HttpApiClient.MakeUrl(BaseUrl, $"/Items/{itemId}/Images/Chapter/{index}", [Q("maxWidth", maxWidth), Q("quality", 90)]);
 
     /// <summary>只知道条目 id、没有图片 tag 时的主图地址（如单集所属剧集的海报）。服务器没有该图时返回 404，由图片组件显示占位。</summary>
     public Uri PrimaryImageUrl(string itemId, int maxWidth) =>

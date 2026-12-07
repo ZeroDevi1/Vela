@@ -12,6 +12,10 @@
             <SolidColorBrush x:Key="VelaCanvasSurfaceBrush" Color="#DB0B0E16" />
             <SolidColorBrush x:Key="VelaCanvasBorderBrush" Color="#1AFFFFFF" />
             <SolidColorBrush x:Key="VelaTitleBarSolidBrush" Color="#EB0B0E16" />
+            <!-- 标题栏悬浮胶囊（搜索框 / 服务器状态）：在亮色剧照上方依然保持深邃通透与高对比文字。 -->
+            <SolidColorBrush x:Key="VelaTitlePillBgBrush" Color="#A60B0E16" />
+            <SolidColorBrush x:Key="VelaTitlePillHoverBrush" Color="#C4121724" />
+            <SolidColorBrush x:Key="VelaTitlePillBorderBrush" Color="#34FFFFFF" />
             <SolidColorBrush x:Key="VelaImageScrimBrush" Color="#D6070A12" />
             <SolidColorBrush x:Key="VelaImageBadgeBorderBrush" Color="#38FFFFFF" />
             <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="#8864B5F6" />
@@ -53,6 +57,9 @@
             <SolidColorBrush x:Key="VelaCanvasSurfaceBrush" Color="#E6F4F7FC" />
             <SolidColorBrush x:Key="VelaCanvasBorderBrush" Color="#16000000" />
             <SolidColorBrush x:Key="VelaTitleBarSolidBrush" Color="#F2F4F7FC" />
+            <SolidColorBrush x:Key="VelaTitlePillBgBrush" Color="#D6FFFFFF" />
+            <SolidColorBrush x:Key="VelaTitlePillHoverBrush" Color="#F0FFFFFF" />
+            <SolidColorBrush x:Key="VelaTitlePillBorderBrush" Color="#24000000" />
             <SolidColorBrush x:Key="VelaImageScrimBrush" Color="#D6070A12" />
             <SolidColorBrush x:Key="VelaImageBadgeBorderBrush" Color="#38FFFFFF" />
             <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="#8C1565C0" />
@@ -85,6 +92,9 @@
             <SolidColorBrush x:Key="VelaCanvasSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="VelaCanvasBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VelaTitleBarSolidBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="VelaTitlePillBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="VelaTitlePillHoverBrush" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="VelaTitlePillBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VelaImageScrimBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="VelaImageBadgeBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -147,7 +157,7 @@
         <Setter Property="Background" Value="{ThemeResource VelaOverlaySurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="14" />
+        <Setter Property="CornerRadius" Value="18" />
     </Style>
     <!-- 延伸到标题栏下方的头图顶部遮罩。 -->
     <Style x:Key="VelaTitleBarScrimStyle" TargetType="Border">
@@ -162,7 +172,7 @@
         <Setter Property="Background" Value="{ThemeResource VelaCardSurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource VelaCardBorderBrush}" />
         <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="10" />
         <Setter Property="Padding" Value="16,12" />
         <Setter Property="MinHeight" Value="66" />
     </Style>

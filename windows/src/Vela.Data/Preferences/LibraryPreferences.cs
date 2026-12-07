@@ -78,7 +78,7 @@ public sealed class LibraryPreferences(PreferencesStore store) : ObservableObjec
         set => Set("library.preferredVersion", value.StorageValue());
     }
 
-    public ArtworkStyle HeroStyle { get => Choice("library.heroStyle", ArtworkStyle.Poster); set => SetChoice("library.heroStyle", value); }
+    public ArtworkStyle HeroStyle { get => Choice("library.heroStyle", ArtworkStyle.Backdrop); set => SetChoice("library.heroStyle", value); }
     public HeroSize HeroSize { get => Choice("library.heroSize", HeroSize.Large); set => SetChoice("library.heroSize", value); }
 
     public ArtworkStyle DetailHeaderStyle

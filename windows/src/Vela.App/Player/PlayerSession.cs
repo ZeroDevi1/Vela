@@ -66,8 +66,8 @@ public sealed partial class PlayerSession : ObservableObject
     public PlayerController Controller { get; }
     /// <summary>播放器窗口所在的显示器当前是否输出 HDR；创建 mpv 内核时读取。null 时按 SDR。</summary>
     private readonly Func<bool>? _isHdrDisplay;
-    /// <summary>拖动进度时的预览帧；只在直放且 libmpv 可用时启用。随会话关闭释放。</summary>
-    public ScrubPreviewer Preview { get; }
+    /// <summary>拖动 / 悬停进度时的预览帧调度器（优先服务器 Trickplay/BIF，回退本地 mpv 关键帧，支持 VR 展平）。</summary>
+    public ScrubPreviewCoordinator Preview { get; }
 
     [ObservableProperty] public partial MediaItem? Item { get; private set; }
     /// <summary>当前码流；外部地址播放或尚未选流时为 null。</summary>
@@ -87,6 +87,10 @@ public sealed partial class PlayerSession : ObservableObject
     [ObservableProperty] public partial MediaItem? PreviousItem { get; private set; }
     /// <summary>当前条目所在剧集的全部单集（按播出顺序）；不是剧集或尚未取到时为空。</summary>
     [ObservableProperty] public partial IReadOnlyList<MediaItem> Episodes { get; private set; } = [];
+    /// <summary>多段文件（CD1/CD2…）的全部段条目；不是分段影片时为空。</summary>
+    [ObservableProperty] public partial IReadOnlyList<MediaItem> Parts { get; private set; } = [];
+    /// <summary>当前加载的本地外挂字幕文件名；未加载时为 null。</summary>
+    [ObservableProperty] public partial string? LocalSubtitleName { get; private set; }
 
     /// <param name="isHdrDisplay">播放器窗口所在显示器当前是否输出 HDR；每次创建 mpv 内核时调用（窗口可能已移到别的显示器）。</param>
     public PlayerSession(AppModel model, PlaybackRequest request, Func<bool>? isHdrDisplay = null)
@@ -105,7 +109,9 @@ public sealed partial class PlayerSession : ObservableObject
             SeekInterceptor = InterceptSeek
         };
         var dispatcher = DispatcherQueue.GetForCurrentThread();
-        Preview = new ScrubPreviewer(action => dispatcher.TryEnqueue(() => action()));
+        Preview = new ScrubPreviewCoordinator(
+            action => dispatcher.TryEnqueue(() => action()),
+            () => Controller.VrEnabled && Controller.EffectiveVrLayout is { } layout ? (layout, Controller.VrView) : null);
         _ticker = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _ticker.Interval = TimeSpan.FromSeconds(1);
         _ticker.Tick += (_, _) => CrashLog.Guard(Tick);
@@ -117,8 +123,21 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>是否有服务器条目（外部地址播放时没有音轨 / 字幕 / 画质选项）。</summary>
     public bool HasServerItem => _request.ItemId is not null;
 
-    /// <summary>条目海报地址（系统「正在播放」的缩略图）；没有图片时为 null。</summary>
+    /// <summary>条目海报地址（系统「正在播放」与详情面板的缩略图）；没有图片时为 null。</summary>
     public Uri? PosterUrl(MediaItem item) => _model.ImageUrl(item, MediaImageKind.Primary, 480);
+
+    /// <summary>当前条目的作品 Logo 地址（剧集自动取剧集 Logo）；无 Logo 时为 null。</summary>
+    public Uri? LogoUrl => Item is { } item && _client is { } client ? client.LogoUrl(item, 480) : null;
+
+    /// <summary>章节缩略图地址；外部地址或无客户端时为 null。</summary>
+    public Uri? ChapterImageUrl(int index, MediaChapter chapter) =>
+        Item is { } item && _client is { } client ? client.ChapterImageUrl(item.Id, index, chapter, 320) : null;
+
+    /// <summary>单集横版截图地址。</summary>
+    public Uri? EpisodeImageUrl(MediaItem episode) =>
+        _client is { } client
+            ? client.ImageUrl(episode, MediaImageKind.Primary, 320) ?? client.ImageUrl(episode, MediaImageKind.Backdrop, 320)
+            : null;
 
     // 起播
 
@@ -140,6 +159,8 @@ public sealed partial class PlayerSession : ObservableObject
                     // 外部地址没有服务器元数据，只按路径（文件名）识别 VR 排布。
                     VrLayout = VRLayoutParser.Parse(mediaSourcePath: url.AbsolutePath)
                 });
+                Preview.Configure(null, null, null, MpvEngine.IsAvailable ? url : null, 0, _model.Network.IsMetered);
+                Controller.OnScrubPreview = Preview.Request;
                 return;
             }
             _server = _model.Servers.Servers.FirstOrDefault(server => server.Id == _request.ServerId);
@@ -233,8 +254,9 @@ public sealed partial class PlayerSession : ObservableObject
             source = stream.MediaSource;
         }
 
-        // 2. 定音轨与字幕：同一条目重新选流时沿用当前选择。
+        // 2. 定音轨与字幕：同一条目重新选流时沿用当前选择；AudioStreamIndex == -1 表示详情页预选了「关闭（静音）」。
         int? subtitle, audio;
+        var preselectedMuted = !_tracksChosen && options.AudioStreamIndex == -1;
         if (_tracksChosen)
         {
             (subtitle, audio) = (SubtitleIndex, AudioIndex);
@@ -248,7 +270,8 @@ public sealed partial class PlayerSession : ObservableObject
                 _preferences.RememberSubtitle ? _trackMemory.SubtitleLanguage(item) : null, _preferences.PreferredSubtitleLanguage,
                 candidate => graphicNeedsBurnIn && !candidate.IsTextSubtitle);
             var defaultAudio = source.DefaultAudioStreamIndex ?? source.AudioStreams.FirstOrDefault()?.Index;
-            audio = options.AudioStreamIndex ?? PlaybackRules.PreferredAudio(
+            var requestedAudio = options.AudioStreamIndex is >= 0 ? options.AudioStreamIndex : null;
+            audio = requestedAudio ?? PlaybackRules.PreferredAudio(
                 source, defaultAudio, _preferences.RememberAudioTrack ? _trackMemory.AudioLanguage(item) : null, _preferences.PreferredAudioLanguage)
                 ?? defaultAudio;
         }
@@ -284,6 +307,7 @@ public sealed partial class PlayerSession : ObservableObject
 
         // 6. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
         UseEngine(actual);
+        if (preselectedMuted) Controller.Engine.SetMuted(true);
         Stream = stream;
         AudioIndex = audio;
         SubtitleIndex = subtitle;
@@ -294,6 +318,7 @@ public sealed partial class PlayerSession : ObservableObject
             new PlaybackSource
             {
                 Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                Bitrate = source.Bitrate,
                 VrLayout = VRLayoutParser.Parse(
                     source.Path, item.Path, item.Name, source.Name, item.Tags, item.Video3DFormat, source.VideoStream?.Width, source.VideoStream?.Height),
                 HlsPlaylist = playlist?.Text, TimeOffset = playlist?.Offset ?? 0,
@@ -305,8 +330,8 @@ public sealed partial class PlayerSession : ObservableObject
                     : null
             },
             resetMetadata);
-        // 预览帧另开一个 mpv 会话读同一个文件；转码流需要另一路低码率流，尚未提供。
-        Preview.Configure(directPlay && MpvEngine.IsAvailable ? stream.Url : null);
+        // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧。
+        Preview.Configure(client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered);
         Controller.OnScrubPreview = Preview.Request;
         if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
 
@@ -404,7 +429,6 @@ public sealed partial class PlayerSession : ObservableObject
         if (partIndex >= 0 && _partIds.Count > 1)
         {
             Episodes = [];
-            // 段是独立条目，列表里只有 id：相邻的两段各取一次；取不到时不显示对应按钮，不影响当前段播放。
             async Task<MediaItem?> PartAsync(int index)
             {
                 if (index < 0 || index >= _partIds.Count) return null;
@@ -418,11 +442,18 @@ public sealed partial class PlayerSession : ObservableObject
                     return null;
                 }
             }
-            var (previous, next) = (await PartAsync(partIndex - 1), await PartAsync(partIndex + 1));
+            var loadedParts = new List<MediaItem>();
+            for (var index = 0; index < _partIds.Count; index++)
+            {
+                if (await PartAsync(index) is { } part) loadedParts.Add(part);
+            }
             if (generation != _generation && Item?.Id != item.Id) return;
-            (PreviousItem, NextItem) = (previous, next);
+            Parts = loadedParts;
+            PreviousItem = partIndex > 0 ? loadedParts.FirstOrDefault(p => p.Id == _partIds[partIndex - 1]) : null;
+            NextItem = partIndex + 1 < _partIds.Count ? loadedParts.FirstOrDefault(p => p.Id == _partIds[partIndex + 1]) : null;
             return;
         }
+        Parts = [];
         if (item.Kind != MediaItemKind.Episode || item.SeriesId is null)
         {
             Episodes = [];
@@ -695,12 +726,83 @@ public sealed partial class PlayerSession : ObservableObject
             _trackMemory.RememberSubtitle(language, item);
         }
         SubtitleIndex = index;
+        LocalSubtitleName = null;
         if (await ApplySubtitleAsync(index))
         {
             _reporter?.Flush(Controller.Engine.CurrentTime, AudioIndex, SubtitleIndex);
             return;
         }
         await RestartAsync();
+    }
+
+    /// <summary>导入本地外挂字幕（SRT / ASS / SSA / VTT）：mpv 直接挂载渲染，系统内核解码后由应用绘制。</summary>
+    public async Task<bool> LoadLocalSubtitleAsync(string filePath)
+    {
+        if (_closed || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
+        var name = Path.GetFileName(filePath);
+        if (Controller.Engine is ISubtitleRendering renderer)
+        {
+            if (renderer.LoadExternalSubtitle(new Uri(filePath), Path.GetFileNameWithoutExtension(filePath), null))
+            {
+                SubtitleIndex = null;
+                LocalSubtitleName = name;
+                Controller.SubtitleTrack = null;
+                Controller.ShowMessage($"已加载本地字幕：{name}", seconds: 2);
+                return true;
+            }
+            Controller.ShowMessage("无法加载该字幕文件", seconds: 2.5);
+            return false;
+        }
+        try
+        {
+            var bytes = await File.ReadAllBytesAsync(filePath);
+            var text = MediaServerClient.DecodeSubtitleText(bytes);
+            if (string.IsNullOrEmpty(text))
+            {
+                Controller.ShowMessage("无法识别字幕文件编码", seconds: 2.5);
+                return false;
+            }
+            var cues = SubtitleFileParser.Parse(text, Path.GetExtension(filePath));
+            if (cues.Count == 0)
+            {
+                Controller.ShowMessage("字幕文件中没有有效时间轴", seconds: 2.5);
+                return false;
+            }
+            SubtitleIndex = null;
+            LocalSubtitleName = name;
+            Controller.SubtitleTrack = new SubtitleTrack(cues);
+            Controller.ShowMessage($"已加载本地字幕：{name}", seconds: 2);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Controller.ShowMessage($"无法读取字幕：{error.Message}", seconds: 2.5);
+            return false;
+        }
+    }
+
+    /// <summary>将拖放到播放器窗口的本地视频文件直接载入当前会话播放。</summary>
+    public async Task PlayLocalFileAsync(string filePath)
+    {
+        if (_closed || !File.Exists(filePath)) return;
+        TraktStop();
+        var reporter = _reporter;
+        _reporter = null;
+        if (reporter is not null) _ = reporter.StopAsync(Controller.Engine.CurrentTime);
+        Controller.Engine.Pause();
+        Item = null;
+        Stream = null;
+        Episodes = [];
+        Parts = [];
+        PreviousItem = null;
+        NextItem = null;
+        AudioIndex = null;
+        SubtitleIndex = null;
+        LocalSubtitleName = null;
+        Title = Path.GetFileNameWithoutExtension(filePath);
+        Subtitle = "本地文件";
+        _request = PlaybackRequest.ForUrl(new Uri(filePath), Title);
+        await StartAsync();
     }
 
     // 在线字幕
@@ -824,17 +926,31 @@ public sealed partial class PlayerSession : ObservableObject
         _traktPaused = null;
     }
 
-    /// <summary>截图保存到「图片\Vela」。</summary>
-    /// <returns>保存的文件路径；内核无法提供画面或写入失败时为 null。</returns>
-    public async Task<string?> CaptureScreenshotAsync()
+    /// <summary>生成默认截图文件名，供自动保存或另存为对话框使用。</summary>
+    public string DefaultScreenshotFileName()
     {
         var extension = _preferences.ScreenshotFormat == ScreenshotFormat.Png ? "png" : "jpg";
         var name = string.Concat(Title.Select(character => Path.GetInvalidFileNameChars().Contains(character) ? '_' : character));
+        return $"{name} {DateTime.Now:yyyyMMdd-HHmmss}.{extension}";
+    }
+
+    /// <summary>截图保存到「图片\Vela」或调用方指定的路径。</summary>
+    /// <returns>保存的文件路径；内核无法提供画面或写入失败时为 null。</returns>
+    public async Task<string?> CaptureScreenshotAsync(string? targetPath = null)
+    {
         try
         {
-            var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Vela");
-            Directory.CreateDirectory(directory);
-            var path = Path.Combine(directory, $"{name} {DateTime.Now:yyyyMMdd-HHmmss}.{extension}");
+            string path;
+            if (!string.IsNullOrWhiteSpace(targetPath))
+            {
+                path = targetPath;
+            }
+            else
+            {
+                var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "Vela");
+                Directory.CreateDirectory(directory);
+                path = Path.Combine(directory, DefaultScreenshotFileName());
+            }
             return await Controller.Engine.CaptureFrameAsync(path, _preferences.ScreenshotQuality) ? path : null;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)

@@ -297,6 +297,10 @@ public sealed partial class MediaServerClient
     public Task DeleteImageAsync(string itemId, string type, int? index, CancellationToken cancellationToken = default) =>
         SendAsync(HttpMethod.Delete, index is { } value ? $"/Items/{itemId}/Images/{type}/{value}" : $"/Items/{itemId}/Images/{type}", [], cancellationToken);
 
+    /// <summary>管理员从服务器永久删除条目及其关联媒体文件。</summary>
+    public Task DeleteItemAsync(string itemId, CancellationToken cancellationToken = default) =>
+        SendAsync(HttpMethod.Delete, $"/Items/{itemId}", [], cancellationToken);
+
     /// <summary>图片地址（带 tag 以绕过缓存）。</summary>
     public Uri ImageUrl(string itemId, ItemImageInfo image, int maxWidth)
     {

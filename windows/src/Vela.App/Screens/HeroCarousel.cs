@@ -32,7 +32,9 @@ internal sealed partial class HeroCarousel : Grid
     private readonly bool _wide;
     private readonly double _heightScale;
     private readonly double _margin;
+    private readonly ArtworkStyle _heroStyle;
     private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+    private int _slideTransitionGeneration;
 
     private readonly Grid _stageFrame;
     private readonly Grid _slideHost = new();
@@ -65,6 +67,7 @@ internal sealed partial class HeroCarousel : Grid
         _wide = app.Layout.IsWide();
         _heightScale = app.LibraryPreferences.HeroSize.Scale();
         _margin = app.Layout.PageMargin();
+        _heroStyle = app.LibraryPreferences.HeroStyle;
 
         var radius = _wide ? VelaTheme.StageRadius : VelaTheme.CardRadius;
         var frameBorder = new Border
@@ -248,16 +251,34 @@ internal sealed partial class HeroCarousel : Grid
 
         var item = _items[_currentIndex];
         var slide = BuildSlide(item);
-        _slideHost.Children.Clear();
-        _slideHost.Children.Add(slide);
-        if (direction != 0)
+        var transitionGen = ++_slideTransitionGeneration;
+        if (direction != 0 && _slideHost.Children.Count > 0 && _animationsEnabled)
         {
+            // 双层叠化切卡：保留旧画布垫底，新画布在上层横滑淡入，彻底消除切卡瞬间闪空底色。
+            while (_slideHost.Children.Count > 1) _slideHost.Children.RemoveAt(0);
+            _slideHost.Children.Add(slide);
             VelaMotion.SlideInHorizontal(slide, direction > 0 ? 28f : -28f, durationMs: 320);
+            _ = RemovePreviousSlideAfterTransitionAsync(slide, transitionGen);
+        }
+        else
+        {
+            _slideHost.Children.Clear();
+            _slideHost.Children.Add(slide);
         }
 
         UpdateDots();
         _ = UpdateAmbientToneAsync(item);
         ScheduleTrailer();
+    }
+
+    private async Task RemovePreviousSlideAfterTransitionAsync(UIElement currentSlide, int transitionGen)
+    {
+        await Task.Delay(360);
+        if (transitionGen != _slideTransitionGeneration) return;
+        for (var i = _slideHost.Children.Count - 1; i >= 0; i--)
+        {
+            if (!ReferenceEquals(_slideHost.Children[i], currentSlide)) _slideHost.Children.RemoveAt(i);
+        }
     }
 
     private void UpdateDots()
@@ -356,10 +377,14 @@ internal sealed partial class HeroCarousel : Grid
     private Grid BuildSlide(MediaItem item)
     {
         var client = _app.Client(item.ServerId);
+        var usePosterStyle = _heroStyle == ArtworkStyle.Poster;
         var picture = new RemoteImage("\uE714")
         {
-            Source = client?.ImageUrl(item, MediaImageKind.Backdrop, 1920) ?? client?.ImageUrl(item, MediaImageKind.Primary, 1200),
-            DecodePixelWidth = 1920
+            Source = usePosterStyle
+                ? client?.ImageUrl(item, MediaImageKind.Backdrop, 960) ?? client?.ImageUrl(item, MediaImageKind.Primary, 960)
+                : client?.ImageUrl(item, MediaImageKind.Backdrop, 1920) ?? client?.ImageUrl(item, MediaImageKind.Primary, 1200),
+            DecodePixelWidth = usePosterStyle ? 960 : 1920,
+            Opacity = usePosterStyle ? 0.55 : 1.0
         };
 
         // 局部左下与底沿暗角：保证右上 65% 画面通透鲜活，左下 Logo / 文字 / 玻璃操作坞高对比度。
@@ -440,7 +465,30 @@ internal sealed partial class HeroCarousel : Grid
 
         info.Children.Add(BuildActionDock(item));
 
-        var slide = new Grid { Children = { picture, leftScrim, bottomScrim, info } };
+        var slide = new Grid { Children = { picture, leftScrim, bottomScrim } };
+        if (usePosterStyle && _wide && client?.ImageUrl(item, MediaImageKind.Primary, 600) is { } posterUrl)
+        {
+            var posterCard = new Border
+            {
+                Width = 186,
+                Height = 279,
+                CornerRadius = new CornerRadius(12),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x48, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 48, 22),
+                IsHitTestVisible = false,
+                Child = new RemoteImage("\uE714")
+                {
+                    Source = posterUrl,
+                    DecodePixelWidth = 540,
+                    CornerRadius = new CornerRadius(11)
+                }
+            };
+            slide.Children.Add(posterCard);
+        }
+        slide.Children.Add(info);
         slide.Tapped += (_, args) =>
         {
             if (IsInsideButton(args.OriginalSource, slide)) return;

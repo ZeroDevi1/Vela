@@ -48,6 +48,8 @@ public sealed record PlaybackSource
     public IReadOnlyDictionary<string, string> HttpHeaders { get; init; } = new Dictionary<string, string>();
     /// <summary>前向缓冲时长（秒）；0 表示交给内核决定。</summary>
     public int ForwardBufferSeconds { get; init; }
+    /// <summary>片源估算码率（bit/s），用于弱网自适应防锯齿蓄水缓冲策略；未知时为 null。</summary>
+    public int? Bitrate { get; init; }
     /// <summary>识别出的 VR 排布；不是 VR 片源时为 null。非 null 且内核支持时，起播即开启「VR 转平面」。</summary>
     public VRLayout? VrLayout { get; init; }
     /// <summary>

@@ -37,6 +37,8 @@
                 <Grid VerticalAlignment="Center">
                     <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索电影、剧集、单集" QueryIcon="Find"
                                     Width="240" CornerRadius="16" VerticalAlignment="Center"
+                                    Background="{ThemeResource VelaTitlePillBgBrush}"
+                                    BorderBrush="{ThemeResource VelaTitlePillBorderBrush}"
                                     AutomationProperties.Name="搜索" ToolTipService.ToolTip="搜索（Ctrl+F）"
                                     TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted" />
                     <Button x:Name="CompactSearchButton" Style="{StaticResource VelaIconButtonStyle}"
@@ -55,7 +57,8 @@
             </TitleBar.Content>
             <TitleBar.RightHeader>
                 <Button x:Name="ServerButton" Style="{StaticResource VelaSubtleButtonStyle}" Height="30" CornerRadius="15"
-                        Background="#14FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1"
+                        Background="{ThemeResource VelaTitlePillBgBrush}"
+                        BorderBrush="{ThemeResource VelaTitlePillBorderBrush}" BorderThickness="1"
                         Padding="10,0,10,0" VerticalAlignment="Center" Margin="0,0,8,0"
                         AutomationProperties.Name="服务器" ToolTipService.ToolTip="切换或管理服务器">
                     <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">

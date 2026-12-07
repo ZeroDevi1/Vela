@@ -35,8 +35,12 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     private bool _isAdmin;
     /// <summary>元数据管理改动过条目：回到本页时重新加载。</summary>
     private bool _stale;
+    /// <summary>切季、换页、点赞/收藏触发重建时保留上次垂直滚动位置，避免画面跳回顶部。</summary>
+    private double _savedScrollOffset;
     private Windows.UI.Color? _ambientTone;
     private Border? _ambientGlow;
+    /// <summary>Emby BIF / 服务器预览回退的章节缩略图地址（按章节索引映射），避免章节未提取图片时全部空白。</summary>
+    private IReadOnlyDictionary<int, Uri> _chapterFallbackUrls = new Dictionary<int, Uri>();
 
     public override string Title => (_item ?? seed).Name;
 
@@ -71,7 +75,49 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             _ = LoadSeasonAsync(content);
         }
         _ = LoadAmbientToneAsync(client, content.Item);
+        if (content.Item.Chapters.Count > 1 && content.Item.Chapters.Any(c => string.IsNullOrEmpty(c.ImageTag)))
+        {
+            _ = LoadChapterFallbackThumbnailsAsync(client, content);
+        }
         return content;
+    }
+
+    /// <summary>
+    /// 当服务器未返回章节 ImageTag 时（常见于 Emby 5 分钟自动章节或未开启章节抽图），
+    /// 异步尝试用 Emby BIF ThumbnailSet 为每一章匹配对应时间点的真实视频帧。
+    /// </summary>
+    private async Task LoadChapterFallbackThumbnailsAsync(MediaServerClient client, DetailContent content)
+    {
+        if (client.Kind != MediaServerKind.Emby) return;
+        var item = content.Item;
+        var source = SelectedSource(content);
+        if (source is null) return;
+        try
+        {
+            var targetId = source.Id.StartsWith("mediasource_", StringComparison.Ordinal)
+                && long.TryParse(source.Id["mediasource_".Length..], out var num) && num > 0
+                ? num.ToString()
+                : item.Id;
+            var thumbs = (await client.EmbySeekThumbnailsAsync(targetId)).OrderBy(t => t.PositionTicks).ToList();
+            if (thumbs.Count == 0) return;
+            var resolved = new Dictionary<int, Uri>();
+            for (var index = 0; index < item.Chapters.Count; index++)
+            {
+                if (!string.IsNullOrEmpty(item.Chapters[index].ImageTag)) continue;
+                var targetTicks = Ticks.FromSeconds(item.Chapters[index].Start);
+                var nearest = thumbs.MinBy(t => Math.Abs(t.PositionTicks - targetTicks));
+                if (nearest is not null) resolved[index] = client.EmbySeekThumbnailUrl(targetId, source.Id, nearest, 480);
+            }
+            if (resolved.Count > 0)
+            {
+                _chapterFallbackUrls = resolved;
+                Refresh();
+            }
+        }
+        catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            // 服务器无 BIF 索引时静默保留默认章节地址 / 背景图回退。
+        }
     }
 
     private async Task LoadAmbientToneAsync(MediaServerClient client, MediaItem item)
@@ -180,7 +226,20 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             Style = VelaStyles.TitleBarBackdrop, Height = VelaTheme.TitleBarHeight, VerticalAlignment = VerticalAlignment.Top,
             Opacity = 0, IsHitTestVisible = false
         };
-        scroller.ViewChanged += (_, _) => backdrop.Opacity = Math.Clamp(scroller.VerticalOffset / (hero.Height - VelaTheme.TitleBarHeight), 0, 1);
+        scroller.ViewChanged += (_, _) =>
+        {
+            _savedScrollOffset = scroller.VerticalOffset;
+            backdrop.Opacity = Math.Clamp(scroller.VerticalOffset / (hero.Height - VelaTheme.TitleBarHeight), 0, 1);
+        };
+        if (_savedScrollOffset > 1)
+        {
+            var restoreOffset = _savedScrollOffset;
+            scroller.Loaded += (_, _) =>
+            {
+                scroller.ChangeView(null, restoreOffset, null, disableAnimation: true);
+                backdrop.Opacity = Math.Clamp(restoreOffset / (hero.Height - VelaTheme.TitleBarHeight), 0, 1);
+            };
+        }
         var root = new Grid { Children = { _ambientGlow, scroller, backdrop } };
         root.ActualThemeChanged += (_, _) => ApplyAmbientGlow();
         return root;
@@ -208,12 +267,18 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         if (item.Chapters.Count > 1 && Client is { } client)
         {
+            var backdropFallback = client.ImageUrl(item, MediaImageKind.Backdrop, 480);
             yield return new MediaShelf("章节", [.. item.Chapters.Select((chapter, index) => new MediaCardData
             {
                 Title = string.IsNullOrEmpty(chapter.Name) ? $"章节 {index + 1}" : chapter.Name,
                 Subtitle = MediaFormat.Timecode(chapter.Start),
-                ImageUrl = client.ChapterImageUrl(item.Id, index, chapter, 480),
-                Shape = MediaCardShape.Landscape, Width = 220, PlaceholderGlyph = "",
+                ImageUrl = !string.IsNullOrEmpty(chapter.ImageTag)
+                    ? client.ChapterImageUrl(item.Id, index, chapter, 480)
+                    : _chapterFallbackUrls.TryGetValue(index, out var bifUrl)
+                        ? bifUrl
+                        : client.ChapterImageUrl(item.Id, index, chapter, 480) ?? backdropFallback,
+                FallbackImageUrl = backdropFallback,
+                Shape = MediaCardShape.Landscape, Width = 220, PlaceholderGlyph = "\uE714",
                 // 点按从该章节起播；播放器接入前不可点。
                 Open = App.CanPlay ? () => Play(content, new PlaybackOptions { StartPosition = chapter.Start }) : null
             })], PageMargin);
@@ -222,9 +287,11 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         if (Preferences.ShowMediaInfo && SelectedSource(content) is { } source) yield return MediaInfo(content.Details, source);
         if (item.BackdropImageTags.Count > 1 && Client is { } imageClient)
         {
+            var fullUrls = imageClient.BackdropImageUrls(item, 1920).ToList();
             yield return new MediaShelf("剧照", [.. imageClient.BackdropImageUrls(item, 640).Select((url, index) => new MediaCardData
             {
-                Title = "", ImageUrl = url, Shape = MediaCardShape.Landscape, Width = 300, PlaceholderGlyph = ""
+                Title = "", ImageUrl = url, Shape = MediaCardShape.Landscape, Width = 300, PlaceholderGlyph = "\uE714",
+                Open = () => _ = OpenStillLightboxAsync(fullUrls, index)
             })], PageMargin);
         }
         if (Trailers(content) is { } trailers) yield return trailers;
@@ -386,21 +453,38 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             VelaMotion.AttachPressSpring(play);
             play.Click += (_, _) => Play(content, null, target);
             row.Children.Add(play);
+
+            if (target.PlaybackPositionTicks is > 0 && target.PlayedFraction is < 0.95)
+            {
+                var restart = new Button
+                {
+                    Content = new FontIcon { Glyph = "\uE7A7", FontSize = 15 },
+                    Style = VelaStyles.HeroCircleButton
+                };
+                AutomationProperties.SetName(restart, "从头播放");
+                ToolTipService.SetToolTip(restart, "从头播放");
+                VelaMotion.AttachPressSpring(restart);
+                restart.Click += (_, _) => Play(content, new PlaybackOptions { StartFromBeginning = true }, target);
+                row.Children.Add(restart);
+            }
         }
-        row.Children.Add(ActionButton(item.IsPlayed ? "\uE73E" : "\uE739", item.IsPlayed ? "已看" : "标记为已看", async client =>
+        var playedButton = ActionButton(item.IsPlayed ? "\uE73E" : "\uE739", item.IsPlayed ? "已看" : "标记为已看", async client =>
         {
             var target = !item.IsPlayed;
             await client.SetPlayedAsync(item.Id, target);
             _item = item with { IsPlayed = target, PlaybackPositionTicks = target ? 0 : item.PlaybackPositionTicks };
             return null;
-        }));
-        row.Children.Add(ActionButton(item.IsFavorite ? "\uEB52" : "\uEB51", item.IsFavorite ? "已收藏" : "收藏", async client =>
+        }, item.IsPlayed ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6) : null);
+        row.Children.Add(playedButton);
+
+        var favButton = ActionButton(item.IsFavorite ? "\uEB52" : "\uEB51", item.IsFavorite ? "已收藏" : "收藏", async client =>
         {
             var target = !item.IsFavorite;
             await client.SetFavoriteAsync(item.Id, target);
             _item = item with { IsFavorite = target };
             return null;
-        }));
+        }, item.IsFavorite ? Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x6B, 0x81) : null);
+        row.Children.Add(favButton);
         row.Children.Add(ActionButton("\uE72C", "刷新元数据", async client =>
         {
             await client.RefreshMetadataAsync(item.Id);
@@ -428,14 +512,105 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             VelaMotion.AttachPressSpring(manage);
             manage.Click += (_, _) => Open(new MetadataManagerScreen(item, SelectedSource(content), () => _stale = true));
             row.Children.Add(manage);
+
+            var delete = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE74D", FontSize = 15, Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x8A, 0x80)) },
+                Style = VelaStyles.HeroCircleButton
+            };
+            AutomationProperties.SetName(delete, "删除条目");
+            ToolTipService.SetToolTip(delete, "从服务器永久删除");
+            VelaMotion.AttachPressSpring(delete);
+            delete.Click += async (_, _) => await ConfirmAndDeleteAsync(item);
+            row.Children.Add(delete);
         }
         return row;
     }
 
-    /// <summary>圆形磨砂图标按钮（悬停与按压带 GPU 弹簧反馈）。先请求服务器，成功后再更新界面。</summary>
-    private Button ActionButton(string glyph, string text, Func<MediaServerClient, Task<string?>> action)
+    private async Task ConfirmAndDeleteAsync(MediaItem item)
     {
-        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 15 }, Style = VelaStyles.HeroCircleButton };
+        if (Client is not { } client || XamlRoot is not { } root) return;
+        var result = await Confirmation.AskAsync(
+            App, root, $"删除「{item.Name}」？",
+            "该操作会从服务器永久删除此条目及其关联文件，无法撤销。", "永久删除");
+        if (result != ContentDialogResult.Primary) return;
+        try
+        {
+            await client.DeleteItemAsync(item.Id);
+            Context.History.Back();
+        }
+        catch (ApiException error)
+        {
+            _notice = ($"删除失败：{error.Message}", true);
+            Refresh();
+        }
+    }
+
+    /// <summary>剧照全屏高清灯箱预览：支持上一张 / 下一张按钮与方向键翻页。</summary>
+    private async Task OpenStillLightboxAsync(IReadOnlyList<Uri> urls, int initialIndex)
+    {
+        if (urls.Count == 0 || XamlRoot is not { } root) return;
+        var index = Math.Clamp(initialIndex, 0, urls.Count - 1);
+        var image = new RemoteImage("\uE714")
+        {
+            Source = urls[index],
+            Stretch = Stretch.Uniform,
+            DecodePixelWidth = 1920,
+            MinWidth = 640,
+            MaxWidth = 1040,
+            MaxHeight = 585,
+            CornerRadius = new CornerRadius(10)
+        };
+        var counter = new TextBlock { Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center };
+        var prev = new Button { Content = new FontIcon { Glyph = "\uE76B", FontSize = 14 }, Style = VelaStyles.HeroCircleButton };
+        var next = new Button { Content = new FontIcon { Glyph = "\uE76C", FontSize = 14 }, Style = VelaStyles.HeroCircleButton };
+
+        void ShowAt(int target)
+        {
+            index = (target + urls.Count) % urls.Count;
+            image.Source = urls[index];
+            counter.Text = $"剧照 {index + 1} / {urls.Count}";
+        }
+        prev.Click += (_, _) => ShowAt(index - 1);
+        next.Click += (_, _) => ShowAt(index + 1);
+        ShowAt(index);
+
+        var navRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 14,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Children = { prev, counter, next }
+        };
+        var body = new StackPanel { Spacing = 12, Children = { image, navRow } };
+        body.KeyDown += (_, args) =>
+        {
+            if (args.Key == Windows.System.VirtualKey.Left) { ShowAt(index - 1); args.Handled = true; }
+            else if (args.Key == Windows.System.VirtualKey.Right) { ShowAt(index + 1); args.Handled = true; }
+        };
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = ElementTheme.Dark,
+            Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            CloseButtonText = "关闭",
+            Content = body
+        };
+        dialog.Resources["ContentDialogMaxWidth"] = 1120.0;
+        await dialog.ShowAsync();
+    }
+
+    /// <summary>圆形磨砂图标按钮（悬停与按压带 GPU 弹簧反馈）。先请求服务器，成功后再更新界面。</summary>
+    private Button ActionButton(string glyph, string text, Func<MediaServerClient, Task<string?>> action, Windows.UI.Color? activeTint = null)
+    {
+        var icon = new FontIcon { Glyph = glyph, FontSize = 15 };
+        if (activeTint is { } tint) icon.Foreground = new SolidColorBrush(tint);
+        var button = new Button { Content = icon, Style = VelaStyles.HeroCircleButton };
+        if (activeTint is { } borderTint)
+        {
+            button.BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x88, borderTint.R, borderTint.G, borderTint.B));
+        }
         AutomationProperties.SetName(button, text);
         ToolTipService.SetToolTip(button, text);
         VelaMotion.AttachPressSpring(button);
@@ -651,12 +826,18 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         if (selected.AudioStreams.Count > 0)
         {
-            var current = selected.AudioStreams.FirstOrDefault(stream => stream.Index == _selection.AudioIndex) ?? selected.AudioStreams[0];
-            menus.Children.Add(Picker("音轨", MediaFormat.StreamTexts(current).Primary, selected.AudioStreams.Select(stream =>
+            var isMuted = _selection.AudioIndex == -1;
+            var current = isMuted ? null : selected.AudioStreams.FirstOrDefault(stream => stream.Index == _selection.AudioIndex) ?? selected.AudioStreams[0];
+            var entries = new List<(string, string, bool, Action)>
+            {
+                ("关闭（静音）", "静音起播", isMuted, () => _selection = _selection with { AudioIndex = -1 })
+            };
+            entries.AddRange(selected.AudioStreams.Select(stream =>
             {
                 var (primary, secondary) = MediaFormat.StreamTexts(stream);
-                return (primary, secondary, stream.Index == current.Index, (Action)(() => _selection = _selection with { AudioIndex = stream.Index }));
-            })));
+                return (primary, secondary, !isMuted && stream.Index == current?.Index, (Action)(() => _selection = _selection with { AudioIndex = stream.Index }));
+            }));
+            menus.Children.Add(Picker("音轨", isMuted ? "静音" : MediaFormat.StreamTexts(current!).Primary, entries));
         }
         if (selected.SubtitleStreams.Count > 0)
         {
@@ -727,7 +908,15 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             };
             menu.Items.Add(entry);
         }
-        var button = new DropDownButton { Content = $"{name}：{current}", Flyout = menu };
+        var button = new DropDownButton
+        {
+            Content = $"{name}：{current}",
+            Flyout = menu,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 7, 12, 7),
+            Background = (Brush)Application.Current.Resources["VelaCardSurfaceBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["VelaCardBorderBrush"]
+        };
         AutomationProperties.SetName(button, $"{name}：{current}");
         return button;
     }

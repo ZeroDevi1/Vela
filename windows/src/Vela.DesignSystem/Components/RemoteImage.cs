@@ -60,6 +60,9 @@ public sealed partial class RemoteImage : Grid
     /// <summary>解码宽度（像素）：按显示尺寸解码，避免把大图完整解码进内存。0 为原始尺寸。</summary>
     public int DecodePixelWidth { get; set; }
 
+    /// <summary>主图地址 404 或下载失败时的回退图片地址（如无章节缩略图时回退剧照）。</summary>
+    public Uri? FallbackSource { get; set; }
+
     /// <summary>占位图标字形；空字符串只显示底色。</summary>
     public string PlaceholderGlyph
     {
@@ -103,10 +106,34 @@ public sealed partial class RemoteImage : Grid
 
     private async Task LoadAsync(Uri url)
     {
+        if (url.IsFile)
+        {
+            if (_source != url || !File.Exists(url.LocalPath)) return;
+            var local = new BitmapImage { UriSource = url };
+            if (DecodePixelWidth > 0) local.DecodePixelWidth = DecodePixelWidth;
+            Remember(url, local);
+            Show(local);
+            return;
+        }
         if (Loader is not { } loader) return;
         var path = await loader(url);
-        // 等待期间控件可能已被复用到别的条目。
-        if (path is null || _source != url) return;
+        if (_source != url) return;
+        if (path is null && FallbackSource is { } fallback && fallback != url)
+        {
+            if (Memory.TryGetValue(fallback, out var cached))
+            {
+                Show(cached.Value.Image);
+                return;
+            }
+            path = await loader(fallback);
+            if (_source != url || path is null) return;
+            var fbBitmap = new BitmapImage { UriSource = new Uri(path) };
+            if (DecodePixelWidth > 0) fbBitmap.DecodePixelWidth = DecodePixelWidth;
+            Remember(fallback, fbBitmap);
+            Show(fbBitmap);
+            return;
+        }
+        if (path is null) return;
         var bitmap = new BitmapImage { UriSource = new Uri(path) };
         if (DecodePixelWidth > 0) bitmap.DecodePixelWidth = DecodePixelWidth;
         Remember(url, bitmap);

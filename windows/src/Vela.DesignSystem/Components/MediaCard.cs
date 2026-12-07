@@ -23,6 +23,8 @@ public sealed record MediaCardData
     public required string Title { get; init; }
     public string? Subtitle { get; init; }
     public Uri? ImageUrl { get; init; }
+    /// <summary>主图 404 或加载失败时的回退图片地址。</summary>
+    public Uri? FallbackImageUrl { get; init; }
     /// <summary>观看进度 0...1；null 或 0 不显示进度条。</summary>
     public double? Progress { get; init; }
     /// <summary>横版卡右上角的角标，例如「剩余 15 分钟」。</summary>
@@ -242,6 +244,7 @@ public sealed partial class MediaCard : Button
         ApplySize(data);
         _image.DecodePixelWidth = (int)((WidthOverride ?? data.Width) * 2);
         _image.PlaceholderGlyph = data.PlaceholderGlyph;
+        _image.FallbackSource = data.FallbackImageUrl;
         _image.Source = data.ImageUrl;
 
         var progress = Progress(data);

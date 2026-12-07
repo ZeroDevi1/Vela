@@ -321,10 +321,33 @@ internal sealed class SettingsScreen : Screen
                 return ($"已是最新版本（{upToDate.Current}）。", recheck);
             case AppUpdateState.Available available:
                 var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS };
-                var openRelease = new Button { Content = $"获取 {available.Latest}", Style = VelaStyles.AccentButton };
-                openRelease.Click += (_, _) => _ = Launcher.LaunchUriAsync(available.InstallerUrl ?? available.ReleaseUrl);
+                if (available.InstallerUrl is not null)
+                {
+                    var download = new Button { Content = $"下载并安装 {available.Latest}", Style = VelaStyles.AccentButton };
+                    download.Click += (_, _) => _ = App.UpdateChecker.DownloadAndInstallAsync(available);
+                    buttons.Children.Add(download);
+                }
+                var openRelease = new Button
+                {
+                    Content = available.InstallerUrl is not null ? "发行说明" : $"前往下载 {available.Latest}",
+                    Style = available.InstallerUrl is not null ? null : VelaStyles.AccentButton
+                };
+                openRelease.Click += (_, _) => _ = Launcher.LaunchUriAsync(available.ReleaseUrl);
                 buttons.Children.Add(openRelease);
                 return ($"发现新版本 {available.Latest}。", buttons);
+            case AppUpdateState.Downloading downloading:
+                var downloadingPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+                downloadingPanel.Children.Add(new ProgressBar
+                {
+                    Width = 120, Minimum = 0, Maximum = 100, Value = Math.Round(downloading.Progress * 100),
+                    IsIndeterminate = downloading.Progress <= 0, VerticalAlignment = VerticalAlignment.Center
+                });
+                downloadingPanel.Children.Add(new TextBlock
+                {
+                    Text = downloading.Progress > 0 ? $"{downloading.Progress * 100:0}%" : "连接中…",
+                    Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center
+                });
+                return ($"正在下载 v{downloading.Latest} 安装包…", downloadingPanel);
             case AppUpdateState.Failed failed:
                 var retry = new Button { Content = "重试" };
                 retry.Click += (_, _) => _ = App.UpdateChecker.CheckAsync();
@@ -357,9 +380,11 @@ internal sealed class SettingsScreen : Screen
             ("[ / ] / \\", "减慢 / 加快 / 恢复正常倍速"),
             ("M", "静音"),
             ("F / F11", "切换全屏"),
+            ("Ctrl+Alt+T", "窗口置顶 / 取消置顶"),
             ("Ctrl+Alt+P", "置顶小窗（或由「更多」进入）"),
             ("Ctrl+Alt+Shift+P", "系统画中画 (CompactOverlay)"),
             ("Ctrl+Shift+S", "截图"),
+            ("WASD / 滚轮 / R", "VR 转平面下旋转视角、缩放 FOV 与重置"),
             ("Esc", "关闭弹出面板、退出全屏或关闭播放器")
         ];
 

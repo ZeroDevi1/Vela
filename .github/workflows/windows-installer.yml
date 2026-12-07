@@ -1,8 +1,8 @@
-# 构建 Windows x64 安装包（MSI，按用户安装）。
-# - 推送 windows-v主.次.修订 形式的 tag（例如 windows-v0.1.0）：构建、测试、打包，并把 MSI 附到同名 GitHub Release（草稿，确认后手动发布）。
-# - 手动运行（Actions → Windows Build Installer → Run workflow）：按输入的版本号构建，产物只作为工作流附件，不创建 Release。
-# 安装包未签名：首次运行时 Windows SmartScreen 会提示「未知发布者」。
-name: Windows Build Installer
+# 构建并发布 Vela for Windows x64 安装包（EXE + MSI + Portable ZIP + SHA256SUMS）。
+# - 推送 windows-v主.次.修订 形式的 tag（例如 windows-v1.3.45）：构建、测试、打包并自动发布 GitHub Release（含自动更新检测所需的 .exe 安装包）。
+# - 手动运行（Actions → Windows Release → Run workflow）：按输入版本号构建并上传工作流产物，不自动发布 Release。
+# 安装包未签名：首次运行时 Windows SmartScreen 可能会提示「未知发布者」。
+name: Windows Release
 
 on:
   push:
@@ -10,16 +10,20 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（主.次.修订，例如 0.1.0）'
+        description: '版本号（主.次.修订，例如 1.3.45）'
         required: true
-        default: '0.1.0'
+        default: '1.3.45'
 
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  installer:
-    # 固定镜像版本：镜像升级可能改变预装的 7-Zip 与系统组件。
+  build:
+    name: Build & Package (win-x64)
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -36,11 +40,12 @@ jobs:
         shell: pwsh
         run: |
           $raw = if ('${{ github.ref_type }}' -eq 'tag') { '${{ github.ref_name }}' -replace '^windows-v', '' } else { '${{ inputs.version }}' }
-          # MSI 只支持三段纯数字版本，且每段有上限；不符合时直接失败，不猜测。
-          if ($raw -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
-            throw "版本号必须是 主.次.修订（如 0.1.0），收到：$raw"
+          $core = ($raw -split '-')[0]
+          if ($core -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
+            throw "版本号必须是 主.次.修订（如 1.3.45 或 1.3.45-beta.1），收到：$raw"
           }
           "value=$raw" >> $env:GITHUB_OUTPUT
+          "core=$core" >> $env:GITHUB_OUTPUT
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -57,44 +62,107 @@ jobs:
         run: dotnet restore Vela.slnx -p:Platform=x64 --locked-mode
 
       - name: Build
-        run: dotnet build Vela.slnx -c Release -p:Platform=x64 --no-restore
+        run: dotnet build Vela.slnx -c Release -p:Platform=x64 -p:Version=${{ steps.version.outputs.core }} --no-restore
 
       - name: Test
         run: dotnet test --solution Vela.slnx -c Release -p:Platform=x64 --no-build
 
-      # 运行时标识与自包含已写在 Vela.App.csproj 里；这里再传 -r 会让被引用的库按 win-x64 重新还原并改写锁定文件。
-      - name: Publish
+      - name: Publish self-contained win-x64
         run: >-
           dotnet publish src/Vela.App/Vela.App.csproj -c Release -p:Platform=x64 --no-restore
-          -p:Version=${{ steps.version.outputs.value }} -o artifacts/Vela-win-x64
+          -p:Version=${{ steps.version.outputs.core }} -o artifacts/Vela-win-x64
 
-      - name: Build MSI
+      - name: Build Executable Installer (Inno Setup .exe)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidate = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) { $iscc = $candidate }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) { throw "未找到 Inno Setup 编译器 ISCC.exe" }
+          $publish = (Resolve-Path artifacts/Vela-win-x64).Path
+          $outDir = (New-Item -ItemType Directory -Force -Path artifacts/release).Path
+          & $iscc "/DAppVersion=${{ steps.version.outputs.value }}" "/DAppPublishDir=$publish" "/DOutputDir=$outDir" installer/Vela.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup 安装包构建失败：$LASTEXITCODE" }
+
+      - name: Build MSI Installer
         shell: pwsh
         run: |
           $publish = (Resolve-Path artifacts/Vela-win-x64).Path
-          dotnet build installer/Vela.Installer.wixproj -c Release -p:ProductVersion=${{ steps.version.outputs.value }} "-p:AppPublishDir=$publish"
+          dotnet build installer/Vela.Installer.wixproj -c Release -p:ProductVersion=${{ steps.version.outputs.core }} "-p:AppPublishDir=$publish"
           if ($LASTEXITCODE -ne 0) { throw "MSI 构建失败：$LASTEXITCODE" }
+          Copy-Item "installer/bin/Release/Vela-${{ steps.version.outputs.core }}-win-x64.msi" "artifacts/release/Vela-${{ steps.version.outputs.value }}-win-x64.msi" -Force
 
-      # 许可材料随产物保留；清单中的 gaps 为分发前仍需人工核对的项目，不阻止构建。
+      - name: Build Portable ZIP & SHA256SUMS
+        shell: pwsh
+        run: |
+          $zipPath = "artifacts/release/Vela-${{ steps.version.outputs.value }}-win-x64-portable.zip"
+          Compress-Archive -Path "artifacts/Vela-win-x64/*" -DestinationPath $zipPath -Force
+          $sums = Get-ChildItem "artifacts/release" -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $sums | Set-Content -Encoding utf8 "artifacts/release/SHA256SUMS.txt"
+
       - name: Collect dependency notices
         shell: pwsh
         run: ./scripts/Collect-DependencyNotices.ps1 -OutputDirectory artifacts/dependency-notices -BuildDirectory artifacts/Vela-win-x64
 
       - uses: actions/upload-artifact@v4
-        if: github.ref_type != 'tag'
-        continue-on-error: true
         with:
-          retention-days: 7
+          retention-days: 14
           name: Vela-${{ steps.version.outputs.value }}-win-x64
           path: |
-            windows/installer/bin/Release/Vela-${{ steps.version.outputs.value }}-win-x64.msi
+            windows/artifacts/release/
             windows/artifacts/dependency-notices/
           if-no-files-found: error
 
-      - name: Create draft release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: true
-          name: Vela Windows v${{ steps.version.outputs.value }}
-          files: windows/installer/bin/Release/Vela-${{ steps.version.outputs.value }}-win-x64.msi
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'windows-v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem "artifacts/release" -File | Select-Object -ExpandProperty FullName)
+          if ($files.Count -eq 0) { throw "未找到待发布文件" }
+
+          $exists = $false
+          try {
+            gh release view $env:TAG *> $null
+            if ($LASTEXITCODE -eq 0) { $exists = $true }
+          } catch {}
+
+          if ($exists) {
+            gh release upload $env:TAG @files --clobber
+            exit 0
+          }
+
+          $generated = ""
+          try {
+            $generated = gh api "repos/$($env:GH_REPO)/releases/generate-notes" -f "tag_name=$($env:TAG)" --jq '.body'
+          } catch {}
+
+          $notes = @"
+          $generated
+
+          ### Windows 安装说明（x64）
+          - **推荐安装包**：下载 ``Vela-$($env:VERSION)-win-x64-Setup.exe``，双击即可安装或覆盖升级（默认当前用户目录，免管理员权限，已内置 WinUI 3 运行时与 libmpv）。
+          - **MSI 安装包**：``Vela-$($env:VERSION)-win-x64.msi``，适合标准 Windows Installer 部署。
+          - **绿色便携版**：``Vela-$($env:VERSION)-win-x64-portable.zip``，解压后运行 ``Vela.App.exe``。
+          - 安装包未做商业代码签名，首次运行若弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
+          "@
+          $notesPath = "artifacts/release-notes.md"
+          $notes | Set-Content -Encoding utf8 $notesPath
+
+          $extra = @()
+          if ($env:VERSION -like '*-*') { $extra += '--prerelease' }
+          gh release create $env:TAG @files --title "Vela Windows v$($env:VERSION)" --notes-file $notesPath @extra

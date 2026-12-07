@@ -72,25 +72,40 @@ public sealed class PlayerWindow : Window
     private readonly Grid _dragRegion = new() { Background = new SolidColorBrush(Colors.Transparent) };
     private readonly TextBlock _titleText = VelaStyles.SingleLine("", VelaStyles.BodyStrong);
     private readonly TextBlock _subtitleLine = VelaStyles.SingleLine("", VelaStyles.CaptionSecondary);
-    private readonly Slider _progress = new() { IsThumbToolTipEnabled = false, IsTabStop = false, VerticalAlignment = VerticalAlignment.Center };
-    /// <summary>已缓冲段：中性色，叠在进度条轨道上；已播段由 <see cref="Slider"/> 自身以品牌蓝 / 强调色绘制。</summary>
-    private readonly ProgressBar _buffered = new() { Style = VelaStyles.BufferBar, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
-    /// <summary>章节分段刻度层，叠在进度条轨道上；拖动预览时随进度条保留。</summary>
-    private readonly Canvas _chapterMarkers = new() { Height = 8, VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
+    /// <summary>自绘影院级细进度条（底轨 / 银白缓冲 / 品牌蓝渐变已播 / 章节缺口 / 发光滑块）。</summary>
+    private readonly VelaPlayerScrubber _scrubber = new();
     private string? _chapterMarkersKey;
     private Grid _buttonsRow = null!;
     private readonly TextBlock _positionText = new() { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _durationText = new() { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _playButton;
+    private readonly ProgressRing _playSpinner = new() { Width = 18, Height = 18, IsActive = false, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    private readonly FontIcon _playIcon = new() { Glyph = "\uF5B0", FontSize = 16 };
     private readonly Button _previousButton;
     private readonly Button _nextButton;
     private readonly Button _muteButton;
     private readonly Slider _volumeSlider;
+    private readonly Button _episodesButton;
+    private readonly Button _chaptersButton;
+    private readonly Button _partsButton;
+    private readonly Button _aspectButton;
     private readonly Button _audioButton;
     private readonly Button _subtitleButton;
     private readonly Button _qualityButton;
     private readonly Button _vrButton;
     private readonly Button _fullScreenButton;
+    private readonly Button _engineChip;
+    private readonly TextBlock _engineChipLabel = new() { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Microsoft.UI.Xaml.Shapes.Ellipse _engineChipDot = new() { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _pinButton;
+    private readonly Button _lockButton;
+    private readonly Button _unlockButton;
+    private readonly RemoteImage _topLogo = new("")
+    {
+        Stretch = Stretch.Uniform, MaxHeight = 28, MaxWidth = 140, VerticalAlignment = VerticalAlignment.Center,
+        Background = new SolidColorBrush(Colors.Transparent), Visibility = Visibility.Collapsed, IsHitTestVisible = false
+    };
+    private Uri? _shownLogoUrl;
     private readonly Border _vrStatusPill;
     private readonly TextBlock _vrStatusText;
     private readonly TextBlock _seekBackLabel;
@@ -112,12 +127,9 @@ public sealed class PlayerWindow : Window
     private readonly TextBlock _errorText = new() { Style = VelaStyles.Body, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly TextBlock _scrubText;
 
-    /// <summary>用户正用指针拖动进度条。</summary>
-    private bool _draggingProgress;
     /// <summary>用户鼠标悬停在进度条上对应的预览时刻（秒）；未悬停或正在拖动时为 null。</summary>
     private double? _hoverPreviewTime;
-    /// <summary>代码正在同步进度条或音量条的值，忽略由此触发的 ValueChanged。</summary>
-    private bool _syncingProgress;
+    /// <summary>代码正在同步音量条的值，忽略由此触发的 ValueChanged。</summary>
     private bool _syncingVolume;
     /// <summary>上次应用到 mpv 的动态字幕样式状态，避免每帧重复下发属性。</summary>
     private (IPlaybackEngine? Engine, double Scale, double OffsetPercent) _lastAppliedSubStyle;
@@ -135,11 +147,19 @@ public sealed class PlayerWindow : Window
     private readonly TextBlock _osdText = new() { FontFamily = new FontFamily("Cascadia Mono, Consolas"), LineHeight = 0 };
     private readonly PlayerOsd _osd = new();
     private DateTime _osdUpdatedAt;
-    /// <summary>拖动进度时的预览帧。小窗模式跟在进度条上方，全屏模式铺满画面（见 <see cref="UpdateScrubPreview"/>）。</summary>
+    /// <summary>拖动 / 悬停进度时的预览帧卡片：包含缩略图、时间码与当前章节名。</summary>
     private readonly Image _previewImage = new() { Stretch = Stretch.Uniform };
+    private readonly TextBlock _previewMetaText = new()
+    {
+        Style = VelaStyles.Caption,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(6, 4, 6, 4)
+    };
     private readonly Border _previewBox = new()
     {
-        Style = VelaStyles.OverlayCard, Padding = new Thickness(2), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        Style = VelaStyles.OverlayCard, Padding = new Thickness(3), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
         HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Bottom
     };
     /// <summary>已显示在 <see cref="_previewImage"/> 里的帧文件路径。</summary>
@@ -215,10 +235,22 @@ public sealed class PlayerWindow : Window
         var (scrubBox, scrubText) = HudPillBox(18, new Thickness(0, 64, 0, 0), VerticalAlignment.Top);
         _scrubText = scrubText;
 
-        _playButton = IconButton("\uF5B0", "播放 / 暂停（空格）", () => _controller.TogglePlayPause(), isTabStop: true);
+        _playButton = new Button
+        {
+            Content = new Grid { Children = { _playIcon, _playSpinner } },
+            Style = VelaStyles.PlayerIconButton,
+            IsTabStop = true
+        };
+        ToolTipService.SetToolTip(_playButton, "播放 / 暂停（空格）");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_playButton, "播放 / 暂停（空格）");
+        _playButton.Click += (_, _) => _controller.TogglePlayPause();
         _previousButton = IconButton("\uE892", "上一集（Ctrl+←）", () => _ = _session.PlayPreviousAsync());
         _nextButton = IconButton("\uE893", "下一集（Ctrl+→）", () => _ = _session.PlayNextAsync());
-        _muteButton = IconButton("\uE767", "静音（M）", () => _controller.ToggleMute());
+        _muteButton = IconButton("\uE767", "静音（M）", () =>
+        {
+            if (_controller.Engine.IsMuted && _controller.Engine.Volume <= 0.001) _controller.Engine.SetVolume(0.5);
+            _controller.ToggleMute();
+        });
         _volumeSlider = new Slider
         {
             Minimum = 0, Maximum = 100, Value = _controller.Engine.Volume * 100, Width = 72,
@@ -234,11 +266,69 @@ public sealed class PlayerWindow : Window
         };
         _seekBackLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         _seekForwardLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        _episodesButton = PopoverButton("\uE8FD", "选集", "本季剧集", BuildEpisodesPopover);
+        _chaptersButton = PopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover);
+        _partsButton = PopoverButton("\uE8F1", "分段", "影片分段", BuildPartsPopover);
+        _aspectButton = IconButton("\uE799", "画面比例", () => _controller.CycleGravity());
         _audioButton = PopoverButton("\uE8D6", "音轨", "音轨", BuildAudioPopover);
         _subtitleButton = PopoverButton("\uED1E", "字幕", "字幕", BuildSubtitlePopover);
         _qualityButton = PopoverButton("\uE9E9", "串流画质", "串流画质", BuildQualityPopover);
         _vrButton = PopoverButton("\uE809", "VR 转平面", "VR 转平面", BuildVrPopover);
         _fullScreenButton = IconButton("\uE740", "全屏（F）", ToggleFullScreen);
+
+        _engineChip = new Button
+        {
+            Style = VelaStyles.SubtleButton,
+            Height = 28,
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(10, 0, 10, 0),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsTabStop = false,
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { _engineChipDot, _engineChipLabel } }
+        };
+        ToolTipService.SetToolTip(_engineChip, "切换播放内核");
+        var engineFlyout = new MenuFlyout { Placement = FlyoutPlacementMode.Bottom };
+        engineFlyout.Opening += (_, _) =>
+        {
+            engineFlyout.Items.Clear();
+            foreach (var kind in (PlaybackEngineKind[])[PlaybackEngineKind.Mpv, PlaybackEngineKind.System])
+            {
+                engineFlyout.Items.Add(Choice(
+                    kind == PlaybackEngineKind.Mpv ? "mpv 内核（推荐）" : "系统内核", "engine-top", _controller.Engine.Kind == kind, () => _ = _session.RestartAsync(kind)));
+            }
+            _controller.PinControls(true);
+        };
+        engineFlyout.Closed += (_, _) => _controller.PinControls(false);
+        _engineChip.Flyout = engineFlyout;
+
+        _pinButton = IconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop);
+        _lockButton = IconButton("\uE72E", "锁定控制层", () =>
+        {
+            _controller.IsLocked = true;
+            _controller.ShowMessage("已锁定：点击左侧锁图标解除", seconds: 1.5);
+        });
+        _unlockButton = new Button
+        {
+            Style = VelaStyles.OverlayButton,
+            Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(20, 0, 0, 0),
+            Visibility = Visibility.Collapsed,
+            Content = new FontIcon { Glyph = "\uE785", FontSize = 16 },
+            IsTabStop = false
+        };
+        ToolTipService.SetToolTip(_unlockButton, "解除锁定");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_unlockButton, "解除锁定");
+        _unlockButton.Click += (_, _) =>
+        {
+            _controller.IsLocked = false;
+            _controller.TouchControls();
+            _controller.ShowMessage("已解除锁定", seconds: 1.2);
+        };
 
         _vrStatusText = new TextBlock { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
         var vrResetChip = new Button
@@ -330,10 +420,20 @@ public sealed class PlayerWindow : Window
             _controller.FlushVr();
         };
 
-        var root = new Grid { Background = new SolidColorBrush(Colors.Black), RequestedTheme = ElementTheme.Dark };
+        var root = new Grid { Background = new SolidColorBrush(Colors.Black), RequestedTheme = ElementTheme.Dark, AllowDrop = true };
+        root.DragOver += OnPlayerDragOver;
+        root.Drop += OnPlayerDrop;
         _osdBox.Child = _osdText;
-        _previewBox.Child = _previewImage;
-        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _previewBox, _controls, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
+        _previewBox.Child = new StackPanel
+        {
+            Spacing = 0,
+            Children =
+            {
+                new Border { CornerRadius = new CornerRadius(10), Child = _previewImage },
+                _previewMetaText
+            }
+        };
+        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _previewBox, _controls, _unlockButton, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
         {
             root.Children.Add(layer);
         }
@@ -627,65 +727,99 @@ public sealed class PlayerWindow : Window
             }
         });
 
-        // 标题栏内容：关闭 + 标题。标题所在的整块区域即窗口拖动区；右侧留出系统标题按钮的位置（见 UpdateCaptionInset）。
-        _dragRegion.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } });
+        // 标题栏内容：关闭 + Logo + 拖动标题区 + 顶栏工具（内核胶囊 / 置顶 / 锁定）。右侧留出系统标题按钮的位置（见 UpdateCaptionInset）。
+        var titleInfoFlyout = new Flyout { Placement = FlyoutPlacementMode.Bottom };
+        titleInfoFlyout.Opening += (_, _) =>
+        {
+            titleInfoFlyout.Content = BuildEpisodeInfoPopover(titleInfoFlyout);
+            _controller.PinControls(true);
+        };
+        titleInfoFlyout.Closed += (_, _) => _controller.PinControls(false);
+
+        var titleInfoButton = new Button
+        {
+            Style = VelaStyles.SubtleButton,
+            Padding = new Thickness(6, 2, 8, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            IsTabStop = false,
+            Flyout = titleInfoFlyout,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 10,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { _topLogo, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } } }
+            }
+        };
+        ToolTipService.SetToolTip(titleInfoButton, "查看节目简介与详情");
+
+        var topTools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 8, 0),
+            Children = { _engineChip, _pinButton, _lockButton }
+        };
+
         var close = IconButton("\uE72B", "关闭播放器（Esc）", Close);
         close.VerticalAlignment = VerticalAlignment.Center;
         _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(_dragRegion, 1);
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(titleInfoButton, 1);
+        Grid.SetColumn(_dragRegion, 2);
+        Grid.SetColumn(topTools, 3);
         _topRow.Children.Add(close);
+        _topRow.Children.Add(titleInfoButton);
         _topRow.Children.Add(_dragRegion);
+        _topRow.Children.Add(topTools);
         _topRow.Margin = new Thickness(4, 0, CaptionInsetFallback, 0);
         _controls.Children.Add(_topRow);
         _controls.Children.Add(_vrStatusPill);
 
-        // 底部：进度行 + 按钮行。
-        var progressRow = new Grid { ColumnSpacing = 12 };
+        // 底部：进度行 + 按钮行。点击时长文字即可切换总时长 / 剩余时长。
+        void ToggleTimeMode()
+        {
+            _preferences.ProgressTimeMode = _preferences.ProgressTimeMode == ProgressTimeMode.Total ? ProgressTimeMode.Remaining : ProgressTimeMode.Total;
+            _controller.TouchControls();
+        }
+        var durationTap = new Button
+        {
+            Style = VelaStyles.SubtleButton,
+            Padding = new Thickness(4, 2, 4, 2),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsTabStop = false,
+            Content = _durationText
+        };
+        ToolTipService.SetToolTip(durationTap, "点击切换总时长 / 剩余时长");
+        durationTap.Click += (_, _) => ToggleTimeMode();
+
+        var progressRow = new Grid { ColumnSpacing = 10 };
         progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var bar = new Grid { Children = { _buffered, _chapterMarkers, _progress } };
-        _progress.SizeChanged += (_, _) => UpdateChapterMarkers();
-        Grid.SetColumn(bar, 1);
-        Grid.SetColumn(_durationText, 2);
+        Grid.SetColumn(_scrubber, 1);
+        Grid.SetColumn(durationTap, 2);
         progressRow.Children.Add(_positionText);
-        progressRow.Children.Add(bar);
-        progressRow.Children.Add(_durationText);
-        _progress.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) =>
+        progressRow.Children.Add(_scrubber);
+        progressRow.Children.Add(durationTap);
+        _scrubber.HoverChanged += time =>
+        {
+            _hoverPreviewTime = time;
+            if (_preferences.ScrubPreview != ScrubPreviewMode.Off) _session.Preview.Request(time);
+        };
+        _scrubber.HoverExited += () => _hoverPreviewTime = null;
+        _scrubber.ScrubStarted += time =>
         {
             _hoverPreviewTime = null;
-            _draggingProgress = true;
             _controller.BeginScrub();
-        }), true);
-        _progress.PointerMoved += (_, args) =>
-        {
-            if (_draggingProgress || _controller.Engine.Duration <= 0 || _progress.ActualWidth <= 0) return;
-            var x = args.GetCurrentPoint(_progress).Position.X;
-            var fraction = Math.Clamp(x / _progress.ActualWidth, 0, 1);
-            var target = fraction * _controller.Engine.Duration;
-            _hoverPreviewTime = target;
-            if (_preferences.ScrubPreview != ScrubPreviewMode.Off) _session.Preview.Request(target);
+            _controller.UpdateScrub(time);
         };
-        _progress.PointerExited += (_, _) =>
-        {
-            _hoverPreviewTime = null;
-        };
-        PointerEventHandler release = (_, _) =>
-        {
-            if (!_draggingProgress) return;
-            _draggingProgress = false;
-            _controller.EndScrub();
-        };
-        _progress.AddHandler(UIElement.PointerReleasedEvent, release, true);
-        _progress.AddHandler(UIElement.PointerCaptureLostEvent, release, true);
-        _progress.ValueChanged += (_, change) =>
-        {
-            if (_syncingProgress) return;
-            _controller.UpdateScrub(change.NewValue);
-            // 点击轨道 / 键盘调整没有拖动过程，立即跳转。
-            if (!_draggingProgress) _controller.EndScrub();
-        };
+        _scrubber.ScrubMoved += time => _controller.UpdateScrub(time);
+        _scrubber.ScrubEnded += _ => _controller.EndScrub();
 
         // 播放/暂停主按钮加轻盈圆形玻璃高光，建立传输栏视觉重心。
         _playButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
@@ -708,21 +842,31 @@ public sealed class PlayerWindow : Window
         };
         var right = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right,
+            Orientation = Orientation.Horizontal, Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right,
             Children =
             {
-                (_infoButton = PopoverButton("\uE946", "播放信息", "播放信息", BuildInfoPopover)), _audioButton, _subtitleButton, _qualityButton,
-                _vrButton, PopoverButton("\uEC4A", "倍速", "播放倍速", BuildSpeedPopover), MenuButton("\uE712", "更多", BuildMoreMenu), _fullScreenButton
+                (_infoButton = PopoverButton("\uE946", "播放信息", "播放信息", BuildInfoPopover)),
+                _episodesButton,
+                _chaptersButton,
+                _partsButton,
+                _aspectButton,
+                _audioButton,
+                _subtitleButton,
+                _qualityButton,
+                _vrButton,
+                PopoverButton("\uEC4A", "倍速", "播放倍速", BuildSpeedPopover),
+                MenuButton("\uE712", "更多", BuildMoreMenu),
+                _fullScreenButton
             }
         };
         // 可在设置中隐藏的按钮：按上面两组里的位置取引用。
         _seekButtons = [seekBackButton, seekForwardButton];
-        _speedButton = (Button)right.Children[5];
+        _speedButton = (Button)right.Children[9];
         _buttonsRow = new Grid { Children = { left, right } };
         _controlCard = new Border
         {
             // 真磨砂 Acrylic 悬浮控制坞：限宽并居中，轻盈贴底，仍支持按住空白拖动定位。
-            Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 920, Margin = new Thickness(20, 0, 20, ControlsBottomInset),
+            Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 980, Margin = new Thickness(20, 0, 20, ControlsBottomInset),
             Padding = new Thickness(18, 8, 16, 8),
             Child = new StackPanel { Spacing = 4, Children = { progressRow, _buttonsRow } }
         };
@@ -940,18 +1084,34 @@ public sealed class PlayerWindow : Window
                 }));
             }
         }
+        if (!string.IsNullOrEmpty(_session.LocalSubtitleName))
+        {
+            list.Children.Add(PopoverOption($"本地：{_session.LocalSubtitleName}", "已加载本地外挂字幕", true, () => flyout.Hide()));
+        }
         root.Children.Add(PopoverScroll(list, maxHeight: 220));
 
+        var subActions = new Grid { ColumnSpacing = 6 };
+        subActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var importLocal = new Button { Content = "导入本地字幕…", HorizontalAlignment = HorizontalAlignment.Stretch };
+        importLocal.Click += (_, _) =>
+        {
+            flyout.Hide();
+            _ = PickLocalSubtitleAsync();
+        };
+        subActions.Children.Add(importLocal);
         if (_session.HasServerItem)
         {
+            subActions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var online = new Button { Content = "在线搜索字幕…", HorizontalAlignment = HorizontalAlignment.Stretch };
             online.Click += (_, _) =>
             {
                 flyout.Hide();
                 _ = SearchSubtitlesAsync();
             };
-            root.Children.Add(online);
+            Grid.SetColumn(online, 1);
+            subActions.Children.Add(online);
         }
+        root.Children.Add(subActions);
 
         // 扁平化内联样式控制：字号、底部距离与延迟一步到位，无需二次悬停子菜单。
         var sizeCombo = new ComboBox { Header = "字号", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -1188,6 +1348,188 @@ public sealed class PlayerWindow : Window
             TextWrapping = TextWrapping.Wrap,
             FontSize = 11
         });
+        return root;
+    }
+
+    /// <summary>扁平化选集 Acrylic Popover：展示当前季缩略图、集数与时长，一键切集。</summary>
+    private UIElement BuildEpisodesPopover(Flyout flyout)
+    {
+        var list = new StackPanel { Spacing = 4, Width = 330 };
+        if (_session.Item is not { Kind: MediaItemKind.Episode } playing) return list;
+        foreach (var episode in _session.Episodes.Where(candidate => candidate.SeasonId == playing.SeasonId))
+        {
+            var selected = episode.Id == playing.Id;
+            var thumb = new RemoteImage("\uE714")
+            {
+                Source = _session.EpisodeImageUrl(episode),
+                DecodePixelWidth = 220,
+                Width = 96,
+                Height = 54,
+                CornerRadius = new CornerRadius(6)
+            };
+            var titleText = episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
+            var meta = string.Join(" · ", new[] { MediaFormat.Runtime(episode.RunTimeTicks), selected ? "正在播放" : episode.IsPlayed ? "已看" : null }.Where(s => !string.IsNullOrEmpty(s)));
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var info = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Spacing = 2,
+                Children =
+                {
+                    new TextBlock { Text = titleText, Style = selected ? VelaStyles.BodyStrong : VelaStyles.Body, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = meta, Style = VelaStyles.CaptionSecondary, TextTrimming = TextTrimming.CharacterEllipsis }
+                }
+            };
+            Grid.SetColumn(info, 1);
+            row.Children.Add(thumb);
+            row.Children.Add(info);
+
+            var button = new Button
+            {
+                Style = VelaStyles.SubtleButton,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(6),
+                CornerRadius = new CornerRadius(8),
+                Content = row
+            };
+            if (selected) button.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3));
+            var target = episode;
+            button.Click += (_, _) =>
+            {
+                flyout.Hide();
+                if (target.Id != playing.Id) _ = _session.SwitchToAsync(target);
+            };
+            list.Children.Add(button);
+        }
+        return PopoverScroll(list, maxHeight: 380);
+    }
+
+    /// <summary>扁平化章节 Acrylic Popover：附带章节缩略图与时间码，点击即跳。</summary>
+    private UIElement BuildChaptersPopover(Flyout flyout)
+    {
+        var list = new StackPanel { Spacing = 4, Width = 320 };
+        if (_session.Item is not { Chapters.Count: > 1 } item) return list;
+        var position = _controller.Engine.CurrentTime;
+        for (var index = 0; index < item.Chapters.Count; index++)
+        {
+            var chapter = item.Chapters[index];
+            var isCurrent = chapter.Start <= position && (index + 1 == item.Chapters.Count || item.Chapters[index + 1].Start > position);
+            var name = string.IsNullOrEmpty(chapter.Name) ? $"章节 {index + 1}" : chapter.Name;
+            var thumb = new RemoteImage("\uE714")
+            {
+                Source = _session.ChapterImageUrl(index, chapter),
+                DecodePixelWidth = 200,
+                Width = 88,
+                Height = 50,
+                CornerRadius = new CornerRadius(6)
+            };
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var info = new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Spacing = 2,
+                Children =
+                {
+                    new TextBlock { Text = name, Style = isCurrent ? VelaStyles.BodyStrong : VelaStyles.Body, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = Clock(chapter.Start), Style = VelaStyles.CaptionSecondary }
+                }
+            };
+            Grid.SetColumn(info, 1);
+            row.Children.Add(thumb);
+            row.Children.Add(info);
+
+            var button = new Button
+            {
+                Style = VelaStyles.SubtleButton,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(6),
+                CornerRadius = new CornerRadius(8),
+                Content = row
+            };
+            if (isCurrent) button.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3));
+            var targetStart = chapter.Start;
+            button.Click += (_, _) =>
+            {
+                flyout.Hide();
+                _controller.Seek(targetStart);
+            };
+            list.Children.Add(button);
+        }
+        return PopoverScroll(list, maxHeight: 380);
+    }
+
+    /// <summary>多段影片（CD1 / CD2）分段切换 Popover。</summary>
+    private UIElement BuildPartsPopover(Flyout flyout)
+    {
+        var list = new StackPanel { Spacing = 2 };
+        var currentId = _session.Item?.Id;
+        for (var index = 0; index < _session.Parts.Count; index++)
+        {
+            var part = _session.Parts[index];
+            var selected = part.Id == currentId;
+            list.Children.Add(PopoverOption(
+                $"第 {index + 1} 段 · {part.Name}",
+                MediaFormat.Runtime(part.RunTimeTicks),
+                selected,
+                () =>
+                {
+                    flyout.Hide();
+                    if (!selected) _ = _session.SwitchToAsync(part);
+                }));
+        }
+        return PopoverScroll(list);
+    }
+
+    /// <summary>点击顶栏标题打开的节目详情 Popover：海报、标题、评分、简介与快捷切集。</summary>
+    private UIElement BuildEpisodeInfoPopover(Flyout flyout)
+    {
+        var root = new StackPanel { Spacing = 10, Width = 340, RequestedTheme = ElementTheme.Dark };
+        if (_session.Item is not { } item)
+        {
+            root.Children.Add(new TextBlock { Text = _session.Title, Style = VelaStyles.BodyStrong, TextWrapping = TextWrapping.Wrap });
+            if (!string.IsNullOrEmpty(_session.Subtitle)) root.Children.Add(new TextBlock { Text = _session.Subtitle, Style = VelaStyles.CaptionSecondary });
+            return root;
+        }
+        var header = new Grid { ColumnSpacing = 12 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var poster = new RemoteImage("\uE714")
+        {
+            Source = _session.PosterUrl(item),
+            DecodePixelWidth = 180,
+            Width = 72,
+            Height = item.Kind == MediaItemKind.Episode ? 54 : 104,
+            CornerRadius = new CornerRadius(8)
+        };
+        var meta = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        meta.Children.Add(new TextBlock { Text = _session.Title, Style = VelaStyles.BodyStrong, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
+        if (!string.IsNullOrEmpty(_session.Subtitle)) meta.Children.Add(new TextBlock { Text = _session.Subtitle, Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap });
+        var facts = string.Join(" · ", new[]
+        {
+            item.ProductionYear?.ToString(CultureInfo.InvariantCulture),
+            item.CommunityRating is > 0 and var r ? $"★ {r:F1}" : null,
+            MediaFormat.Runtime(item.RunTimeTicks)
+        }.Where(s => !string.IsNullOrEmpty(s)));
+        if (facts.Length > 0) meta.Children.Add(new TextBlock { Text = facts, Style = VelaStyles.CaptionSecondary });
+        Grid.SetColumn(meta, 1);
+        header.Children.Add(poster);
+        header.Children.Add(meta);
+        root.Children.Add(header);
+
+        if (!string.IsNullOrWhiteSpace(item.Overview))
+        {
+            root.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 160,
+                Content = new TextBlock { Text = item.Overview.Trim(), Style = VelaStyles.Caption, TextWrapping = TextWrapping.Wrap, LineHeight = 20, Opacity = 0.88 }
+            });
+        }
         return root;
     }
 
@@ -1429,6 +1771,34 @@ public sealed class PlayerWindow : Window
         _subtitleLine.Visibility = string.IsNullOrEmpty(_session.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
         if (Title != _session.Title) Title = _session.Title;
 
+        var logoUrl = _session.LogoUrl;
+        if (logoUrl != _shownLogoUrl)
+        {
+            _shownLogoUrl = logoUrl;
+            _topLogo.Source = logoUrl;
+            _topLogo.Visibility = logoUrl is not null && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
+        }
+        else if (logoUrl is not null)
+        {
+            _topLogo.Visibility = !_compactControls ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        _engineChip.Visibility = _session.HasServerItem && _session.MpvAvailable && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
+        var isMpv = engine.Kind == PlaybackEngineKind.Mpv;
+        _engineChipLabel.Text = isMpv ? "mpv" : "系统";
+        _engineChipDot.Fill = new SolidColorBrush(isMpv
+            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+            : Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xAF, 0x50));
+
+        var pinned = AppWindow.Presenter is OverlappedPresenter ov && ov.IsAlwaysOnTop && _boundsBeforeMini is null;
+        ((FontIcon)_pinButton.Content).Glyph = pinned ? "\uE840" : "\uE718";
+        _pinButton.Background = pinned
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3))
+            : new SolidColorBrush(Colors.Transparent);
+        _pinButton.Visibility = AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
+        _lockButton.Visibility = !_compactControls ? Visibility.Visible : Visibility.Collapsed;
+        _unlockButton.Visibility = _controller.IsLocked && _controller.ControlsVisible ? Visibility.Visible : Visibility.Collapsed;
+
         var showControls = _controller.ControlsVisible && !_controller.IsLocked;
         if (showControls != _lastControlsVisible)
         {
@@ -1499,6 +1869,11 @@ public sealed class PlayerWindow : Window
             }
         }
         _infoButton.Visibility = _qualityButton.Visibility = Shown(!_compactControls);
+        _episodesButton.Visibility = Shown(!_compactControls && _session.Item is { Kind: MediaItemKind.Episode } && _session.Episodes.Count > 1);
+        _chaptersButton.Visibility = Shown(!_compactControls && _preferences.ButtonChapters && _session.Item is { Chapters.Count: > 1 });
+        _partsButton.Visibility = Shown(!_compactControls && _session.Parts.Count > 1);
+        _aspectButton.Visibility = Shown(!_compactControls && _preferences.ButtonZoom && !_controller.VrEnabled);
+        ToolTipService.SetToolTip(_aspectButton, $"画面比例：{_controller.Gravity.Title()}");
 
         _vrButton.Background = _controller.VrEnabled
             ? new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3))
@@ -1513,10 +1888,16 @@ public sealed class PlayerWindow : Window
             _vrStatusPill.Visibility = Visibility.Collapsed;
         }
 
-        // 同步静音图标与内联音量条。
-        ((FontIcon)_muteButton.Content).Glyph = engine.IsMuted || engine.Volume <= 0.001
+        // 同步静音图标、音轨静音指示与内联音量条。
+        var muted = engine.IsMuted || engine.Volume <= 0.001;
+        ((FontIcon)_muteButton.Content).Glyph = muted
             ? "\uE74F"
             : engine.Volume < 0.35 ? "\uE993" : engine.Volume < 0.7 ? "\uE994" : "\uE767";
+        var audioIcon = (FontIcon)_audioButton.Content;
+        audioIcon.Glyph = muted ? "\uE74F" : "\uE8D6";
+        audioIcon.Foreground = muted
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x8A, 0x80))
+            : new SolidColorBrush(Colors.White);
         var desiredVolume = engine.IsMuted ? 0 : Math.Round(engine.Volume * 100);
         if (Math.Abs(_volumeSlider.Value - desiredVolume) >= 1)
         {
@@ -1526,25 +1907,23 @@ public sealed class PlayerWindow : Window
         }
 
         var position = _controller.ScrubTime ?? engine.CurrentTime;
-        _syncingProgress = true;
-        _progress.Maximum = Math.Max(engine.Duration, 1);
-        _progress.IsEnabled = engine.Duration > 0;
-        if (!_draggingProgress) _progress.Value = Math.Min(position, _progress.Maximum);
-        _buffered.Maximum = _progress.Maximum;
-        _buffered.Value = Math.Min(engine.BufferedTime, _buffered.Maximum);
-        _syncingProgress = false;
+        _scrubber.Update(position, engine.BufferedTime, engine.Duration);
         _positionText.Text = Clock(position);
         _durationText.Text = _preferences.ProgressTimeMode == ProgressTimeMode.Remaining && engine.Duration > 0
             ? "-" + Clock(engine.Duration - position)
             : Clock(engine.Duration);
 
-        ((FontIcon)_playButton.Content).Glyph = _controller.IsPlaying ? "\uE769" : "\uF5B0";
+        var inlineBuffering = _session.Error is null && (_session.IsPreparing || status is PlaybackStatusKind.Loading or PlaybackStatusKind.Buffering);
+        _playSpinner.IsActive = inlineBuffering;
+        _playSpinner.Visibility = inlineBuffering ? Visibility.Visible : Visibility.Collapsed;
+        _playIcon.Visibility = inlineBuffering ? Visibility.Collapsed : Visibility.Visible;
+        _playIcon.Glyph = _controller.IsPlaying ? "\uE769" : "\uF5B0";
         _previousButton.IsEnabled = _session.PreviousItem is not null;
         _nextButton.IsEnabled = _session.NextItem is not null;
         var hasStream = _session.Stream is not null;
-        // 只有一条音轨时菜单里仍有「关闭」可选。
+        // 只有一条音轨时菜单里仍有「关闭」可选；字幕面板支持导入本地字幕，始终可打开。
         _audioButton.IsEnabled = hasStream && _session.Stream!.MediaSource.AudioStreams.Count > 0;
-        _subtitleButton.IsEnabled = hasStream && _session.Stream!.MediaSource.SubtitleStreams.Count > 0;
+        _subtitleButton.IsEnabled = true;
         _qualityButton.IsEnabled = hasStream;
 
         Show(_subtitleBox, _subtitleText, _controller.CurrentSubtitleText());
@@ -1629,20 +2008,26 @@ public sealed class PlayerWindow : Window
             _previewImage.Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path));
         }
 
+        var chapterTitle = ChapterNameAt(scrub);
+        _previewMetaText.Text = string.IsNullOrEmpty(chapterTitle) ? Clock(scrub) : $"{Clock(scrub)} · {chapterTitle}";
+        _previewMetaText.MaxWidth = 228;
+
         // 仅在真正拖动进度条且选择了全屏预览时全屏铺开；普通悬停始终使用精巧悬浮小窗避免打断观看。
         if (_controller.ScrubTime is not null && _preferences.ScrubPreview == ScrubPreviewMode.Fullscreen)
         {
+            _previewMetaText.Visibility = Visibility.Collapsed;
             _previewBox.HorizontalAlignment = HorizontalAlignment.Stretch;
             _previewBox.VerticalAlignment = VerticalAlignment.Stretch;
             _previewBox.Margin = new Thickness(0);
             _previewImage.Width = double.NaN;
         }
-        else if (_progress.IsLoaded && _progress.ActualWidth > 0)
+        else if (_scrubber.IsLoaded && _scrubber.ActualWidth > 0)
         {
-            const double width = 240, gap = 12;
+            _previewMetaText.Visibility = Visibility.Visible;
+            const double width = 240, gap = 14;
             // 进度条在窗口内的位置：预览框的中线对准拖动位置，并留在窗口两侧 8 DIP 以内。
-            var bar = _progress.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, _progress.ActualWidth, _progress.ActualHeight));
-            var fraction = _progress.Maximum > 0 ? Math.Clamp(scrub / _progress.Maximum, 0, 1) : 0;
+            var bar = _scrubber.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, _scrubber.ActualWidth, _scrubber.ActualHeight));
+            var fraction = _scrubber.Maximum > 0 ? Math.Clamp(scrub / _scrubber.Maximum, 0, 1) : 0;
             var left = Math.Clamp(bar.X + bar.Width * fraction - width / 2, 8, Math.Max(8, root.ActualWidth - width - 8));
             _previewBox.HorizontalAlignment = HorizontalAlignment.Left;
             _previewBox.VerticalAlignment = VerticalAlignment.Bottom;
@@ -1657,33 +2042,14 @@ public sealed class PlayerWindow : Window
         _previewBox.Visibility = Visibility.Visible;
     }
 
-    /// <summary>在进度条轨道上绘制章节分段刻度（对齐 specs/brand-and-tokens.md §2）。</summary>
+    /// <summary>同步章节起点到自绘进度条的分段缺口。</summary>
     private void UpdateChapterMarkers()
     {
-        var duration = _controller.Engine.Duration;
-        var width = _progress.ActualWidth;
         var chapters = _session.Item?.Chapters;
-        var key = $"{_session.Item?.Id}|{chapters?.Count ?? 0}|{Math.Round(duration)}|{Math.Round(width)}";
+        var key = $"{_session.Item?.Id}|{chapters?.Count ?? 0}";
         if (key == _chapterMarkersKey) return;
         _chapterMarkersKey = key;
-        _chapterMarkers.Children.Clear();
-        if (chapters is not { Count: > 1 } || duration <= 0 || width <= 24) return;
-        var usable = width - 20;
-        foreach (var chapter in chapters)
-        {
-            if (chapter.Start <= 1 || chapter.Start >= duration - 1) continue;
-            var x = 10 + usable * (chapter.Start / duration);
-            var tick = new Border
-            {
-                Width = 2,
-                Height = 6,
-                CornerRadius = new CornerRadius(1),
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF))
-            };
-            Canvas.SetLeft(tick, x);
-            Canvas.SetTop(tick, 1);
-            _chapterMarkers.Children.Add(tick);
-        }
+        _scrubber.SetChapters(chapters is { Count: > 1 } ? [.. chapters.Select(c => c.Start)] : []);
     }
 
     /// <summary>窗口失活且控制层隐藏时降频到 500 ms，激活或显示控制层时恢复 100 ms。</summary>
@@ -1779,7 +2145,11 @@ public sealed class PlayerWindow : Window
             _suppressNextTap = false;
             return;
         }
-        if (_controller.IsLocked) return;
+        if (_controller.IsLocked)
+        {
+            _controller.TouchControls();
+            return;
+        }
         // 左键介入后，之前那一下右键不再参与双击判定。
         _pendingRightClick = false;
         Action single;
@@ -1997,6 +2367,9 @@ public sealed class PlayerWindow : Window
                 if (shift) TogglePictureInPicture();
                 else ToggleMiniWindow();
                 break;
+            case VirtualKey.T when control && IsDown(VirtualKey.Menu) && !args.KeyStatus.WasKeyDown:
+                ToggleAlwaysOnTop();
+                break;
             case VirtualKey.Left or VirtualKey.Right when control:
                 if (!args.KeyStatus.WasKeyDown) _ = args.Key == VirtualKey.Left ? _session.PlayPreviousAsync() : _session.PlayNextAsync();
                 break;
@@ -2161,9 +2534,101 @@ public sealed class PlayerWindow : Window
         ((FontIcon)_fullScreenButton.Content).Glyph = fullScreen ? "" : "";
     }
 
+    private string? ChapterNameAt(double time)
+    {
+        var chapters = _session.Item?.Chapters;
+        if (chapters is not { Count: > 0 }) return null;
+        var target = time + 0.5;
+        int lo = 0, hi = chapters.Count - 1, matched = -1;
+        while (lo <= hi)
+        {
+            var mid = (lo + hi) >> 1;
+            if (chapters[mid].Start <= target) { matched = mid; lo = mid + 1; }
+            else hi = mid - 1;
+        }
+        return matched >= 0 && !string.IsNullOrWhiteSpace(chapters[matched].Name) ? chapters[matched].Name!.Trim() : null;
+    }
+
+    private void ToggleAlwaysOnTop()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter || _boundsBeforeMini is not null) return;
+        presenter.IsAlwaysOnTop = !presenter.IsAlwaysOnTop;
+        _controller.ShowMessage(presenter.IsAlwaysOnTop ? "窗口已置顶（Ctrl+Alt+T）" : "已取消窗口置顶", seconds: 1.5);
+    }
+
+    private async Task PickLocalSubtitleAsync()
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        foreach (var ext in new[] { ".srt", ".ass", ".ssa", ".vtt" }) picker.FileTypeFilter.Add(ext);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        _controller.PinControls(true);
+        try
+        {
+            var file = await picker.PickSingleFileAsync();
+            if (file is not null) await _session.LoadLocalSubtitleAsync(file.Path);
+        }
+        finally
+        {
+            _controller.PinControls(false);
+        }
+    }
+
+    private static readonly HashSet<string> SubtitleExtensions = new(StringComparer.OrdinalIgnoreCase) { ".srt", ".ass", ".ssa", ".vtt" };
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase) { ".mkv", ".mp4", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".flv", ".wmv", ".m4v" };
+
+    private void OnPlayerDragOver(object sender, DragEventArgs args)
+    {
+        if (!args.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        args.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+        args.DragUIOverride.Caption = "加载本地字幕或播放视频";
+    }
+
+    private async void OnPlayerDrop(object sender, DragEventArgs args)
+    {
+        if (!args.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        var items = await args.DataView.GetStorageItemsAsync();
+        foreach (var storage in items.OfType<Windows.Storage.StorageFile>())
+        {
+            var ext = Path.GetExtension(storage.Path);
+            if (SubtitleExtensions.Contains(ext))
+            {
+                await _session.LoadLocalSubtitleAsync(storage.Path);
+                return;
+            }
+            if (VideoExtensions.Contains(ext))
+            {
+                await _session.PlayLocalFileAsync(storage.Path);
+                return;
+            }
+        }
+    }
+
     private async Task CaptureAsync()
     {
-        var path = await _session.CaptureScreenshotAsync();
+        string? explicitPath = null;
+        if (!_preferences.ScreenshotSavesToPhotos)
+        {
+            var isPng = _preferences.ScreenshotFormat == ScreenshotFormat.Png;
+            var picker = new Windows.Storage.Pickers.FileSavePicker
+            {
+                SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.PicturesLibrary,
+                SuggestedFileName = Path.GetFileNameWithoutExtension(_session.DefaultScreenshotFileName())
+            };
+            picker.FileTypeChoices.Add(isPng ? "PNG 图像" : "JPEG 图像", [isPng ? ".png" : ".jpg"]);
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            _controller.PinControls(true);
+            try
+            {
+                var file = await picker.PickSaveFileAsync();
+                if (file is null) return;
+                explicitPath = file.Path;
+            }
+            finally
+            {
+                _controller.PinControls(false);
+            }
+        }
+        var path = await _session.CaptureScreenshotAsync(explicitPath);
         _controller.ShowMessage(path is null ? "当前内核或画面无法截图" : $"截图已保存到 {path}", seconds: 2.5);
     }
 }
