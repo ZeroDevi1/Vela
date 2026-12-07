@@ -246,11 +246,15 @@ public sealed class ScrubPreviewer : IDisposable
                 ("pause", "yes"), ("aid", "no"), ("sid", "no"), ("sub-auto", "no"), ("hwdec", "no"), ("hr-seek", "no"),
                 ("vf", $"scale={PixelWidth}:-2"), ("screenshot-format", "jpg"), ("screenshot-jpeg-quality", "70"),
                 // 预览会话始终暂停，只需定位点附近的数据；默认的预读会持续下载，与主播放抢带宽。
-                ("demuxer-readahead-secs", "0"), ("demuxer-max-bytes", "16MiB"), ("demuxer-max-back-bytes", "0")
+                ("cache", "no"), ("demuxer-readahead-secs", "0"), ("demuxer-max-bytes", "16MiB"), ("demuxer-max-back-bytes", "0")
             })
             {
                 session.SetProperty(name, value);
             }
+            // 快速软解关键帧提取，减少预览帧延迟与 CPU 占用。
+            session.TrySetProperty("vd-lavc-fast", "yes");
+            session.TrySetProperty("vd-lavc-skiploopfilter", "nonkey");
+            session.TrySetProperty("vd-lavc-threads", "2");
             session.Command("loadfile", source.IsFile ? source.LocalPath : source.AbsoluteUri);
             if (!WaitFor(session, MpvEvent.FileLoaded, OpenTimeout, generation)) throw new InvalidOperationException("预览片源打开超时。");
         }

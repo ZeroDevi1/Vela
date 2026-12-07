@@ -107,7 +107,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         VrEnabled = !VrEnabled;
         VrView = new VRViewState();
         ApplyVr();
-        ShowMessage(VrEnabled ? "VR 转平面：拖动转视角，Ctrl + 滚轮缩放" : "已关闭 VR 转平面", seconds: 1.5);
+        ShowMessage(VrEnabled ? "VR 转平面：拖动/WASD 转视角，滚轮缩放，R 重置" : "已关闭 VR 转平面", seconds: 2.0);
     }
 
     /// <summary>手动指定 VR 排布并开启转平面。</summary>
@@ -118,7 +118,17 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         VrView = new VRViewState();
         VrEnabled = true;
         ApplyVr();
-        ShowMessage($"VR 转平面：{layout.DisplayName}", seconds: 1.5);
+        ShowMessage($"VR 转平面：{layout.DisplayName} · 拖动/WASD 转视角，滚轮缩放", seconds: 2.0);
+    }
+
+    /// <summary>关闭 VR 转平面并恢复原画面变换。</summary>
+    public void DisableVr()
+    {
+        if (!VrEnabled) return;
+        VrEnabled = false;
+        VrView = new VRViewState();
+        ApplyVr();
+        ShowMessage("已关闭 VR 转平面", seconds: 1.5);
     }
 
     /// <summary>拖动转视角。</summary>
@@ -131,12 +141,38 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         _vrDirty = true;
     }
 
+    /// <summary>按角度步进转动视角（键盘 WASD / IJKL）；正值向右 / 向上。</summary>
+    public void RotateVr(double deltaYaw, double deltaPitch)
+    {
+        if (!VrEnabled || EffectiveVrLayout is not { } layout) return;
+        VrView = VrView.Rotate(deltaYaw, deltaPitch, layout);
+        _vrDirty = true;
+    }
+
     /// <summary>缩放视场角；<paramref name="scale"/> 大于 1 放大。</summary>
-    public void ZoomVr(double scale)
+    public void ZoomVr(double scale, bool showHud = false)
     {
         if (!VrEnabled) return;
         VrView = VrView.Zoom(scale);
         _vrDirty = true;
+        if (showHud) ShowMessage($"VR 视野 {VrView.OutputFov:0}°", GlyphZoom, seconds: 1.0);
+    }
+
+    /// <summary>直接设定输出视场角（度），供 VR 面板滑块实时调节。</summary>
+    public void SetVrFov(double fov)
+    {
+        if (!VrEnabled) return;
+        VrView = VrView with { OutputFov = Math.Clamp(fov, VRViewport.MinOutputFov, VRViewport.MaxOutputFov) };
+        _vrDirty = true;
+    }
+
+    /// <summary>重置 VR 视角到正前方与默认视场角。</summary>
+    public void ResetVrView()
+    {
+        if (!VrEnabled) return;
+        VrView = new VRViewState();
+        ApplyVr();
+        ShowMessage("VR 视角已重置", GlyphZoom, seconds: 1.2);
     }
 
     /// <summary>把拖动 / 缩放累积的视角变化交给内核；没有变化时不做任何事。</summary>

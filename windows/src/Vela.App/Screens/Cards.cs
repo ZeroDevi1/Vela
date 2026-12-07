@@ -61,6 +61,7 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
             PlaceholderGlyph = "",
             Open = () => OpenItem(item),
             Play = PlayAction(item),
+            AlwaysShowPlayButton = app.LibraryPreferences.ShowPlayButton,
             Menu = () => Menu(item)
         };
     }
@@ -111,7 +112,7 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
         var menu = new MenuFlyout();
         if (app.CanPlay && item.Kind.IsPlayable())
         {
-            var play = new MenuFlyoutItem { Text = "播放", Icon = new FontIcon { Glyph = "" } };
+            var play = new MenuFlyoutItem { Text = "播放", Icon = new FontIcon { Glyph = "\uF5B0" } };
             play.Click += (_, _) => app.Play(PlaybackRequest.ForItem(item));
             var restart = new MenuFlyoutItem { Text = "从头开始播放", Icon = new FontIcon { Glyph = "" } };
             restart.Click += (_, _) => app.Play(PlaybackRequest.ForItem(item, new PlaybackOptions { StartFromBeginning = true }));

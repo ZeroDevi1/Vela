@@ -41,6 +41,8 @@ public sealed record MediaCardData
     public Action? Open { get; init; }
     /// <summary>空格与悬停「播放」按钮；null 表示不可播放，不显示播放按钮。</summary>
     public Action? Play { get; init; }
+    /// <summary>是否在画面中央常驻显示直接播放按钮（对应媒体库配置「继续观看显示直接播放按钮」）。</summary>
+    public bool AlwaysShowPlayButton { get; init; }
     /// <summary>右键与悬停「更多」的菜单；null 表示没有菜单。每次打开时调用，反映条目的最新状态。</summary>
     public Func<MenuFlyout>? Menu { get; init; }
 }
@@ -64,14 +66,57 @@ public sealed partial class MediaCard : Button
 {
     private readonly RemoteImage _image = new();
     private readonly Grid _artwork = new() { CornerRadius = new CornerRadius(VelaTheme.CardRadius) };
-    private readonly Border _progressTrack = new() { Height = 4, VerticalAlignment = VerticalAlignment.Bottom, Style = VelaStyles.ProgressTrack };
-    /// <summary>已播段，颜色为系统强调色。</summary>
+    private readonly Border _progressTrack = new()
+    {
+        Height = 4, Margin = new Thickness(6, 0, 6, 6), VerticalAlignment = VerticalAlignment.Bottom, Style = VelaStyles.ProgressTrack
+    };
+    /// <summary>已播段，品牌模式下为品牌蓝胶囊渐变，跟随系统时为系统强调色。</summary>
     private readonly Border _progressFill = new() { HorizontalAlignment = HorizontalAlignment.Left, Style = VelaStyles.ProgressFill };
+    private readonly Button _centerPlayButton = new()
+    {
+        Content = new FontIcon { Glyph = "\uF5B0", FontSize = 18 },
+        Style = VelaStyles.OverlayButton, Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        RequestedTheme = ElementTheme.Dark, Visibility = Visibility.Collapsed, IsTabStop = false
+    };
+    /// <summary>常驻微弱顶缘反光描边，让暗色海报与深海背景之间保有精致分层。</summary>
+    private readonly Border _restingBorder = new()
+    {
+        CornerRadius = new CornerRadius(VelaTheme.CardRadius),
+        BorderThickness = new Thickness(1),
+        IsHitTestVisible = false,
+        BorderBrush = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(0, 1),
+            GradientStops =
+            {
+                new GradientStop { Color = Windows.UI.Color.FromArgb(0x2A, 0xFF, 0xFF, 0xFF), Offset = 0 },
+                new GradientStop { Color = Windows.UI.Color.FromArgb(0x0A, 0xFF, 0xFF, 0xFF), Offset = 1 }
+            }
+        }
+    };
+    /// <summary>底沿轻柔渐变暗角，托起进度条与金星评分。</summary>
+    private readonly Border _bottomVignette = new()
+    {
+        Height = 40, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+        Background = new LinearGradientBrush
+        {
+            StartPoint = new Windows.Foundation.Point(0.5, 0),
+            EndPoint = new Windows.Foundation.Point(0.5, 1),
+            GradientStops =
+            {
+                new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x05, 0x07, 0x0C), Offset = 0 },
+                new GradientStop { Color = Windows.UI.Color.FromArgb(0xA6, 0x05, 0x07, 0x0C), Offset = 1 }
+            }
+        }
+    };
     /// <summary>悬停 / 键盘焦点时的描边，叠在画面最上层。</summary>
     private readonly Border _hoverStroke = new() { Style = VelaStyles.ImageHoverStroke, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Border _topRight = Badge(HorizontalAlignment.Right, VerticalAlignment.Top);
     private readonly Border _topLeft = Badge(HorizontalAlignment.Left, VerticalAlignment.Top);
-    private readonly Border _bottomRight = Badge(HorizontalAlignment.Right, VerticalAlignment.Bottom);
+    private readonly Border _ratingBadge;
+    private readonly TextBlock _ratingLabel = VelaStyles.SingleLine("", VelaStyles.Caption);
     private readonly FontIcon _playedMark = new()
     {
         Glyph = "\uEC61", FontSize = 20, Margin = new Thickness(6), RequestedTheme = ElementTheme.Dark,
@@ -82,7 +127,7 @@ public sealed partial class MediaCard : Button
         Style = VelaStyles.ImageBadge, Padding = new Thickness(2), RequestedTheme = ElementTheme.Dark,
         HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed
     };
-    private readonly Button _playButton = OverlayButton("\uE768", "播放");
+    private readonly Button _playButton = OverlayButton("\uF5B0", "播放");
     private readonly Button _moreButton = OverlayButton("\uE712", "更多");
     private readonly TextBlock _title = VelaStyles.SingleLine("", VelaStyles.BodyStrong);
     private readonly TextBlock _subtitle = VelaStyles.SingleLine("", VelaStyles.CaptionSecondary);
@@ -100,10 +145,37 @@ public sealed partial class MediaCard : Button
         Resources["ButtonBackgroundPointerOver"] = Background;
         Resources["ButtonBackgroundPressed"] = Background;
 
+        _ratingLabel.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        _ratingBadge = new Border
+        {
+            Style = VelaStyles.ImageBadge,
+            RequestedTheme = ElementTheme.Dark,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Visibility = Visibility.Collapsed,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 3,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new FontIcon
+                    {
+                        Glyph = "\uE735",
+                        FontSize = 10,
+                        Foreground = new SolidColorBrush(VelaTheme.RatingGold),
+                        VerticalAlignment = VerticalAlignment.Center
+                    },
+                    _ratingLabel
+                }
+            }
+        };
+
         _progressTrack.Child = _progressFill;
         _hoverActions.Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _playButton, _moreButton } };
-        _title.Margin = new Thickness(0, 6, 0, 0);
-        foreach (var layer in (UIElement[])[_image, _progressTrack, _topLeft, _bottomRight, _topRight, _playedMark, _hoverStroke, _hoverActions])
+        _title.Margin = new Thickness(0, 8, 0, 0);
+        foreach (var layer in (UIElement[])[_image, _bottomVignette, _progressTrack, _topLeft, _ratingBadge, _topRight, _playedMark, _centerPlayButton, _restingBorder, _hoverStroke, _hoverActions])
         {
             _artwork.Children.Add(layer);
         }
@@ -111,10 +183,15 @@ public sealed partial class MediaCard : Button
 
         Click += (_, _) => _data?.Open?.Invoke();
         _playButton.Click += (_, _) => _data?.Play?.Invoke();
+        _centerPlayButton.Click += (_, _) => _data?.Play?.Invoke();
+        AutomationProperties.SetName(_centerPlayButton, "直接播放");
+        ToolTipService.SetToolTip(_centerPlayButton, "直接播放");
         _moreButton.Click += (_, _) => _data?.Menu?.Invoke().ShowAt(_moreButton);
         ContextRequested += OnContextRequested;
         PointerEntered += (_, _) => SetHover(pointerOver: true);
         PointerExited += (_, _) => SetHover(pointerOver: false);
+        PointerPressed += (_, _) => VelaMotion.SpringScale(_artwork, 0.975f, 0.8f, 32);
+        PointerReleased += (_, _) => VelaMotion.SpringScale(_artwork, _pointerOver ? 1.028f : 1.0f);
         GotFocus += (_, _) => UpdateHoverActions();
         LostFocus += (_, _) => UpdateHoverActions();
         // 空格默认等同点按；这里先截下来用于播放。
@@ -154,7 +231,7 @@ public sealed partial class MediaCard : Button
         Width = width;
         _artwork.Width = width;
         _artwork.Height = data.Shape == MediaCardShape.Poster ? width * 1.5 : width * 9 / 16;
-        _progressFill.Width = width * Progress(data);
+        _progressFill.Width = Math.Max(0, width - 12) * Progress(data);
     }
 
     /// <summary>进度条显示的比例 0...1；没有进度时为 0。</summary>
@@ -176,7 +253,10 @@ public sealed partial class MediaCard : Button
         _playedMark.Visibility = data.Caption is null && unplayed is null && data.IsPlayed && PosterDisplayOptions.ShowPlayedMark
             ? Visibility.Visible : Visibility.Collapsed;
         SetBadge(_topLeft, data.VersionCount > 1 ? $"{data.VersionCount} 版本" : null);
-        SetBadge(_bottomRight, PosterDisplayOptions.ShowRating && data.Rating is > 0 and var rating ? rating.ToString("F1") : null);
+        var showRating = PosterDisplayOptions.ShowRating && data.Rating is > 0;
+        _ratingLabel.Text = showRating ? $"{data.Rating!.Value:F1}" : "";
+        _ratingBadge.Visibility = showRating ? Visibility.Visible : Visibility.Collapsed;
+        _bottomVignette.Visibility = progress > 0 || showRating ? Visibility.Visible : Visibility.Collapsed;
 
         var centered = data.Shape == MediaCardShape.Landscape || PosterDisplayOptions.TitleCentered;
         _title.Text = data.Title;
@@ -185,6 +265,7 @@ public sealed partial class MediaCard : Button
         _subtitle.TextAlignment = _title.TextAlignment;
         _subtitle.Visibility = string.IsNullOrEmpty(data.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
 
+        _centerPlayButton.Visibility = data.AlwaysShowPlayButton && data.Play is not null ? Visibility.Visible : Visibility.Collapsed;
         _playButton.Visibility = data.Play is null ? Visibility.Collapsed : Visibility.Visible;
         _moreButton.Visibility = data.Menu is null ? Visibility.Collapsed : Visibility.Visible;
         UpdateHoverActions();
@@ -208,6 +289,8 @@ public sealed partial class MediaCard : Button
         var hasActions = _data is { Play: not null } or { Menu: not null };
         _hoverStroke.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
         _hoverActions.Visibility = hasActions && active ? Visibility.Visible : Visibility.Collapsed;
+        // 纯 GPU 合成层微浮弹簧（不触发布局重算、不推挤相邻卡片）。
+        VelaMotion.SpringScale(_artwork, active ? 1.028f : 1.0f);
     }
 
     private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)

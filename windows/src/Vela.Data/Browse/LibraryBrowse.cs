@@ -128,7 +128,7 @@ public static class LibraryBrowse
 
     /// <summary>媒体库「推荐」分段：本库继续观看、接下来、最近添加、评分最高、随机发现。单行失败只少一行。</summary>
     public static async Task<IReadOnlyList<RecommendationRow>> RecommendationsAsync(
-        MediaServerClient client, MediaItem library, int limit = 16, CancellationToken cancellationToken = default)
+        MediaServerClient client, MediaItem library, int limit = 16, CancellationToken cancellationToken = default, bool mergeVersions = true)
     {
         var types = ItemTypes(library);
         async Task<IReadOnlyList<MediaItem>> Try(Func<Task<IReadOnlyList<MediaItem>>> load)
@@ -170,7 +170,7 @@ public static class LibraryBrowse
         [
             .. candidates
                 .Where(row => row.Items.Count > 0)
-                .Select(row => new RecommendationRow(row.Title, row.Landscape ? row.Items : MediaItemMerger.Merge(row.Items), row.Landscape))
+                .Select(row => new RecommendationRow(row.Title, row.Landscape || !mergeVersions ? row.Items : MediaItemMerger.Merge(row.Items), row.Landscape))
         ];
     }
 }
@@ -181,7 +181,7 @@ public static class LibraryBrowse
 /// </summary>
 /// <param name="fetchPage">取一页：参数为起始偏移与页大小。</param>
 /// <param name="pageSize">每页条目数。</param>
-public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task<ItemPage>> fetchPage, int pageSize = 60) : ObservableObject
+public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task<ItemPage>> fetchPage, int pageSize = 60, bool mergeVersions = true) : ObservableObject
 {
     private CancellationTokenSource? _loading;
 
@@ -211,9 +211,9 @@ public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task
     public bool HasMore => FetchedCount == 0 ? !LoadedOnce : FetchedCount < Total;
 
     /// <summary>为 <see cref="MediaServerClient.ItemsAsync(ItemQuery, CancellationToken)"/> 的查询建立分页列表。</summary>
-    public static PagedItemList ForQuery(MediaServerClient client, ItemQuery template, LibrarySort sort, bool? played, int pageSize = 60) =>
+    public static PagedItemList ForQuery(MediaServerClient client, ItemQuery template, LibrarySort sort, bool? played, int pageSize = 60, bool mergeVersions = true) =>
         new((start, limit, token) => client.ItemsAsync(
-            template with { SortBy = sort.Field, SortDescending = sort.Descending, StartIndex = start, Limit = limit, IsPlayed = played }, token), pageSize);
+            template with { SortBy = sort.Field, SortDescending = sort.Descending, StartIndex = start, Limit = limit, IsPlayed = played }, token), pageSize, mergeVersions);
 
     /// <summary>清空并从第一页重新加载。</summary>
     public async Task ReloadAsync()
@@ -239,8 +239,9 @@ public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task
         {
             var page = await fetchPage(FetchedCount, pageSize, source.Token);
             if (source.IsCancellationRequested) return;
-            // 多个文件可能跨页，因此对全部条目重新合并。
-            Items = MediaItemMerger.Merge([.. Items, .. page.Items]);
+            // 多个文件可能跨页，因此启用合并时对全部条目重新合并。
+            IReadOnlyList<MediaItem> combined = [.. Items, .. page.Items];
+            Items = mergeVersions ? MediaItemMerger.Merge(combined) : combined;
             FetchedCount += page.Items.Count;
             // 服务器不返回总数时以已取到的数量为准；本页为空说明已到末尾。
             Total = page.Items.Count == 0 ? FetchedCount : Math.Max(page.Total, FetchedCount);

@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="Vela">
     <Window.SystemBackdrop>
-        <MicaBackdrop />
+        <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
     <!-- 快捷键挂在根元素上，焦点在窗口内任意位置都生效；Hidden 避免根元素出现快捷键提示。 -->
     <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
@@ -33,16 +33,38 @@
                 <ImageIconSource ImageSource="ms-appx:///Assets/vela-app-icon.png" />
             </TitleBar.IconSource>
             <TitleBar.Content>
-                <!-- 输入即搜索（进入搜索页）；没有服务器时禁用。 -->
-                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索电影、剧集、单集" QueryIcon="Find"
-                                Width="240" VerticalAlignment="Center"
-                                AutomationProperties.Name="搜索" ToolTipService.ToolTip="搜索（Ctrl+F）"
-                                TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted" />
+                <!-- 宽窗口显示搜索框，窄窗口（<= 640 DIP）收拢为搜索图标按钮，避免挤压。 -->
+                <Grid VerticalAlignment="Center">
+                    <AutoSuggestBox x:Name="SearchBox" PlaceholderText="搜索电影、剧集、单集" QueryIcon="Find"
+                                    Width="240" CornerRadius="16" VerticalAlignment="Center"
+                                    AutomationProperties.Name="搜索" ToolTipService.ToolTip="搜索（Ctrl+F）"
+                                    TextChanged="OnSearchTextChanged" QuerySubmitted="OnSearchSubmitted" />
+                    <Button x:Name="CompactSearchButton" Style="{StaticResource VelaIconButtonStyle}"
+                            VerticalAlignment="Center" Visibility="Collapsed"
+                            AutomationProperties.Name="搜索" ToolTipService.ToolTip="搜索（Ctrl+F）">
+                        <FontIcon Glyph="&#xE721;" FontSize="15" />
+                        <Button.Flyout>
+                            <Flyout Placement="Bottom">
+                                <AutoSuggestBox x:Name="CompactSearchBox" PlaceholderText="搜索电影、剧集、单集" QueryIcon="Find"
+                                                Width="280" AutomationProperties.Name="搜索"
+                                                TextChanged="OnSearchTextChanged" QuerySubmitted="OnCompactSearchSubmitted" />
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                </Grid>
             </TitleBar.Content>
             <TitleBar.RightHeader>
-                <Button x:Name="ServerButton" Style="{StaticResource VelaIconButtonStyle}" VerticalAlignment="Center" Margin="0,0,8,0"
-                        AutomationProperties.Name="服务器" ToolTipService.ToolTip="服务器">
-                    <FontIcon x:Name="ServerButtonIcon" Glyph="&#xE977;" FontSize="16" />
+                <Button x:Name="ServerButton" Style="{StaticResource VelaSubtleButtonStyle}" Height="30" CornerRadius="15"
+                        Background="#14FFFFFF" BorderBrush="#26FFFFFF" BorderThickness="1"
+                        Padding="10,0,10,0" VerticalAlignment="Center" Margin="0,0,8,0"
+                        AutomationProperties.Name="服务器" ToolTipService.ToolTip="切换或管理服务器">
+                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                        <Ellipse x:Name="ServerOnlineDot" Width="7" Height="7" Fill="#4CAF50" VerticalAlignment="Center" />
+                        <FontIcon x:Name="ServerButtonIcon" Glyph="&#xE977;" FontSize="13" Visibility="Collapsed" />
+                        <TextBlock x:Name="ServerButtonLabel" Style="{StaticResource CaptionTextBlockStyle}" FontWeight="SemiBold"
+                                   MaxWidth="140" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        <FontIcon Glyph="&#xE70D;" FontSize="9" Opacity="0.7" VerticalAlignment="Center" />
+                    </StackPanel>
                     <Button.Flyout>
                         <MenuFlyout Placement="BottomEdgeAlignedRight">
                             <MenuFlyoutItem x:Name="EditServerMenuItem" Text="编辑当前服务器…" Click="OnEditActiveServer">
@@ -87,10 +109,10 @@
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
             <Grid x:Name="ContentHost" SizeChanged="OnContentSizeChanged">
-                <!-- 系统内容层的外观（底色、左上圆角、描边），从标题栏下方开始；延伸到标题栏下的头图盖在它上面。 -->
-                <Border x:Name="ContentLayer" Margin="0,48,0,0" CornerRadius="8,0,0,0" BorderThickness="1,1,0,0"
-                        Background="{ThemeResource LayerFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <!-- 影院深海半透主画布（深色 #0B0E16 / 浅色 #F4F7FC 透出 MicaAlt，不发灰），延伸到标题栏下的头图盖在它上面。 -->
+                <Border x:Name="ContentLayer" Margin="0,48,0,0" CornerRadius="12,0,0,0" BorderThickness="1,1,0,0"
+                        Background="{ThemeResource VelaCanvasSurfaceBrush}"
+                        BorderBrush="{ThemeResource VelaCanvasBorderBrush}" />
                 <!-- 各标签的 Frame 由代码按需创建并叠放在这里，只显示当前标签。 -->
                 <Grid x:Name="TabHost" />
 

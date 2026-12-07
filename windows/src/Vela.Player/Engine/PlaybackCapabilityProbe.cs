@@ -1,5 +1,7 @@
 using Vela.Core;
+using Windows.Media.Audio;
 using Windows.Media.Core;
+using Windows.Media.Render;
 
 namespace Vela.Player;
 
@@ -22,6 +24,14 @@ public static class PlaybackCapabilityProbe
 
     /// <summary>系统解码器探测结果；启动后由 <see cref="ProbeSystemDecodersAsync"/> 填写，之前为 null。只在界面线程写入。</summary>
     public static SystemDecoders? Decoders { get; private set; }
+    /// <summary>默认音频渲染端点的声道数（经 WinRT AudioGraph / WASAPI 读取）；未探测或失败时为 null。</summary>
+    public static int? MaxAudioChannels { get; private set; }
+    /// <summary>默认音频渲染端点的采样率（Hz）。</summary>
+    public static int? AudioSampleRate { get; private set; }
+
+    public static string AudioEndpointSummary() => MaxAudioChannels is { } channels
+        ? $"{channels} 声道{(AudioSampleRate is { } hz ? $" · {hz / 1000.0:0.#} kHz" : "")}（杜比 / DTS 直通需在音频设置中手动开启并连接对应接收器）"
+        : "默认音频输出（尚未检测到多声道信息；直通需连接支持的功放 / 回音壁）";
 
     public static PlaybackCapabilities For(PlaybackEngineKind kind, MpvRenderer renderer = MpvRenderer.HighQuality) => kind switch
     {
@@ -51,7 +61,27 @@ public static class PlaybackCapabilityProbe
             }
         }
         Decoders = new SystemDecoders(await HasDecoder(CodecSubtypes.VideoFormatHevc), await HasDecoder(Av1Subtype));
+        await ProbeAudioEndpointAsync();
         return Decoders;
+    }
+
+    /// <summary>查询 Windows 默认音频渲染端点的通道数与采样率，供设置页「本机能力」展示；失败静默回退。</summary>
+    public static async Task ProbeAudioEndpointAsync()
+    {
+        try
+        {
+            var settings = new AudioGraphSettings(AudioRenderCategory.Media);
+            var created = await AudioGraph.CreateAsync(settings);
+            if (created.Status != AudioGraphCreationStatus.Success || created.Graph is null) return;
+            using var graph = created.Graph;
+            var props = graph.EncodingProperties;
+            if (props.ChannelCount > 0) MaxAudioChannels = (int)props.ChannelCount;
+            if (props.SampleRate > 0) AudioSampleRate = (int)props.SampleRate;
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            // 无音频设备或服务不可用时保留 null。
+        }
     }
 
     /// <summary>窗口所在的显示器当前是否以 HDR 输出（Windows 设置里「使用 HDR」已开启）。取不到时为 false。</summary>

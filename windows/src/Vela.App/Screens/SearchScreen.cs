@@ -9,24 +9,23 @@ using Vela.Network;
 namespace Vela.App;
 
 /// <summary>
-/// 聚合搜索（输入框在主窗口标题栏，经 <see cref="Search"/> 传入关键词）：同时搜索所有非私密服务器，结果按电影 / 剧集 / 单集分类、按标题与关键词的匹配程度排序；单个源失败单独提示。
-/// 未输入时显示当前服务器的随机推荐（私密服务器不显示：搜索页是跨服务器入口）。
-/// 另外搜索 TMDB（已配置凭据时）与豆瓣（经 MoviePilot，已连接时）：这两类是目录条目，进入目录详情后再按 provider id 匹配服务器资源。
+/// 搜索页（遵循决策 D2 与 specs/ia-and-settings.md §4）：
+/// 默认聚焦「当前服务器」高响应单服检索，顶部提供范围切换可扩展至「全部来源（非私密服务器 + TMDB + 豆瓣）」；
+/// 未输入时展示当前服务器的 Vela 沉浸式随机推荐展台（私密服务器不展示推荐）。
 /// </summary>
 internal sealed class SearchScreen : Screen
 {
-    /// <summary>输入停顿多久后再搜索，避免每个字符都打到所有服务器。</summary>
+    private enum SearchScope { CurrentServer, AllSources }
+
     private static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(350);
-    /// <summary>未输入时推荐的条目数。</summary>
     private const int SuggestionLimit = 10;
 
     private readonly StackPanel _results = new() { Spacing = VelaTheme.SpacingXL };
     private readonly HashSet<SearchKind> _kinds = [.. Enum.GetValues<SearchKind>()];
+    private SearchScope _scope = SearchScope.CurrentServer;
     private IReadOnlyList<FederatedSearchSection> _sections = [];
-    /// <summary>TMDB 结果；未配置或尚未搜索为 null。失败原因在 <see cref="_tmdbError"/>。</summary>
     private IReadOnlyList<CatalogTitle>? _tmdb;
     private string? _tmdbError;
-    /// <summary>豆瓣结果；未连接 MoviePilot 或尚未搜索为 null。失败原因在 <see cref="_doubanError"/>。</summary>
     private IReadOnlyList<DoubanTitle>? _douban;
     private string? _doubanError;
     private IReadOnlyList<MediaItem>? _suggestions;
@@ -34,19 +33,17 @@ internal sealed class SearchScreen : Screen
     private string _query = "";
     private bool _searching;
     private CancellationTokenSource? _searchSource;
+    private Border? _ambientGlow;
+    private Windows.UI.Color? _ambientTone;
 
     public override string Title => "搜索";
 
-    /// <summary>联想词变化时通知输入框所在的外壳；null 表示清空。</summary>
     public Action<IReadOnlyList<string>?>? CompletionsChanged { get; init; }
 
-    /// <summary>按关键词搜索。</summary>
-    /// <param name="immediate">false 时等输入停顿 <see cref="Debounce"/> 后再搜索；true（回车提交）立即搜索。</param>
     public void Search(string text, bool immediate) => _ = SearchAsync(text, immediate ? TimeSpan.Zero : Debounce);
 
     public override void Appeared()
     {
-        // 切换服务器后推荐随之更换。
         if (_suggestionsServerId != App.Servers.ActiveServer?.Id) _ = LoadSuggestionsAsync();
     }
 
@@ -61,7 +58,8 @@ internal sealed class SearchScreen : Screen
         {
             var (page, _) = await TryLoad(() => client.ItemsAsync(new ItemQuery
             {
-                IncludeItemTypes = ["Movie", "Series"], Recursive = true, SortBy = ItemSortField.Random, Limit = SuggestionLimit
+                IncludeItemTypes = ["Movie", "Series"], Recursive = true, SortBy = ItemSortField.Random, Limit = SuggestionLimit,
+                ImageTypes = ["Backdrop"]
             }));
             if (_suggestionsServerId != server.Id) return;
             _suggestions = page?.Items ?? [];
@@ -71,6 +69,16 @@ internal sealed class SearchScreen : Screen
             _suggestions = [];
         }
         UpdateResults();
+    }
+
+    private IReadOnlyList<FederatedSearchSource> ActiveSearchSources()
+    {
+        if (_scope == SearchScope.AllSources) return App.SearchableSources;
+        if (App.Servers.ActiveServer is { } active && App.IsActiveServerAccessible && App.ActiveClient is { } client)
+        {
+            return [new FederatedSearchSource(active.Id, active.DisplayName, client)];
+        }
+        return [];
     }
 
     private async Task SearchAsync(string text, TimeSpan delay)
@@ -92,13 +100,14 @@ internal sealed class SearchScreen : Screen
             if (delay > TimeSpan.Zero) await Task.Delay(delay, source.Token);
             _searching = true;
             UpdateResults();
-            var servers = App.Search.SearchAsync(text, App.SearchableSources, cancellationToken: source.Token);
-            var tmdb = App.Catalog.Client is { } catalog ? Capture(() => catalog.SearchAsync(text, source.Token)) : null;
-            var douban = App.Subscriptions.IsConnected ? Capture(() => App.Subscriptions.SearchDoubanAsync(text, source.Token)) : null;
+            var sources = ActiveSearchSources();
+            var servers = App.Search.SearchAsync(text, sources, cancellationToken: source.Token);
+            var includeExternal = _scope == SearchScope.AllSources;
+            var tmdb = includeExternal && App.Catalog.Client is { } catalog ? Capture(() => catalog.SearchAsync(text, source.Token)) : null;
+            var douban = includeExternal && App.Subscriptions.IsConnected ? Capture(() => App.Subscriptions.SearchDoubanAsync(text, source.Token)) : null;
             var sections = await servers;
             var tmdbResult = tmdb is null ? default : await tmdb;
             var doubanResult = douban is null ? default : await douban;
-            // 期间用户继续输入时丢弃过期结果。
             if (source.IsCancellationRequested) return;
             _sections = sections;
             (_tmdb, _tmdbError) = tmdbResult;
@@ -113,7 +122,6 @@ internal sealed class SearchScreen : Screen
         }
     }
 
-    /// <summary>目录源单独捕获失败：一个来源失败只影响自己的分区。</summary>
     private static async Task<(IReadOnlyList<T>? Value, string? Error)> Capture<T>(Func<Task<IReadOnlyList<T>>> load)
     {
         try
@@ -129,15 +137,46 @@ internal sealed class SearchScreen : Screen
     protected override UIElement Build()
     {
         var stack = new StackPanel { Spacing = VelaTheme.SpacingL, Padding = new Thickness(0, VelaTheme.SpacingL, 0, VelaTheme.SpacingXL) };
-        // 结果容器在重建时复用，先从旧的父级摘下。
         (_results.Parent as Panel)?.Children.Remove(_results);
-        stack.Children.Add(Heading(Title));
+        stack.Children.Add(HeaderRow());
         stack.Children.Add(_results);
         UpdateResults();
-        return new ScrollViewer { Content = stack };
+
+        _ambientGlow = new Border { Height = 440, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+        ApplyAmbientGlow();
+        var root = new Grid { Children = { _ambientGlow, new ScrollViewer { Content = stack } } };
+        root.ActualThemeChanged += (_, _) => ApplyAmbientGlow();
+        return root;
     }
 
-    /// <summary>只重建结果区，不重建整页。</summary>
+    private Grid HeaderRow()
+    {
+        var serverName = App.Servers.ActiveServer?.DisplayName ?? "当前服务器";
+        var scopeBar = new VelaPillBar<SearchScope>(
+            [
+                (SearchScope.CurrentServer, $"当前服务器（{serverName}）"),
+                (SearchScope.AllSources, "全部来源（跨服 / 目录）")
+            ],
+            _scope,
+            selected =>
+            {
+                _scope = selected;
+                if (!string.IsNullOrWhiteSpace(_query)) _ = SearchAsync(_query, TimeSpan.Zero);
+            });
+        scopeBar.HorizontalAlignment = HorizontalAlignment.Right;
+
+        var grid = new Grid { Margin = new Thickness(PageMargin, 0, PageMargin, 0), ColumnSpacing = VelaTheme.SpacingL };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var title = VelaStyles.SingleLine(Title, VelaStyles.Title);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(scopeBar, 1);
+        scopeBar.HorizontalAlignment = HorizontalAlignment.Right;
+        grid.Children.Add(title);
+        grid.Children.Add(scopeBar);
+        return grid;
+    }
+
     private void UpdateResults()
     {
         _results.Children.Clear();
@@ -146,6 +185,7 @@ internal sealed class SearchScreen : Screen
             foreach (var section in SuggestionSections()) _results.Children.Add(section);
             return;
         }
+        SetAmbientTone(null);
         var ranked = SearchResults.Ranked(_sections, _query);
         if (_searching && _sections.Count == 0)
         {
@@ -155,7 +195,8 @@ internal sealed class SearchScreen : Screen
         var catalogEmpty = (_tmdb?.Count ?? 0) == 0 && (_douban?.Count ?? 0) == 0 && _tmdbError is null && _doubanError is null;
         if (ranked.Count == 0 && _sections.All(section => section.Error is null) && catalogEmpty)
         {
-            _results.Children.Add(Message("", $"没有找到「{_query}」", "换个关键词试试；搜索范围是所有非私密服务器。"));
+            var hint = _scope == SearchScope.CurrentServer ? "可切换到「全部来源」搜索其余非私密服务器及 TMDB / 豆瓣。" : "换个关键词试试；搜索范围是所有非私密服务器。";
+            _results.Children.Add(Message("\uE721", $"没有找到「{_query}」", hint));
             return;
         }
         _results.Children.Add(KindFilter());
@@ -188,10 +229,6 @@ internal sealed class SearchScreen : Screen
         if (_doubanError is { } doubanError) _results.Children.Add(Warning($"豆瓣：{doubanError}"));
     }
 
-    /// <summary>
-    /// 豆瓣条目 → 目录详情：只按豆瓣返回的 TMDB / IMDb id 换算，不按标题猜测。
-    /// 都没有（或 IMDb id 在 TMDB 找不到同类型条目）时说明原因，并可在浏览器打开豆瓣页面。
-    /// </summary>
     private async Task OpenDoubanAsync(DoubanTitle title)
     {
         if (title.TmdbId is { } tmdbId)
@@ -212,10 +249,7 @@ internal sealed class SearchScreen : Screen
                     return;
                 }
             }
-            catch (Exception error) when (error is TmdbException or ApiException)
-            {
-                // 换算失败与没有 id 一样处理：下面的对话框说明无法匹配。
-            }
+            catch (Exception error) when (error is TmdbException or ApiException) { }
         }
         if (XamlRoot is not { } root) return;
         var result = await new ContentDialog
@@ -227,7 +261,6 @@ internal sealed class SearchScreen : Screen
         if (result == ContentDialogResult.Primary) _ = Windows.System.Launcher.LaunchUriAsync(new Uri($"https://movie.douban.com/subject/{Uri.EscapeDataString(title.DoubanId)}/"));
     }
 
-    /// <summary>类型筛选（至少保留一项）。</summary>
     private StackPanel KindFilter()
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS, Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
@@ -259,11 +292,55 @@ internal sealed class SearchScreen : Screen
         }
         else if (_suggestions.Count == 0)
         {
-            yield return Message("", "聚合搜索", "同时搜索所有非私密服务器，以及 TMDB（已配置时）与豆瓣（已连接 MoviePilot 时）。");
+            SetAmbientTone(null);
+            yield return Message("\uE721", "沉浸式搜索", "在顶部搜索框输入片名、剧集或关键词；私密服务器不会出现在跨服推荐中。");
         }
         else
         {
-            yield return new MediaShelf("推荐", [.. _suggestions.Select(item => Cards.Poster(item))], PageMargin);
+            // 未输入时呈现 Vela 沉浸式随机推荐展台 + 列表卡片。
+            yield return new HeroCarousel(App, _suggestions, Cards.OpenItem, PlaySuggestionAsync, SetAmbientTone);
+            yield return new MediaShelf("随机发现", [.. _suggestions.Select(item => Cards.Poster(item))], PageMargin);
         }
+    }
+
+    private async Task PlaySuggestionAsync(MediaItem item)
+    {
+        if (!App.CanPlay) return;
+        if (item.Kind.IsPlayable())
+        {
+            App.Play(PlaybackRequest.ForItem(item));
+            return;
+        }
+        if (item.Kind == MediaItemKind.Series && App.Client(item.ServerId) is { } client)
+        {
+            try
+            {
+                var nextUp = await client.SeriesNextUpAsync(item.Id) ?? (await client.EpisodesAsync(item.Id)).FirstOrDefault();
+                if (nextUp is not null)
+                {
+                    App.Play(PlaybackRequest.ForItem(nextUp));
+                    return;
+                }
+            }
+            catch (ApiException) { }
+        }
+        Cards.OpenItem(item);
+    }
+
+    private void SetAmbientTone(Windows.UI.Color? tone)
+    {
+        _ambientTone = tone;
+        ApplyAmbientGlow();
+    }
+
+    private void ApplyAmbientGlow()
+    {
+        if (_ambientGlow is null) return;
+        if (_ambientTone is not { } tone)
+        {
+            _ambientGlow.Background = null;
+            return;
+        }
+        _ambientGlow.Background = AmbientToneHelper.CreateGlowBrush(tone, _ambientGlow.ActualTheme == ElementTheme.Light);
     }
 }

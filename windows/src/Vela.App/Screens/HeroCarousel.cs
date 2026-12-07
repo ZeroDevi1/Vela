@@ -7,220 +7,558 @@ using Microsoft.UI.Xaml.Media;
 using Vela.Core;
 using Vela.Data;
 using Vela.DesignSystem;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 
 namespace Vela.App;
 
 /// <summary>
-/// 首页轮播，两种样式（「海报」/「背景图」偏好）：
-/// 海报——一行竖版海报卡，一屏多张，自由横向滚动；
-/// 背景图——16:9 大图逐张翻页，宽版式铺满宽度，否则每张约占 80% 宽、露出相邻卡，下方的页码点
-/// （<see cref="PipsPager"/>）与滚动位置双向同步。
-/// 两种样式的高度都受窗口高度约束，使首屏能露出轮播下面的分区。
-/// 每张显示图片、Logo（没有时为标题）与「★ 评分 · 年份 · 类型 · 分级」。8 秒自动前进一张，到末尾回到第一张；
-/// 指针悬停时暂停。离开界面树后停止计时；系统关闭动画效果时不自动前进。
+/// Vela 原创影院展台（WinUI 3 / Fluent 2 原生表达）：
+/// 单画框全宽大圆角影院舞台（彻底消除多副本 ScrollViewer 露边错位），通过 GPU Composition 横滑淡入丝滑切卡；
+/// 局部左下与底沿暗角保持右上画面通透，左下承载 Logo / 标题、元数据、两行简介与品牌蓝/真磨砂胶囊操作坞；
+/// 右下角为磨砂玻璃切页胶囊，内嵌弹性拉伸胶囊页码点（与 Apple / Android Vela 视觉签名一致）。
 /// </summary>
 internal sealed partial class HeroCarousel : Grid
 {
-    /// <summary>自动翻页间隔，与 macOS 版一致。</summary>
     private static readonly TimeSpan AutoAdvance = TimeSpan.FromSeconds(8);
-    /// <summary>海报卡高度占窗口高度的比例及上下限（有效像素）。经验值：常见窗口高度下首屏还能露出下一个分区的卡片。</summary>
-    private const double PosterHeightFraction = 0.5, PosterMinHeight = 240, PosterMaxHeight = 560;
-    /// <summary>背景图样式的高度上限占窗口高度的比例，取值理由同上。</summary>
-    private const double BackdropHeightFraction = 0.55;
+    private static readonly TimeSpan TrailerDelay = TimeSpan.FromMilliseconds(1800);
+    private const double StageHeightFraction = 0.50;
 
-    private readonly StackPanel _track = new() { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM };
-    private readonly HorizontalPager _pager;
-    private readonly DispatcherTimer _timer = new() { Interval = AutoAdvance };
-    private readonly PipsPager _pips = new() { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, VelaTheme.SpacingXS, 0, 0) };
-    /// <summary>系统「动画效果」是否开启；关闭时不自动翻页，翻页不带过渡。创建时读取一次。</summary>
-    private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
-    /// <summary>代码正在按滚动位置更新页码点，忽略由此触发的 SelectedIndexChanged。</summary>
-    private bool _syncingPips;
-    /// <summary>海报样式；否则为背景图样式。</summary>
-    private readonly bool _poster;
-    /// <summary>背景图样式下是否铺满宽度（宽版式）。</summary>
-    private readonly bool _immersive;
+    private readonly AppModel _app;
+    private readonly IReadOnlyList<MediaItem> _items;
+    private readonly Action<MediaItem> _open;
+    private readonly Func<MediaItem, Task> _play;
+    private readonly Action<Windows.UI.Color?>? _onAmbientTone;
+    private readonly bool _wide;
     private readonly double _heightScale;
-    /// <summary>页面左右边距；海报样式的首尾卡片与之对齐。</summary>
     private readonly double _margin;
+    private readonly bool _animationsEnabled = new Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
+
+    private readonly Grid _stageFrame;
+    private readonly Grid _slideHost = new();
+    private readonly Grid _trailerLayer = new() { IsHitTestVisible = false };
+    private readonly StackPanel _dotsPanel = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+    private readonly List<Border> _dots = [];
+    private readonly Button _prevEdgeButton;
+    private readonly Button _nextEdgeButton;
+    private readonly DispatcherTimer _timer = new() { Interval = AutoAdvance };
+    private readonly DispatcherTimer _trailerTimer = new() { Interval = TrailerDelay };
+
+    private int _currentIndex;
     private bool _pointerOver;
-    /// <summary>已订阅 Changed（窗口尺寸变化）的界面根；未加载时为 null。</summary>
     private XamlRoot? _root;
+    private CancellationTokenSource? _toneCts;
+    private CancellationTokenSource? _trailerCts;
+    private MediaPlayer? _trailerPlayer;
+    private MediaPlayerElement? _trailerElement;
+    private bool _trailerPlaying;
 
-    private ScrollViewer Scroller => _pager.Scroller;
-
-    public HeroCarousel(AppModel app, IReadOnlyList<MediaItem> items, Action<MediaItem> open)
+    public HeroCarousel(
+        AppModel app, IReadOnlyList<MediaItem> items, Action<MediaItem> open, Func<MediaItem, Task> play,
+        Action<Windows.UI.Color?>? onAmbientTone = null)
     {
-        _poster = app.LibraryPreferences.HeroStyle == ArtworkStyle.Poster;
-        _immersive = !_poster && app.Layout.IsWide();
+        _app = app;
+        _items = items;
+        _open = open;
+        _play = play;
+        _onAmbientTone = onAmbientTone;
+        _wide = app.Layout.IsWide();
         _heightScale = app.LibraryPreferences.HeroSize.Scale();
         _margin = app.Layout.PageMargin();
-        foreach (var item in items) _track.Children.Add(Card(app, item, open, _poster));
-        _pager = new HorizontalPager(_track);
-        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        Children.Add(_pager);
-        if (!_poster)
+
+        var radius = _wide ? VelaTheme.StageRadius : VelaTheme.CardRadius;
+        var frameBorder = new Border
         {
-            Scroller.HorizontalSnapPointsType = SnapPointsType.MandatorySingle;
-            Scroller.HorizontalSnapPointsAlignment = SnapPointsAlignment.Center;
-        }
-        if (!_poster && items.Count > 1)
+            Style = VelaStyles.StageFrameBorder,
+            CornerRadius = new CornerRadius(radius),
+            IsHitTestVisible = false
+        };
+
+        _prevEdgeButton = EdgeNavButton("\uE76B", "上一部", HorizontalAlignment.Left, () => Step(-1));
+        _nextEdgeButton = EdgeNavButton("\uE76C", "下一部", HorizontalAlignment.Right, () => Step(1));
+        _prevEdgeButton.Opacity = 0;
+        _nextEdgeButton.Opacity = 0;
+
+        _stageFrame = new Grid
         {
-            _pips.NumberOfPages = items.Count;
-            Grid.SetRow(_pips, 1);
-            Children.Add(_pips);
-            _pips.SelectedIndexChanged += (sender, _) =>
-            {
-                if (!_syncingPips) ScrollTo(sender.SelectedPageIndex);
-            };
-            Scroller.ViewChanged += (_, _) => SyncPips();
+            Margin = new Thickness(_margin, 0, _margin, 0),
+            CornerRadius = new CornerRadius(radius),
+            Children = { _slideHost, _trailerLayer, frameBorder }
+        };
+
+        if (items.Count > 1)
+        {
+            _stageFrame.Children.Add(_prevEdgeButton);
+            _stageFrame.Children.Add(_nextEdgeButton);
+            _stageFrame.Children.Add(BuildPagerCapsule());
         }
 
-        SizeChanged += (_, _) => Arrange();
-        PointerEntered += (_, _) => _pointerOver = true;
-        PointerExited += (_, _) => _pointerOver = false;
-        _timer.Tick += (_, _) => Advance();
+        Children.Add(_stageFrame);
+
+        SizeChanged += (_, _) => ArrangeHeight();
+        PointerEntered += (_, _) =>
+        {
+            _pointerOver = true;
+            SetEdgeArrowsVisible(true);
+        };
+        PointerExited += (_, _) =>
+        {
+            _pointerOver = false;
+            SetEdgeArrowsVisible(false);
+        };
+
+        _timer.Tick += (_, _) =>
+        {
+            if (!_pointerOver && !_trailerPlaying && _items.Count > 1) Step(1);
+        };
+        _trailerTimer.Tick += (_, _) =>
+        {
+            _trailerTimer.Stop();
+            _ = TryStartTrailerAsync();
+        };
+
         Loaded += (_, _) =>
         {
-            // 窗口只改变高度时本控件的宽度不变，不触发 SizeChanged，须另行监听。
             _root = XamlRoot;
             if (_root is not null) _root.Changed += OnRootChanged;
-            Arrange();
-            if (_animationsEnabled) _timer.Start();
+            ArrangeHeight();
+            ShowSlide(0, direction: 0);
+            if (_animationsEnabled && items.Count > 1) _timer.Start();
         };
         Unloaded += (_, _) =>
         {
             if (_root is not null) _root.Changed -= OnRootChanged;
             _root = null;
             _timer.Stop();
+            StopTrailer();
+            _toneCts?.Cancel();
         };
     }
 
-    private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => Arrange();
+    private void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => ArrangeHeight();
 
-    /// <summary>按可用宽度与窗口高度确定卡片尺寸和两端留白。</summary>
-    private void Arrange()
+    private void ArrangeHeight()
     {
-        var width = ActualWidth;
-        // 尚未加载（无界面根）时不排版，Loaded 时会再排一次。
-        if (width <= 0 || XamlRoot is not { Size.Height: > 0 and var windowHeight }) return;
-        double cardWidth, height, side;
-        if (_poster)
-        {
-            height = Math.Round(Math.Clamp(windowHeight * PosterHeightFraction, PosterMinHeight, PosterMaxHeight) * _heightScale);
-            cardWidth = Math.Round(height * 2 / 3);
-            side = _margin;
-        }
-        else
-        {
-            var maxHeight = windowHeight * BackdropHeightFraction;
-            if (_immersive)
-            {
-                cardWidth = width;
-                height = Math.Min(Math.Min(width * 0.42, 620), maxHeight) * _heightScale;
-            }
-            else
-            {
-                // 保持 16:9：高度受限时卡片随之变窄，露出更多相邻卡。
-                height = Math.Min(Math.Min(width * 0.8, 1100) * 9 / 16, maxHeight) * _heightScale;
-                cardWidth = Math.Round(height * 16 / 9);
-            }
-            // 两端留白使第一张与最后一张也能居中。
-            side = (width - cardWidth) / 2;
-        }
-        _track.Padding = new Thickness(side, 0, side, 0);
-        foreach (var card in _track.Children.OfType<FrameworkElement>())
-        {
-            card.Width = cardWidth;
-            card.Height = height;
-        }
-        // 背景图样式的箭头逐张翻页；海报样式按可见宽度翻一屏。
-        _pager.PageStep = _poster ? null : cardWidth + _track.Spacing;
+        if (ActualWidth <= 0 || XamlRoot is not { Size.Height: > 0 and var windowHeight }) return;
+        var stageWidth = Math.Max(320, ActualWidth - _margin * 2);
+        var maxByWindow = windowHeight * StageHeightFraction;
+        var ideal = _wide ? Math.Min(stageWidth * 0.40, 500) : Math.Min(stageWidth * 0.56, 360);
+        _stageFrame.Height = Math.Round(Math.Clamp(Math.Min(ideal, maxByWindow), 260, 500) * _heightScale);
     }
 
-    /// <summary>相邻两张卡片的滚动距离；尚未布局时为 0。</summary>
-    private double Step => _track.Children.Count > 0 && ((FrameworkElement)_track.Children[0]).Width is > 0 and var width ? width + _track.Spacing : 0;
-
-    /// <summary>背景图样式下当前居中的卡片序号。</summary>
-    private int CurrentIndex => Step > 0 ? Math.Clamp((int)Math.Round(Scroller.HorizontalOffset / Step), 0, _track.Children.Count - 1) : 0;
-
-    private void ScrollTo(int index)
+    private void SetEdgeArrowsVisible(bool visible)
     {
-        if (Step > 0) Scroller.ChangeView(index * Step, null, null, disableAnimation: !_animationsEnabled);
+        if (_items.Count <= 1) return;
+        var opacity = visible ? 1f : 0f;
+        VelaMotion.FadeAndSlide(_prevEdgeButton, opacity, durationMs: 180);
+        VelaMotion.FadeAndSlide(_nextEdgeButton, opacity, durationMs: 180);
     }
 
-    private void SyncPips()
+    private Button EdgeNavButton(string glyph, string name, HorizontalAlignment alignment, Action click)
     {
-        var index = CurrentIndex;
-        if (_pips.SelectedPageIndex == index) return;
-        _syncingPips = true;
-        _pips.SelectedPageIndex = index;
-        _syncingPips = false;
-    }
-
-    /// <summary>自动前进一张；已到末尾（或全部可见）时回到开头。</summary>
-    private void Advance()
-    {
-        if (_pointerOver || _track.Children.Count <= 1 || Scroller.ViewportWidth <= 0 || Step <= 0) return;
-        var atEnd = Scroller.HorizontalOffset >= Scroller.ScrollableWidth - 1;
-        Scroller.ChangeView(atEnd ? 0 : Scroller.HorizontalOffset + Step, null, null, disableAnimation: !_animationsEnabled);
-    }
-
-    /// <param name="poster">true 用竖版海报图、文字居中；false 用背景图、文字居左。</param>
-    private static Button Card(AppModel app, MediaItem item, Action<MediaItem> open, bool poster)
-    {
-        var client = app.Client(item.ServerId);
-        var pixelWidth = poster ? 600 : 1600;
-        var picture = new RemoteImage("")
+        var button = new Button
         {
-            Source = client?.ImageUrl(item, poster ? MediaImageKind.Primary : MediaImageKind.Backdrop, pixelWidth), DecodePixelWidth = pixelWidth
+            Content = new FontIcon { Glyph = glyph, FontSize = 14 },
+            Style = VelaStyles.HeroCircleButton,
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(18),
+            HorizontalAlignment = alignment,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 14, 0),
+            RequestedTheme = ElementTheme.Dark
         };
-        var scrim = new Border { Background = VelaStyles.BottomScrim(poster ? 0.5 : 0.35, 0xCC) };
-        var alignment = poster ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-        // 文字压在遮罩上，固定取深色主题的前景色。
+        AutomationProperties.SetName(button, name);
+        ToolTipService.SetToolTip(button, name);
+        VelaMotion.AttachPressSpring(button);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private Border BuildPagerCapsule()
+    {
+        var visibleCount = Math.Min(_items.Count, 10);
+        for (var i = 0; i < visibleCount; i++)
+        {
+            var index = i;
+            var dot = new Border
+            {
+                Width = 6,
+                Height = 6,
+                CornerRadius = new CornerRadius(3),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF))
+            };
+            dot.Tapped += (_, _) =>
+            {
+                if (index != _currentIndex) ShowSlide(index, index > _currentIndex ? 1 : -1);
+            };
+            _dots.Add(dot);
+            _dotsPanel.Children.Add(dot);
+        }
+
+        var prev = PagerStepButton("\uE76B", "上一部", () => Step(-1));
+        var next = PagerStepButton("\uE76C", "下一部", () => Step(1));
+        return new Border
+        {
+            Style = VelaStyles.OverlayCard,
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(8, 5, 8, 5),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 22, 22),
+            RequestedTheme = ElementTheme.Dark,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { prev, _dotsPanel, next }
+            }
+        };
+    }
+
+    private static Button PagerStepButton(string glyph, string name, Action click)
+    {
+        var button = new Button
+        {
+            Content = new FontIcon { Glyph = glyph, FontSize = 10 },
+            Style = VelaStyles.IconButton,
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(12)
+        };
+        AutomationProperties.SetName(button, name);
+        ToolTipService.SetToolTip(button, name);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private void Step(int delta)
+    {
+        if (_items.Count <= 1) return;
+        var next = (_currentIndex + delta + _items.Count) % _items.Count;
+        ShowSlide(next, delta);
+    }
+
+    private void ShowSlide(int index, int direction)
+    {
+        if (_items.Count == 0) return;
+        _currentIndex = Math.Clamp(index, 0, _items.Count - 1);
+        StopTrailer();
+
+        var item = _items[_currentIndex];
+        var slide = BuildSlide(item);
+        _slideHost.Children.Clear();
+        _slideHost.Children.Add(slide);
+        if (direction != 0)
+        {
+            VelaMotion.SlideInHorizontal(slide, direction > 0 ? 28f : -28f, durationMs: 320);
+        }
+
+        UpdateDots();
+        _ = UpdateAmbientToneAsync(item);
+        ScheduleTrailer();
+    }
+
+    private void UpdateDots()
+    {
+        if (_dots.Count == 0) return;
+        var active = _items.Count > _dots.Count
+            ? (int)Math.Round((double)_currentIndex / Math.Max(1, _items.Count - 1) * (_dots.Count - 1))
+            : _currentIndex;
+        for (var i = 0; i < _dots.Count; i++)
+        {
+            var isCurrent = i == active;
+            _dots[i].Width = isCurrent ? 22 : 6;
+            _dots[i].Background = new SolidColorBrush(isCurrent
+                ? Colors.White
+                : Windows.UI.Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF));
+        }
+    }
+
+    private async Task UpdateAmbientToneAsync(MediaItem item)
+    {
+        if (_onAmbientTone is null) return;
+        _toneCts?.Cancel();
+        var cts = _toneCts = new CancellationTokenSource();
+        var client = _app.Client(item.ServerId);
+        var url = client?.ImageUrl(item, MediaImageKind.Backdrop, 200) ?? client?.ImageUrl(item, MediaImageKind.Primary, 200);
+        var tone = await AmbientToneHelper.ExtractAsync(_app.Images, url, cts.Token);
+        if (!cts.IsCancellationRequested) _onAmbientTone(tone);
+    }
+
+    private void ScheduleTrailer()
+    {
+        StopTrailer();
+        if (!_app.LibraryPreferences.AutoplayTrailers || _app.Network.IsMetered) return;
+        _trailerTimer.Start();
+    }
+
+    private async Task TryStartTrailerAsync()
+    {
+        if (!_app.LibraryPreferences.AutoplayTrailers || _app.Network.IsMetered || _items.Count == 0) return;
+        var capturedIndex = _currentIndex;
+        var item = _items[capturedIndex];
+        if (_app.Client(item.ServerId) is not { } client) return;
+
+        _trailerCts?.Cancel();
+        var cts = _trailerCts = new CancellationTokenSource();
+        try
+        {
+            var trailers = await client.LocalTrailersAsync(item.Id, cts.Token);
+            if (cts.IsCancellationRequested || trailers.Count == 0 || _currentIndex != capturedIndex) return;
+            var trailer = trailers[0];
+            var url = client.DirectStreamUrl(trailer.Id, trailer.Id, null, null);
+
+            var player = new MediaPlayer { IsMuted = true, AutoPlay = true };
+            player.MediaEnded += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_trailerPlayer != player) return;
+                StopTrailer();
+                Step(1);
+            });
+            player.MediaFailed += (_, _) => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_trailerPlayer == player) StopTrailer();
+            });
+            player.Source = MediaSource.CreateFromUri(url);
+            var element = new MediaPlayerElement { Stretch = Stretch.UniformToFill, AreTransportControlsEnabled = false };
+            element.SetMediaPlayer(player);
+
+            _trailerLayer.Children.Clear();
+            _trailerLayer.Children.Add(element);
+            _trailerPlayer = player;
+            _trailerElement = element;
+            _trailerPlaying = true;
+        }
+        catch (Exception error) when (error is Vela.Network.ApiException or OperationCanceledException or System.Runtime.InteropServices.COMException)
+        {
+            // 预告片不可用时静默保留静态剧照。
+        }
+    }
+
+    private void StopTrailer()
+    {
+        _trailerTimer.Stop();
+        _trailerCts?.Cancel();
+        _trailerCts = null;
+        _trailerPlaying = false;
+        _trailerLayer.Children.Clear();
+        if (_trailerElement is not null)
+        {
+            _trailerElement.SetMediaPlayer(null);
+            _trailerElement = null;
+        }
+        _trailerPlayer?.Dispose();
+        _trailerPlayer = null;
+    }
+
+    private Grid BuildSlide(MediaItem item)
+    {
+        var client = _app.Client(item.ServerId);
+        var picture = new RemoteImage("\uE714")
+        {
+            Source = client?.ImageUrl(item, MediaImageKind.Backdrop, 1920) ?? client?.ImageUrl(item, MediaImageKind.Primary, 1200),
+            DecodePixelWidth = 1920
+        };
+
+        // 局部左下与底沿暗角：保证右上 65% 画面通透鲜活，左下 Logo / 文字 / 玻璃操作坞高对比度。
+        var leftScrim = new Border
+        {
+            IsHitTestVisible = false,
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0, 0.55),
+                EndPoint = new Windows.Foundation.Point(_wide ? 0.58 : 0.72, 0.42),
+                GradientStops =
+                {
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xB8, 0x05, 0x07, 0x0C), Offset = 0 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x05, 0x07, 0x0C), Offset = 1 }
+                }
+            }
+        };
+        var bottomScrim = new Border
+        {
+            IsHitTestVisible = false,
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new Windows.Foundation.Point(0.5, 0.30),
+                EndPoint = new Windows.Foundation.Point(0.5, 1),
+                GradientStops =
+                {
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x05, 0x07, 0x0C), Offset = 0 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x6E, 0x05, 0x07, 0x0C), Offset = 0.55 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xDE, 0x05, 0x07, 0x0C), Offset = 1 }
+                }
+            }
+        };
+
         var info = new StackPanel
         {
-            Spacing = 6, Margin = new Thickness(poster ? VelaTheme.SpacingM : VelaTheme.SpacingXL), VerticalAlignment = VerticalAlignment.Bottom,
-            HorizontalAlignment = alignment, RequestedTheme = ElementTheme.Dark
+            Spacing = _wide ? 10 : 7,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(_wide ? 32 : 18, 16, _wide ? 210 : 18, _wide ? 26 : 18),
+            RequestedTheme = ElementTheme.Dark
         };
-        if (client?.LogoUrl(item, 480) is { } logoUrl)
+
+        if (client?.LogoUrl(item, 640) is { } logoUrl)
         {
             info.Children.Add(new RemoteImage("")
             {
-                Source = logoUrl, Stretch = Stretch.Uniform, Height = poster ? 56 : 72, MaxWidth = poster ? 200 : 320, HorizontalAlignment = alignment,
+                Source = logoUrl, Stretch = Stretch.Uniform,
+                Height = _wide ? 80 : 54, MaxWidth = _wide ? 340 : 220,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 Background = new SolidColorBrush(Colors.Transparent)
             });
         }
         else
         {
-            var title = VelaStyles.SingleLine(item.Name, poster ? VelaStyles.Subtitle : VelaStyles.Title);
-            title.HorizontalAlignment = alignment;
-            info.Children.Add(title);
+            info.Children.Add(new TextBlock
+            {
+                Text = item.Name,
+                Style = _wide ? VelaStyles.Title : VelaStyles.Subtitle,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
         }
-        var meta = VelaStyles.SingleLine(Meta(item), poster ? VelaStyles.CaptionSecondary : VelaStyles.BodySecondary);
-        meta.HorizontalAlignment = alignment;
-        info.Children.Add(meta);
 
-        var card = new Button
+        info.Children.Add(BuildMetadataRow(item));
+
+        if (!string.IsNullOrWhiteSpace(item.Overview))
         {
-            Padding = new Thickness(0), BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(VelaTheme.CardRadius),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch,
-            Content = new Grid { CornerRadius = new CornerRadius(VelaTheme.CardRadius), Children = { picture, scrim, info } }
+            info.Children.Add(new TextBlock
+            {
+                Text = item.Overview.Trim(),
+                Style = VelaStyles.BodySecondary,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = _wide ? 540 : 380,
+                Opacity = 0.88
+            });
+        }
+
+        info.Children.Add(BuildActionDock(item));
+
+        var slide = new Grid { Children = { picture, leftScrim, bottomScrim, info } };
+        slide.Tapped += (_, args) =>
+        {
+            if (IsInsideButton(args.OriginalSource, slide)) return;
+            _open(item);
         };
-        AutomationProperties.SetName(card, $"{item.Name}，{Meta(item)}");
-        card.Click += (_, _) => open(item);
-        return card;
+        AutomationProperties.SetName(slide, item.Name);
+        return slide;
     }
 
-    /// <summary>「★ 7.5 · 2020 · 科幻 / 冒险 · PG-13」，缺少的部分省略。</summary>
-    private static string Meta(MediaItem item)
+    private StackPanel BuildActionDock(MediaItem item)
     {
-        var parts = new List<string>();
-        if (item.CommunityRating is > 0 and var rating) parts.Add($"★ {rating:F1}");
-        if (item.ProductionYear is { } year) parts.Add(year.ToString());
-        if (item.Genres.Count > 0) parts.Add(string.Join(" / ", item.Genres.Take(2)));
-        if (!string.IsNullOrEmpty(item.OfficialRating)) parts.Add(item.OfficialRating);
-        return string.Join(" · ", parts);
+        var playIcon = new FontIcon { Glyph = "\uF5B0", FontSize = 13 };
+        var playSpinner = new ProgressRing { Width = 14, Height = 14, IsActive = false, Visibility = Visibility.Collapsed };
+        var playButton = new Button
+        {
+            Style = VelaStyles.HeroPrimaryButton,
+            IsEnabled = _app.CanPlay,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children = { playIcon, playSpinner, new TextBlock { Text = _wide ? "立即播放" : "播放", Style = VelaStyles.BodyStrong } }
+            }
+        };
+        AutomationProperties.SetName(playButton, $"立即播放 {item.Name}");
+        VelaMotion.AttachPressSpring(playButton);
+        playButton.Click += async (_, _) =>
+        {
+            if (!playButton.IsEnabled) return;
+            playButton.IsEnabled = false;
+            playIcon.Visibility = Visibility.Collapsed;
+            playSpinner.Visibility = Visibility.Visible;
+            playSpinner.IsActive = true;
+            try { await _play(item); }
+            finally
+            {
+                playSpinner.IsActive = false;
+                playSpinner.Visibility = Visibility.Collapsed;
+                playIcon.Visibility = Visibility.Visible;
+                playButton.IsEnabled = _app.CanPlay;
+            }
+        };
+
+        var detailButton = new Button
+        {
+            Style = VelaStyles.StageGlassButton,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new FontIcon { Glyph = "\uE946", FontSize = 13 },
+                    new TextBlock { Text = _wide ? "查看详情" : "详情", Style = VelaStyles.BodyStrong }
+                }
+            }
+        };
+        AutomationProperties.SetName(detailButton, $"查看 {item.Name} 详情");
+        VelaMotion.AttachPressSpring(detailButton);
+        detailButton.Click += (_, _) => _open(item);
+
+        return new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 12,
+            Margin = new Thickness(0, 6, 0, 0),
+            Children = { playButton, detailButton }
+        };
+    }
+
+    private static StackPanel BuildMetadataRow(MediaItem item)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
+        if (item.CommunityRating is > 0 and var rating)
+        {
+            var starRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            starRow.Children.Add(new FontIcon
+            {
+                Glyph = "\uE735",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(VelaTheme.RatingGold),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            starRow.Children.Add(new TextBlock { Text = $"{rating:F1}", Style = VelaStyles.BodyStrong, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(starRow);
+        }
+        if (item.ProductionYear is { } year)
+        {
+            row.Children.Add(new TextBlock { Text = year.ToString(), Style = VelaStyles.BodySecondary, VerticalAlignment = VerticalAlignment.Center });
+        }
+        if (item.Genres.Count > 0)
+        {
+            row.Children.Add(VelaStyles.SingleLine(string.Join(" / ", item.Genres.Take(3)), VelaStyles.BodySecondary));
+        }
+        if (!string.IsNullOrEmpty(item.OfficialRating))
+        {
+            row.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(7, 1, 7, 2),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2B, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF)),
+                BorderThickness = new Thickness(1),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = item.OfficialRating, Style = VelaStyles.Caption }
+            });
+        }
+        return row;
+    }
+
+    private static bool IsInsideButton(object source, Grid root)
+    {
+        for (var element = source as DependencyObject; element is not null && element != root; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is ButtonBase) return true;
+        }
+        return false;
     }
 }

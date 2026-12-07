@@ -779,7 +779,7 @@ internal sealed class CatalogDetailScreen(CatalogTitle title) : Screen
         row.Children.Add(open);
         if (App.CanPlay && item.Kind.IsPlayable())
         {
-            var play = new Button { Content = new FontIcon { Glyph = "", FontSize = 16 }, Style = VelaStyles.AccentButton, VerticalAlignment = VerticalAlignment.Stretch };
+            var play = new Button { Content = new FontIcon { Glyph = "\uF5B0", FontSize = 16 }, Style = VelaStyles.AccentButton, VerticalAlignment = VerticalAlignment.Stretch };
             var name = $"在 {match.ServerName} 播放";
             AutomationProperties.SetName(play, name);
             ToolTipService.SetToolTip(play, name);

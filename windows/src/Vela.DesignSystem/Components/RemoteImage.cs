@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace Vela.DesignSystem;
 
-/// <summary>间距与圆角的统一取值（DIP）。</summary>
+/// <summary>间距、圆角与 Vela 品牌色彩锚点的统一取值（DIP / sRGB）。</summary>
 public static class VelaTheme
 {
     public const double SpacingXS = 4;
@@ -14,11 +14,19 @@ public static class VelaTheme
     public const double SpacingL = 16;
     public const double SpacingXL = 24;
     /// <summary>卡片画面与浮层的圆角，与系统 OverlayCornerRadius 同值。</summary>
-    public const double CardRadius = 8;
+    public const double CardRadius = 10;
+    /// <summary>首页影院展台主画框圆角。</summary>
+    public const double StageRadius = 16;
     /// <summary>控件与图片上小角标的圆角，与系统 ControlCornerRadius 同值。</summary>
     public const double ControlRadius = 4;
     /// <summary>主窗口高标题栏的高度（含搜索框时的 Windows 11 规范值）。页面内容默认从它下方开始；沉浸式头图延伸到它下面。</summary>
     public const double TitleBarHeight = 48;
+
+    /// <summary>Vela 源品牌色锚点（specs/brand-and-tokens.md）：浅色主蓝 #1565C0、深色亮蓝 #64B5F6、辅助紫 #7C4DFF。</summary>
+    public static readonly Windows.UI.Color BrandBlueLight = Windows.UI.Color.FromArgb(255, 0x15, 0x65, 0xC0);
+    public static readonly Windows.UI.Color BrandBlueDark = Windows.UI.Color.FromArgb(255, 0x64, 0xB5, 0xF6);
+    public static readonly Windows.UI.Color BrandViolet = Windows.UI.Color.FromArgb(255, 0x7C, 0x4D, 0xFF);
+    public static readonly Windows.UI.Color RatingGold = Windows.UI.Color.FromArgb(255, 0xFF, 0xD5, 0x4F);
 }
 
 /// <summary>

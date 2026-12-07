@@ -18,8 +18,8 @@ public sealed record ApiRequest(string Path)
     public byte[]? Body { get; init; }
     /// <summary>请求体的媒体类型，默认 JSON。</summary>
     public string ContentType { get; init; } = "application/json";
-    /// <summary>整个请求（含读完正文）的超时。</summary>
-    public TimeSpan Timeout { get; init; } = TimeSpan.FromSeconds(20);
+    /// <summary>整个请求（含读完正文）的超时；默认沿用 <see cref="HttpApiClient.DefaultTimeout"/>（可在「设置 → 通用」调整）。</summary>
+    public TimeSpan Timeout { get; init; } = HttpApiClient.DefaultTimeout;
 
     public static ApiRequest Post<T>(string path, T json, IReadOnlyList<QueryItem>? query = null) => new(path)
     {
@@ -51,6 +51,8 @@ public sealed record RawApiResponse(int Status, byte[] Data, HttpResponseHeaders
 /// </param>
 public sealed class HttpApiClient(HttpMessageHandler? handler = null, Action<Uri>? onTransportFailure = null)
 {
+    /// <summary>全局默认网络请求超时（默认 30 秒，覆盖弱网或挂载盘慢响应；由「设置 → 通用 → 网络请求超时」更新）。</summary>
+    public static TimeSpan DefaultTimeout { get; set; } = TimeSpan.FromSeconds(30);
     /// <summary>共享连接池；超时由每个请求自己的取消令牌控制，这里不设全局超时。</summary>
     private static readonly HttpClient Shared = new(new SocketsHttpHandler
     {

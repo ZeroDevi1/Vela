@@ -37,8 +37,8 @@ public static class HorizontalScroll
 /// </summary>
 public sealed partial class HorizontalPager : Grid
 {
-    private readonly Button _previous = PagingButton("","向前翻页", HorizontalAlignment.Left);
-    private readonly Button _next = PagingButton("","向后翻页", HorizontalAlignment.Right);
+    private readonly Button _previous = PagingButton("\uE76B", "向前翻页", HorizontalAlignment.Left);
+    private readonly Button _next = PagingButton("\uE76C", "向后翻页", HorizontalAlignment.Right);
     private bool _pointerOver;
 
     /// <summary>承载内容的滚动区；调用方可读取位置、设置吸附点或调用 <see cref="ScrollViewer.ChangeView(double?, double?, float?)"/>。</summary>
@@ -55,8 +55,10 @@ public sealed partial class HorizontalPager : Grid
     public HorizontalPager(UIElement content, double arrowBottomInset = 0)
     {
         Scroller.Content = content;
+        // 上下留出 6 DIP 给卡片悬停 GPU 弹簧微浮缩放，避免圆角边缘被 ScrollViewer 裁切。
+        Scroller.Padding = new Thickness(0, 6, 0, 6);
         HorizontalScroll.PassWheelToPage(Scroller, content);
-        _previous.Margin = _next.Margin = new Thickness(4, 0, 4, arrowBottomInset);
+        _previous.Margin = _next.Margin = new Thickness(12, 0, 12, arrowBottomInset);
         Children.Add(Scroller);
         Children.Add(_previous);
         Children.Add(_next);
@@ -91,13 +93,15 @@ public sealed partial class HorizontalPager : Grid
 
     private static Button PagingButton(string glyph, string name, HorizontalAlignment alignment)
     {
-        // 外形沿用系统 FlipView 的翻页按钮：贴边的窄长条 + 8 号实心三角（CaretSolid8）。压在卡片画面上，用实色底的浮层按钮保证在任意海报上可见。
+        // 36×36 圆形磨砂翻页按钮 + 按压弹簧，取代生硬的旧式黑条。
         var button = new Button
         {
-            Content = new FontIcon { Glyph = glyph, FontSize = 8 }, Style = VelaStyles.OverlayButton, Width = 20, Height = 40, Padding = new Thickness(0),
+            Content = new FontIcon { Glyph = glyph, FontSize = 13 }, Style = VelaStyles.OverlayButton,
+            Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Padding = new Thickness(0),
             HorizontalAlignment = alignment, VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed, IsTabStop = false
         };
+        VelaMotion.AttachPressSpring(button);
         AutomationProperties.SetName(button, name);
         return button;
     }

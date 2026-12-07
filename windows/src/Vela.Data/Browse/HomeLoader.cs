@@ -63,7 +63,8 @@ public static class HomeLoader
     private const int GenreShelfLimit = 10;
 
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> 被取消。</exception>
-    public static async Task<HomeContent> LoadAsync(MediaServerClient client, CancellationToken cancellationToken = default)
+    public static async Task<HomeContent> LoadAsync(
+        MediaServerClient client, CancellationToken cancellationToken = default, bool mergeVersions = true)
     {
         var featuredTask = Capture(() => client.ItemsAsync(
             new ItemQuery
@@ -93,7 +94,11 @@ public static class HomeLoader
         {
             var (page, error) = shelfResults[index];
             if (error is not null) failures[libraries[index].Name] = error;
-            else if (page is { Items.Count: > 0 }) shelves.Add(new LibraryShelf(libraries[index], MediaItemMerger.Merge(page.Items), page.Total));
+            else if (page is { Items.Count: > 0 })
+            {
+                var items = mergeVersions ? MediaItemMerger.Merge(page.Items) : page.Items;
+                shelves.Add(new LibraryShelf(libraries[index], items, page.Total));
+            }
         }
 
         return new HomeContent
@@ -137,7 +142,7 @@ public static class HomeLoader
     /// <returns>首页分类（没有条目类型）返回空列表。</returns>
     /// <exception cref="ApiException">风格列表本身加载失败。</exception>
     public static async Task<IReadOnlyList<GenreShelf>> LoadGenresAsync(
-        HomeCategory category, MediaServerClient client, CancellationToken cancellationToken = default)
+        HomeCategory category, MediaServerClient client, CancellationToken cancellationToken = default, bool mergeVersions = true)
     {
         if (category.ItemType() is not { } type) return [];
         var genres = (await client.FacetsAsync(ItemFacet.Genres, null, [type], cancellationToken).ConfigureAwait(false))
@@ -155,7 +160,7 @@ public static class HomeLoader
         [
             .. genres.Zip(results)
                 .Where(pair => pair.Second.Value is { Items.Count: > 0 })
-                .Select(pair => new GenreShelf(pair.First, MediaItemMerger.Merge(pair.Second.Value!.Items)))
+                .Select(pair => new GenreShelf(pair.First, mergeVersions ? MediaItemMerger.Merge(pair.Second.Value!.Items) : pair.Second.Value!.Items))
         ];
     }
 

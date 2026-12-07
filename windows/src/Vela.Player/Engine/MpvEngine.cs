@@ -30,6 +30,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private const double DecodeIssueGrace = 3;
 
     private readonly MpvSession _session;
+    private readonly MpvEngineOptions _options;
     private readonly SwapChainPanel _panel = new();
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueTimer _timer;
@@ -55,10 +56,12 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public MpvEngine(MpvEngineOptions? options = null)
     {
         options ??= new MpvEngineOptions();
+        _options = options;
         _session = CreateSession(options, out var fallback);
         RendererFallback = fallback;
         if (options.AudioPassthrough) _session.TrySetProperty("audio-spdif", "ac3,eac3,dts,dts-hd,truehd");
-        _session.TrySetProperty("hwdec", options.HardwareDecoding ? "auto-safe" : "no");
+        _session.TrySetProperty("hwdec", options.HardwareDecoding ? "d3d11va,auto-safe" : "no");
+        if (options.HardwareDecoding) _session.TrySetProperty("hwdec-codecs", "all");
         if (options.SoftwareDecodeThreads > 0) _session.TrySetProperty("vd-lavc-threads", Text(options.SoftwareDecodeThreads));
         _session.TrySetProperty("sub-scale", "1");
 
@@ -152,6 +155,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             ("输出色域", "video-target-params/primaries"), ("输出传递函数", "video-target-params/gamma"),
             ("音轨", "current-tracks/audio/lang"), ("字幕轨", "current-tracks/sub/lang"), ("字幕格式", "current-tracks/sub/codec"),
             ("音频解码器", "audio-codec-name"), ("音频输出格式", "audio-out-params/format"), ("音频输出声道", "audio-out-params/channels"),
+            ("已预缓冲 (秒)", "demuxer-cache-duration"),
             ("丢帧（解码）", "decoder-frame-drop-count"), ("丢帧（输出）", "frame-drop-count"),
             // HDR 静态元数据（片源未标记时不显示）与输出峰值。
             ("渲染器", "current-vo"), ("HDR 最大亮度 (nit)", "video-params/max-luma"), ("HDR 最小亮度 (nit)", "video-params/min-luma"),
@@ -183,11 +187,30 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _session.SetProperty("start", start > 0 ? "+" + Text(start) : "none");
             _session.TrySetProperty("sub-delay", Text(-_offset));
             _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
-            if (source.ForwardBufferSeconds > 0)
+            if (source.Url.IsFile)
             {
+                // 本地文件零等待起播，同时保留 64 MiB 回看缓存让快退/快进瞬时响应。
                 _session.TrySetProperty("cache", "yes");
-                _session.TrySetProperty("cache-secs", Text(source.ForwardBufferSeconds));
-                _session.TrySetProperty("demuxer-readahead-secs", Text(source.ForwardBufferSeconds));
+                _session.TrySetProperty("cache-pause-initial", "no");
+                _session.TrySetProperty("demuxer-readahead-secs", "20");
+                _session.TrySetProperty("demuxer-max-bytes", "128MiB");
+                _session.TrySetProperty("demuxer-max-back-bytes", "64MiB");
+                _session.TrySetProperty("stream-lavf-o", "");
+            }
+            else
+            {
+                // 网络流启用智能前向预缓冲与回看缓冲，并开启自动重连抵抗抖动。
+                var ahead = source.ForwardBufferSeconds > 0 ? source.ForwardBufferSeconds : 60;
+                var maxMiB = Math.Clamp(ahead * 4, 192, 512);
+                var backMiB = Math.Clamp(maxMiB / 3, 64, 160);
+                _session.TrySetProperty("cache", "yes");
+                _session.TrySetProperty("cache-pause-initial", "yes");
+                _session.TrySetProperty("cache-pause-wait", "1.0");
+                _session.TrySetProperty("cache-secs", Text(ahead));
+                _session.TrySetProperty("demuxer-readahead-secs", Text(ahead));
+                _session.TrySetProperty("demuxer-max-bytes", $"{maxMiB}MiB");
+                _session.TrySetProperty("demuxer-max-back-bytes", $"{backMiB}MiB");
+                _session.TrySetProperty("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_delay_max=4");
             }
             // 轨道选择也按文件生效：不指定时 mpv 会按文件里的默认标记自动开启字幕，与界面状态不一致。
             _session.SetProperty("aid", source.AudioOrdinal is { } audio ? Text(audio + 1) : "auto");
@@ -200,6 +223,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 // FFmpeg 只按 .m3u8 扩展名识别 HLS，所以落成临时文件；本地列表引用网络分片还须放开协议白名单。
                 location = _playlistFile = WritePlaylistFile(playlist);
                 _session.SetProperty("demuxer-lavf-o", "protocol_whitelist=[file,crypto,data,http,https,tcp,tls]");
+            }
+            else if (source.Url.IsFile && location.EndsWith(".m3u8", StringComparison.OrdinalIgnoreCase))
+            {
+                // 离线下载的本地 HLS 列表引用同目录分片，显式放开本地协议与扩展名限制。
+                _session.SetProperty("demuxer-lavf-o", "protocol_whitelist=[file,crypto,data],allowed_extensions=ALL");
             }
             else
             {
@@ -249,6 +277,9 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     {
         if (_stopped) return;
         _session.TrySetProperty("speed", Text(rate));
+        // 高倍速播放时临时关闭高开销逐帧峰值计算，防止 4K HDR 2x~4x 掉帧；降回常速自动恢复。
+        if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
+            _session.TrySetProperty("hdr-compute-peak", rate > 1.5 ? "no" : "yes");
         Rate = rate;
     }
 
@@ -384,7 +415,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         // 须先从面板解绑，再销毁 mpv：交换链归 mpv 所有。
         if (_attachedSwapChain != 0)
         {
-            MpvSession.Attach(_panel, 0);
+            try { MpvSession.Attach(_panel, 0); }
+            catch (System.Runtime.InteropServices.COMException) { }
             _attachedSwapChain = 0;
         }
         _session.Dispose();
@@ -482,13 +514,21 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
 
     private void SyncSwapChain()
     {
+        if (_stopped) return;
         nint current;
         try { current = _session.GetSwapChain(); }
         catch (MpvException) { return; }
         if (current == _attachedSwapChain) return;
-        MpvSession.Attach(_panel, current);
-        _attachedSwapChain = current;
-        if (current != 0) ResizeOutput();
+        try
+        {
+            MpvSession.Attach(_panel, current);
+            _attachedSwapChain = current;
+            if (current != 0) ResizeOutput();
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // 面板尚未挂载或窗口正在销毁，下轮轮询或退出时处理。
+        }
     }
 
     /// <summary>把合成尺寸设为面板的物理像素大小；面板尚未布局时跳过。</summary>

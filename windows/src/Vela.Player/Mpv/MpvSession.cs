@@ -42,16 +42,44 @@ internal sealed class MpvSession : IDisposable
                 ["config"] = "no", ["load-scripts"] = "no", ["ytdl"] = "no",
                 ["vo"] = "gpu", ["gpu-api"] = "d3d11", ["gpu-context"] = "d3d11",
                 ["d3d11-output-mode"] = "composition", ["d3d11-composition-size"] = "640x360",
-                ["hwdec"] = "auto-safe", ["keep-open"] = "yes", ["idle"] = "yes",
+                ["hwdec"] = "d3d11va,auto-safe", ["keep-open"] = "yes", ["idle"] = "yes",
                 // 沿用源字幕缩放默认值；已保存的用户样式在加载时覆盖，不套用 Android 横竖屏补偿。
                 ["sub-scale"] = "1.5"
             })
                 Check(Native.SetOption(_handle, option.Key, option.Value), option.Key);
+
+            // 性能与体验增强选项：允许个别 libmpv 版本忽略不支持的项而不阻塞初始化。
+            TrySetOption("hwdec-codecs", "all");
+            TrySetOption("vd-lavc-dr", "yes");
+            TrySetOption("demuxer-thread", "yes");
+            TrySetOption("audio-pitch-correction", "yes");
+            TrySetOption("gpu-shader-cache", "yes");
+            var shaderCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "cache", "shaders");
+            try
+            {
+                Directory.CreateDirectory(shaderCacheDir);
+                TrySetOption("gpu-shader-cache-dir", shaderCacheDir);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+
             if (localFilesOnly)
             {
                 Check(Native.SetOption(_handle, "access-references", "no"), "离线引用限制");
                 Check(Native.SetOption(_handle, "autoload-files", "no"), "离线伴随文件限制");
                 Check(Native.SetOption(_handle, "demuxer-lavf-o", "protocol_whitelist=file"), "离线协议限制");
+            }
+            else
+            {
+                // 默认启用前向 + 后向预缓冲与弱网重连，显著减少拖动回看与波动卡顿。
+                TrySetOption("cache", "yes");
+                TrySetOption("demuxer-max-bytes", "256MiB");
+                TrySetOption("demuxer-max-back-bytes", "128MiB");
+                TrySetOption("demuxer-readahead-secs", "60");
+                TrySetOption("cache-secs", "60");
+                TrySetOption("cache-pause-initial", "yes");
+                TrySetOption("cache-pause-wait", "1.0");
+                TrySetOption("network-timeout", "25");
             }
             if (renderingOptions is not null)
             {
@@ -287,6 +315,12 @@ internal sealed class MpvSession : IDisposable
     /// <returns>HRESULT；负数为 COM 调用失败。</returns>
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SetSwapChain(nint self, nint swapChain);
+
+    /// <summary>初始化前尝试设置非关键优化选项；旧版 libmpv 不支持时静默忽略。</summary>
+    private void TrySetOption(string name, string value)
+    {
+        if (_handle != 0) _ = Native.SetOption(_handle, name, value);
+    }
 
     /// <summary>将 mpv 负错误码转换为可见异常，不记录可能包含敏感信息的媒体路径。</summary>
     /// <param name="code">mpv 返回码；非负为成功。</param>

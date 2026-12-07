@@ -59,6 +59,10 @@ public sealed class LibraryPreferences(PreferencesStore store) : ObservableObjec
     public bool ShowPlayButton { get => Flag("library.showPlayButton", false); set => Set("library.showPlayButton", value); }
 
     // 列表
+    /// <summary>按 TMDB / IMDb 精确合并同一部电影的多个版本（默认开启，对齐 specs/ia-and-settings.md §3）。</summary>
+    public bool MergeVersions { get => Flag("library.mergeVersions", true); set => Set("library.mergeVersions", value); }
+    /// <summary>Emby 海报增强器（仅 Emby 服务器生效，关闭后请求原始海报）。</summary>
+    public bool EmbyPosterEnhancer { get => Flag("library.embyPosterEnhancer", true); set => Set("library.embyPosterEnhancer", value); }
     /// <summary>媒体库列表中把属于合集的电影折叠为合集条目。</summary>
     public bool ShowCollections { get => Flag("library.showCollections", false); set => Set("library.showCollections", value); }
 

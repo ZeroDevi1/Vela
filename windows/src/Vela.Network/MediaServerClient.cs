@@ -327,11 +327,14 @@ public sealed partial class MediaServerClient(
     // 图片
 
     /// <summary>图片地址带 tag，内容变化时 URL 随之变化，因此可以长期缓存。没有对应 tag 时返回 null，避免请求必然 404 的地址。</summary>
-    public Uri? ImageUrl(MediaItem item, MediaImageKind imageKind, int maxWidth)
+    /// <param name="enableImageEnhancers">Emby 服务器是否启用海报增强器（仅对主海报生效，关闭时附带禁用参数）。</param>
+    public Uri? ImageUrl(MediaItem item, MediaImageKind imageKind, int maxWidth, bool enableImageEnhancers = true)
     {
         if (imageKind != MediaImageKind.Backdrop)
         {
-            return item.ImageTags.TryGetValue(imageKind, out var tag) ? ImageUrl(item.Id, imageKind.ApiName(), tag, maxWidth) : null;
+            return item.ImageTags.TryGetValue(imageKind, out var tag)
+                ? ImageUrl(item.Id, imageKind.ApiName(), tag, maxWidth, disableEnhancers: Kind == MediaServerKind.Emby && !enableImageEnhancers && imageKind == MediaImageKind.Primary)
+                : null;
         }
         if (item.BackdropImageTags.Count > 0) return ImageUrl(item.Id, "Backdrop", item.BackdropImageTags[0], maxWidth);
         // 剧集没有自己的背景图时回退到父级（剧）的图片。
@@ -340,6 +343,14 @@ public sealed partial class MediaServerClient(
             : null;
     }
 
-    private Uri ImageUrl(string itemId, string path, string tag, int maxWidth) =>
-        HttpApiClient.MakeUrl(BaseUrl, $"/Items/{itemId}/Images/{path}", [Q("tag", tag), Q("maxWidth", maxWidth), Q("quality", 90)]);
+    private Uri ImageUrl(string itemId, string path, string tag, int maxWidth, bool disableEnhancers = false)
+    {
+        var query = new List<QueryItem> { Q("tag", tag), Q("maxWidth", maxWidth), Q("quality", 90) };
+        if (disableEnhancers)
+        {
+            query.Add(Q("HasImageEnhancers", "false"));
+            query.Add(Q("EnableImageEnhancers", "false"));
+        }
+        return HttpApiClient.MakeUrl(BaseUrl, $"/Items/{itemId}/Images/{path}", query);
+    }
 }

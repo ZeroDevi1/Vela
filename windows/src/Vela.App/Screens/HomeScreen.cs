@@ -27,6 +27,9 @@ internal sealed class HomeScreen : Screen
 
     /// <summary>离线首页的下载列表；只在离线显示期间存在。</summary>
     private DownloadList? _offline;
+    /// <summary>首页顶部柔和氛围光晕层；随影院展台当前影片动态变化。</summary>
+    private Border? _ambientGlow;
+    private Windows.UI.Color? _ambientTone;
 
     public override void Appeared()
     {
@@ -81,7 +84,7 @@ internal sealed class HomeScreen : Screen
         Refresh();
         try
         {
-            var content = await HomeLoader.LoadAsync(client, source.Token);
+            var content = await HomeLoader.LoadAsync(client, source.Token, App.LibraryPreferences.MergeVersions);
             if (source.IsCancellationRequested) return;
             _content = content;
             _genres.Clear();
@@ -103,7 +106,7 @@ internal sealed class HomeScreen : Screen
     {
         if (_genres.ContainsKey(category) || App.ActiveClient is not { } client) return;
         _genreErrors.Remove(category);
-        var (shelves, error) = await TryLoad(() => HomeLoader.LoadGenresAsync(category, client));
+        var (shelves, error) = await TryLoad(() => HomeLoader.LoadGenresAsync(category, client, mergeVersions: App.LibraryPreferences.MergeVersions));
         if (shelves is not null) _genres[category] = shelves;
         else if (error is not null) _genreErrors[category] = error;
         Refresh();
@@ -113,7 +116,8 @@ internal sealed class HomeScreen : Screen
     {
         _offline = null;
         if (!App.Network.IsOnline) return OfflineView();
-        var stack = new StackPanel { Spacing = VelaTheme.SpacingXL, Padding = new Thickness(0, VelaTheme.SpacingXS, 0, VelaTheme.SpacingXL) };
+        var stack = new StackPanel { Spacing = VelaTheme.SpacingL, Padding = new Thickness(0, VelaTheme.SpacingXS, 0, VelaTheme.SpacingXL) };
+        stack.Children.Add(Toolbar());
         if (_content is null)
         {
             stack.Children.Add(_error is { } error ? Failure(error, () => _ = LoadAsync()) : Loading());
@@ -126,33 +130,32 @@ internal sealed class HomeScreen : Screen
         {
             foreach (var section in GenreSections(_category)) stack.Children.Add(section);
         }
-        // 工具条固定在内容区顶部，不随内容滚动；首屏高度留给轮播与分区。
+        // 分类栏随内容自然滚动，取消顶部死板双栏割裂感；氛围光晕柔和铺满顶部背板。
         var scroller = new ScrollViewer { Content = stack };
-        var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        Grid.SetRow(scroller, 1);
-        root.Children.Add(Toolbar());
-        root.Children.Add(scroller);
+        _ambientGlow = new Border
+        {
+            Height = 560,
+            VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false
+        };
+        ApplyAmbientGlow();
+        var root = new Grid { Children = { _ambientGlow, scroller } };
+        root.ActualThemeChanged += (_, _) => ApplyAmbientGlow();
         return root;
     }
 
-    /// <summary>页面顶部：分类分段、线路菜单与刷新。</summary>
+    /// <summary>页面顶部：Fluent 2 磨砂分段胶囊、线路菜单与刷新。</summary>
     private Grid Toolbar()
     {
-        // SelectorBar 的项自带 12 的左内边距，向左收回使文字与页面边距对齐。
-        var bar = new SelectorBar { Margin = new Thickness(-12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        foreach (var category in Enum.GetValues<HomeCategory>())
-        {
-            bar.Items.Add(new SelectorBarItem { Text = category.Title(), Tag = category, IsSelected = category == _category });
-        }
-        bar.SelectionChanged += (sender, args) =>
-        {
-            if (sender.SelectedItem?.Tag is not HomeCategory category || category == _category) return;
-            _category = category;
-            Refresh();
-            if (category != HomeCategory.Home) _ = LoadGenresAsync(category);
-        };
+        var bar = new VelaPillBar<HomeCategory>(
+            Enum.GetValues<HomeCategory>().Select(category => (category, category.Title())),
+            _category,
+            category =>
+            {
+                _category = category;
+                Refresh();
+                if (category != HomeCategory.Home) _ = LoadGenresAsync(category);
+            });
 
         var refresh = new AppBarButton { Icon = new FontIcon { Glyph = "" }, Label = "刷新", IsEnabled = !_loading };
         refresh.Click += (_, _) => _ = LoadAsync();
@@ -198,9 +201,14 @@ internal sealed class HomeScreen : Screen
             yield return Message("", "这台服务器还没有内容", "添加媒体库并完成扫描后，内容会出现在这里。");
             yield break;
         }
-        if (preferences.ShowHero && content.Featured.Count > 0)
+        var featured = FeaturedForCategory(content.Featured, preferences.HideWatched);
+        if (preferences.ShowHero && featured.Count > 0)
         {
-            yield return new HeroCarousel(App, content.Featured, Cards.OpenItem);
+            yield return new HeroCarousel(App, featured, Cards.OpenItem, PlayFeaturedAsync, SetAmbientTone);
+        }
+        else
+        {
+            SetAmbientTone(null);
         }
         foreach (var (name, reason) in content.Failures) yield return Warning($"{name}：{reason}");
 
@@ -252,15 +260,84 @@ internal sealed class HomeScreen : Screen
             yield break;
         }
         var type = category.ItemType()!;
+        if (_content is { Featured.Count: > 0 } && App.LibraryPreferences.ShowHero)
+        {
+            var featured = FeaturedForCategory(_content.Featured, App.LibraryPreferences.HideWatched);
+            if (featured.Count > 0) yield return new HeroCarousel(App, featured, Cards.OpenItem, PlayFeaturedAsync, SetAmbientTone);
+        }
         foreach (var shelf in shelves)
         {
             var genre = shelf.Genre;
+            var items = App.LibraryPreferences.HideWatched ? shelf.Items.Where(item => !item.IsPlayed).ToList() : shelf.Items;
+            if (items.Count == 0) continue;
             yield return new MediaShelf(
-                genre.Name, [.. shelf.Items.Select(item => Cards.Poster(item))], PageMargin,
+                genre.Name, [.. items.Select(item => Cards.Poster(item))], PageMargin,
                 MediaShelf.ViewAllButton(null, () => Open(new QueryGridScreen(
                     genre.Name, genre.ServerId,
                     new ItemQuery { IncludeItemTypes = [type], Recursive = true, GenreIds = [genre.Id] },
                     new LibrarySort(ItemSortField.DateCreated, true)))));
         }
+    }
+
+    /// <summary>分类下轮播只显示对应类型；没有对应类型时退回全部，避免展台消失。</summary>
+    private IReadOnlyList<MediaItem> FeaturedForCategory(IReadOnlyList<MediaItem> featured, bool hideWatched)
+    {
+        var items = hideWatched ? featured.Where(item => !item.IsPlayed).ToList() : featured;
+        var kind = _category switch
+        {
+            HomeCategory.Movies => MediaItemKind.Movie,
+            HomeCategory.TvShows => MediaItemKind.Series,
+            _ => (MediaItemKind?)null
+        };
+        if (kind is null) return items;
+        var filtered = items.Where(item => item.Kind == kind).ToList();
+        return filtered.Count > 0 ? filtered : items;
+    }
+
+    /// <summary>展台操作坞「立即播放」：电影直接起播；剧集自动解析下一集（失败或无下一集时退回首集 / 详情页）。</summary>
+    private async Task PlayFeaturedAsync(MediaItem item)
+    {
+        if (!App.CanPlay) return;
+        if (item.Kind.IsPlayable())
+        {
+            App.Play(PlaybackRequest.ForItem(item));
+            return;
+        }
+        if (item.Kind == MediaItemKind.Series && App.Client(item.ServerId) is { } client)
+        {
+            try
+            {
+                var nextUp = await client.SeriesNextUpAsync(item.Id)
+                    ?? (await client.EpisodesAsync(item.Id)).FirstOrDefault();
+                if (nextUp is not null)
+                {
+                    App.Play(PlaybackRequest.ForItem(nextUp));
+                    return;
+                }
+            }
+            catch (ApiException)
+            {
+                // 解析失败时打开详情页，不静默吞错。
+            }
+        }
+        Cards.OpenItem(item);
+    }
+
+    private void SetAmbientTone(Windows.UI.Color? tone)
+    {
+        _ambientTone = tone;
+        ApplyAmbientGlow();
+    }
+
+    private void ApplyAmbientGlow()
+    {
+        if (_ambientGlow is null) return;
+        if (_ambientTone is not { } tone)
+        {
+            _ambientGlow.Background = null;
+            return;
+        }
+        var isLight = _ambientGlow.ActualTheme == ElementTheme.Light;
+        _ambientGlow.Background = AmbientToneHelper.CreateGlowBrush(tone, isLight);
     }
 }

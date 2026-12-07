@@ -35,6 +35,8 @@ public sealed partial class DownloadManager : ObservableObject, IDisposable
     [ObservableProperty] public partial IReadOnlyList<DownloadRecord> Records { get; private set; } = [];
     /// <summary>最近一次保存记录失败的原因；保存成功后清除。</summary>
     [ObservableProperty] public partial string? PersistenceError { get; private set; }
+    /// <summary>用户开启了「仅 Wi-Fi / 非计费网络下载」且当前处于计费网络；期间挂起新传输，切回非计费网络自动恢复。</summary>
+    [ObservableProperty] public partial bool IsMeteredBlocked { get; private set; }
 
     /// <summary>某条下载结束（完成或失败）时触发，在界面线程上。用于系统通知。</summary>
     public event Action<DownloadRecord>? Finished;
@@ -54,6 +56,26 @@ public sealed partial class DownloadManager : ObservableObject, IDisposable
 
     /// <summary>续跑上次退出时下载中 / 排队中的记录。构造后由调用方在依赖（client 的创建条件）就绪后调用一次。</summary>
     public void ResumeInterrupted() => Pump();
+
+    /// <summary>更新计费网络拦截状态：开启后挂起正在传输的任务回到排队状态，解除后自动继续调度。</summary>
+    public void SetMeteredBlocked(bool blocked)
+    {
+        if (IsMeteredBlocked == blocked) return;
+        IsMeteredBlocked = blocked;
+        if (blocked)
+        {
+            foreach (var id in _running.Keys.ToList())
+            {
+                Cancel(id);
+                Update(id, current => current.State == DownloadState.Downloading ? current with { State = DownloadState.Queued } : current);
+            }
+            Save();
+        }
+        else
+        {
+            Pump();
+        }
+    }
 
     // 查询
 
@@ -172,6 +194,7 @@ public sealed partial class DownloadManager : ObservableObject, IDisposable
     /// <summary>按创建时间先后启动排队中的记录，直到达到并发上限。</summary>
     private void Pump()
     {
+        if (IsMeteredBlocked) return;
         foreach (var record in Records.Where(record => record.State is DownloadState.Queued or DownloadState.Downloading)
                      .OrderBy(record => record.CreatedAt).ToList())
         {

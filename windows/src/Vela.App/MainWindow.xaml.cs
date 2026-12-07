@@ -30,8 +30,11 @@ public sealed partial class MainWindow : Window
     private Windows.Graphics.RectInt32 _serverButtonRegion;
     /// <summary>服务器按钮可点区域的核对已排入调度队列、尚未执行。</summary>
     private bool _serverButtonCheckQueued;
-    /// <summary>侧边栏各服务器项的副标题；窗格收起时隐藏。随 <see cref="BuildSidebar"/> 重建。</summary>
-    private readonly List<TextBlock> _serverSubtitles = [];
+    /// <summary>侧边栏各服务器项的展开态元素与折叠态图标；随窗格开关动态切换，消除小方图割裂感。</summary>
+    private readonly List<(NavigationViewItem Item, FrameworkElement ExpandedAvatar, TextBlock Subtitle, IconElement CompactIcon)> _serverRows = [];
+    private readonly Dictionary<AppTab, int?> _tabBadgeCounts = [];
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
+    private Windows.Graphics.RectInt32? _lastNormalBounds;
 
     public MainWindow(AppModel model)
     {
@@ -50,6 +53,10 @@ public sealed partial class MainWindow : Window
 
         _model.Servers.PropertyChanged += (_, _) => SyncShell();
         _model.Privacy.PropertyChanged += (_, _) => SyncShell();
+        _model.Network.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(NetworkStatus.IsOnline)) SyncOfflineShell();
+        };
         _model.LineRouter.PropertyChanged += (_, change) =>
         {
             if (change.PropertyName == nameof(LineRouter.Notice)) ShowNotice(_model.LineRouter.Notice);
@@ -64,12 +71,33 @@ public sealed partial class MainWindow : Window
         };
         Root.KeyboardAccelerators.Add(settingsAccelerator);
         _model.ThemeChanged += ApplyTheme;
+        _model.AccentChanged += ApplyAccent;
+        _uiSettings.ColorValuesChanged += (_, _) => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_model.FollowSystemAccent) ApplyAccent();
+        });
         // 「跟随系统」时系统主题变化不经过 ApplyTheme。
         Root.ActualThemeChanged += (_, _) => ApplyCaptionColors();
+        VelaBrandAccent.Apply(Application.Current.Resources, _model.FollowSystemAccent);
         ApplyTheme();
-        // 窗格收起为图标栏时隐藏服务器项的副标题，使其与其他项同高。
-        Nav.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => UpdateServerSubtitles());
-        Closed += (_, _) => _countsSource?.Cancel();
+        // 窗格收起为图标栏时隐藏服务器项副标题与数字角标（避免图标栏角标压住图标）。
+        Nav.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) =>
+        {
+            UpdateServerSubtitles();
+            UpdateTabBadgesVisibility();
+        });
+        AppWindow.Changed += (_, _) =>
+        {
+            if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter p && p.State == Microsoft.UI.Windowing.OverlappedPresenterState.Restored)
+            {
+                _lastNormalBounds = new Windows.Graphics.RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+            }
+        };
+        Closed += (_, _) =>
+        {
+            WindowBoundsStore.Save(AppWindow, _model.Preferences, "main", _lastNormalBounds);
+            _countsSource?.Cancel();
+        };
         // 任意布局变化后核对一次：TitleBar 控件重算可点区域时会丢掉这里追加的矩形。
         // 控件在同一轮布局事件里重设区域，先后顺序不定，所以排到本轮事件处理完之后再核对；已排队时不重复排。
         AppTitleBar.LayoutUpdated += (_, _) =>
@@ -84,8 +112,8 @@ public sealed partial class MainWindow : Window
 
         BuildSidebar();
         SyncShell();
-        // 启动时默认最大化。
-        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter) presenter.Maximize();
+        // 恢复上次窗口大小、位置与最大化状态；首次启动按舒适默认尺寸居中显示，不再强制全屏/最大化。
+        WindowBoundsStore.Restore(AppWindow, _model.Preferences, "main", 1360, 840);
     }
 
     // 外壳状态
@@ -100,9 +128,18 @@ public sealed partial class MainWindow : Window
         EditServerMenuItem.IsEnabled = hasServers;
         // 设置页在导航区里，引导页（没有服务器）时不可达。
         SettingsMenuItem.IsEnabled = hasServers;
-        SearchBox.IsEnabled = hasServers;
-        // 当前服务器为私密时，标题栏的服务器按钮显示锁形。
-        ServerButtonIcon.Glyph = servers.ActiveServer?.IsPrivate == true ? "\uE72E" : "\uE977";
+        SearchBox.IsEnabled = hasServers && _model.Network.IsOnline;
+        CompactSearchButton.IsEnabled = SearchBox.IsEnabled;
+        // 当前服务器为私密时，标题栏服务器胶囊显示锁形；在线显示柔和绿点，离线显示琥珀色提示点。
+        var isPrivate = servers.ActiveServer?.IsPrivate == true;
+        ServerButtonIcon.Glyph = "\uE72E";
+        ServerButtonIcon.Visibility = isPrivate ? Visibility.Visible : Visibility.Collapsed;
+        ServerOnlineDot.Visibility = isPrivate ? Visibility.Collapsed : Visibility.Visible;
+        ServerOnlineDot.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+            _model.Network.IsOnline
+                ? Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xAF, 0x50)
+                : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xB7, 0x4D));
+        ServerButtonLabel.Text = servers.ActiveServer?.DisplayName ?? "服务器";
         LockMenuItem.IsEnabled = _model.Privacy.UnlockedServerIds.Count > 0;
         PersistenceErrorText.Text = servers.PersistenceError is { } error ? $"服务器列表读取或保存失败：{error}" : "";
         PersistenceErrorText.Visibility = servers.PersistenceError is null ? Visibility.Collapsed : Visibility.Visible;
@@ -146,6 +183,30 @@ public sealed partial class MainWindow : Window
         ApplyCaptionColors();
     }
 
+    /// <summary>切换品牌蓝 / 系统强调色并触发根元素重新解析主题画刷，无需重启立即生效。</summary>
+    private void ApplyAccent()
+    {
+        VelaBrandAccent.Apply(Application.Current.Resources, _model.FollowSystemAccent);
+        var target = _model.Theme;
+        var flip = Root.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+        Root.RequestedTheme = flip;
+        Root.RequestedTheme = target;
+        ApplyCaptionColors();
+    }
+
+    /// <summary>断网时侧边栏收拢为「首页（离线）/ 下载 / 设置」，联网后自动恢复完整导航。</summary>
+    private void SyncOfflineShell()
+    {
+        SearchBox.IsEnabled = _model.Servers.Servers.Count > 0 && _model.Network.IsOnline;
+        CompactSearchButton.IsEnabled = SearchBox.IsEnabled;
+        if (!_model.Network.IsOnline && _selectedTab is not (AppTab.Home or AppTab.Downloads or AppTab.Settings))
+        {
+            _selectedTab = AppTab.Home;
+        }
+        BuildSidebar();
+        if (_model.Servers.Servers.Count > 0) ShowTab(_selectedTab);
+    }
+
     /// <summary>
     /// 系统标题按钮的字形颜色按实际主题（「跟随系统」时为系统主题）设置。内容延伸进标题栏后，只设 <c>PreferredTheme</c>
     /// 不会改变按钮颜色（实测切到浅色后按钮仍是白色、看不见），须显式给出前景色。
@@ -177,8 +238,11 @@ public sealed partial class MainWindow : Window
     {
         _model.Layout = VelaLayoutExtensions.From(e.NewSize.Width, e.NewSize.Height);
         // TitleBar 的内容列按内容自身宽度居中，不会拉伸，搜索框宽度须显式给出。
-        // 460 为标题栏其余部分（返回、窗格开关、图标与标题、服务器按钮、系统按钮）的大致占用；窄窗口下收到 120，宽窗口封顶 580。
-        SearchBox.Width = Math.Clamp(Root.ActualWidth - 460, 120, 580);
+        // 窄窗口（<= 640 DIP）将搜索框收拢为搜索图标按钮，避免挤压；宽窗口按剩余宽度弹性伸缩至上限 580 DIP。
+        var compact = Root.ActualWidth <= 640;
+        SearchBox.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        CompactSearchButton.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        if (!compact) SearchBox.Width = Math.Clamp(Root.ActualWidth - 460, 180, 580);
     }
 
     private void ShowNotice(LineNotice? notice)
@@ -229,7 +293,7 @@ public sealed partial class MainWindow : Window
         var servers = _model.Servers;
         Nav.MenuItems.Clear();
         _tabItems.Clear();
-        _serverSubtitles.Clear();
+        _serverRows.Clear();
         Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "服务器" });
         foreach (var server in servers.Servers)
         {
@@ -237,7 +301,10 @@ public sealed partial class MainWindow : Window
         }
 
         Nav.MenuItems.Add(new NavigationViewItemHeader { Content = "浏览" });
-        foreach (var tab in (AppTab[])[AppTab.Home, AppTab.Media, AppTab.Favorites, AppTab.Discover, AppTab.Subscriptions, AppTab.Downloads])
+        AppTab[] visibleTabs = _model.Network.IsOnline
+            ? [AppTab.Home, AppTab.Media, AppTab.Favorites, AppTab.Discover, AppTab.Subscriptions, AppTab.Downloads]
+            : [AppTab.Home, AppTab.Downloads];
+        foreach (var tab in visibleTabs)
         {
             Nav.MenuItems.Add(TabItem(tab));
         }
@@ -250,7 +317,13 @@ public sealed partial class MainWindow : Window
 
     private void UpdateServerSubtitles()
     {
-        foreach (var subtitle in _serverSubtitles) subtitle.Visibility = Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        var open = Nav.IsPaneOpen;
+        foreach (var (item, avatar, subtitle, compactIcon) in _serverRows)
+        {
+            subtitle.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            avatar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            item.Icon = open ? null : compactIcon;
+        }
     }
 
     private NavigationViewItem TabItem(AppTab tab)
@@ -260,13 +333,51 @@ public sealed partial class MainWindow : Window
         return item;
     }
 
-    /// <summary>服务器行：点按切换为当前服务器（不改变所选标签），右键菜单进入编辑或删除。</summary>
+    /// <summary>服务器行：展开态呈现 28×28 圆形用户头像 + 活跃绿点，收起态回退至干净矢量图标；右键编辑或删除。</summary>
     private NavigationViewItem ServerItem(SavedServer server, bool isActive)
     {
         var subtitle = new TextBlock { Text = isActive ? "当前服务器" : server.Kind.DisplayName(), Style = VelaStyles.CaptionSecondary };
-        _serverSubtitles.Add(subtitle);
+        var avatarHost = new Grid { Width = 28, Height = 28, VerticalAlignment = VerticalAlignment.Center };
+        var avatarCircle = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(14),
+            Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                isActive ? Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3) : Windows.UI.Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                isActive ? Windows.UI.Color.FromArgb(0x88, 0x64, 0xB5, 0xF6) : Windows.UI.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            Child = new FontIcon
+            {
+                Glyph = server.IsPrivate ? "\uE72E" : "\uE977",
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        avatarHost.Children.Add(avatarCircle);
+        if (isActive)
+        {
+            avatarHost.Children.Add(new Border
+            {
+                Width = 9,
+                Height = 9,
+                CornerRadius = new CornerRadius(4.5),
+                Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                    _model.Network.IsOnline
+                        ? Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xAF, 0x50)
+                        : Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xB7, 0x4D)),
+                BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x0B, 0x0E, 0x16)),
+                BorderThickness = new Thickness(1.5),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Bottom
+            });
+        }
+
         var text = new StackPanel
         {
+            VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
                 new TextBlock
@@ -277,23 +388,39 @@ public sealed partial class MainWindow : Window
                 subtitle
             }
         };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center, Children = { avatarHost, text } };
+        var compactIcon = new FontIcon { Glyph = server.IsPrivate ? "\uE72E" : "\uE977" };
         var item = new NavigationViewItem
         {
-            Content = text,
-            // 私密服务器用锁形图标，其余用服务器图标；当前服务器由副标题与加粗区分。
-            Icon = new FontIcon { Glyph = server.IsPrivate ? "" : "" },
+            Content = row,
+            Icon = Nav.IsPaneOpen ? null : compactIcon,
             SelectsOnInvoked = false,
             Tag = server
         };
+        _serverRows.Add((item, avatarHost, subtitle, compactIcon));
+        if (!server.IsPrivate && _model.Client(server.Id) is { } client) _ = ApplyServerAvatarAsync(avatarCircle, client.UserImageUrl);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
             item, $"{server.DisplayName}，{(isActive ? "当前服务器" : "切换到该服务器")}{(server.IsPrivate ? "，私密" : "")}");
 
-        var edit = new MenuFlyoutItem { Text = "编辑服务器…", Icon = new FontIcon { Glyph = "" } };
+        var edit = new MenuFlyoutItem { Text = "编辑服务器…", Icon = new FontIcon { Glyph = "\uE70F" } };
         edit.Click += (_, _) => OpenServerEditor(server.Id);
-        var remove = new MenuFlyoutItem { Text = "删除服务器…", Icon = new FontIcon { Glyph = "" } };
+        var remove = new MenuFlyoutItem { Text = "删除服务器…", Icon = new FontIcon { Glyph = "\uE74D" } };
         remove.Click += async (_, _) => await ServerEditPage.ConfirmRemoveAsync(_model, server, Root.XamlRoot);
         item.ContextFlyout = new MenuFlyout { Items = { edit, remove } };
         return item;
+    }
+
+    /// <summary>异步加载服务器用户头像为圆形裁切笔刷；无头像或离线时保留居中矢量图标。</summary>
+    private async Task ApplyServerAvatarAsync(Border avatarCircle, Uri avatarUrl)
+    {
+        var path = await _model.Images.FileAsync(avatarUrl);
+        if (path is null) return;
+        avatarCircle.Background = new Microsoft.UI.Xaml.Media.ImageBrush
+        {
+            ImageSource = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(path)) { DecodePixelWidth = 64 },
+            Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill
+        };
+        avatarCircle.Child = null;
     }
 
     private void OnNavItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
@@ -340,13 +467,19 @@ public sealed partial class MainWindow : Window
         SetBadge(AppTab.Favorites, counts.Favorites);
     }
 
-    /// <summary>数量只在大于 0 时显示。</summary>
+    /// <summary>数量只在大于 0 且侧边栏展开时显示（收起为图标栏时隐藏，避免角标压住图标）。</summary>
     private void SetBadge(AppTab tab, int? count)
     {
+        _tabBadgeCounts[tab] = count;
         if (!_tabItems.TryGetValue(tab, out var item)) return;
-        item.InfoBadge = count is > 0 and var value
+        item.InfoBadge = Nav.IsPaneOpen && count is > 0 and var value
             ? new InfoBadge { Value = value, Style = (Style)Application.Current.Resources["InformationalValueInfoBadgeStyle"] }
             : null;
+    }
+
+    private void UpdateTabBadgesVisibility()
+    {
+        foreach (var (tab, count) in _tabBadgeCounts) SetBadge(tab, count);
     }
 
     // 标签与导航栈
@@ -397,7 +530,14 @@ public sealed partial class MainWindow : Window
             AppTab.Subscriptions => new SubscriptionsScreen(),
             AppTab.Downloads => new DownloadsScreen(),
             AppTab.Settings => new SettingsScreen(),
-            AppTab.Search => _searchScreen = new SearchScreen { CompletionsChanged = completions => SearchBox.ItemsSource = completions },
+            AppTab.Search => _searchScreen = new SearchScreen
+            {
+                CompletionsChanged = completions =>
+                {
+                    SearchBox.ItemsSource = completions;
+                    CompactSearchBox.ItemsSource = completions;
+                }
+            },
             _ => throw new ArgumentOutOfRangeException(nameof(tab))
         };
         _histories[tab].Push(root, Context(tab));
@@ -440,6 +580,17 @@ public sealed partial class MainWindow : Window
     private void OnBackRequested(TitleBar sender, object args) => CurrentHistory?.Back();
     private void OnPaneToggleRequested(TitleBar sender, object args) => Nav.IsPaneOpen = !Nav.IsPaneOpen;
 
+    /// <summary>单实例重定向或系统通知激活时拉起主窗口，并按需直达「下载」页。</summary>
+    public void BringToFront(bool openDownloads)
+    {
+        if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter && presenter.State == Microsoft.UI.Windowing.OverlappedPresenterState.Minimized)
+        {
+            presenter.Restore();
+        }
+        Activate();
+        if (openDownloads && _model.Servers.Servers.Count > 0) SelectTab(AppTab.Downloads);
+    }
+
     // 快捷键：Alt+← / → 返回前进，Ctrl+1–5 切换标签，Ctrl+F / Ctrl+E 聚焦搜索，Ctrl+Shift+S 显示或隐藏边栏。
 
     private void OnBackAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -472,7 +623,18 @@ public sealed partial class MainWindow : Window
 
     private void OnSearchAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (SearchBox.IsEnabled) SearchBox.Focus(FocusState.Keyboard);
+        if (CompactSearchButton.Visibility == Visibility.Visible)
+        {
+            if (CompactSearchButton.IsEnabled)
+            {
+                CompactSearchButton.Flyout?.ShowAt(CompactSearchButton);
+                CompactSearchBox.Focus(FocusState.Keyboard);
+            }
+        }
+        else if (SearchBox.IsEnabled)
+        {
+            SearchBox.Focus(FocusState.Keyboard);
+        }
         args.Handled = true;
     }
 
@@ -492,6 +654,14 @@ public sealed partial class MainWindow : Window
 
     private void OnSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args) =>
         RunSearch(args.ChosenSuggestion as string ?? args.QueryText, immediate: true);
+
+    private void OnCompactSearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        var query = args.ChosenSuggestion as string ?? args.QueryText;
+        SearchBox.Text = query;
+        CompactSearchButton.Flyout?.Hide();
+        RunSearch(query, immediate: true);
+    }
 
     /// <summary>把标题栏的输入交给搜索页：输入时去抖搜索，回车立即搜索。不在搜索标签时先切换过去。</summary>
     /// <param name="immediate">回车提交为 true；此时即使关键词为空也进入搜索页（显示随机推荐）。</param>

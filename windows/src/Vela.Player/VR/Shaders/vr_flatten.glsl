@@ -40,13 +40,14 @@ vec2 dirToEquirect(vec3 dir, float srcFov) {
     return vec2(lon / (2.0 * halfLon) + 0.5, lat / PI + 0.5);
 }
 
-// 按源算法将单位视线 dir 映射到鱼眼纹理，srcFov 单位度；中心方向显式处理零长度，返回归一化坐标。
+// 按反投影算法将单位视线 dir 映射到鱼眼纹理，srcFov 单位度；视场边缘对应像圈半径 0.5，超出像圈返回越界坐标以裁黑。
 vec2 dirToFisheye(vec3 dir, float srcFov) {
     float theta = acos(clamp(dir.z, -1.0, 1.0));
     float r = theta / radians(srcFov);
+    if (r > 0.5) return vec2(-1.0);
     float mag = length(dir.xy);
     vec2 n = mag > 1e-6 ? dir.xy / mag : vec2(0.0);
-    return n * r * 0.5 + 0.5;
+    return n * r + 0.5;
 }
 
 // MPV 主画面 hook，无显式入参；根据宿主参数返回展平后的 RGBA，超出源视场返回透明黑。

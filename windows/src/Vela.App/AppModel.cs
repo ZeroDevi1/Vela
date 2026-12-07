@@ -87,6 +87,53 @@ public sealed class AppModel : IDisposable
 
     public event Action? ThemeChanged;
 
+    /// <summary>
+    /// 强调色来源：false 使用 Vela 品牌蓝（默认，保证跨端品牌识别）；true 跟随 Windows 系统个性化强调色。
+    /// 存为 <c>app.accent.followSystem</c>，修改即时生效。
+    /// </summary>
+    public bool FollowSystemAccent
+    {
+        get => Preferences.Get("app.accent.followSystem", false);
+        set
+        {
+            if (FollowSystemAccent == value) return;
+            Preferences.Set("app.accent.followSystem", value);
+            AccentChanged?.Invoke();
+        }
+    }
+
+    public event Action? AccentChanged;
+
+    /// <summary>网络请求超时选项（秒），对齐 specs/ia-and-settings.md §2.6。</summary>
+    public static IReadOnlyList<int> TimeoutOptions { get; } = [15, 20, 30, 60, 120];
+
+    /// <summary>全局网络请求超时（秒，默认 30）。修改后对所有新发出的接口请求立即生效。</summary>
+    public int RequestTimeoutSeconds
+    {
+        get => Math.Clamp(Preferences.Get("app.network.requestTimeoutSeconds", 30), 5, 300);
+        set
+        {
+            var clamped = Math.Clamp(value, 5, 300);
+            Preferences.Set("app.network.requestTimeoutSeconds", clamped);
+            HttpApiClient.DefaultTimeout = TimeSpan.FromSeconds(clamped);
+        }
+    }
+
+    /// <summary>仅在非计费网络（如 Wi-Fi / 有线）下下载；开启后切到热点或计费连接时自动暂停新下载。</summary>
+    public bool WifiOnlyDownloads
+    {
+        get => Preferences.Get("app.downloads.wifiOnly", false);
+        set
+        {
+            if (WifiOnlyDownloads == value) return;
+            Preferences.Set("app.downloads.wifiOnly", value);
+            Downloads.SetMeteredBlocked(value && Network.IsMetered);
+        }
+    }
+
+    /// <summary>应用内版本检查器（查询 GitHub Releases 的 <c>windows-v*</c> 发行版）。</summary>
+    public AppUpdateChecker UpdateChecker { get; } = new();
+
     /// <summary>打开播放器的处理函数，由播放器模块在启动时设置；未设置时界面不显示播放入口。</summary>
     public Action<PlaybackRequest>? PlayHandler { get; set; }
 
@@ -140,7 +187,9 @@ public sealed class AppModel : IDisposable
         Subscriptions = new SubscriptionService(Preferences, connections);
         Seerr = new SeerrService(Preferences, connections);
         var traktLogger = LoggerFactory.CreateLogger<TraktService>();
+        HttpApiClient.DefaultTimeout = TimeSpan.FromSeconds(RequestTimeoutSeconds);
         Downloads = new DownloadManager(VelaPaths.Root, Client);
+        Downloads.SetMeteredBlocked(WifiOnlyDownloads && Network.IsMetered);
         Trakt = new TraktService(Preferences, connections, reason => traktLogger.LogWarning("Trakt scrobble 失败：{Reason}", reason));
 
         // 图片控件经磁盘缓存取图；海报角标与标题对齐跟随偏好。
@@ -161,6 +210,7 @@ public sealed class AppModel : IDisposable
         Network.PropertyChanged += (_, change) =>
         {
             if (change.PropertyName == nameof(NetworkStatus.Access)) LineRouter.HandleAccessChange(Network.Access);
+            if (change.PropertyName == nameof(NetworkStatus.IsMetered)) Downloads.SetMeteredBlocked(WifiOnlyDownloads && Network.IsMetered);
         };
     }
 
@@ -191,7 +241,8 @@ public sealed class AppModel : IDisposable
     public bool IsActiveServerAccessible =>
         Servers.ActiveServer is { } server && (!server.IsPrivate || Privacy.IsUnlocked(server.Id));
 
-    public Uri? ImageUrl(MediaItem item, MediaImageKind kind, int maxWidth) => Client(item.ServerId)?.ImageUrl(item, kind, maxWidth);
+    public Uri? ImageUrl(MediaItem item, MediaImageKind kind, int maxWidth) =>
+        Client(item.ServerId)?.ImageUrl(item, kind, maxWidth, LibraryPreferences.EmbyPosterEnhancer);
 
     /// <summary>
     /// 跨服务器聚合（搜索、目录匹配、聚合继续观看）的数据源。私密服务器无论是否解锁都不参与聚合，

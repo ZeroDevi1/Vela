@@ -425,6 +425,11 @@ internal sealed class DownloadsScreen : Screen
 
     private void OnChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(DownloadManager.IsMeteredBlocked))
+        {
+            Refresh();
+            return;
+        }
         _list?.Update();
         UpdateToggle();
     }
@@ -458,6 +463,18 @@ internal sealed class DownloadsScreen : Screen
 
         var stack = new StackPanel { Spacing = VelaTheme.SpacingL, Padding = new Thickness(0, VelaTheme.SpacingL, 0, VelaTheme.SpacingXL) };
         stack.Children.Add(header);
+        if (App.Downloads.IsMeteredBlocked)
+        {
+            stack.Children.Add(new InfoBar
+            {
+                Severity = InfoBarSeverity.Informational,
+                IsOpen = true,
+                IsClosable = false,
+                Title = "已暂停下载（计费网络）",
+                Message = "已开启「仅 Wi-Fi / 非计费网络下载」，切回非计费网络后将自动继续。",
+                Margin = new Thickness(PageMargin, 0, PageMargin, 0)
+            });
+        }
         if (App.Downloads.PersistenceError is { } error) stack.Children.Add(Warning(error));
         var list = _list.Element;
         ((FrameworkElement)list).Margin = new Thickness(PageMargin, 0, PageMargin, 0);

@@ -30,14 +30,22 @@ public static class VelaStyles
     public static Style IconButton => Get("VelaIconButtonStyle");
     /// <summary>播放器控制层的 40 DIP 图标按钮。</summary>
     public static Style PlayerIconButton => Get("VelaPlayerIconButtonStyle");
-    /// <summary>图片 / 视频上的实色底按钮。</summary>
+    /// <summary>图片 / 视频上的磨砂浮层按钮。</summary>
     public static Style OverlayButton => Get("VelaOverlayButtonStyle");
+    /// <summary>影院展台与详情页品牌蓝胶囊主按钮。</summary>
+    public static Style HeroPrimaryButton => Get("VelaHeroPrimaryButtonStyle");
+    /// <summary>影院展台操作坞次级玻璃态胶囊按钮。</summary>
+    public static Style StageGlassButton => Get("VelaStageGlassButtonStyle");
+    /// <summary>详情页 40×40 圆形磨砂图标按钮。</summary>
+    public static Style HeroCircleButton => Get("VelaHeroCircleButtonStyle");
 
     public static Style ImagePlaceholder => Get("VelaImagePlaceholderStyle");
     public static Style ProgressTrack => Get("VelaProgressTrackStyle");
     public static Style ProgressFill => Get("VelaProgressFillStyle");
     public static Style ImageBadge => Get("VelaImageBadgeStyle");
     public static Style ImageHoverStroke => Get("VelaImageHoverStrokeStyle");
+    /// <summary>首页影院展台主画框描边。</summary>
+    public static Style StageFrameBorder => Get("VelaStageFrameBorderStyle");
     public static Style OverlayCard => Get("VelaOverlayCardStyle");
     public static Style BufferBar => Get("VelaBufferBarStyle");
     /// <summary>设置页的一行卡片。</summary>

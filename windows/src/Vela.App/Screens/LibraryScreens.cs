@@ -27,6 +27,9 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
     private IReadOnlyList<MediaItem>? _folderItems;
     private string? _tabError;
     private TextBlock? _countText;
+    private Border? _ambientGlow;
+    private Color? _ambientTone;
+    private bool _toneRequested;
 
     public override string Title => library.Name;
 
@@ -38,7 +41,31 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
     private LibraryTab Tab => _tab ??= LibraryBrowse.InitialTab(library, Preferences.MixedContentView);
     private LibrarySort Sort => _sort ??= initialSort ?? LibrarySort.Load(Preferences.Store, library.Id);
 
-    public override void Appeared() => _ = EnsureTabLoadedAsync();
+    public override void Appeared()
+    {
+        _ = EnsureTabLoadedAsync();
+        if (!_toneRequested)
+        {
+            _toneRequested = true;
+            _ = LoadAmbientToneAsync();
+        }
+    }
+
+    private async Task LoadAmbientToneAsync()
+    {
+        var url = Client?.ImageUrl(library, MediaImageKind.Primary, 200);
+        if (url is null) return;
+        _ambientTone = await AmbientToneHelper.ExtractAsync(App.Images, url);
+        ApplyAmbientGlow();
+    }
+
+    private void ApplyAmbientGlow()
+    {
+        if (_ambientGlow is null) return;
+        _ambientGlow.Background = _ambientTone is { } tone
+            ? AmbientToneHelper.CreateGlowBrush(tone, _ambientGlow.ActualTheme == ElementTheme.Light)
+            : null;
+    }
 
     public override void Disappeared() => _all?.Cancel();
 
@@ -52,7 +79,7 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
                 if (_all is null) ResetAll();
                 break;
             case LibraryTab.Recommended when _recommendations is null:
-                _recommendations = await LibraryBrowse.RecommendationsAsync(client, library);
+                _recommendations = await LibraryBrowse.RecommendationsAsync(client, library, mergeVersions: Preferences.MergeVersions);
                 Refresh();
                 break;
             case LibraryTab.Genres when _genres is null:
@@ -71,7 +98,7 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
     {
         if (Client is not { } client) return;
         _all?.Cancel();
-        _all = PagedItemList.ForQuery(client, LibraryBrowse.AllItemsQuery(library, Preferences.ShowCollections), Sort, _played);
+        _all = PagedItemList.ForQuery(client, LibraryBrowse.AllItemsQuery(library, Preferences.ShowCollections), Sort, _played, mergeVersions: Preferences.MergeVersions);
         _all.PropertyChanged += (_, _) => UpdateCount();
         _ = _all.ReloadAsync();
         Refresh();
@@ -89,26 +116,31 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
         header.Children.Add(Heading(Title));
         header.Children.Add(TabBar());
 
-        switch (Tab)
+        UIElement body = Tab switch
         {
-            case LibraryTab.All when _all is not null:
-                header.Children.Add(AllToolbar());
-                var landscape = Preferences.ImageStyle == LibraryImageStyle.Landscape;
-                var width = landscape ? Layout.LandscapeCardWidth() - 20 : Layout.PosterWidth();
-                var emptyText = _played switch { true => "没有已看的条目", false => "没有未看的条目", _ => "没有内容" };
-                return new PagedGrid(_all, item => landscape ? Cards.Landscape(item, width) : Cards.Poster(item), width, PageMargin, header, emptyText).Element;
-            case LibraryTab.Recommended when _recommendations is not null:
-                return Scroll(header, _recommendations.Count == 0
-                    ? [Message("", "暂无推荐")]
-                    : _recommendations.Select(row => (UIElement)new MediaShelf(
-                        row.Title, [.. row.Items.Select(item => row.Landscape ? Cards.Resume(item) : Cards.Poster(item))], PageMargin)));
-            case LibraryTab.Genres when _genres is not null:
-                return Scroll(header, [_genres.Count == 0 ? Message("", "没有风格") : GenreGrid(_genres)]);
-            case LibraryTab.Folders when _folderItems is not null:
-                return Scroll(header, [FolderScreen.Grid(_folderItems, Cards, PageMargin, Layout)]);
-            default:
-                return Scroll(header, [_tabError is { } error ? Failure(error, () => _ = EnsureTabLoadedAsync()) : Loading()]);
-        }
+            LibraryTab.All when _all is not null => BuildAllGrid(header),
+            LibraryTab.Recommended when _recommendations is not null => Scroll(header, _recommendations.Count == 0
+                ? [Message("\uE734", "暂无推荐")]
+                : _recommendations.Select(row => (UIElement)new MediaShelf(
+                    row.Title, [.. row.Items.Select(item => row.Landscape ? Cards.Resume(item) : Cards.Poster(item))], PageMargin))),
+            LibraryTab.Genres when _genres is not null => Scroll(header, [_genres.Count == 0 ? Message("\uE8EC", "没有风格") : GenreGrid(_genres)]),
+            LibraryTab.Folders when _folderItems is not null => Scroll(header, [FolderScreen.Grid(_folderItems, Cards, PageMargin, Layout)]),
+            _ => Scroll(header, [_tabError is { } error ? Failure(error, () => _ = EnsureTabLoadedAsync()) : Loading()])
+        };
+        _ambientGlow = new Border { Height = 360, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+        ApplyAmbientGlow();
+        var root = new Grid { Children = { _ambientGlow, body } };
+        root.ActualThemeChanged += (_, _) => ApplyAmbientGlow();
+        return root;
+    }
+
+    private UIElement BuildAllGrid(StackPanel header)
+    {
+        header.Children.Add(AllToolbar());
+        var landscape = Preferences.ImageStyle == LibraryImageStyle.Landscape;
+        var width = landscape ? Layout.LandscapeCardWidth() - 20 : Layout.PosterWidth();
+        var emptyText = _played switch { true => "没有已看的条目", false => "没有未看的条目", _ => "没有内容" };
+        return new PagedGrid(_all!, item => landscape ? Cards.Landscape(item, width) : Cards.Poster(item), width, PageMargin, header, emptyText).Element;
     }
 
     private static ScrollViewer Scroll(UIElement header, IEnumerable<UIElement> sections)
@@ -119,23 +151,19 @@ internal sealed class LibraryScreen(MediaItem library, LibrarySort? initialSort 
         return new ScrollViewer { Content = stack };
     }
 
-    private SelectorBar TabBar()
-    {
-        var bar = new SelectorBar { Margin = new Thickness(PageMargin - 12, 0, PageMargin, 0) };
-        foreach (var (tab, title) in LibraryBrowse.Tabs(library))
+    private FrameworkElement TabBar() => new VelaPillBar<LibraryTab>(
+        LibraryBrowse.Tabs(library).Select(entry => (entry.Tab, entry.Title)),
+        Tab,
+        tab =>
         {
-            bar.Items.Add(new SelectorBarItem { Text = title, Tag = tab, IsSelected = tab == Tab });
-        }
-        bar.SelectionChanged += (sender, args) =>
-        {
-            if (sender.SelectedItem?.Tag is not LibraryTab tab || tab == Tab) return;
             _tab = tab;
             _tabError = null;
             Refresh();
             _ = EnsureTabLoadedAsync();
-        };
-        return bar;
-    }
+        })
+    {
+        Margin = new Thickness(PageMargin, 0, PageMargin, 0)
+    };
 
     /// <summary>「60 / 64 项 · 样式 · 筛选 · 排序」。随机播放随播放器（W5）加入。</summary>
     private Grid AllToolbar()
