@@ -33,11 +33,8 @@ struct MainTabView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #else
-    @State private var visited: Set<AppTab> = []
     @State private var counts = SidebarCounts()
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
-
-    private static let allTabs: [AppTab] = [.home, .media, .favorites, .discover, .subscriptions, .search]
     #endif
 
     var body: some View {
@@ -66,7 +63,6 @@ struct MainTabView: View {
                 #endif
             }
             #if os(macOS)
-            .onChange(of: selection, initial: true) { _, tab in visited.insert(tab) }
             // 切换服务器或标签时刷新侧边栏数量（例如在详情页收藏后回到侧边栏）。
             .task(id: CountsKey(server: app.servers.activeServer?.id, accessible: app.isActiveServerAccessible, tab: selection)) {
                 // 私密服务器未解锁时不在侧边栏透露内容数量（与 `PrivacyGate` 一致）。
@@ -126,18 +122,12 @@ struct MainTabView: View {
         .focusedSceneValue(\.toggleSidebar, toggle)
     }
 
-    /// 访问过的标签叠放在一起，只显示当前标签；未访问的不创建（避免启动时加载所有页面）。
+    /// 仅渲染当前选中的标签页（各标签导航栈保存在 `histories` 中，切换回来自动恢复路径）。
+    /// 不再用 `ZStack + opacity(0)` 叠放多个 `NavigationStack`：SwiftUI 会收集隐藏子视图的 `.toolbar` / `.navigationTitle` / `.searchable`，
+    /// 导致首页的「首页 / 电影 / 剧集」及下载按钮等工具栏项泄漏到所有其他标签页。
     private var tabs: some View {
-        ZStack {
-            ForEach(Self.allTabs.filter { visited.contains($0) && isAvailable($0) }, id: \.self) { tab in
-                let isCurrent = tab == selection
-                page(tab)
-                    .opacity(isCurrent ? 1 : 0)
-                    .allowsHitTesting(isCurrent)
-                    .accessibilityHidden(!isCurrent)
-                    .zIndex(isCurrent ? 1 : 0)
-            }
-        }
+        page(selection)
+            .id(selection)
     }
 
     private struct CountsKey: Hashable {

@@ -16,6 +16,7 @@ struct HomeView: View {
     @Environment(\.playMedia) private var playMedia
     @State private var model = HomeModel()
     @State private var heroAmbientTone: Color?
+    @State private var isAddingServer = false
     @SceneStorage("home.category") private var category: HomeModel.Category = .home
     /// `MainTabView` 按标签注入；调试启动参数据此推入详情页。
     @Environment(NavigationHistory.self) private var history: NavigationHistory?
@@ -36,8 +37,11 @@ struct HomeView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
                     #if os(iOS)
-                    // 与 Android 版一致：顶部栏属于轮播区，随内容滚走，不遮挡下方分区。
-                    HomeTopBar(category: $category)
+                    // iPhone 紧凑宽度下使用页内顶部栏；iPad 常规宽度（sidebarAdaptable）使用系统导航栏工具栏，
+                    // 避免隐藏导航栏遮掉系统侧边栏切换按钮，或与顶部浮动标签栏叠压。
+                    if isCompact {
+                        HomeTopBar(category: $category)
+                    }
                     #endif
                     if prefs.showHero, !featured.isEmpty {
                         HomeCarousel(
@@ -81,8 +85,14 @@ struct HomeView: View {
             #endif
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(isCompact ? .hidden : .automatic, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbar {
+                if !isCompact {
+                    HomePadToolbar(category: $category, isAddingServer: $isAddingServer)
+                }
+            }
+            .sheet(isPresented: $isAddingServer) { AddServerView() }
             #else
             // Mac 用精简窗口工具栏承载分类、线路与下载入口（服务器切换已归口到原生侧边栏）。
             .toolbar { HomeToolbar(category: $category) }
@@ -961,6 +971,48 @@ private struct ServerMenuContent: View {
         Button("添加服务器…", systemImage: "plus", action: addServer)
     }
 }
+
+#if os(iOS)
+/// iPad 常规宽度首页工具栏：与 `.tabViewStyle(.sidebarAdaptable)` 系统侧边栏切换按钮及顶部浮动标签栏共存，
+/// 避免隐藏导航栏导致侧边栏入口消失，或与页内自定义顶栏重叠。
+private struct HomePadToolbar: ToolbarContent {
+    @Binding var category: HomeModel.Category
+    @Binding var isAddingServer: Bool
+    @Environment(AppModel.self) private var app
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            Menu {
+                Picker("分类", selection: $category) {
+                    ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
+                }
+            } label: {
+                Label(category.title, systemImage: "play.tv.fill")
+            }
+            .accessibilityLabel("分类：\(category.title)")
+
+            if let server = app.servers.activeServer, server.lines.count > 1 {
+                Menu { LineMenuContent(server: server) } label: { Label("线路", systemImage: "bolt.fill") }
+                    .accessibilityLabel("切换线路")
+            }
+
+            AirPlayButton()
+                .frame(width: 32, height: 32)
+
+            Menu {
+                ServerMenuContent { isAddingServer = true }
+            } label: {
+                CachedImage(url: app.activeClient?.userImageURL) {
+                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                }
+                .frame(width: 28, height: 28)
+                .clipShape(.circle)
+            }
+            .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
+        }
+    }
+}
+#endif
 
 #if os(macOS)
 /// Mac 首页工具栏：精简为分类分段控件、线路切换与下载入口（服务器管理已收口至原生侧边栏）。
