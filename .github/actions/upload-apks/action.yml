@@ -2,6 +2,9 @@ name: Upload individual APKs
 description: Upload one unarchived artifact per phone ABI or one universal TV APK.
 
 inputs:
+  android-root:
+    description: Relative path to the Android project root.
+    default: android
   module:
     description: Android module to upload (phone or tv).
     required: true
@@ -22,7 +25,7 @@ runs:
       if: inputs.module == 'phone'
       uses: actions/upload-artifact@v7
       with:
-        path: phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-arm64-v8a${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
+        path: ${{ inputs.android-root }}/phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-arm64-v8a${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
         archive: false
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
@@ -31,7 +34,7 @@ runs:
       if: inputs.module == 'phone'
       uses: actions/upload-artifact@v7
       with:
-        path: phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-armeabi-v7a${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
+        path: ${{ inputs.android-root }}/phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-armeabi-v7a${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
         archive: false
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
@@ -40,7 +43,7 @@ runs:
       if: inputs.module == 'phone'
       uses: actions/upload-artifact@v7
       with:
-        path: phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-x86${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
+        path: ${{ inputs.android-root }}/phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-x86${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
         archive: false
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
@@ -49,7 +52,7 @@ runs:
       if: inputs.module == 'phone'
       uses: actions/upload-artifact@v7
       with:
-        path: phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-x86_64${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
+        path: ${{ inputs.android-root }}/phone/build/outputs/apk/${{ inputs.variant }}/vela-phone-${{ inputs.variant }}-*-x86_64${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
         archive: false
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}
@@ -58,7 +61,7 @@ runs:
       if: inputs.module == 'tv'
       uses: actions/upload-artifact@v7
       with:
-        path: tv/build/outputs/apk/${{ inputs.variant }}/vela-tv-${{ inputs.variant }}-*${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
+        path: ${{ inputs.android-root }}/tv/build/outputs/apk/${{ inputs.variant }}/vela-tv-${{ inputs.variant }}-*${{ inputs.signing-state == 'unsigned' && '-unsigned' || '' }}.apk
         archive: false
         if-no-files-found: error
         retention-days: ${{ inputs.retention-days }}

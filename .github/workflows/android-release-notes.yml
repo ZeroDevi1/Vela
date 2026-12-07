@@ -1,0 +1,31 @@
+name: Android Release Notes Check
+
+on:
+  pull_request:
+    paths:
+      - 'android/docs/release-notes.md'
+      - 'android/build.gradle'
+      - 'android/scripts/release-notes.sh'
+      - '.github/workflows/android-release-notes.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'android/docs/release-notes.md'
+      - 'android/build.gradle'
+      - 'android/scripts/release-notes.sh'
+      - '.github/workflows/android-release-notes.yml'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check user-facing release notes
+        run: |
+          chmod +x scripts/release-notes.sh
+          ./scripts/release-notes.sh --self-test
+          ./scripts/release-notes.sh --check

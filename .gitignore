@@ -1,0 +1,25 @@
+# OS & Editor
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+.claude/
+
+# Local Secrets & Signing
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+keystore.properties
+.env
+.env.*
+
+# Generic Build Outputs
+build/
+dist/
+out/
+*.log
