@@ -28,7 +28,7 @@ public sealed class AppUpdateChecker
     public event Action? StateChanged;
 
     public static string CurrentVersion =>
-        typeof(AppUpdateChecker).Assembly.GetName().Version?.ToString(3) ?? "1.3.45";
+        typeof(AppUpdateChecker).Assembly.GetName().Version?.ToString(3) ?? "1.3.46";
 
     public async Task CheckAsync(CancellationToken cancellationToken = default)
     {
