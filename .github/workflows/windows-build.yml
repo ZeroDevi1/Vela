@@ -39,10 +39,6 @@ jobs:
           cache: true
           cache-dependency-path: 'windows/**/packages.lock.json'
 
-      - name: Prepare libmpv
-        shell: pwsh
-        run: ./scripts/Prepare-M1.ps1
-
       - name: Restore
         run: dotnet restore Vela.slnx -p:Platform=x64 --locked-mode
 
