@@ -39,6 +39,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     private double _savedScrollOffset;
     private Windows.UI.Color? _ambientTone;
     private Border? _ambientGlow;
+    private bool _overviewExpanded;
     /// <summary>Emby BIF / 服务器预览回退的章节缩略图地址（按章节索引映射），避免章节未提取图片时全部空白。</summary>
     private IReadOnlyDictionary<int, Uri> _chapterFallbackUrls = new Dictionary<int, Uri>();
 
@@ -69,10 +70,17 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         _item = content.Item;
         _selection = DetailSelection.Initial(content.SourceOptions, Preferences.PreferredVersion);
         _ = LoadPartsAsync(content);
-        if (content.Item.Kind == MediaItemKind.Series)
+        if (content.Item.Kind == MediaItemKind.Series && content.Seasons.Count > 0)
         {
             _seasonId ??= content.DefaultSeasonId;
             _ = LoadSeasonAsync(content);
+        }
+        else if (content.Item.Kind == MediaItemKind.Episode && content.Seasons.Count > 0)
+        {
+            _seasonId ??= content.Item.SeasonId
+                ?? content.Seasons.FirstOrDefault(s => s.IndexNumber == content.Item.ParentIndexNumber)?.Id
+                ?? content.Seasons[0].Id;
+            _seasonEpisodes = content.SiblingEpisodes;
         }
         _ = LoadAmbientToneAsync(client, content.Item);
         if (content.Item.Chapters.Count > 1 && content.Item.Chapters.Any(c => string.IsNullOrEmpty(c.ImageTag)))
@@ -185,14 +193,17 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         MediaSourceId = index == 0 ? _partsSourceId : null, PartIds = [.. _parts.Select(part => part.Id)], PartsSourceId = _partsSourceId
     };
 
-    /// <summary>加载所选季的单集；返回前季已被再次切换则丢弃结果。</summary>
+    /// <summary>加载所选季的单集（含三级容错，兼容 Emby 虚拟季与扁平目录）；返回前季已被再次切换则丢弃结果。</summary>
     private async Task LoadSeasonAsync(DetailContent content)
     {
         if (Client is not { } client || _seasonId is not { } seasonId) return;
+        var seriesId = content.Item.Kind == MediaItemKind.Series ? content.Item.Id : content.Item.SeriesId;
+        if (string.IsNullOrEmpty(seriesId)) return;
+        var selectedSeason = content.Seasons.FirstOrDefault(season => season.Id == seasonId);
         _seasonEpisodes = null;
         _seasonError = null;
         _episodePage = null;
-        var (episodes, error) = await TryLoad(() => client.EpisodesAsync(content.Item.Id, seasonId));
+        var (episodes, error) = await TryLoad(() => DetailLoader.LoadEpisodesWithFallbackAsync(client, seriesId, seasonId, selectedSeason?.IndexNumber));
         if (_seasonId != seasonId) return;
         _seasonEpisodes = episodes;
         _seasonError = error;
@@ -214,7 +225,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
                 Severity = notice.IsError ? InfoBarSeverity.Error : InfoBarSeverity.Success
             });
         }
-        if (!string.IsNullOrEmpty(item.Overview)) stack.Children.Add(Paragraph(item.Overview));
+        // 宽屏模式简介已融入双栏影院头图左列（与 macOS 一致），仅窄屏或超长展开时不再重复占屏。
+        if (Layout == VelaLayout.Compact && !string.IsNullOrEmpty(item.Overview)) stack.Children.Add(Paragraph(item.Overview));
         foreach (var section in Sections(content, item)) stack.Children.Add(section);
 
         // 页面延伸到标题栏下方：头图滚走的过程中，标题栏下面逐渐垫上实色底，头图完全滚出后正文不会与标题栏内容重叠。
@@ -247,13 +259,52 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
 
     private IEnumerable<UIElement> Sections(DetailContent content, MediaItem item)
     {
-        if (item.Kind == MediaItemKind.Series && Preferences.ShowEpisodeIndicator && content.Seasons.Count > 0)
+        if (Preferences.ShowEpisodeIndicator)
         {
-            foreach (var section in SeasonSections(content)) yield return section;
+            if (item.Kind == MediaItemKind.Series)
+            {
+                if (content.Seasons.Count > 0)
+                {
+                    foreach (var section in SeasonSections(content, currentEpisodeId: content.NextUp?.Id)) yield return section;
+                }
+                else if (content.SiblingEpisodes.Count > 0)
+                {
+                    foreach (var section in EpisodeSections("剧集", content.SiblingEpisodes, content.NextUp?.Id)) yield return section;
+                }
+            }
+            else if (item.Kind == MediaItemKind.Season && content.SiblingEpisodes.Count > 0)
+            {
+                foreach (var section in EpisodeSections(string.IsNullOrEmpty(item.Name) ? "本季剧集" : item.Name, content.SiblingEpisodes, null)) yield return section;
+            }
+            else if (item.Kind == MediaItemKind.Episode)
+            {
+                if (content.Seasons.Count > 1)
+                {
+                    foreach (var section in SeasonSections(content, currentEpisodeId: item.Id)) yield return section;
+                }
+                else if (content.SiblingEpisodes.Count > 0)
+                {
+                    foreach (var section in EpisodeSections("本季剧集", content.SiblingEpisodes, item.Id)) yield return section;
+                }
+            }
         }
-        if (item.Kind == MediaItemKind.Episode && Preferences.ShowEpisodeIndicator && content.SiblingEpisodes.Count > 1)
+        if (item.Kind is MediaItemKind.BoxSet or MediaItemKind.Playlist && content.CollectionItems.Count > 0)
         {
-            foreach (var section in EpisodeSections("本季", content.SiblingEpisodes, item.Id)) yield return section;
+            yield return SectionTitle($"包含内容（{content.CollectionItems.Count}）");
+            var posterWidth = Layout.PosterWidth();
+            var collectionGrid = new ItemsRepeater
+            {
+                ItemTemplate = new MediaCardFactory(),
+                Margin = new Thickness(PageMargin, 0, PageMargin, 0),
+                Layout = new UniformGridLayout
+                {
+                    MinItemWidth = posterWidth, MinColumnSpacing = VelaTheme.SpacingM, MinRowSpacing = VelaTheme.SpacingL,
+                    ItemsJustification = UniformGridLayoutItemsJustification.Start
+                },
+                ItemsSource = content.CollectionItems.Select(entry => Cards.Poster(entry)).ToList()
+            };
+            CardSizing.FillGrid(collectionGrid, posterWidth);
+            yield return collectionGrid;
         }
         if (item.Kind.IsPlayable() && content.SourceOptions.Count > 0) yield return Sources(content);
         if (_parts.Count > 1)
@@ -313,11 +364,16 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
 
     // 头图与操作
 
-    /// <summary>沉浸式头图：剧照向下无缝融入影院主画布，左下承载 Logo / 标题、评分与元数据、以及磨砂玻璃操作坞。</summary>
+    /// <summary>
+    /// 沉浸式双栏影院头图（融合 Apple macOS `WideDetailHero` 与 Windows Fluent 2 磨砂美学）：
+    /// 宽屏左列展示可点击剧名面包屑、Logo / 标题、元数据与可展开两行简介，右列展示带内嵌底部进度条的 46 DIP 主播放按钮与圆形磨砂操作坞；
+    /// 窄屏优雅回退单列栈式排布。
+    /// </summary>
     private Grid Hero(DetailContent content, MediaItem item)
     {
         var client = Client;
-        var height = Layout switch { VelaLayout.Compact => 320.0, VelaLayout.Regular => 430, _ => 520 } + VelaTheme.TitleBarHeight;
+        var wide = Layout != VelaLayout.Compact;
+        var height = Layout switch { VelaLayout.Compact => 330.0, VelaLayout.Regular => 440, _ => 500 } + VelaTheme.TitleBarHeight;
         var usePoster = Preferences.DetailHeaderStyle == ArtworkStyle.Poster;
         var image = new RemoteImage("\uE714")
         {
@@ -333,13 +389,13 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             var baseColor = isLight ? Windows.UI.Color.FromArgb(255, 0x09, 0x0C, 0x14) : Windows.UI.Color.FromArgb(255, 0x0B, 0x0E, 0x16);
             scrim.Background = new LinearGradientBrush
             {
-                StartPoint = new Windows.Foundation.Point(0.5, 0.15),
+                StartPoint = new Windows.Foundation.Point(0.5, 0.18),
                 EndPoint = new Windows.Foundation.Point(0.5, 1),
                 GradientStops =
                 {
                     new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, baseColor.R, baseColor.G, baseColor.B), Offset = 0.0 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x4D, baseColor.R, baseColor.G, baseColor.B), Offset = 0.48 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xCF, baseColor.R, baseColor.G, baseColor.B), Offset = 0.82 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x52, baseColor.R, baseColor.G, baseColor.B), Offset = 0.50 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xD4, baseColor.R, baseColor.G, baseColor.B), Offset = 0.84 },
                     new GradientStop { Color = Windows.UI.Color.FromArgb(isLight ? (byte)0xEB : (byte)0xFF, baseColor.R, baseColor.G, baseColor.B), Offset = 1.0 }
                 }
             };
@@ -352,11 +408,11 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             IsHitTestVisible = false,
             Background = new LinearGradientBrush
             {
-                StartPoint = new Windows.Foundation.Point(0, 0.6),
-                EndPoint = new Windows.Foundation.Point(0.55, 0.45),
+                StartPoint = new Windows.Foundation.Point(0, 0.55),
+                EndPoint = new Windows.Foundation.Point(0.62, 0.5),
                 GradientStops =
                 {
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x88, 0x06, 0x08, 0x0E), Offset = 0 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x8A, 0x06, 0x08, 0x0E), Offset = 0 },
                     new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0x06, 0x08, 0x0E), Offset = 1 }
                 }
             }
@@ -364,52 +420,87 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
 
         var info = new StackPanel
         {
-            Spacing = VelaTheme.SpacingS, VerticalAlignment = VerticalAlignment.Bottom, RequestedTheme = ElementTheme.Dark,
-            Margin = new Thickness(PageMargin, 0, PageMargin, VelaTheme.SpacingXL)
+            Spacing = 8, VerticalAlignment = VerticalAlignment.Bottom, RequestedTheme = ElementTheme.Dark
         };
-        if (item.Kind is MediaItemKind.Episode or MediaItemKind.Season && item.SeriesName is { } seriesName)
+        if (item.Kind is MediaItemKind.Episode or MediaItemKind.Season && item.SeriesName is { Length: > 0 } seriesName)
         {
-            info.Children.Add(VelaStyles.SingleLine(seriesName, VelaStyles.BodySecondary));
+            if (!string.IsNullOrEmpty(item.SeriesId))
+            {
+                var seriesLink = new Button
+                {
+                    Style = VelaStyles.SubtleButton,
+                    Padding = new Thickness(8, 3, 10, 3),
+                    Margin = new Thickness(-8, 0, 0, -2),
+                    CornerRadius = new CornerRadius(8),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Content = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Spacing = 4,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Children =
+                        {
+                            new TextBlock { Text = seriesName, Style = VelaStyles.BodyStrong, Opacity = 0.9 },
+                            new FontIcon { Glyph = "\uE76C", FontSize = 10, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center }
+                        }
+                    }
+                };
+                ToolTipService.SetToolTip(seriesLink, $"前往剧集「{seriesName}」");
+                var targetSeries = new MediaItem
+                {
+                    Id = item.SeriesId,
+                    ServerId = item.ServerId,
+                    Name = seriesName,
+                    Kind = MediaItemKind.Series
+                };
+                seriesLink.Click += (_, _) => Open(new ItemDetailScreen(targetSeries));
+                info.Children.Add(seriesLink);
+            }
+            else
+            {
+                info.Children.Add(VelaStyles.SingleLine(seriesName, VelaStyles.BodySecondary));
+            }
         }
-        if (client?.LogoUrl(item, 600) is { } logo)
+        var logoUrl = client?.LogoUrl(item, 800);
+        if (logoUrl is not null)
         {
             info.Children.Add(new RemoteImage("")
             {
-                Source = logo, Stretch = Stretch.Uniform, Height = 92, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left,
+                Source = logoUrl, Stretch = Stretch.Uniform, Height = wide ? 104 : 84, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left,
                 Background = new SolidColorBrush(Colors.Transparent)
             });
         }
-        var title = new TextBlock
+        var episodeHeading = item.Kind == MediaItemKind.Episode && item.IndexNumber is { } epNum
+            ? string.Join(" · ", new[] { item.ParentIndexNumber is { } sNum ? $"第 {sNum} 季" : null, $"第 {epNum} 集", item.Name }.Where(s => !string.IsNullOrEmpty(s)))
+            : item.EpisodeLabel is { } label ? $"{label} - {item.Name}" : item.Name;
+        if (logoUrl is null || item.Kind is MediaItemKind.Episode or MediaItemKind.Season)
         {
-            Text = item.EpisodeLabel is { } label ? $"{label} - {item.Name}" : item.Name,
-            Style = client?.LogoUrl(item, 600) is null ? VelaStyles.Title : VelaStyles.Subtitle
-        };
-        AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
-        info.Children.Add(title);
+            var title = new TextBlock
+            {
+                Text = episodeHeading,
+                Style = logoUrl is null ? VelaStyles.Title : VelaStyles.Subtitle,
+                MaxLines = 2,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            AutomationProperties.SetHeadingLevel(title, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1);
+            info.Children.Add(title);
+        }
 
         var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        if (item.CommunityRating is > 0 and var rating)
+        if (!wide && item.CommunityRating is > 0 and var compactRating)
         {
-            metaRow.Children.Add(new StackPanel
-            {
-                Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    new FontIcon { Glyph = "\uE735", FontSize = 12, Foreground = new SolidColorBrush(VelaTheme.RatingGold), VerticalAlignment = VerticalAlignment.Center },
-                    new TextBlock { Text = $"{rating:F1}", Style = VelaStyles.BodyStrong, VerticalAlignment = VerticalAlignment.Center }
-                }
-            });
+            metaRow.Children.Add(RatingBadge(compactRating));
         }
         var meta = MediaFormat.MetadataLine(content.Details);
-        if (meta.Length > 0) metaRow.Children.Add(new TextBlock { Text = meta, Style = VelaStyles.BodySecondary, VerticalAlignment = VerticalAlignment.Center });
+        if (meta.Length > 0) metaRow.Children.Add(new TextBlock { Text = meta, Style = VelaStyles.BodySecondary, VerticalAlignment = VerticalAlignment.Center, Opacity = 0.9 });
         if (!string.IsNullOrEmpty(item.OfficialRating))
         {
             metaRow.Children.Add(new Border
             {
-                CornerRadius = new CornerRadius(10),
+                CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(7, 1, 7, 2),
-                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2B, 0xFF, 0xFF, 0xFF)),
-                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x73, 0xFF, 0xFF, 0xFF)),
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x26, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF)),
                 BorderThickness = new Thickness(1),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock { Text = item.OfficialRating, Style = VelaStyles.Caption }
@@ -418,16 +509,215 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         if (metaRow.Children.Count > 0) info.Children.Add(metaRow);
         if (content.Details.Taglines.FirstOrDefault() is { Length: > 0 } tagline)
         {
-            info.Children.Add(new TextBlock { Text = tagline, Style = VelaStyles.BodySecondary, FontStyle = Windows.UI.Text.FontStyle.Italic, Opacity = 0.85 });
+            info.Children.Add(new TextBlock { Text = tagline, Style = VelaStyles.BodySecondary, FontStyle = Windows.UI.Text.FontStyle.Italic, Opacity = 0.82 });
+        }
+        if (wide && !string.IsNullOrWhiteSpace(item.Overview))
+        {
+            var overviewText = item.Overview.Trim();
+            var overviewBlock = new TextBlock
+            {
+                Text = overviewText,
+                Style = VelaStyles.Body,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xD6, 0xFF, 0xFF, 0xFF)),
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = _overviewExpanded ? 8 : 2,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                LineHeight = 22,
+                MaxWidth = 640,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            info.Children.Add(overviewBlock);
+            if (overviewText.Length > 72)
+            {
+                var expandBtn = new Button
+                {
+                    Style = VelaStyles.SubtleButton,
+                    Padding = new Thickness(6, 1, 6, 1),
+                    Margin = new Thickness(-6, -4, 0, 0),
+                    Content = new TextBlock
+                    {
+                        Text = _overviewExpanded ? "收起简介" : "展开全部",
+                        Style = VelaStyles.Caption,
+                        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6))
+                    }
+                };
+                expandBtn.Click += (_, _) =>
+                {
+                    _overviewExpanded = !_overviewExpanded;
+                    Refresh();
+                };
+                info.Children.Add(expandBtn);
+            }
         }
 
-        // 操作坞直接嵌入头图左下，视觉上与 Apple / Android Vela 保持高度一致。
-        var actions = Actions(content, item);
-        actions.Margin = new Thickness(0, VelaTheme.SpacingS, 0, 0);
-        info.Children.Add(actions);
+        UIElement overlayContent;
+        if (wide)
+        {
+            var actionColumn = WideActionColumn(content, item);
+            var columns = new Grid
+            {
+                ColumnSpacing = 36,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(PageMargin, 0, PageMargin, VelaTheme.SpacingXL),
+                RequestedTheme = ElementTheme.Dark
+            };
+            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Layout == VelaLayout.Expanded ? 350 : 306) });
+            Grid.SetColumn(info, 0);
+            Grid.SetColumn(actionColumn, 1);
+            columns.Children.Add(info);
+            columns.Children.Add(actionColumn);
+            overlayContent = columns;
+        }
+        else
+        {
+            var actions = Actions(content, item);
+            actions.Margin = new Thickness(0, VelaTheme.SpacingS, 0, 0);
+            info.Children.Add(actions);
+            info.Margin = new Thickness(PageMargin, 0, PageMargin, VelaTheme.SpacingXL);
+            overlayContent = info;
+        }
 
+        var bottomHairline = new Border
+        {
+            Height = 1,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            IsHitTestVisible = false,
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF))
+        };
         var titleBarScrim = new Border { Style = VelaStyles.TitleBarScrim, Height = VelaTheme.TitleBarHeight * 2, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
-        return new Grid { Height = height, Children = { image, leftVignette, scrim, titleBarScrim, info } };
+        return new Grid { Height = height, Children = { image, leftVignette, scrim, titleBarScrim, overlayContent, bottomHairline } };
+    }
+
+    private static StackPanel RatingBadge(double rating) => new()
+    {
+        Orientation = Orientation.Horizontal,
+        Spacing = 4,
+        VerticalAlignment = VerticalAlignment.Center,
+        Children =
+        {
+            new FontIcon { Glyph = "\uE735", FontSize = 12, Foreground = new SolidColorBrush(VelaTheme.RatingGold), VerticalAlignment = VerticalAlignment.Center },
+            new TextBlock { Text = $"{rating:F1}", Style = VelaStyles.BodyStrong, VerticalAlignment = VerticalAlignment.Center }
+        }
+    };
+
+    /// <summary>宽屏右列操作坞（对齐 macOS `wideActionColumn`）：46 DIP 满宽主播放按钮（内嵌底部进度条 + 百分比）+ 圆形磨砂操作按钮与右侧金星评分。</summary>
+    private StackPanel WideActionColumn(DetailContent content, MediaItem item)
+    {
+        var column = new StackPanel { Spacing = 12, VerticalAlignment = VerticalAlignment.Bottom };
+        if (App.CanPlay && PlayTarget(content) is { } target)
+        {
+            column.Children.Add(WidePlayButton(content, target));
+        }
+
+        var dockRow = new Grid { ColumnSpacing = 8 };
+        dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        dockRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var icons = ActionIconRow(content, item);
+        dockRow.Children.Add(icons);
+
+        if (item.CommunityRating is > 0 and var rating)
+        {
+            var badge = RatingBadge(rating);
+            badge.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(badge, 1);
+            dockRow.Children.Add(badge);
+        }
+        column.Children.Add(dockRow);
+        return column;
+    }
+
+    /// <summary>宽屏影院主播放按钮：46 DIP 高度，续播时底边内嵌 3.5px 进度条与右侧百分比，永不腰斩文字。</summary>
+    private Button WidePlayButton(DetailContent content, MediaItem target)
+    {
+        var resuming = target.PlaybackPositionTicks is > 0 && target.PlayedFraction is > 0 and < 0.95;
+        var fraction = resuming ? Math.Clamp(target.PlayedFraction!.Value, 0.02, 0.99) : (double?)null;
+        var primaryText = resuming ? "继续播放" : "播放";
+        var subParts = new List<string>();
+        if (target.Kind == MediaItemKind.Episode && target.IndexNumber is { } ep)
+        {
+            subParts.Add(target.ParentIndexNumber is { } s ? $"第 {s} 季 · {ep} 集" : $"第 {ep} 集");
+        }
+        if (resuming) subParts.Add(MediaFormat.Timecode(Ticks.Seconds(target.PlaybackPositionTicks!.Value)));
+        var subtitleText = subParts.Count > 0 ? string.Join("  ", subParts) : null;
+
+        var labelStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        labelStack.Children.Add(new TextBlock
+        {
+            Text = primaryText,
+            FontSize = 14,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Colors.White),
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        if (subtitleText is not null)
+        {
+            labelStack.Children.Add(new TextBlock
+            {
+                Text = subtitleText,
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
+
+        var row = new Grid { ColumnSpacing = 10, Padding = new Thickness(16, 0, 16, 0), VerticalAlignment = VerticalAlignment.Center };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var icon = new FontIcon { Glyph = "\uF5B0", FontSize = 14, Foreground = new SolidColorBrush(Colors.White), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(labelStack, 1);
+        row.Children.Add(icon);
+        row.Children.Add(labelStack);
+        if (fraction is { } pct)
+        {
+            var pctText = new TextBlock
+            {
+                Text = $"{Math.Round(pct * 100):0}%",
+                FontSize = 11.5,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(pctText, 2);
+            row.Children.Add(pctText);
+        }
+
+        var chrome = new Grid { Height = 46 };
+        chrome.Children.Add(row);
+        if (fraction is { } progress)
+        {
+            var track = new Grid
+            {
+                Height = 3.5,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x38, 0x00, 0x00, 0x00))
+            };
+            var fill = new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF))
+            };
+            track.Children.Add(fill);
+            track.SizeChanged += (_, args) => fill.Width = Math.Max(8, args.NewSize.Width * progress);
+            chrome.Children.Add(track);
+        }
+
+        var button = new Button
+        {
+            Style = VelaStyles.HeroPrimaryButton,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(12),
+            Content = chrome
+        };
+        AutomationProperties.SetName(button, PlayLabel(target));
+        VelaMotion.AttachPressSpring(button);
+        button.Click += (_, _) => Play(content, null, target);
+        return button;
     }
 
     private FrameworkElement Actions(DetailContent content, MediaItem item)
@@ -453,35 +743,41 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             VelaMotion.AttachPressSpring(play);
             play.Click += (_, _) => Play(content, null, target);
             row.Children.Add(play);
+        }
+        row.Children.Add(ActionIconRow(content, item));
+        return row;
+    }
 
-            if (target.PlaybackPositionTicks is > 0 && target.PlayedFraction is < 0.95)
+    private StackPanel ActionIconRow(DetailContent content, MediaItem item)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (App.CanPlay && PlayTarget(content) is { } target && target.PlaybackPositionTicks is > 0 && target.PlayedFraction is < 0.95)
+        {
+            var restart = new Button
             {
-                var restart = new Button
-                {
-                    Content = new FontIcon { Glyph = "\uE7A7", FontSize = 15 },
-                    Style = VelaStyles.HeroCircleButton
-                };
-                AutomationProperties.SetName(restart, "从头播放");
-                ToolTipService.SetToolTip(restart, "从头播放");
-                VelaMotion.AttachPressSpring(restart);
-                restart.Click += (_, _) => Play(content, new PlaybackOptions { StartFromBeginning = true }, target);
-                row.Children.Add(restart);
-            }
+                Content = new FontIcon { Glyph = "\uE7A7", FontSize = 15 },
+                Style = VelaStyles.HeroCircleButton
+            };
+            AutomationProperties.SetName(restart, "从头播放");
+            ToolTipService.SetToolTip(restart, "从头播放");
+            VelaMotion.AttachPressSpring(restart);
+            restart.Click += (_, _) => Play(content, new PlaybackOptions { StartFromBeginning = true }, target);
+            row.Children.Add(restart);
         }
         var playedButton = ActionButton(item.IsPlayed ? "\uE73E" : "\uE739", item.IsPlayed ? "已看" : "标记为已看", async client =>
         {
-            var target = !item.IsPlayed;
-            await client.SetPlayedAsync(item.Id, target);
-            _item = item with { IsPlayed = target, PlaybackPositionTicks = target ? 0 : item.PlaybackPositionTicks };
+            var targetPlayed = !item.IsPlayed;
+            await client.SetPlayedAsync(item.Id, targetPlayed);
+            _item = item with { IsPlayed = targetPlayed, PlaybackPositionTicks = targetPlayed ? 0 : item.PlaybackPositionTicks };
             return null;
         }, item.IsPlayed ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6) : null);
         row.Children.Add(playedButton);
 
         var favButton = ActionButton(item.IsFavorite ? "\uEB52" : "\uEB51", item.IsFavorite ? "已收藏" : "收藏", async client =>
         {
-            var target = !item.IsFavorite;
-            await client.SetFavoriteAsync(item.Id, target);
-            _item = item with { IsFavorite = target };
+            var targetFav = !item.IsFavorite;
+            await client.SetFavoriteAsync(item.Id, targetFav);
+            _item = item with { IsFavorite = targetFav };
             return null;
         }, item.IsFavorite ? Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x6B, 0x81) : null);
         row.Children.Add(favButton);
@@ -637,7 +933,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
     private MediaSourceInfo? SelectedSource(DetailContent content) =>
         (content.SourceOptions.FirstOrDefault(option => option.Id == _selection.SourceId) ?? content.SourceOptions.FirstOrDefault())?.Source;
 
-    /// <summary>播放按钮对应的条目：可播放条目为自身（选中合并条目的版本时为该条目），剧集为下一集；都没有时为 null。</summary>
+    /// <summary>播放按钮对应的条目：可播放条目为自身（选中合并条目的版本时为该条目），剧集为下一集（无下一集时自动回退首集未看/第一集）。</summary>
     private MediaItem? PlayTarget(DetailContent content)
     {
         var item = _item ?? content.Item;
@@ -645,7 +941,23 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         {
             return content.SourceOptions.FirstOrDefault(option => option.Id == _selection.SourceId)?.Item is { } owner && owner.Id != item.Id ? owner : item;
         }
-        return item.Kind == MediaItemKind.Series ? content.NextUp : null;
+        if (item.Kind == MediaItemKind.Series)
+        {
+            return content.NextUp
+                ?? _seasonEpisodes?.FirstOrDefault(episode => !episode.IsPlayed)
+                ?? _seasonEpisodes?.FirstOrDefault()
+                ?? content.SiblingEpisodes.FirstOrDefault(episode => !episode.IsPlayed)
+                ?? content.SiblingEpisodes.FirstOrDefault();
+        }
+        if (item.Kind == MediaItemKind.Season)
+        {
+            return content.SiblingEpisodes.FirstOrDefault(episode => !episode.IsPlayed) ?? content.SiblingEpisodes.FirstOrDefault();
+        }
+        if (item.Kind is MediaItemKind.BoxSet or MediaItemKind.Playlist)
+        {
+            return content.CollectionItems.FirstOrDefault(entry => entry.Kind.IsPlayable());
+        }
+        return null;
     }
 
     /// <summary>「播放」；续播时为「继续播放 · 12:34」；剧集为「第 1 季 · 5 集」加位置。</summary>
@@ -680,51 +992,77 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
 
     // 季与单集
 
-    private IEnumerable<UIElement> SeasonSections(DetailContent content)
+    private IEnumerable<UIElement> SeasonSections(DetailContent content, string? currentEpisodeId)
     {
         var selected = content.Seasons.FirstOrDefault(season => season.Id == _seasonId) ?? content.Seasons[0];
-        var menu = new MenuFlyout();
-        foreach (var season in content.Seasons)
+        var seriesId = content.Item.Kind == MediaItemKind.Series ? content.Item.Id : content.Item.SeriesId ?? content.Item.Id;
+        var seriesTitle = content.Item.Kind == MediaItemKind.Series ? content.Item.Name : content.Item.SeriesName ?? content.Item.Name;
+
+        UIElement seasonHeader;
+        if (content.Seasons.Count > 1)
         {
-            var entry = new ToggleMenuFlyoutItem
+            var menu = new MenuFlyout();
+            foreach (var season in content.Seasons)
             {
-                Text = season.UnplayedItemCount is > 0 and var unplayed ? $"{season.Name}（{unplayed} 集未看）" : season.Name,
-                IsChecked = season.Id == selected.Id
-            };
-            entry.Click += (_, _) =>
+                var entry = new ToggleMenuFlyoutItem
+                {
+                    Text = season.UnplayedItemCount is > 0 and var unplayed ? $"{season.Name}（{unplayed} 集未看）" : season.Name,
+                    IsChecked = season.Id == selected.Id
+                };
+                entry.Click += (_, _) =>
+                {
+                    if (_seasonId == season.Id) return;
+                    _seasonId = season.Id;
+                    Refresh();
+                    _ = LoadSeasonAsync(content);
+                };
+                menu.Items.Add(entry);
+            }
+            var picker = new DropDownButton
             {
-                if (_seasonId == season.Id) return;
-                _seasonId = season.Id;
-                Refresh();
-                _ = LoadSeasonAsync(content);
+                Content = VelaStyles.SingleLine(selected.Name, VelaStyles.Subtitle),
+                Flyout = menu,
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(12, 6, 10, 6),
+                Background = (Brush)Application.Current.Resources["VelaCardSurfaceBrush"],
+                BorderBrush = (Brush)Application.Current.Resources["VelaCardBorderBrush"],
+                HorizontalAlignment = HorizontalAlignment.Left
             };
-            menu.Items.Add(entry);
+            AutomationProperties.SetName(picker, $"季：{selected.Name}");
+            seasonHeader = picker;
         }
-        var picker = new DropDownButton
+        else
         {
-            Content = VelaStyles.SingleLine(selected.Name, VelaStyles.BodyStrong), Flyout = menu,
-            Margin = new Thickness(PageMargin, 0, PageMargin, 0), HorizontalAlignment = HorizontalAlignment.Left
+            seasonHeader = VelaStyles.SingleLine(string.IsNullOrEmpty(selected.Name) ? "剧集" : selected.Name, VelaStyles.Subtitle);
+        }
+
+        var downloadSeason = new Button
+        {
+            Style = VelaStyles.HeroCircleButton,
+            Content = new FontIcon { Glyph = "\uE896", FontSize = 15 }
         };
-        AutomationProperties.SetName(picker, $"季：{selected.Name}");
-        picker.Margin = new Thickness(0);
-        var downloadSeason = new Button { Content = "下载本季" };
+        AutomationProperties.SetName(downloadSeason, "下载本季");
+        ToolTipService.SetToolTip(downloadSeason, "下载本季");
+        VelaMotion.AttachPressSpring(downloadSeason);
         downloadSeason.Click += async (_, _) =>
         {
             if (XamlRoot is not { } root) return;
-            await DownloadDialogs.ShowSeasonAsync(App, root, content.Item.ServerId, content.Item.Id, selected.Id, $"{content.Item.Name} · {selected.Name}");
+            await DownloadDialogs.ShowSeasonAsync(App, root, content.Item.ServerId, seriesId, selected.Id, $"{seriesTitle} · {selected.Name}");
         };
-        yield return new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS, Margin = new Thickness(PageMargin, 0, PageMargin, 0),
-            Children = { picker, downloadSeason }
-        };
+        var headerRow = new Grid { Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(downloadSeason, 1);
+        headerRow.Children.Add(seasonHeader);
+        headerRow.Children.Add(downloadSeason);
+        yield return headerRow;
 
         if (_seasonError is { } error) yield return Failure(error, () => _ = LoadSeasonAsync(content));
         else if (_seasonEpisodes is null) yield return Loading();
         else if (_seasonEpisodes.Count == 0) yield return Paragraph("这一季还没有单集。");
         else
         {
-            foreach (var section in EpisodeSections(null, _seasonEpisodes, content.NextUp?.Id)) yield return section;
+            foreach (var section in EpisodeSections(null, _seasonEpisodes, currentEpisodeId)) yield return section;
         }
     }
 
@@ -787,7 +1125,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             {
                 Title = episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name,
                 Subtitle = MediaFormat.Runtime(episode.RunTimeTicks),
-                Caption = episode.Id == currentId ? (title is null ? "下一集" : "当前") : MediaPresentation.RemainingCaption(episode),
+                Caption = episode.Id == currentId ? ((_item ?? seed).Kind == MediaItemKind.Episode ? "当前" : "下一集") : MediaPresentation.RemainingCaption(episode),
                 IsPlayed = episode.IsPlayed
             }).ToList()
         };

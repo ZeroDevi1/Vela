@@ -256,8 +256,10 @@ public sealed partial class DownloadManager : ObservableObject, IDisposable
         var finished = error is null
             ? record with { State = DownloadState.Completed, Progress = 1, FileSize = size, ErrorMessage = null }
             : record with { State = DownloadState.Failed, ErrorMessage = error };
-        Update(id, _ => finished);
-        Save();
+        // 先落盘再触发 Records 变更通知，避免监听方在保存完成前重启或重读 downloads.json 读到旧状态。
+        var next = Records.Select(candidate => candidate.Id == id ? finished : candidate).ToList();
+        Save(next);
+        Records = next;
         StopEncoding(finished);
         Finished?.Invoke(finished);
         Pump();
@@ -523,13 +525,13 @@ public sealed partial class DownloadManager : ObservableObject, IDisposable
         }
     }
 
-    private void Save()
+    private void Save(IReadOnlyList<DownloadRecord>? records = null)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_indexPath)!);
             var temporary = _indexPath + ".tmp";
-            File.WriteAllText(temporary, JsonSerializer.Serialize(Records));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(records ?? Records));
             File.Move(temporary, _indexPath, overwrite: true);
             PersistenceError = null;
         }

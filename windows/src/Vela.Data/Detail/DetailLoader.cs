@@ -21,8 +21,10 @@ public sealed record DetailContent
     public IReadOnlyList<MediaItem> Seasons { get; init; } = [];
     /// <summary>剧集的下一集（未看完的第一集）；全部看完或不是剧集时为 null。</summary>
     public MediaItem? NextUp { get; init; }
-    /// <summary>单集所在季的全部单集。</summary>
+    /// <summary>单集所在季的全部单集（或无季目录剧集 / 季页的全部单集）。</summary>
     public IReadOnlyList<MediaItem> SiblingEpisodes { get; init; } = [];
+    /// <summary>合集（BoxSet）或播放列表（Playlist）包含的子条目。</summary>
+    public IReadOnlyList<MediaItem> CollectionItems { get; init; } = [];
     public IReadOnlyList<MediaItem> Similar { get; init; } = [];
     public IReadOnlyList<DirectorWorks> DirectorWorks { get; init; } = [];
     /// <summary>本地预告片。</summary>
@@ -106,10 +108,19 @@ public static class DetailLoader
 
         var alternates = Task.WhenAll(seed.MergedItemIds.Select(id => Optional<ItemDetails>(async () => await client.ItemDetailsAsync(id, cancellationToken).ConfigureAwait(false))));
         var isSeries = item.Kind == MediaItemKind.Series;
-        var seasons = isSeries ? Items(() => client.SeasonsAsync(item.Id, cancellationToken)) : Empty();
+        var isSeason = item.Kind == MediaItemKind.Season;
+        var isEpisode = item.Kind == MediaItemKind.Episode;
+        var isCollection = item.Kind is MediaItemKind.BoxSet or MediaItemKind.Playlist;
+        var seriesIdForSeasons = isSeries ? item.Id : (isEpisode || isSeason ? item.SeriesId : null);
+        var seasons = seriesIdForSeasons is not null ? Items(() => client.SeasonsAsync(seriesIdForSeasons, cancellationToken)) : Empty();
         var nextUp = isSeries ? Optional(() => client.SeriesNextUpAsync(item.Id, cancellationToken)) : Task.FromResult<MediaItem?>(null);
-        var siblings = item is { Kind: MediaItemKind.Episode, SeriesId: { } seriesId }
-            ? Items(() => client.EpisodesAsync(seriesId, item.SeasonId, cancellationToken))
+        var siblings = isEpisode && item.SeriesId is { } epSeriesId
+            ? Items(() => LoadEpisodesWithFallbackAsync(client, epSeriesId, item.SeasonId, item.ParentIndexNumber, cancellationToken))
+            : isSeason
+                ? Items(() => LoadEpisodesWithFallbackAsync(client, item.SeriesId ?? item.Id, item.Id, item.IndexNumber, cancellationToken))
+                : Empty();
+        var collectionItems = isCollection
+            ? Items(async () => (await client.ItemsAsync(new ItemQuery { ParentId = item.Id, Limit = 200 }, cancellationToken).ConfigureAwait(false)).Items)
             : Empty();
         var isWork = item.Kind is MediaItemKind.Movie or MediaItemKind.Series;
         var trailers = isWork && details.LocalTrailerCount > 0 ? Items(() => client.LocalTrailersAsync(item.Id, cancellationToken)) : Empty();
@@ -124,13 +135,21 @@ public static class DetailLoader
             cancellationToken).ConfigureAwait(false)).Items)));
 
         var works = await directorWorks.ConfigureAwait(false);
+        var loadedSeasons = await seasons.ConfigureAwait(false);
+        var loadedSiblings = await siblings.ConfigureAwait(false);
+        // 扁平目录 / 虚拟季剧集：/Shows/{id}/Seasons 为空时直接拉取全剧单集，避免详情页完全不显示剧集。
+        if (isSeries && loadedSeasons.Count == 0)
+        {
+            loadedSiblings = await Items(() => LoadEpisodesWithFallbackAsync(client, item.Id, null, null, cancellationToken)).ConfigureAwait(false);
+        }
         return new DetailContent
         {
             Details = details,
             Alternates = [.. (await alternates.ConfigureAwait(false)).OfType<ItemDetails>()],
-            Seasons = await seasons.ConfigureAwait(false),
+            Seasons = loadedSeasons,
             NextUp = await nextUp.ConfigureAwait(false),
-            SiblingEpisodes = await siblings.ConfigureAwait(false),
+            SiblingEpisodes = loadedSiblings,
+            CollectionItems = await collectionItems.ConfigureAwait(false),
             Similar = await similar.ConfigureAwait(false),
             DirectorWorks =
             [
@@ -141,6 +160,63 @@ public static class DetailLoader
             Trailers = await trailers.ConfigureAwait(false),
             SpecialFeatures = await features.ConfigureAwait(false)
         };
+    }
+
+    /// <summary>
+    /// 剧集单集加载（三级容错）：
+    /// 1. 优先 <c>/Shows/{seriesId}/Episodes?SeasonId=...</c>；
+    /// 2. 虚拟季或 SeasonId 失配导致为空时，回退不带 SeasonId 的全剧列表并按季号/SeasonId 匹配（均不匹配则返回全剧）；
+    /// 3. 仍为空时（混合库 / 扁平文件夹 / 特殊 Emby 目录）回退 <c>/Users/{userId}/Items?ParentId=...&amp;IncludeItemTypes=Episode&amp;Recursive=true</c>。
+    /// </summary>
+    public static async Task<IReadOnlyList<MediaItem>> LoadEpisodesWithFallbackAsync(
+        MediaServerClient client, string seriesId, string? seasonId, int? seasonNumber = null, CancellationToken cancellationToken = default)
+    {
+        if (seasonId is not null)
+        {
+            try
+            {
+                var direct = await client.EpisodesAsync(seriesId, seasonId, cancellationToken).ConfigureAwait(false);
+                if (direct.Count > 0) return direct;
+            }
+            catch (ApiException) { }
+        }
+
+        try
+        {
+            var all = await client.EpisodesAsync(seriesId, null, cancellationToken).ConfigureAwait(false);
+            if (all.Count > 0)
+            {
+                if (seasonId is null && seasonNumber is null) return all;
+                if (seasonId is not null)
+                {
+                    var bySeasonId = all.Where(e => e.SeasonId == seasonId).ToList();
+                    if (bySeasonId.Count > 0) return bySeasonId;
+                }
+                if (seasonNumber is not null)
+                {
+                    var bySeasonNum = all.Where(e => e.ParentIndexNumber == seasonNumber).ToList();
+                    if (bySeasonNum.Count > 0) return bySeasonNum;
+                }
+                return all;
+            }
+        }
+        catch (ApiException) { }
+
+        foreach (var parentId in new[] { seasonId, seriesId }.Where(id => !string.IsNullOrEmpty(id)).Distinct())
+        {
+            try
+            {
+                var page = await client.ItemsAsync(
+                    new ItemQuery { ParentId = parentId, IncludeItemTypes = ["Episode"], Recursive = true, SortBy = ItemSortField.Name, Limit = 500 },
+                    cancellationToken).ConfigureAwait(false);
+                if (page.Items.Count > 0)
+                {
+                    return [.. page.Items.OrderBy(e => e.ParentIndexNumber ?? 0).ThenBy(e => e.IndexNumber ?? int.MaxValue).ThenBy(e => e.Name, StringComparer.Ordinal)];
+                }
+            }
+            catch (ApiException) { }
+        }
+        return [];
     }
 
     /// <summary>

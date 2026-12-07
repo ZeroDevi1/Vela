@@ -386,7 +386,8 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
 
     public void SkipBy(double seconds)
     {
-        Seek(Engine.CurrentTime + seconds);
+        var anchor = Engine.PendingSeekPosition ?? Engine.CurrentTime;
+        Seek(anchor + seconds);
         Flash(new PlayerHud.Skip(seconds));
     }
 
@@ -509,7 +510,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     /// <summary>开始拖动：同时显示控制层，预览帧与时间指示都挂在控制层上。</summary>
     public void BeginScrub()
     {
-        ScrubOrigin = Engine.CurrentTime;
+        ScrubOrigin = Engine.PendingSeekPosition ?? Engine.CurrentTime;
         ScrubTime = ScrubOrigin;
         ControlsVisible = true;
         _hideTimer?.Cancel();

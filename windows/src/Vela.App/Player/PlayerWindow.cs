@@ -1351,12 +1351,30 @@ public sealed class PlayerWindow : Window
         return root;
     }
 
+    /// <summary>筛选播放器「选集」要展示的单集：优先当前季 SeasonId，回退同季号 ParentIndexNumber，仍不足时展示全剧。</summary>
+    private (IReadOnlyList<MediaItem> List, bool MultiSeason) EpisodesForPopover(MediaItem playing)
+    {
+        if (!string.IsNullOrEmpty(playing.SeasonId))
+        {
+            var bySeasonId = _session.Episodes.Where(candidate => candidate.SeasonId == playing.SeasonId).ToList();
+            if (bySeasonId.Count > 1 || (bySeasonId.Count == 1 && _session.Episodes.Count == 1)) return (bySeasonId, false);
+        }
+        if (playing.ParentIndexNumber is { } seasonNum)
+        {
+            var bySeasonNum = _session.Episodes.Where(candidate => candidate.ParentIndexNumber == seasonNum).ToList();
+            if (bySeasonNum.Count > 1 || (bySeasonNum.Count == 1 && _session.Episodes.Count == 1)) return (bySeasonNum, false);
+        }
+        var multi = _session.Episodes.Select(e => e.ParentIndexNumber).Distinct().Count() > 1;
+        return (_session.Episodes, multi);
+    }
+
     /// <summary>扁平化选集 Acrylic Popover：展示当前季缩略图、集数与时长，一键切集。</summary>
     private UIElement BuildEpisodesPopover(Flyout flyout)
     {
         var list = new StackPanel { Spacing = 4, Width = 330 };
         if (_session.Item is not { Kind: MediaItemKind.Episode } playing) return list;
-        foreach (var episode in _session.Episodes.Where(candidate => candidate.SeasonId == playing.SeasonId))
+        var (episodes, multiSeason) = EpisodesForPopover(playing);
+        foreach (var episode in episodes)
         {
             var selected = episode.Id == playing.Id;
             var thumb = new RemoteImage("\uE714")
@@ -1367,7 +1385,9 @@ public sealed class PlayerWindow : Window
                 Height = 54,
                 CornerRadius = new CornerRadius(6)
             };
-            var titleText = episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
+            var titleText = multiSeason && episode.EpisodeLabel is { } epLabel
+                ? $"{epLabel} · {episode.Name}"
+                : episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
             var meta = string.Join(" · ", new[] { MediaFormat.Runtime(episode.RunTimeTicks), selected ? "正在播放" : episode.IsPlayed ? "已看" : null }.Where(s => !string.IsNullOrEmpty(s)));
             var row = new Grid { ColumnSpacing = 10 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1667,11 +1687,13 @@ public sealed class PlayerWindow : Window
         }
         if (_session.Item is { Kind: MediaItemKind.Episode } playing && _session.Episodes.Count > 1)
         {
-            // 只列当前季，长篇剧集全列出来菜单过长；跨季用上一集 / 下一集或回详情页。
             var episodes = new MenuFlyoutSubItem { Text = "选集" };
-            foreach (var episode in _session.Episodes.Where(candidate => candidate.SeasonId == playing.SeasonId))
+            var (items, multiSeason) = EpisodesForPopover(playing);
+            foreach (var episode in items)
             {
-                var title = episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
+                var title = multiSeason && episode.EpisodeLabel is { } epLabel
+                    ? $"{epLabel} · {episode.Name}"
+                    : episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
                 episodes.Items.Add(Choice(title, "episode", episode.Id == playing.Id, () =>
                 {
                     if (episode.Id != playing.Id) _ = _session.SwitchToAsync(episode);
@@ -1906,7 +1928,7 @@ public sealed class PlayerWindow : Window
             _syncingVolume = false;
         }
 
-        var position = _controller.ScrubTime ?? engine.CurrentTime;
+        var position = _controller.ScrubTime ?? engine.PendingSeekPosition ?? engine.CurrentTime;
         _scrubber.Update(position, engine.BufferedTime, engine.Duration);
         _positionText.Text = Clock(position);
         _durationText.Text = _preferences.ProgressTimeMode == ProgressTimeMode.Remaining && engine.Duration > 0
@@ -1947,7 +1969,9 @@ public sealed class PlayerWindow : Window
         Show(_hudBox, _hudText, HudText(_controller.Hud));
         var scrubDisplay = _controller.ScrubTime is { } scrub
             ? $"{Clock(scrub)}  {(scrub >= _controller.ScrubOrigin ? "+" : "−")}{Clock(Math.Abs(scrub - _controller.ScrubOrigin))}"
-            : _hoverPreviewTime is { } hover ? Clock(hover) : null;
+            : engine.IsPrebufferingSeek && engine.PendingSeekPosition is { } prebufTarget
+                ? $"预缓冲 {Clock(prebufTarget)} · {Math.Round(engine.SeekPrebufferProgress * 100):0}%"
+                : _hoverPreviewTime is { } hover ? Clock(hover) : null;
         Show((Border)_scrubText.Parent, _scrubText, scrubDisplay);
 
         var segment = _controller.ActiveSkippableSegment;

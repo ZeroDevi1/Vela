@@ -24,8 +24,10 @@ public sealed record MpvEngineOptions(
 /// </summary>
 public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDecodeDiagnosing, IBrightnessAdjustable, IVrFlattening
 {
-    /// <summary>状态轮询间隔。与 macOS 版的观察刷新间隔一致，进度条足够平滑且开销可忽略。</summary>
+    /// <summary>常规状态轮询间隔。</summary>
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
+    /// <summary>跳转与预缓冲期间的快轮询间隔，确保跑道蓄满后第一时间零延迟恢复。</summary>
+    private static readonly TimeSpan FastPollInterval = TimeSpan.FromMilliseconds(80);
     /// <summary>起播后多久仍没有视频输出才判定「有声无画」（秒，经验值：硬解回退软解通常在 1 秒内完成）。</summary>
     private const double DecodeIssueGrace = 3;
 
@@ -48,14 +50,22 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private readonly List<string> _stalePlaylistFiles = [];
     /// <summary>当前媒体时间轴 0 点对应的影片位置（秒），见 <see cref="PlaybackSource.TimeOffset"/>。</summary>
     private double _offset;
-    /// <summary>当前片源是否为网络流；仅网络流启用弱网防锯齿蓄水策略。</summary>
+    /// <summary>当前片源是否为网络流；仅网络流启用弱网防锯齿蓄水与跳转预缓冲策略。</summary>
     private bool _isNetworkStream;
+    /// <summary>用户当前的播放意图（Play 为 true，Pause 为 false），与跳转预缓冲内部暂停隔离。</summary>
+    private bool _wantsPlay = true;
+    /// <summary>是否由跳转预缓冲门控临时暂停了 mpv；蓄够安全跑道后自动恢复。</summary>
+    private bool _internalPrebufferPause;
     /// <summary>是否已顺利进入过播放态（区分起播缓冲与中途卡顿）。</summary>
     private bool _hasPlayedOnce;
     /// <summary>最近一次手动定位的时间戳；定位后 3 秒内的缓冲不计为弱网中途卡顿。</summary>
     private DateTime _lastUserSeekAt;
-    /// <summary>是否处于跨缓存区跳转后的预缓冲门控中：蓄够安全跑道后再恢复，避免跳完即卡顿。</summary>
-    private bool _seekPrebufferActive;
+    /// <summary>本次跳转预缓冲的开始时间与目标跑道时长（秒）。</summary>
+    private DateTime _seekPrebufferStartedAt;
+    private double _seekPrebufferTargetSeconds = 2.0;
+    private double _seekTarget;
+    /// <summary>慢变属性（分辨率 / 时长 / 轨道）降频轮询计数，减少 UI 线程与 mpv 核心锁争用。</summary>
+    private int _pollCounter;
     /// <summary>上一轮是否处于 <c>paused-for-cache</c>，用于捕获缓冲停顿上升沿。</summary>
     private bool _wasCachePaused;
 
@@ -104,8 +114,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public (int Width, int Height) VideoSize { get; private set => SetProperty(ref field, value); }
     public string? VideoDecodeIssue { get; private set => SetProperty(ref field, value); }
     public bool HasSubtitle { get; private set => SetProperty(ref field, value); }
+    public double? PendingSeekPosition { get; private set => SetProperty(ref field, value); }
+    public bool IsPrebufferingSeek { get; private set => SetProperty(ref field, value); }
+    public double SeekPrebufferProgress { get; private set => SetProperty(ref field, value); }
 
-    public double PreciseCurrentTime => _stopped ? CurrentTime : _session.GetDouble("time-pos") + _offset ?? CurrentTime;
+    public double PreciseCurrentTime => _stopped ? CurrentTime : PendingSeekPosition ?? (_session.GetDouble("time-pos") + _offset ?? CurrentTime);
 
     public double SubtitleDelay
     {
@@ -138,8 +151,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         var rendering = new Dictionary<string, string>
         {
             ["vo"] = "gpu-next,gpu",
-            // 动态色调映射：按场景亮度直方图计算峰值，HDR → SDR 时高光与暗部细节更好。
-            ["hdr-compute-peak"] = "yes",
+            // 动态色调映射按需启用（auto）：有静/动态元数据时跳过逐帧直方图计算着色器，大幅释放 4K 60fps / HDR GPU 算力。
+            ["hdr-compute-peak"] = "auto",
             ["target-colorspace-hint"] = options.HdrOutput ? "yes" : "no"
         };
         try
@@ -176,11 +189,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             .Select(item => (item.Name, Value: Tidy(_session.TryGetText(item.Property))))
             .Where(item => !string.IsNullOrEmpty(item.Value) && item.Value != "0")
             .ToList();
+        if (_options.HardwareDecoding)
+        {
+            var hwCurrent = _session.TryGetText("hwdec-current");
+            lines.Add(("解码管线", hwCurrent is { Length: > 0 } and not "no"
+                ? $"零拷贝硬解 ({hwCurrent}) · 异步解码队列"
+                : "多线程软解 · 异步解码队列"));
+        }
         if (_isNetworkStream)
         {
             lines.Add(("缓冲恢复门槛", _bufferPolicy.IsElevated
                 ? $"{_bufferPolicy.CurrentRebufferSeconds:0.#} 秒（弱网蓄水 · 近 3 分钟卡顿 {_bufferPolicy.RecentStallCount} 次）"
                 : $"{_bufferPolicy.CurrentRebufferSeconds:0.#} 秒（标准）"));
+            if (IsPrebufferingSeek) lines.Add(("跳转预缓冲", $"蓄水中 ({SeekPrebufferProgress * 100:0}%)"));
         }
         if (RendererFallback is { } reason) lines.Add(("渲染器回退", reason));
         return lines!;
@@ -194,9 +215,15 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _failure = null;
         _offset = source.TimeOffset;
         _isNetworkStream = !source.Url.IsFile;
+        _wantsPlay = true;
+        _internalPrebufferPause = false;
         _hasPlayedOnce = false;
-        _seekPrebufferActive = false;
         _wasCachePaused = false;
+        _pollCounter = 0;
+        PendingSeekPosition = null;
+        IsPrebufferingSeek = false;
+        SeekPrebufferProgress = 0;
+        _timer.Interval = PollInterval;
         VideoDecodeIssue = null;
         CurrentTime = source.StartTime;
         Duration = 0;
@@ -210,20 +237,20 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
             if (source.Url.IsFile)
             {
-                // 本地文件零等待起播，同时保留 64 MiB 回看缓存让快退/快进瞬时响应。
+                // 本地文件零等待起播，同时保留 96 MiB 回看缓存让快退/快进瞬时响应。
                 _session.TrySetProperty("cache", "yes");
                 _session.TrySetProperty("cache-pause-initial", "no");
-                _session.TrySetProperty("demuxer-readahead-secs", "20");
-                _session.TrySetProperty("demuxer-max-bytes", "128MiB");
-                _session.TrySetProperty("demuxer-max-back-bytes", "64MiB");
+                _session.TrySetProperty("demuxer-readahead-secs", "30");
+                _session.TrySetProperty("demuxer-max-bytes", "192MiB");
+                _session.TrySetProperty("demuxer-max-back-bytes", "96MiB");
                 _session.TrySetProperty("stream-lavf-o", "");
             }
             else
             {
-                // 网络流启用智能可跳转前向/后向预缓冲、HTTP Keep-Alive 复用与弱网自动重连。
-                var ahead = source.ForwardBufferSeconds > 0 ? source.ForwardBufferSeconds : 60;
-                var maxMiB = Math.Clamp(ahead * 4, 192, 512);
-                var backMiB = Math.Clamp(maxMiB / 3, 64, 160);
+                // 网络流启用大容量可跳转前向/后向内存缓存、HTTP Keep-Alive 复用与弱网自动重连。
+                var ahead = source.ForwardBufferSeconds > 0 ? source.ForwardBufferSeconds : 90;
+                var maxMiB = Math.Clamp(ahead * 5, 256, 640);
+                var backMiB = Math.Clamp(maxMiB / 3, 96, 192);
                 _bufferPolicy.Reset(baseRebufferSeconds: 1.5, maxBufferSeconds: ahead, bitrate: source.Bitrate, maxBufferBytes: (long)maxMiB * 1024 * 1024, isVr: source.VrLayout is not null);
                 _session.TrySetProperty("cache", "yes");
                 _session.TrySetProperty("demuxer-seekable-cache", "yes");
@@ -234,6 +261,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 _session.TrySetProperty("demuxer-max-bytes", $"{maxMiB}MiB");
                 _session.TrySetProperty("demuxer-max-back-bytes", $"{backMiB}MiB");
                 _session.TrySetProperty("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4,multiple_requests=1");
+            }
+            // VR 片源与高倍速关闭逐帧 HDR 峰值计算，把全部 GPU 算力留给高帧率反投影与解码输出。
+            if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
+            {
+                _session.TrySetProperty("hdr-compute-peak", source.VrLayout is not null || Rate > 1.5 ? "no" : "auto");
             }
             // 确保换片 / 预选静音时保留用户的静音与音量状态。
             _session.TrySetProperty("mute", IsMuted ? "yes" : "no");
@@ -278,8 +310,12 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public void Play()
     {
         if (_stopped) return;
+        _wantsPlay = true;
+        _internalPrebufferPause = false;
+        IsPrebufferingSeek = false;
+        SeekPrebufferProgress = 0;
         // keep-open 下播完后停在最后一帧：再次播放从头开始。
-        if (_session.GetFlag("eof-reached") == true) TryCommand("seek", "0", "absolute");
+        if (_session.GetFlag("eof-reached") == true) TryCommandAsync("seek", "0", "absolute");
         _session.TrySetProperty("pause", "no");
         Poll();
     }
@@ -287,6 +323,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public void Pause()
     {
         if (_stopped) return;
+        _wantsPlay = false;
+        _internalPrebufferPause = false;
+        IsPrebufferingSeek = false;
+        SeekPrebufferProgress = 0;
+        _timer.Interval = PollInterval;
         _session.TrySetProperty("pause", "yes");
         Poll();
     }
@@ -296,24 +337,73 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (_stopped || !_loaded) return;
         _lastUserSeekAt = DateTime.UtcNow;
         var target = Math.Max(_offset, Duration > 0 ? Math.Min(seconds, Duration) : seconds);
-        // 跨出当前内存缓存区间跳转时，提前抬高 cache-pause-wait 形成跳转预缓冲跑道，避免落点后立即二次卡顿。
-        if (_isNetworkStream && (target > BufferedTime - 1.5 || target < CurrentTime - 45))
-        {
-            _seekPrebufferActive = true;
-            var seekWait = Math.Max(2.2, _bufferPolicy.CurrentRebufferSeconds);
-            _session.TrySetProperty("cache-pause-wait", Text(seekWait));
-        }
-        TryCommand("seek", Text(target - _offset), PreciseSeeking ? "absolute+exact" : "absolute+keyframes");
+        var mediaTarget = Math.Max(0, target - _offset);
+        var mode = PreciseSeeking ? "absolute+exact" : "absolute+keyframes";
+
+        // 锁定 PendingSeekPosition，避免 mpv 异步跳转期间旧 time-pos 把进度条拉回，同时让连按快进/快退精准累加。
+        PendingSeekPosition = target;
         CurrentTime = target;
+        _seekTarget = target;
+
+        var hitRamCache = !_isNetworkStream || IsTargetCachedInRam(mediaTarget);
+        if (hitRamCache || !_wantsPlay)
+        {
+            // 命中内存缓存或处于暂停态：零延迟直接异步跳转，绝不额外停顿。
+            if (_internalPrebufferPause)
+            {
+                _internalPrebufferPause = false;
+                if (_wantsPlay) _session.TrySetProperty("pause", "no");
+            }
+            IsPrebufferingSeek = false;
+            SeekPrebufferProgress = 0;
+            _timer.Interval = FastPollInterval;
+            TryCommandAsync("seek", Text(mediaTarget), mode);
+            return;
+        }
+
+        // 未命中内存缓存且处于网络流播放中：启动真·跳转预缓冲门控。
+        // 先内部暂停（不改变用户播放意图），等目标落点拉取并蓄满安全跑道后再一次性平滑放行，彻底根治「跳完播 0.2s 就卡死」的锯齿卡顿。
+        var remaining = Duration > 0 ? Math.Max(0, Duration - target) : 60.0;
+        var baseRunway = _bufferPolicy.IsHeavyStream
+            ? Math.Max(2.8, _bufferPolicy.CurrentRebufferSeconds)
+            : Math.Max(2.0, _bufferPolicy.CurrentRebufferSeconds);
+        _seekPrebufferTargetSeconds = Math.Clamp(baseRunway, 0.5, Math.Max(0.5, Math.Min(5.5, remaining - 0.8)));
+        _seekPrebufferStartedAt = DateTime.UtcNow;
+        _internalPrebufferPause = true;
+        IsPrebufferingSeek = true;
+        SeekPrebufferProgress = 0;
+        _timer.Interval = FastPollInterval;
+        _session.TrySetProperty("pause", "yes");
+        TryCommandAsync("seek", Text(mediaTarget), mode);
+        Status = PlaybackStatusKind.Buffering;
+    }
+
+    /// <summary>检查目标媒体时间（秒）是否已在 mpv 可跳转内存缓存区间内；命中时零延迟瞬跳。</summary>
+    private bool IsTargetCachedInRam(double mediaTarget)
+    {
+        // 读取 mpv demuxer-cache-state 的真实可跳转区间（通常 1–4 段），比盲猜偏移准确得多。
+        var foundRange = false;
+        for (var i = 0; i < 4; i++)
+        {
+            var start = _session.GetDouble($"demuxer-cache-state/seekable-ranges/{i}/start");
+            var end = _session.GetDouble($"demuxer-cache-state/seekable-ranges/{i}/end");
+            if (start is null || end is null) break;
+            foundRange = true;
+            if (mediaTarget >= start.Value + 0.15 && mediaTarget <= end.Value - 1.5) return true;
+        }
+        if (foundRange) return false;
+        var rawPos = _session.GetDouble("time-pos");
+        var rawEnd = _session.GetDouble("demuxer-cache-time");
+        return rawPos is { } pos && rawEnd is { } bufEnd && mediaTarget >= pos - 25 && mediaTarget <= bufEnd - 1.5;
     }
 
     public void SetRate(double rate)
     {
         if (_stopped) return;
         _session.TrySetProperty("speed", Text(rate));
-        // 高倍速播放时临时关闭高开销逐帧峰值计算，防止 4K HDR 2x~4x 掉帧；降回常速自动恢复。
+        // 高倍速播放或 VR 模式下关闭逐帧峰值计算，防止 4K HDR 2x~4x 掉帧；降回常速自动恢复 auto。
         if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
-            _session.TrySetProperty("hdr-compute-peak", rate > 1.5 ? "no" : "yes");
+            _session.TrySetProperty("hdr-compute-peak", rate > 1.5 || _vr is not null ? "no" : "auto");
         Rate = rate;
     }
 
@@ -344,6 +434,10 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (_stopped) return;
         var previous = _vrShaderPath;
         _vr = layout is { } wanted ? (wanted, view) : null;
+        if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
+        {
+            _session.TrySetProperty("hdr-compute-peak", _vr is not null || Rate > 1.5 ? "no" : "auto");
+        }
         if (layout is not { } active)
         {
             if (previous is null) return;
@@ -494,7 +588,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private void Poll()
     {
         if (_stopped) return;
-        // 每轮最多处理有限个事件，避免事件风暴时占住 UI 线程。
+        // 消费事件、同步交换链并刷新观察属性；慢变属性降频读取，降低与 mpv 核心线程的锁争用。
         for (var count = 0; count < 32 && _session.NextEvent() is { } received; count++)
         {
             switch (received.Id)
@@ -502,11 +596,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 case MpvEvent.FileLoaded:
                     _loading = false;
                     _loaded = true;
+                    _pollCounter = 0;
+                    break;
+                case MpvEvent.PlaybackRestart:
+                    // 跳转落帧或恢复播放：立即触发一次快状态同步。
+                    _pollCounter = 0;
                     break;
                 // 被新的 loadfile 替换（原因 2）不是失败；加载中收到的出错事件才属于当前文件。
                 case MpvEvent.EndFile when received.EndFileReason == MpvEvent.ReasonError:
                     _loading = false;
                     _loaded = false;
+                    IsPrebufferingSeek = false;
+                    _internalPrebufferPause = false;
+                    PendingSeekPosition = null;
                     _failure = Describe(received.Error);
                     break;
             }
@@ -523,21 +625,91 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             Status = _loading ? PlaybackStatusKind.Loading : PlaybackStatusKind.Idle;
             return;
         }
-        var position = _session.GetDouble("time-pos");
-        if (position is { } time) CurrentTime = Math.Max(0, time) + _offset;
-        Duration = _session.GetDouble("duration") + _offset ?? Duration;
-        BufferedTime = _session.GetDouble("demuxer-cache-time") + _offset ?? CurrentTime;
-        Rate = _session.GetDouble("speed") ?? Rate;
-        IsMuted = _session.GetFlag("mute") ?? IsMuted;
-        NetworkThroughput = _session.GetDouble("cache-speed") is { } bytesPerSecond ? bytesPerSecond * 8 : null;
-        VideoSize = ((int)(_session.GetDouble("dwidth") ?? 0), (int)(_session.GetDouble("dheight") ?? 0));
-        HasSubtitle = _session.TryGetText("sid") is { } sid && sid != "no" && _session.GetFlag("sub-visibility") != false;
 
+        var rawPos = _session.GetDouble("time-pos");
+        var cacheEnd = _session.GetDouble("demuxer-cache-time");
+        var cacheDur = _session.GetDouble("demuxer-cache-duration") ?? 0;
+        var seeking = _session.GetFlag("seeking") == true;
+        var eof = _session.GetFlag("eof-reached") == true;
         var paused = _session.GetFlag("pause") == true;
         var cachePaused = _session.GetFlag("paused-for-cache") == true;
-        var seeking = _session.GetFlag("seeking") == true;
-        if (_session.GetFlag("eof-reached") == true) Status = PlaybackStatusKind.Ended;
-        else if (paused) Status = PlaybackStatusKind.Paused;
+
+        // 慢变元数据（时长、分辨率、字幕与解码健康检查）每秒刷新一次，避免高频率争用 mpv 锁。
+        var refreshSlow = (_pollCounter++ % (_timer.Interval == FastPollInterval ? 12 : 4)) == 0 || Duration <= 0;
+        if (refreshSlow)
+        {
+            Duration = _session.GetDouble("duration") + _offset ?? Duration;
+            Rate = _session.GetDouble("speed") ?? Rate;
+            IsMuted = _session.GetFlag("mute") ?? IsMuted;
+            VideoSize = ((int)(_session.GetDouble("dwidth") ?? 0), (int)(_session.GetDouble("dheight") ?? 0));
+            HasSubtitle = _session.TryGetText("sid") is { } sid && sid != "no" && _session.GetFlag("sub-visibility") != false;
+        }
+        NetworkThroughput = _session.GetDouble("cache-speed") is { } bytesPerSecond ? bytesPerSecond * 8 : null;
+
+        // 1. 跳转预缓冲门控状态机：在目标落点蓄满安全跑道后自动放行，彻底消除跳完即卡顿。
+        if (IsPrebufferingSeek)
+        {
+            var elapsed = (DateTime.UtcNow - _seekPrebufferStartedAt).TotalSeconds;
+            var tolerance = PreciseSeeking ? 3.5 : 30.0;
+            var posReached = rawPos is { } p && Math.Abs((p + _offset) - _seekTarget) <= tolerance;
+            var landed = !seeking && (posReached || elapsed >= 1.2);
+            var ahead = landed
+                ? Math.Max(cacheDur, (cacheEnd is { } ce && rawPos is { } rp) ? Math.Max(0, ce - rp) : 0)
+                : 0;
+            SeekPrebufferProgress = landed
+                ? Math.Clamp(ahead / Math.Max(0.5, _seekPrebufferTargetSeconds), 0, 1)
+                : Math.Clamp(elapsed / 2.5 * 0.3, 0, 0.3);
+            BufferedTime = Math.Max(_seekTarget, _seekTarget + ahead);
+
+            var ready = (landed && (ahead >= _seekPrebufferTargetSeconds || eof)) || elapsed >= 4.5;
+            if (ready)
+            {
+                IsPrebufferingSeek = false;
+                SeekPrebufferProgress = 1;
+                PendingSeekPosition = null;
+                _internalPrebufferPause = false;
+                _timer.Interval = PollInterval;
+                if (rawPos is { } finalPos) CurrentTime = Math.Max(0, finalPos) + _offset;
+                if (_wantsPlay)
+                {
+                    _session.TrySetProperty("pause", "no");
+                    paused = false;
+                }
+            }
+            else
+            {
+                CurrentTime = _seekTarget;
+                Status = PlaybackStatusKind.Buffering;
+                _wasCachePaused = cachePaused;
+                return;
+            }
+        }
+        else if (PendingSeekPosition is { } pending)
+        {
+            // 缓存命中跳转 / 暂停态跳转：等待 mpv 落点后再交还 time-pos，避免进度条抖动回弹。
+            var sinceSeek = (DateTime.UtcNow - _lastUserSeekAt).TotalSeconds;
+            var tolerance = PreciseSeeking ? 3.5 : 30.0;
+            var landed = !seeking && ((rawPos is { } p && Math.Abs((p + _offset) - pending) <= tolerance) || sinceSeek >= 1.2);
+            if (landed || sinceSeek >= 2.0)
+            {
+                PendingSeekPosition = null;
+                _timer.Interval = PollInterval;
+                if (rawPos is { } time) CurrentTime = Math.Max(0, time) + _offset;
+            }
+            else
+            {
+                CurrentTime = pending;
+            }
+            BufferedTime = cacheEnd + _offset ?? CurrentTime;
+        }
+        else
+        {
+            if (rawPos is { } time) CurrentTime = Math.Max(0, time) + _offset;
+            BufferedTime = cacheEnd + _offset ?? CurrentTime;
+        }
+
+        if (eof) Status = PlaybackStatusKind.Ended;
+        else if (paused && !_internalPrebufferPause) Status = PlaybackStatusKind.Paused;
         else if (cachePaused || seeking) Status = PlaybackStatusKind.Buffering;
         else
         {
@@ -545,11 +717,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _hasPlayedOnce = true;
         }
 
-        // 弱网自适应防锯齿蓄水策略：仅统计起播后、非手动拖动引起的中途缓冲停顿。
+        // 2. 弱网自适应防锯齿蓄水策略：仅统计起播后、非手动拖动引起的中途缓冲停顿。
         if (_isNetworkStream && !paused && !seeking)
         {
             var nowSec = Environment.TickCount64 / 1000.0;
-            var recentSeek = (DateTime.UtcNow - _lastUserSeekAt).TotalSeconds < 3.0;
+            var recentSeek = (DateTime.UtcNow - _lastUserSeekAt).TotalSeconds < 3.5;
             if (cachePaused && !_wasCachePaused && _hasPlayedOnce && !recentSeek)
             {
                 var nextWait = _bufferPolicy.RecordMidPlaybackStall(nowSec, NetworkThroughput);
@@ -557,11 +729,6 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             }
             else if (!cachePaused && Status.Kind == PlaybackStatusKind.Playing)
             {
-                if (_seekPrebufferActive && !recentSeek)
-                {
-                    _seekPrebufferActive = false;
-                    _session.TrySetProperty("cache-pause-wait", Text(_bufferPolicy.CurrentRebufferSeconds));
-                }
                 var ahead = Math.Max(0, BufferedTime - CurrentTime);
                 if (_bufferPolicy.RecordSmoothPlayback(nowSec, ahead) is { } relaxed)
                 {
@@ -572,10 +739,13 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _wasCachePaused = cachePaused;
 
         // 选中了视频轨、已播放一段时间却始终没有配置好视频输出：解码器打不开该视频流。
-        var hasVideoTrack = _session.TryGetText("current-tracks/video/id") is not null;
-        VideoDecodeIssue = hasVideoTrack && CurrentTime - _offset > DecodeIssueGrace && !paused && _session.GetFlag("vo-configured") == false
-            ? "视频解码失败，只有声音。可在「更多」中换用系统内核，或改为服务器转码"
-            : null;
+        if (refreshSlow)
+        {
+            var hasVideoTrack = _session.TryGetText("current-tracks/video/id") is not null;
+            VideoDecodeIssue = hasVideoTrack && CurrentTime - _offset > DecodeIssueGrace && !paused && _session.GetFlag("vo-configured") == false
+                ? "视频解码失败，只有声音。可在「更多」中换用系统内核，或改为服务器转码"
+                : null;
+        }
     }
 
     private void SyncSwapChain()
@@ -628,6 +798,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         try
         {
             _session.Command(arguments);
+            return true;
+        }
+        catch (MpvException)
+        {
+            return false;
+        }
+    }
+
+    private bool TryCommandAsync(params string[] arguments)
+    {
+        try
+        {
+            _session.CommandAsync(arguments);
             return true;
         }
         catch (MpvException)

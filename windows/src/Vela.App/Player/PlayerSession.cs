@@ -461,7 +461,11 @@ public sealed partial class PlayerSession : ObservableObject
         }
         try
         {
-            var episodes = await _client!.EpisodesAsync(item.SeriesId);
+            var episodes = await DetailLoader.LoadEpisodesWithFallbackAsync(_client!, item.SeriesId, null);
+            if (episodes.Count == 0 && item.SeasonId is not null)
+            {
+                episodes = await DetailLoader.LoadEpisodesWithFallbackAsync(_client!, item.SeriesId, item.SeasonId, item.ParentIndexNumber);
+            }
             if (generation != _generation && Item?.Id != item.Id) return;
             Episodes = episodes;
             var index = episodes.ToList().FindIndex(episode => episode.Id == item.Id);

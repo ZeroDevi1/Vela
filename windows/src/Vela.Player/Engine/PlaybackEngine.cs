@@ -95,6 +95,12 @@ public interface IPlaybackEngine : INotifyPropertyChanged
     (int Width, int Height) VideoSize { get; }
     /// <summary>直接从内核读取的当前位置（秒），不经过 250 ms 的刷新；用于字幕等需要帧级同步的场景。</summary>
     double PreciseCurrentTime { get; }
+    /// <summary>正在跳转或跳转预缓冲中的目标位置（秒）；未处于跳转中时为 null。用于防止进度条回弹并支持快速连跳累加。</summary>
+    double? PendingSeekPosition => null;
+    /// <summary>是否处于跨缓存区跳转后的主动预缓冲蓄水阶段。</summary>
+    bool IsPrebufferingSeek => false;
+    /// <summary>跳转预缓冲跑道的填充进度（0...1）。</summary>
+    double SeekPrebufferProgress => 0;
     /// <summary>视频画面元素，由播放页放进可视树；随内核实例存活。</summary>
     FrameworkElement Surface { get; }
     /// <summary>精准定位：跳到确切的帧（较慢）；false 时跳到附近关键帧。</summary>
