@@ -1,0 +1,307 @@
+Fix sliding-window eviction thrashing and report cumulative long-segment disk buffer.
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -9,7 +9,7 @@
+ final class CachedHTTPInput: @unchecked Sendable {
+     private static let pageSize = 1_048_576
+     private static let avioBufferSize: Int32 = 256 * 1024
+-    private static let prefetchChunkSize = 256 * 1024
++    private static let prefetchChunkSize = 1_048_576
+ 
+     private struct Page {
+         let slot: Int
+@@ -61,6 +61,7 @@
+     private let descriptor: Int32
+     private let networkCounter: NetworkCounter
+     private let pinnedPages: Set<Int64>
++    private let forwardPageBudget: Int
+     private let forwardByteBudget: Int64
+     private let backwardPageQuota: Int
+ 
+@@ -73,7 +74,9 @@
+     private var accessTick: UInt64 = 0
+     private var urgentDemandCount = 0
+     private var closed = false
+-    private var prefetchPausedOnError = false
++    private var cachedAheadEstimate: Int64 = 0
++    private var aheadEstimateDirty = true
++    private var prefetchCursorHint: Int64 = 0
+ 
+     private(set) var context: UnsafeMutablePointer<AVIOContext>?
+ 
+@@ -101,8 +104,12 @@
+         } else {
+             pinnedPages = []
+         }
+-        forwardByteBudget = Int64(max(4, pageCount * 3 / 4)) * Int64(Self.pageSize)
+-        backwardPageQuota = max(2, pageCount / 4)
++        // Leave headroom for pinned container pages plus the active read page and immediate predecessor
++        // so forward prefetch can fill an unbroken sliding window without evicting its own frontier.
++        let usablePages = max(4, pageCount - pinnedPages.count - 2)
++        backwardPageQuota = min(max(2, usablePages / 5), 128)
++        forwardPageBudget = max(4, usablePages - backwardPageQuota)
++        forwardByteBudget = Int64(forwardPageBudget) * Int64(Self.pageSize)
+     }
+ 
+     static func open(
+@@ -203,7 +210,11 @@
+ 
+     func cachedAheadBytes() -> Int64 {
+         metaLock.withLock {
+-            cachedAheadBytesLocked(from: position)
++            if aheadEstimateDirty {
++                cachedAheadEstimate = cachedAheadBytesLocked(from: position)
++                aheadEstimateDirty = false
++            }
++            return cachedAheadEstimate
+         }
+     }
+ 
+@@ -244,7 +255,8 @@
+         guard !overflow, target >= 0 else { return Int64(-EINVAL) }
+         metaLock.withLock {
+             position = target
+-            prefetchPausedOnError = false
++            prefetchCursorHint = target
++            aheadEstimateDirty = true
+         }
+         signalPrefetch()
+         return target
+@@ -309,7 +321,9 @@
+         metaLock.withLock {
+             position = currentPos + Int64(readInt)
+             upstreamOffset += Int64(readInt)
+-            prefetchPausedOnError = false
++            if prefetchCursorHint < position {
++                prefetchCursorHint = position
++            }
+             storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + readInt))
+         }
+         return bytesRead
+@@ -340,7 +354,14 @@
+                 let oldPage = hit.pos / Int64(Self.pageSize)
+                 let newPos = hit.pos + Int64(bytesRead)
+                 position = newPos
+-                if newPos / Int64(Self.pageSize) != oldPage || cachedAheadBytesLocked(from: newPos) < forwardByteBudget / 2 {
++                if prefetchCursorHint < newPos {
++                    prefetchCursorHint = newPos
++                }
++                if !aheadEstimateDirty {
++                    cachedAheadEstimate = max(0, cachedAheadEstimate - Int64(bytesRead))
++                }
++                if newPos / Int64(Self.pageSize) != oldPage || cachedAheadEstimate < forwardByteBudget - Int64(Self.pageSize) {
++                    aheadEstimateDirty = true
+                     shouldSignal = true
+                 }
+             }
+@@ -349,14 +370,15 @@
+         return bytesRead > 0 ? Int32(bytesRead) : nil
+     }
+ 
+-    private func storeLocked(_ buffer: UnsafePointer<UInt8>, pageNumber: Int64, range: Range<Int>) {
++    @discardableResult
++    private func storeLocked(_ buffer: UnsafePointer<UInt8>, pageNumber: Int64, range: Range<Int>) -> Bool {
+         accessTick &+= 1
+         var page: Page
+         if let existing = pages[pageNumber] {
+             page = existing
+             page.lastAccess = accessTick
+         } else {
+-            guard let slot = allocateSlotLocked(for: pageNumber) else { return }
++            guard let slot = allocateSlotLocked(for: pageNumber) else { return false }
+             slots[slot] = pageNumber
+             page = Page(slot: slot, validBytes: range, lastAccess: accessTick)
+         }
+@@ -370,7 +392,8 @@
+             // Playback can continue from the network if the temporary directory fills up.
+             pages[pageNumber] = nil
+             slots[page.slot] = nil
+-            return
++            aheadEstimateDirty = true
++            return false
+         }
+         if range.lowerBound <= page.validBytes.upperBound, range.upperBound >= page.validBytes.lowerBound {
+             page.validBytes = min(range.lowerBound, page.validBytes.lowerBound)..<max(range.upperBound, page.validBytes.upperBound)
+@@ -378,6 +401,8 @@
+             page.validBytes = range
+         }
+         pages[pageNumber] = page
++        aheadEstimateDirty = true
++        return true
+     }
+ 
+     private func allocateSlotLocked(for targetPage: Int64) -> Int? {
+@@ -390,45 +415,67 @@
+         }
+ 
+         let currentPage = position / Int64(Self.pageSize)
+-        var backwardCount = 0
+-        var farthestBackwardSlot: Int?
+-        var farthestBackwardDistance: Int64 = -1
+-        var farthestBackwardTick: UInt64 = .max
++        let backwardWindowStart = currentPage - Int64(backwardPageQuota) - 1
++        let forwardWindowEnd = currentPage + Int64(forwardPageBudget)
+ 
+-        var bestVictimSlot: Int?
+-        var bestDistance: Int64 = -1
+-        var bestTick: UInt64 = .max
++        // Priority 1: evict pages strictly outside the active sliding window (stale seek leftovers or old history).
++        var outsideSlot: Int?
++        var outsideDistance: Int64 = -1
++        var outsideTick: UInt64 = .max
+ 
++        // Priority 2: evict farthest backward pages (behind currentPage - 1).
++        var backwardSlot: Int?
++        var backwardDistance: Int64 = -1
++        var backwardTick: UInt64 = .max
++
++        // Priority 3: evict farthest forward pages strictly beyond targetPage (or beyond currentPage if targetPage < currentPage).
++        var farForwardSlot: Int?
++        var farForwardDistance: Int64 = -1
++        var farForwardTick: UInt64 = .max
++
+         for slot in 0..<slots.count {
+             guard slotPinCounts[slot] == 0, let pageNumber = slots[slot], !pinnedPages.contains(pageNumber) else { continue }
+             guard let page = pages[pageNumber] else { return slot }
++            if pageNumber == currentPage || pageNumber == currentPage - 1 { continue }
++
+             let distance = abs(pageNumber - currentPage)
+-            if pageNumber < currentPage - 1 {
+-                backwardCount += 1
+-                if distance > farthestBackwardDistance || (distance == farthestBackwardDistance && page.lastAccess < farthestBackwardTick) {
+-                    farthestBackwardDistance = distance
+-                    farthestBackwardTick = page.lastAccess
+-                    farthestBackwardSlot = slot
++            if pageNumber < backwardWindowStart || pageNumber > forwardWindowEnd {
++                if distance > outsideDistance || (distance == outsideDistance && page.lastAccess < outsideTick) {
++                    outsideDistance = distance
++                    outsideTick = page.lastAccess
++                    outsideSlot = slot
+                 }
++            } else if pageNumber < currentPage - 1 {
++                if distance > backwardDistance || (distance == backwardDistance && page.lastAccess < backwardTick) {
++                    backwardDistance = distance
++                    backwardTick = page.lastAccess
++                    backwardSlot = slot
++                }
++            } else if pageNumber > currentPage {
++                // Never evict a closer forward page when caching a farther forward page; doing so breaks contiguity and causes thrashing.
++                if targetPage >= currentPage && pageNumber <= targetPage { continue }
++                if distance > farForwardDistance || (distance == farForwardDistance && page.lastAccess < farForwardTick) {
++                    farForwardDistance = distance
++                    farForwardTick = page.lastAccess
++                    farForwardSlot = slot
++                }
+             }
+-            if distance > bestDistance || (distance == bestDistance && page.lastAccess < bestTick) {
+-                bestDistance = distance
+-                bestTick = page.lastAccess
+-                bestVictimSlot = slot
+-            }
+         }
+ 
+         let victimSlot: Int?
+-        if backwardCount > backwardPageQuota, let backwardSlot = farthestBackwardSlot {
+-            victimSlot = backwardSlot
++        if let outsideSlot {
++            victimSlot = outsideSlot
++        } else if targetPage >= currentPage {
++            victimSlot = backwardSlot ?? farForwardSlot
+         } else {
+-            victimSlot = bestVictimSlot
++            victimSlot = farForwardSlot ?? backwardSlot
+         }
+         guard let victimSlot else { return nil }
+         if let evictedPage = slots[victimSlot] {
+             pages[evictedPage] = nil
+         }
+         slots[victimSlot] = nil
++        aheadEstimateDirty = true
+         return victimSlot
+     }
+ 
+@@ -501,10 +548,19 @@
+ 
+         while true {
+             let work = metaLock.withLock { () -> (target: Int64, chunkLimit: Int)? in
+-                guard !closed, urgentDemandCount == 0, !prefetchPausedOnError else { return nil }
+-                let ahead = cachedAheadBytesLocked(from: position)
+-                guard ahead < forwardByteBudget else { return nil }
+-                return nextUncachedOffsetLocked(from: position, limit: position + forwardByteBudget)
++                guard !closed, urgentDemandCount == 0 else { return nil }
++                let windowEnd = min(length, position + forwardByteBudget)
++                let startOffset = max(position, min(prefetchCursorHint, windowEnd))
++                if let next = nextUncachedOffsetLocked(from: startOffset, limit: windowEnd) {
++                    return next
++                }
++                if startOffset > position, let gap = nextUncachedOffsetLocked(from: position, limit: startOffset) {
++                    return gap
++                }
++                // Entire forward window is cached; refresh cachedAheadEstimate once before sleeping.
++                cachedAheadEstimate = windowEnd - position
++                aheadEstimateDirty = false
++                return nil
+             }
+ 
+             guard let work else {
+@@ -558,16 +614,30 @@
+                 }
+             }
+ 
++            var stored = true
+             if totalRead > 0 {
+                 let pageNumber = work.target / Int64(Self.pageSize)
+                 let pageOffset = Int(work.target % Int64(Self.pageSize))
+                 metaLock.withLock {
+-                    storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
++                    stored = storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
++                    if stored {
++                        prefetchCursorHint = max(position, work.target + Int64(totalRead))
++                    }
+                 }
+                 consecutiveFailures = 0
+             }
+             ioLock.unlock()
+ 
++            if !stored {
++                condition.lock()
++                let exitNow = metaLock.withLock { closed }
++                if !exitNow {
++                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.5))
++                }
++                condition.unlock()
++                continue
++            }
++
+             if readFailed && totalRead == 0 {
+                 consecutiveFailures += 1
+                 handlePrefetchFailure(consecutiveFailures: consecutiveFailures, condition: condition)
+@@ -576,11 +646,9 @@
+     }
+ 
+     private func handlePrefetchFailure(consecutiveFailures: Int, condition: NSCondition) {
+-        if consecutiveFailures >= 5 {
+-            metaLock.withLock { prefetchPausedOnError = true }
+-            return
+-        }
+-        let backoff = min(4.0, 0.5 * pow(2.0, Double(consecutiveFailures - 1)))
++        // Use bounded exponential backoff instead of permanently disabling prefetch so transient drops auto-recover.
++        let exponent = min(5, max(0, consecutiveFailures - 1))
++        let backoff = min(15.0, 0.5 * pow(2.0, Double(exponent)))
+         condition.lock()
+         let exitNow = metaLock.withLock { closed }
+         if !exitNow {
+diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -248,7 +248,7 @@
+         if loadingState.isEndOfFile {
+             playableTime = duration
+         } else {
+-            let bufferedAhead = max(loadingState.loadedTime, playerItem.diskCachedAheadTime)
++            let bufferedAhead = loadingState.loadedTime + playerItem.diskCachedAheadTime
+             let targetPlayable = currentPlaybackTime + bufferedAhead
+             playableTime = duration > 0 ? min(duration, targetPlayable) : targetPlayable
+         }

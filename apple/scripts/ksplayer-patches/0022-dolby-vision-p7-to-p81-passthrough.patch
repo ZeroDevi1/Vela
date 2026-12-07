@@ -1,0 +1,230 @@
+Support real-time Dolby Vision Profile 7 to Profile 8.1 passthrough by rewriting dvvC, stripping UNSPEC 63 EL NALUs, and converting UNSPEC 62 RPU NALUs via an injected libdovi hook.
+
+diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+--- a/Sources/KSPlayer/AVPlayer/KSOptions.swift
++++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+@@ -25,9 +25,13 @@
+     /// Asked whenever a decoder is created for the track (opening, switching tracks).
+     public var audioPassthrough: ((FFmpegAssetTrack) -> Bool)?
+     /// Vela: returns true to pass the video track to the display layer undecoded (HEVC only, typically Dolby Vision
+-    /// profile 5 / 8, see `passthroughVideoFormatDescription`). Requires `AudioRendererPlayer`: the layer is timed by
++    /// profile 5 / 7 / 8, see `passthroughVideoFormatDescription`). Requires `AudioRendererPlayer`: the layer is timed by
+     /// its synchronizer. No decoded frames are available then (thumbnails, VR, `displayFrameTransform`).
+     public var videoPassthrough: ((FFmpegAssetTrack) -> Bool)?
++    /// Vela: optional real-time Dolby Vision Profile 7 -> Profile 8.1 RPU converter for HEVC UNSPEC 62 NALUs.
++    /// When set on a Profile 7 track, `PassthroughVideoDecode` rewrites `dvvC` to Profile 8.1, strips UNSPEC 63 EL
++    /// NALUs, and rewrites each UNSPEC 62 RPU NALU through this closure before enqueueing to `AVSampleBufferDisplayLayer`.
++    public var convertDolbyVisionRPU: (@Sendable (UnsafePointer<UInt8>, Int) -> Data?)?
+     /// 最低缓存视频时间
+     @Published
+     public var preferredForwardBufferDuration = KSOptions.preferredForwardBufferDuration
+
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+@@ -325,7 +325,7 @@
+                 // Vela: compressed passthrough (see `KSOptions.audioPassthrough`).
+                 return decoder
+             } else if mediaType == .video, options.videoPassthrough?(assetTrack) == true,
+-                      let decoder = PassthroughVideoDecode(assetTrack: assetTrack)
++                      let decoder = PassthroughVideoDecode(assetTrack: assetTrack, options: options)
+             {
+                 // Vela: compressed passthrough (see `KSOptions.videoPassthrough`).
+                 return decoder
+
+diff --git a/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift b/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift
++++ b/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift
+@@ -2,7 +2,7 @@
+ //  PassthroughVideoDecode.swift
+ //  KSPlayer
+ //
+-//  Vela: compressed video passthrough (Dolby Vision profile 5 / 8 rendered by the system).
++//  Vela: compressed video passthrough (Dolby Vision profile 5 / 8, and profile 7 converted to 8.1 in real time).
+ //
+ 
+ import AVFoundation
+@@ -19,6 +19,10 @@
+     /// unsupported. With a Dolby Vision configuration the codec is `dvh1` and the record is attached next to `hvcC`,
+     /// so the system decoder applies the RPU (profile 5 IPTPQc2 / profile 8 reshaping) instead of showing the base layer.
+     var passthroughVideoFormatDescription: CMVideoFormatDescription? {
++        passthroughVideoFormatDescription(convertProfile7To81: false)
++    }
++
++    func passthroughVideoFormatDescription(convertProfile7To81: Bool) -> CMVideoFormatDescription? {
+         guard codecpar.codec_id == AV_CODEC_ID_HEVC, let formatDescription,
+               var extensions = CMFormatDescriptionGetExtensions(formatDescription) as? [CFString: Any],
+               var atoms = extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? [String: Any],
+@@ -29,7 +33,14 @@
+         var codecType = kCMVideoCodecType_HEVC
+         if let dovi {
+             codecType = kCMVideoCodecType_DolbyVisionHEVC
+-            atoms[dovi.dv_profile > 7 ? "dvvC" : "dvcC"] = dovi.configurationBox
++            if convertProfile7To81, dovi.dv_profile == 7 {
++                // Rewrite Profile 7 dual-layer record into single-layer Profile 8.1 (HDR10 base-layer compatible)
++                // under `dvvC` so Apple VideoToolbox applies the converted RPU dynamically.
++                atoms.removeValue(forKey: "dvcC")
++                atoms["dvvC"] = dovi.profile81ConfigurationBox
++            } else {
++                atoms[dovi.dv_profile > 7 ? "dvvC" : "dvcC"] = dovi.configurationBox
++            }
+             extensions[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = atoms
+         }
+         // Decoder hints for VideoToolbox sessions; the display layer picks its own decoder.
+@@ -55,6 +66,17 @@
+         bytes[4] = (dv_bl_signal_compatibility_id & 0x0F) << 4
+         return Data(bytes)
+     }
++
++    /// Rewritten `dvvC` payload declaring single-layer Profile 8.1 (HDR10 compatible, no EL) with original version/level.
++    var profile81ConfigurationBox: Data {
++        var bytes = [UInt8](repeating: 0, count: 24)
++        bytes[0] = dv_version_major
++        bytes[1] = dv_version_minor
++        bytes[2] = (8 & 0x7F) << 1 | (dv_level >> 5) & 0x01
++        bytes[3] = (dv_level & 0x1F) << 3 | (1 << 2) | (0 << 1) | 1
++        bytes[4] = (1 & 0x0F) << 4
++        return Data(bytes)
++    }
+ }
+ 
+ /// Vela: wraps each HEVC packet into a compressed `CMSampleBuffer` (demux order, presentation timestamps only).
+@@ -64,20 +86,34 @@
+ final class PassthroughVideoDecode: DecodeProtocol {
+     private let formatDescription: CMVideoFormatDescription
+     private let isConvertNALSize: Bool
++    private let nalLengthSize: Int
++    private let convertProfile7To81: Bool
++    private let rpuConverter: (@Sendable (UnsafePointer<UInt8>, Int) -> Data?)?
+     private let fps: Float
+     private let isDovi: Bool
++    private var loggedProfile7Conversion = false
+     /// Queue position of the previous frame (see `decodeFrame`).
+     private var lastQueueTimestamp = Int64.min
+ 
+-    init?(assetTrack: FFmpegAssetTrack) {
+-        guard let formatDescription = assetTrack.passthroughVideoFormatDescription else {
++    init?(assetTrack: FFmpegAssetTrack, options: KSOptions) {
++        let shouldConvertP7 = assetTrack.doviProfile == 7 && options.convertDolbyVisionRPU != nil
++        guard let formatDescription = assetTrack.passthroughVideoFormatDescription(convertProfile7To81: shouldConvertP7) else {
+             return nil
+         }
+         self.formatDescription = formatDescription
+         isConvertNALSize = assetTrack.isConvertNALSize
++        if assetTrack.isConvertNALSize {
++            nalLengthSize = 3
++        } else if let extradata = assetTrack.codecpar.extradata, assetTrack.codecpar.extradata_size > 22, extradata[0] == 1 {
++            nalLengthSize = Int(extradata[21] & 3) + 1
++        } else {
++            nalLengthSize = 4
++        }
++        convertProfile7To81 = shouldConvertP7
++        rpuConverter = shouldConvertP7 ? options.convertDolbyVisionRPU : nil
+         fps = assetTrack.nominalFrameRate
+         isDovi = assetTrack.dovi != nil
+-        KSLog("[video] passthrough \(formatDescription.mediaSubType) dovi=\(assetTrack.doviProfile.map(String.init) ?? "-")")
++        KSLog("[video] passthrough \(formatDescription.mediaSubType) dovi=\(assetTrack.doviProfile.map(String.init) ?? "-") p7to81=\(shouldConvertP7) nalLen=\(nalLengthSize)")
+     }
+ 
+     func decode() {}
+@@ -122,22 +158,28 @@
+     func shutdown() {}
+ 
+     private func makeSampleBuffer(data: UnsafeMutablePointer<UInt8>, size: Int, timing: inout CMSampleTimingInfo, isKeyFrame: Bool) -> CMSampleBuffer? {
+-        // Copy: the packet is released after this call while the sample buffer waits in the queue.
+-        var bytes = [UInt8](UnsafeBufferPointer(start: data, count: size))
+-        if isConvertNALSize {
++        var bytes: [UInt8]
++        if convertProfile7To81, let rpuConverter {
++            bytes = rewriteProfile7PacketTo81(data: data, size: size, converter: rpuConverter)
++            if bytes.isEmpty {
++                bytes = [UInt8](UnsafeBufferPointer(start: data, count: size))
++            }
++        } else if isConvertNALSize {
+             // 3-byte NAL length prefixes (hvcC lengthSizeMinusOne patched to 4 bytes in FFmpegAssetTrack).
+             var converted = [UInt8]()
+             converted.reserveCapacity(size + size / 64)
+             var offset = 0
+             while offset + 3 <= size {
+-                let length = Int(bytes[offset]) << 16 | Int(bytes[offset + 1]) << 8 | Int(bytes[offset + 2])
++                let length = Int(data[offset]) << 16 | Int(data[offset + 1]) << 8 | Int(data[offset + 2])
+                 offset += 3
+-                guard offset + length <= size else { break }
+-                converted.append(contentsOf: [UInt8(length >> 24 & 0xFF), UInt8(length >> 16 & 0xFF), UInt8(length >> 8 & 0xFF), UInt8(length & 0xFF)])
+-                converted.append(contentsOf: bytes[offset ..< offset + length])
++                guard length > 0, offset + length <= size else { break }
++                Self.appendLengthPrefixed(data.advanced(by: offset), count: length, into: &converted)
+                 offset += length
+             }
+             bytes = converted
++        } else {
++            // Copy: the packet is released after this call while the sample buffer waits in the queue.
++            bytes = [UInt8](UnsafeBufferPointer(start: data, count: size))
+         }
+         var blockBuffer: CMBlockBuffer?
+         guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes.count, blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0, dataLength: bytes.count, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &blockBuffer) == noErr,
+@@ -158,4 +200,64 @@
+         }
+         return sampleBuffer
+     }
++
++    /// Strips HEVC UNSPEC 63 (Enhancement Layer) NALUs and rewrites UNSPEC 62 (Dolby Vision RPU) NALUs to Profile 8.1.
++    private func rewriteProfile7PacketTo81(
++        data: UnsafeMutablePointer<UInt8>,
++        size: Int,
++        converter: @Sendable (UnsafePointer<UInt8>, Int) -> Data?
++    ) -> [UInt8] {
++        var out = [UInt8]()
++        out.reserveCapacity(size)
++        var offset = 0
++        var strippedELBytes = 0
++        var convertedRPUIn = 0
++        var convertedRPUOut = 0
++        let prefixLen = nalLengthSize
++
++        while offset + prefixLen <= size {
++            var nalLength = 0
++            for i in 0 ..< prefixLen {
++                nalLength = (nalLength << 8) | Int(data[offset + i])
++            }
++            offset += prefixLen
++            guard nalLength > 0, offset + nalLength <= size else { break }
++
++            let nalPtr = data.advanced(by: offset)
++            let nalType = Int(nalPtr[0] >> 1) & 0x3F
++            if nalType == 63 {
++                // Drop Dolby Vision Enhancement Layer (FEL/MEL EL).
++                strippedELBytes += nalLength
++            } else if nalType == 62 {
++                // Convert Profile 7 RPU to Profile 8.1 RPU via libdovi.
++                if let converted = converter(nalPtr, nalLength), converted.count > 2 {
++                    convertedRPUIn = nalLength
++                    convertedRPUOut = converted.count
++                    converted.withUnsafeBytes { raw in
++                        if let base = raw.bindMemory(to: UInt8.self).baseAddress {
++                            Self.appendLengthPrefixed(base, count: converted.count, into: &out)
++                        }
++                    }
++                }
++            } else {
++                Self.appendLengthPrefixed(nalPtr, count: nalLength, into: &out)
++            }
++            offset += nalLength
++        }
++
++        if !loggedProfile7Conversion, convertedRPUOut > 0 {
++            loggedProfile7Conversion = true
++            KSLog("[video] Dolby Vision P7 -> P8.1 active: rpu=\(convertedRPUIn)B->\(convertedRPUOut)B strippedEL=\(strippedELBytes)B")
++        }
++        return out
++    }
++
++    @inline(__always)
++    private static func appendLengthPrefixed(_ ptr: UnsafePointer<UInt8>, count: Int, into output: inout [UInt8]) {
++        output.append(UInt8((count >> 24) & 0xFF))
++        output.append(UInt8((count >> 16) & 0xFF))
++        output.append(UInt8((count >> 8) & 0xFF))
++        output.append(UInt8(count & 0xFF))
++        output.append(contentsOf: UnsafeBufferPointer(start: ptr, count: count))
++    }
+ }

@@ -1,0 +1,331 @@
+Use actual queued media duration for track loadedTime, move CachedHTTPInput pwrite outside metaLock with 256 KB incremental commits, and skip redundant startup seek when enabling PGS subtitles.
+
+diff --git a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift b/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
+--- a/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
++++ b/Sources/KSPlayer/AVPlayer/PlayerDefines.swift
+@@ -178,11 +178,17 @@
+     var frameMaxCount: Int { get }
+     var isEndOfFile: Bool { get }
+     var mediaType: AVFoundation.AVMediaType { get }
++    var bufferedDuration: TimeInterval { get }
+ }
+ 
+ extension CapacityProtocol {
++    var bufferedDuration: TimeInterval { 0 }
++
+     var loadedTime: TimeInterval {
+-        TimeInterval(packetCount + frameCount) / TimeInterval(fps)
++        if bufferedDuration > 0 {
++            return bufferedDuration
++        }
++        return TimeInterval(packetCount + frameCount) / TimeInterval(fps)
+     }
+ }
+ 
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -12,6 +12,7 @@
+     private static let pageSize = 1_048_576
+     private static let avioBufferSize: Int32 = 256 * 1024
+     private static let prefetchChunkSize = 1_048_576
++    private static let prefetchCommitGranularity = 262_144
+     private static let priorityChunkSize = 262_144
+     private static let rangeMergeGap: Int64 = 256 * 1024
+ 
+@@ -511,8 +512,8 @@
+             if prefetchCursorHint < position {
+                 prefetchCursorHint = position
+             }
+-            storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + readInt))
+         }
++        store(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + readInt))
+         return bytesRead
+     }
+ 
+@@ -611,41 +612,55 @@
+         return bytesRead > 0 ? Int32(bytesRead) : nil
+     }
+ 
++    /// Writes `range` to the pinned page slot outside `metaLock` so flash I/O never blocks main playback cache reads.
+     @discardableResult
+-    private func storeLocked(_ buffer: UnsafePointer<UInt8>, pageNumber: Int64, range: Range<Int>) -> Bool {
+-        accessTick &+= 1
+-        var page: Page
+-        if let existing = pages[pageNumber] {
+-            page = existing
+-            page.lastAccess = accessTick
+-        } else {
+-            guard let slot = allocateSlotLocked(for: pageNumber) else { return false }
++    private func store(_ buffer: UnsafePointer<UInt8>, pageNumber: Int64, range: Range<Int>) -> Bool {
++        let prepared: (slot: Int, isNew: Bool)? = metaLock.withLock {
++            guard !closed else { return nil }
++            accessTick &+= 1
++            if var existing = pages[pageNumber] {
++                existing.lastAccess = accessTick
++                pages[pageNumber] = existing
++                slotPinCounts[existing.slot] += 1
++                return (existing.slot, false)
++            }
++            guard let slot = allocateSlotLocked(for: pageNumber) else { return nil }
+             slots[slot] = pageNumber
+-            page = Page(slot: slot, validBytes: range, lastAccess: accessTick)
++            pages[pageNumber] = Page(slot: slot, validBytes: 0..<0, lastAccess: accessTick)
++            slotPinCounts[slot] += 1
++            return (slot, true)
+         }
++        guard let prepared else { return false }
+ 
+-        slotPinCounts[page.slot] += 1
+-        let diskOffset = off_t(page.slot * Self.pageSize + range.lowerBound)
++        let diskOffset = off_t(prepared.slot * Self.pageSize + range.lowerBound)
+         let written = pwrite(descriptor, buffer, range.count, diskOffset)
+-        slotPinCounts[page.slot] -= 1
+ 
+-        guard written == range.count else {
+-            // Playback can continue from the network if the temporary directory fills up.
+-            pages[pageNumber] = nil
+-            slots[page.slot] = nil
++        return metaLock.withLock {
++            slotPinCounts[prepared.slot] -= 1
++            guard written == range.count else {
++                // Playback can continue from the network if the temporary directory fills up.
++                if prepared.isNew, pages[pageNumber]?.slot == prepared.slot, pages[pageNumber]?.validBytes.isEmpty == true {
++                    pages[pageNumber] = nil
++                    slots[prepared.slot] = nil
++                    pagesVersion &+= 1
++                    aheadEstimateDirty = true
++                }
++                return false
++            }
++            guard var page = pages[pageNumber], page.slot == prepared.slot else { return false }
++            if page.validBytes.isEmpty {
++                page.validBytes = range
++            } else if range.lowerBound <= page.validBytes.upperBound, range.upperBound >= page.validBytes.lowerBound {
++                page.validBytes = min(range.lowerBound, page.validBytes.lowerBound)..<max(range.upperBound, page.validBytes.upperBound)
++            } else if range.count >= page.validBytes.count {
++                page.validBytes = range
++            }
++            page.lastAccess = accessTick
++            pages[pageNumber] = page
+             pagesVersion &+= 1
+             aheadEstimateDirty = true
+-            return false
+-        }
+-        if range.lowerBound <= page.validBytes.upperBound, range.upperBound >= page.validBytes.lowerBound {
+-            page.validBytes = min(range.lowerBound, page.validBytes.lowerBound)..<max(range.upperBound, page.validBytes.upperBound)
+-        } else if range.count >= page.validBytes.count {
+-            page.validBytes = range
++            return true
+         }
+-        pages[pageNumber] = page
+-        pagesVersion &+= 1
+-        aheadEstimateDirty = true
+-        return true
+     }
+ 
+     private func allocateSlotLocked(for targetPage: Int64) -> Int? {
+@@ -907,7 +922,32 @@
+                 }
+ 
+                 var totalRead = 0
++                var committedRead = 0
+                 var readFailed = false
++                var stored = true
++                let pageNumber = work.target / Int64(Self.pageSize)
++                let basePageOffset = Int(work.target % Int64(Self.pageSize))
++
++                func commitPending() {
++                    let pending = totalRead - committedRead
++                    guard pending > 0 else { return }
++                    let commitStart = basePageOffset + committedRead
++                    let ok = store(buffer.advanced(by: committedRead), pageNumber: pageNumber, range: commitStart..<(commitStart + pending))
++                    committedRead = totalRead
++                    if !ok { stored = false }
++                    var readyCallback: (@Sendable () -> Void)?
++                    if ok {
++                        metaLock.withLock {
++                            if work.priorityID == nil {
++                                prefetchCursorHint = max(position, work.target + Int64(committedRead))
++                            } else {
++                                readyCallback = takeReadyPriorityCallbackLocked()
++                            }
++                        }
++                    }
++                    readyCallback?()
++                }
++
+                 while totalRead < work.chunkLimit {
+                     let shouldYield = metaLock.withLock { () -> Bool in
+                         if closed { return true }
+@@ -924,6 +964,10 @@
+                         totalRead += Int(n)
+                         prefetchUpstreamOffset += Int64(n)
+                         networkCounter.addPrefetch(Int64(n))
++                        // Commit in 256 KB increments so the main reader chasing behind prefetch hits cache immediately.
++                        if totalRead - committedRead >= Self.prefetchCommitGranularity {
++                            commitPending()
++                        }
+                     } else if n == 0 {
+                         break
+                     } else {
+@@ -932,21 +976,10 @@
+                     }
+                 }
+ 
+-                var stored = true
+-                var readyCallback: (@Sendable () -> Void)?
++                if totalRead > committedRead {
++                    commitPending()
++                }
+                 if totalRead > 0 {
+-                    let pageNumber = work.target / Int64(Self.pageSize)
+-                    let pageOffset = Int(work.target % Int64(Self.pageSize))
+-                    metaLock.withLock {
+-                        stored = storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
+-                        if stored, work.priorityID == nil {
+-                            prefetchCursorHint = max(position, work.target + Int64(totalRead))
+-                        }
+-                        if stored, work.priorityID != nil {
+-                            readyCallback = takeReadyPriorityCallbackLocked()
+-                        }
+-                    }
+-                    readyCallback?()
+                     consecutiveFailures = 0
+                     dedicatedPrefetchFailures = 0
+                 }
+@@ -1020,14 +1053,15 @@
+             if totalRead > 0 {
+                 let pageNumber = work.target / Int64(Self.pageSize)
+                 let pageOffset = Int(work.target % Int64(Self.pageSize))
+-                metaLock.withLock {
+-                    stored = storeLocked(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
+-                    if stored, work.priorityID == nil {
+-                        prefetchCursorHint = max(position, work.target + Int64(totalRead))
++                stored = store(buffer, pageNumber: pageNumber, range: pageOffset..<(pageOffset + totalRead))
++                if stored {
++                    metaLock.withLock {
++                        if work.priorityID == nil {
++                            prefetchCursorHint = max(position, work.target + Int64(totalRead))
++                        } else {
++                            readyCallback = takeReadyPriorityCallbackLocked()
++                        }
+                     }
+-                    if stored, work.priorityID != nil {
+-                        readyCallback = takeReadyPriorityCallbackLocked()
+-                    }
+                 }
+                 consecutiveFailures = 0
+             }
+
+diff --git a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift b/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
+--- a/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
++++ b/Sources/KSPlayer/MEPlayer/CircularBuffer.swift
+@@ -19,6 +19,7 @@
+     private let sorted: Bool
+     private var destroyed = false
+     private var _byteSize = 0
++    private var _bufferedDuration: TimeInterval = 0
+     @inline(__always)
+     private var _count: Int { Int(tailIndex &- headIndex) }
+     @inline(__always)
+@@ -34,6 +35,28 @@
+         return _byteSize
+     }
+ 
++    /// Real buffered media duration in seconds derived from item durations (with head-to-tail timestamp span fallback).
++    public var bufferedDuration: TimeInterval {
++        condition.lock()
++        defer { condition.unlock() }
++        if _bufferedDuration > 0.001 {
++            return _bufferedDuration
++        }
++        guard _count >= 2,
++              let first = _buffer[Int(headIndex & mask)],
++              let last = _buffer[Int((tailIndex &- 1) & mask)]
++        else { return 0 }
++        let span = last.seconds - first.seconds
++        return (span.isFinite && span > 0 && span < 3600) ? span : 0
++    }
++
++    @inline(__always)
++    private static func itemDurationSeconds(_ item: Item) -> TimeInterval {
++        guard item.duration > 0, item.timebase.den > 0, item.timebase.num > 0 else { return 0 }
++        let seconds = TimeInterval(item.duration) * TimeInterval(item.timebase.num) / TimeInterval(item.timebase.den)
++        return (seconds.isFinite && seconds > 0 && seconds < 30) ? seconds : 0
++    }
++
+     public internal(set) var fps: Float = 24
+     public private(set) var maxCount: Int
+     private var mask: UInt
+@@ -74,6 +97,7 @@
+         }
+         tailIndex &+= 1
+         _byteSize += Int(max(0, value.size))
++        _bufferedDuration += Self.itemDurationSeconds(value)
+         if _count >= maxCount {
+             if expanding {
+                 // No more room left for another append so grow the buffer now.
+@@ -125,6 +149,7 @@
+             headIndex &+= 1
+             _buffer[index] = nil
+             _byteSize = max(0, _byteSize - Int(max(0, item.size)))
++            _bufferedDuration = max(0, _bufferedDuration - Self.itemDurationSeconds(item))
+             if _count == maxCount >> 1 {
+                 condition.signal()
+             }
+@@ -157,6 +182,7 @@
+                     while headIndex <= i {
+                         if let dropped = _buffer[Int(headIndex & mask)] {
+                             _byteSize = max(0, _byteSize - Int(max(0, dropped.size)))
++                            _bufferedDuration = max(0, _bufferedDuration - Self.itemDurationSeconds(dropped))
+                         }
+                         _buffer[Int(headIndex & mask)] = nil
+                         headIndex &+= 1
+@@ -184,6 +210,7 @@
+         headIndex = 0
+         tailIndex = 0
+         _byteSize = 0
++        _bufferedDuration = 0
+         _buffer.removeAll(keepingCapacity: !destroyed)
+         _buffer.append(contentsOf: ContiguousArray<Item?>(repeating: nil, count: destroyed ? 1 : maxCount))
+         condition.broadcast()
+
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -175,7 +175,7 @@
+             findBestAudio(videoTrack: assetTrack)
+         } else if assetTrack.mediaType == .subtitle {
+             if assetTrack.isImageSubtitle {
+-                if !options.isSeekImageSubtitle {
++                if !options.isSeekImageSubtitle || isFirst {
+                     return false
+                 }
+             } else {
+
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItemTrack.swift
+@@ -50,6 +50,10 @@
+         outputRenderQueue.fps
+     }
+ 
++    var bufferedDuration: TimeInterval {
++        outputRenderQueue.bufferedDuration
++    }
++
+     required init(mediaType: AVFoundation.AVMediaType, frameCapacity: UInt8, options: KSOptions) {
+         self.options = options
+         self.mediaType = mediaType
+@@ -195,6 +199,9 @@
+     private var loopPacketQueue: CircularBuffer<Packet>?
+     var packetQueue = CircularBuffer<Packet>()
+     override var packetCount: Int { packetQueue.count }
++    override var bufferedDuration: TimeInterval {
++        packetQueue.bufferedDuration + outputRenderQueue.bufferedDuration
++    }
+     override var isLoopModel: Bool {
+         didSet {
+             if isLoopModel {

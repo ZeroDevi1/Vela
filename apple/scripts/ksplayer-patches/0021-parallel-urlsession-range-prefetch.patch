@@ -1,0 +1,402 @@
+Add 4-way parallel URLSession HTTP Range prefetch workers to aggregate per-connection limited WAN throughput into CachedHTTPInput.
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -15,6 +15,7 @@
+     private static let prefetchCommitGranularity = 262_144
+     private static let priorityChunkSize = 262_144
+     private static let rangeMergeGap: Int64 = 256 * 1024
++    private static let maxParallelWorkers = 4
+ 
+     private struct Page {
+         let slot: Int
+@@ -100,6 +101,14 @@
+     private let metaLock = NSLock()
+     private let prefetchCondition = NSCondition()
+     private var prefetchDone: DispatchSemaphore?
++    private var parallelWorkersDone: [DispatchSemaphore] = []
++    private var parallelSession: URLSession?
++    private let httpURL: URL?
++    private let httpHeaders: [String: String]
++    private var inFlightPages: Set<Int64> = []
++    private var parallelWorkerCap = 0
++    private var parallelConsecutiveFailures = 0
++    private var fallbackPrefetchStarted = false
+     private let interruptBridge: InterruptBridge
+ 
+     private let urlString: String
+@@ -139,13 +148,18 @@
+     private(set) var context: UnsafeMutablePointer<AVIOContext>?
+ 
+     var fileLength: Int64 { length }
+-    var isPrefetchActive: Bool { prefetchDone != nil }
++    var isPrefetchActive: Bool { prefetchDone != nil || !parallelWorkersDone.isEmpty }
+     var hasDedicatedPrefetch: Bool {
+-        prefetchDone != nil && metaLock.withLock { !dedicatedPrefetchDisabled }
++        if !parallelWorkersDone.isEmpty, metaLock.withLock({ parallelWorkerCap > 0 }) {
++            return true
++        }
++        return prefetchDone != nil && metaLock.withLock { !dedicatedPrefetchDisabled }
+     }
+ 
+     private init(
+         urlString: String,
++        httpURL: URL?,
++        httpHeaders: [String: String],
+         prefetchOptions: OpaquePointer?,
+         upstream: UnsafeMutablePointer<AVIOContext>,
+         length: Int64,
+@@ -155,6 +169,8 @@
+         interruptBridge: InterruptBridge
+     ) {
+         self.urlString = urlString
++        self.httpURL = httpURL
++        self.httpHeaders = httpHeaders
+         self.prefetchOptions = prefetchOptions
+         self.upstream = upstream
+         self.length = length
+@@ -220,8 +236,18 @@
+             return nil
+         }
+ 
++        let parsedHeaders = Self.extractHTTPHeaders(from: copiedOptions)
++        let parsedURL: URL? = {
++            guard let candidate = URL(string: url),
++                  let scheme = candidate.scheme?.lowercased(),
++                  scheme == "http" || scheme == "https" else { return nil }
++            return candidate
++        }()
++
+         let cache = CachedHTTPInput(
+             urlString: url,
++            httpURL: parsedURL,
++            httpHeaders: parsedHeaders,
+             prefetchOptions: copiedOptions,
+             upstream: input,
+             length: length,
+@@ -255,27 +281,72 @@
+         }
+         networkCounter.setPrimary(input.pointee.bytes_read)
+         if prefetchEnabled, pageCount >= 8 {
+-            cache.startPrefetchThread()
++            if parsedURL != nil {
++                cache.startParallelPrefetchWorkers()
++            } else {
++                cache.startPrefetchThread()
++            }
+         }
+         return cache
++    }
++
++    private static func extractHTTPHeaders(from dict: OpaquePointer?) -> [String: String] {
++        guard let dict else { return [:] }
++        var headers: [String: String] = [:]
++        if let entry = av_dict_get(dict, "headers", nil, 0), let raw = entry.pointee.value {
++            let text = String(cString: raw)
++            for line in text.split(whereSeparator: \.isNewline) {
++                guard let sep = line.firstIndex(of: ":") else { continue }
++                let key = line[..<sep].trimmingCharacters(in: .whitespaces)
++                let value = line[line.index(after: sep)...].trimmingCharacters(in: .whitespaces)
++                if !key.isEmpty, !value.isEmpty {
++                    headers[key] = value
++                }
++            }
++        }
++        if let entry = av_dict_get(dict, "user_agent", nil, 0), let raw = entry.pointee.value {
++            let ua = String(cString: raw)
++            if !ua.isEmpty, headers["User-Agent"] == nil { headers["User-Agent"] = ua }
++        }
++        if let entry = av_dict_get(dict, "referer", nil, 0), let raw = entry.pointee.value {
++            var ref = String(cString: raw)
++            if ref.lowercased().hasPrefix("referer:") {
++                ref = ref.dropFirst("referer:".count).trimmingCharacters(in: .whitespaces)
++            }
++            if !ref.isEmpty, headers["Referer"] == nil { headers["Referer"] = ref }
++        }
++        return headers
+     }
+ 
+     func close() {
+-        let (alreadyClosed, pendingCallback): (Bool, (@Sendable () -> Void)?) = metaLock.withLock {
++        let (alreadyClosed, pendingCallback, session): (Bool, (@Sendable () -> Void)?, URLSession?) = metaLock.withLock {
+             let was = closed
+             closed = true
++            parallelWorkerCap = 0
++            inFlightPages.removeAll()
+             let callback = priorityPrefetch?.onReady
+             priorityPrefetch = nil
+-            return (was, callback)
++            let s = parallelSession
++            parallelSession = nil
++            return (was, callback, s)
+         }
+         pendingCallback?()
+         guard !alreadyClosed else { return }
+         interruptBridge.markClosed()
++        session?.invalidateAndCancel()
+         prefetchCondition.lock()
+         prefetchCondition.broadcast()
+         prefetchCondition.unlock()
+-        prefetchDone?.wait()
+-        prefetchDone = nil
++        for done in parallelWorkersDone {
++            done.wait()
++        }
++        parallelWorkersDone.removeAll()
++        let fallbackDone = metaLock.withLock { () -> DispatchSemaphore? in
++            let sem = prefetchDone
++            prefetchDone = nil
++            return sem
++        }
++        fallbackDone?.wait()
+     }
+ 
+     deinit {
+@@ -698,6 +769,7 @@
+             guard slotPinCounts[slot] == 0, let pageNumber = slots[slot], !pinnedPages.contains(pageNumber) else { continue }
+             guard let page = pages[pageNumber] else { return slot }
+             if pageNumber == currentPage || pageNumber == currentPage - 1 || pageNumber == currentPage + 1 { continue }
++            if inFlightPages.contains(pageNumber) { continue }
+             if let priorityPages, priorityPages.contains(pageNumber) { continue }
+ 
+             let distance = abs(pageNumber - currentPage)
+@@ -800,7 +872,13 @@
+ 
+     private func startPrefetchThread() {
+         let done = DispatchSemaphore(value: 0)
+-        prefetchDone = done
++        let shouldStart = metaLock.withLock { () -> Bool in
++            guard !closed, prefetchDone == nil else { return false }
++            prefetchDone = done
++            fallbackPrefetchStarted = true
++            return true
++        }
++        guard shouldStart else { return }
+         let condition = prefetchCondition
+         let thread = Thread { [weak self] in
+             defer { done.signal() }
+@@ -813,8 +891,222 @@
+ 
+     private func signalPrefetch() {
+         prefetchCondition.lock()
+-        prefetchCondition.signal()
++        prefetchCondition.broadcast()
+         prefetchCondition.unlock()
++    }
++
++    // MARK: - Parallel URLSession Range prefetch (multi-connection throughput scaling for high-bitrate WAN streams)
++
++    private func startParallelPrefetchWorkers() {
++        guard let httpURL else {
++            startPrefetchThread()
++            return
++        }
++        let config = URLSessionConfiguration.ephemeral
++        config.urlCache = nil
++        config.requestCachePolicy = .reloadIgnoringLocalCacheData
++        config.httpMaximumConnectionsPerHost = Self.maxParallelWorkers + 2
++        config.timeoutIntervalForRequest = 15
++        config.timeoutIntervalForResource = 45
++        config.waitsForConnectivity = false
++        let session = URLSession(configuration: config)
++        metaLock.withLock {
++            parallelSession = session
++            parallelWorkerCap = Self.maxParallelWorkers
++            parallelConsecutiveFailures = 0
++        }
++        let condition = prefetchCondition
++        for workerIndex in 0..<Self.maxParallelWorkers {
++            let done = DispatchSemaphore(value: 0)
++            parallelWorkersDone.append(done)
++            let thread = Thread { [weak self] in
++                defer { done.signal() }
++                self?.parallelPrefetchLoop(workerIndex: workerIndex, url: httpURL, session: session, condition: condition)
++            }
++            thread.name = "Vela.CachedHTTPInput.RangeWorker.\(workerIndex)"
++            thread.qualityOfService = .utility
++            thread.start()
++        }
++    }
++
++    private func expectedLength(ofPage pageNumber: Int64) -> Int {
++        let start = pageNumber * Int64(Self.pageSize)
++        guard start < length else { return 0 }
++        return Int(min(Int64(Self.pageSize), length - start))
++    }
++
++    private func isPageCompleteLocked(_ pageNumber: Int64) -> Bool {
++        let expected = expectedLength(ofPage: pageNumber)
++        guard expected > 0 else { return true }
++        guard let page = pages[pageNumber] else { return false }
++        return page.validBytes.lowerBound == 0 && page.validBytes.upperBound >= expected
++    }
++
++    private func claimNextParallelPage(workerIndex: Int) -> (work: (pageNumber: Int64, start: Int64, endInclusive: Int64, priorityID: UInt64?)?, completedCallback: (@Sendable () -> Void)?) {
++        metaLock.withLock {
++            guard !closed, workerIndex < parallelWorkerCap else { return (nil, nil) }
++            var completedCallback: (@Sendable () -> Void)?
++
++            if let priority = priorityPrefetch {
++                let firstPage = priority.start / Int64(Self.pageSize)
++                let lastPage = max(firstPage, (priority.end - 1) / Int64(Self.pageSize))
++                var allComplete = true
++                for p in firstPage...lastPage {
++                    if !isPageCompleteLocked(p) {
++                        allComplete = false
++                        if !inFlightPages.contains(p) {
++                            let start = p * Int64(Self.pageSize)
++                            let endInc = min(length - 1, start + Int64(Self.pageSize) - 1)
++                            inFlightPages.insert(p)
++                            return ((p, start, endInc, priority.id), nil)
++                        }
++                    }
++                }
++                if allComplete {
++                    completedCallback = priority.onReady
++                    priorityPrefetch = nil
++                }
++            }
++
++            let currentPage = position / Int64(Self.pageSize)
++            let lastFilePage = max(0, (length - 1) / Int64(Self.pageSize))
++            let endPage = min(lastFilePage, currentPage + Int64(forwardPageBudget) - 1)
++            // When the main demuxer is actively reading `currentPage` from upstream, let workers fill `currentPage + 1...`
++            // concurrently so we aggregate bandwidth across all connections without duplicating `currentPage`.
++            let scanStart = (urgentDemandCount > 0 && currentPage < endPage) ? (currentPage + 1) : currentPage
++            if scanStart <= endPage {
++                for p in scanStart...endPage {
++                    if !isPageCompleteLocked(p) && !inFlightPages.contains(p) {
++                        let start = p * Int64(Self.pageSize)
++                        let endInc = min(length - 1, start + Int64(Self.pageSize) - 1)
++                        inFlightPages.insert(p)
++                        return ((p, start, endInc, nil), completedCallback)
++                    }
++                }
++            }
++            if scanStart == currentPage {
++                let windowEnd = min(length, position + forwardByteBudget)
++                cachedAheadEstimate = windowEnd - position
++                aheadEstimateDirty = false
++            }
++            return (nil, completedCallback)
++        }
++    }
++
++    private func parallelPrefetchLoop(workerIndex: Int, url: URL, session: URLSession, condition: NSCondition) {
++        while true {
++            let claimed = claimNextParallelPage(workerIndex: workerIndex)
++            claimed.completedCallback?()
++            guard let work = claimed.work else {
++                let (shouldExit, fallbackNeeded) = metaLock.withLock { () -> (Bool, Bool) in
++                    if closed { return (true, false) }
++                    if parallelWorkerCap == 0 {
++                        if !fallbackPrefetchStarted && prefetchDone == nil {
++                            fallbackPrefetchStarted = true
++                            return (true, true)
++                        }
++                        return (true, false)
++                    }
++                    return (false, false)
++                }
++                if fallbackNeeded {
++                    startPrefetchThread()
++                }
++                if shouldExit { return }
++                condition.lock()
++                if !metaLock.withLock({ closed || parallelWorkerCap == 0 }) {
++                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.25))
++                }
++                condition.unlock()
++                if metaLock.withLock({ closed }) { return }
++                continue
++            }
++
++            var request = URLRequest(url: url)
++            request.httpMethod = "GET"
++            request.cachePolicy = .reloadIgnoringLocalCacheData
++            request.setValue("bytes=\(work.start)-\(work.endInclusive)", forHTTPHeaderField: "Range")
++            for (k, v) in httpHeaders {
++                request.setValue(v, forHTTPHeaderField: k)
++            }
++
++            final class ResultBox: @unchecked Sendable {
++                var data: Data?
++                var statusCode: Int?
++                var error: Error?
++            }
++            let box = ResultBox()
++            let doneSem = DispatchSemaphore(value: 0)
++            let task = session.dataTask(with: request) { data, response, error in
++                box.data = data
++                box.statusCode = (response as? HTTPURLResponse)?.statusCode
++                box.error = error
++                doneSem.signal()
++            }
++            task.resume()
++            doneSem.wait()
++
++            let expectedLen = Int(work.endInclusive - work.start + 1)
++            if let status = box.statusCode, status == 206, let data = box.data, !data.isEmpty {
++                let storeLen = min(data.count, expectedLen)
++                let stored = data.withUnsafeBytes { raw -> Bool in
++                    guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
++                    return store(base, pageNumber: work.pageNumber, range: 0..<storeLen)
++                }
++                networkCounter.addPrefetch(Int64(storeLen))
++                let readyCallback: (@Sendable () -> Void)? = metaLock.withLock {
++                    inFlightPages.remove(work.pageNumber)
++                    parallelConsecutiveFailures = 0
++                    if stored, work.priorityID == nil {
++                        prefetchCursorHint = max(position, work.start + Int64(storeLen))
++                    }
++                    if stored, work.priorityID != nil {
++                        return takeReadyPriorityCallbackLocked()
++                    }
++                    return nil
++                }
++                readyCallback?()
++                if !stored {
++                    condition.lock()
++                    if !metaLock.withLock({ closed }) {
++                        _ = condition.wait(until: Date(timeIntervalSinceNow: 0.25))
++                    }
++                    condition.unlock()
++                }
++                continue
++            }
++
++            // Failure or non-206 handling: scale concurrency down gracefully or fall back to FFmpeg prefetch.
++            let (isClosed, failures, startFallback) = metaLock.withLock { () -> (Bool, Int, Bool) in
++                inFlightPages.remove(work.pageNumber)
++                if closed { return (true, 0, false) }
++                if let status = box.statusCode, status == 200 || status == 401 || status == 403 || status == 405 {
++                    parallelWorkerCap = 0
++                    let need = !fallbackPrefetchStarted && prefetchDone == nil
++                    if need { fallbackPrefetchStarted = true }
++                    return (false, 0, need)
++                }
++                parallelConsecutiveFailures += 1
++                if let status = box.statusCode, status == 429 || status == 503 {
++                    parallelWorkerCap = max(1, parallelWorkerCap / 2)
++                } else if parallelConsecutiveFailures >= 8 {
++                    parallelWorkerCap = 0
++                    let need = !fallbackPrefetchStarted && prefetchDone == nil
++                    if need { fallbackPrefetchStarted = true }
++                    return (false, parallelConsecutiveFailures, need)
++                }
++                return (false, parallelConsecutiveFailures, false)
++            }
++            if startFallback {
++                startPrefetchThread()
++            }
++            if isClosed { return }
++            if metaLock.withLock({ parallelWorkerCap == 0 }) {
++                signalPrefetch()
++                return
++            }
++            handlePrefetchFailure(consecutiveFailures: max(1, failures), condition: condition)
++        }
+     }
+ 
+     private func ensureDedicatedPrefetchStream() -> UnsafeMutablePointer<AVIOContext>? {

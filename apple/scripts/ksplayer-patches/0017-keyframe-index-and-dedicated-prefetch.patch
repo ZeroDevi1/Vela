@@ -1,0 +1,215 @@
+Use keyframe-only timestamp probes for MP4/MKV seek index, require full target+horizon bytes before seek cutoff, and expose dedicated prefetch stream availability.
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+index e3a0644..c916b87 100644
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -130,6 +130,9 @@ final class CachedHTTPInput: @unchecked Sendable {
+ 
+     var fileLength: Int64 { length }
+     var isPrefetchActive: Bool { prefetchDone != nil }
++    var hasDedicatedPrefetch: Bool {
++        prefetchDone != nil && metaLock.withLock { !dedicatedPrefetchDisabled }
++    }
+ 
+     private init(
+         urlString: String,
+@@ -741,7 +744,7 @@ final class CachedHTTPInput: @unchecked Sendable {
+             avio_closep(&opened)
+             dedicatedPrefetchFailures += 1
+             if dedicatedPrefetchFailures >= 2 {
+-                dedicatedPrefetchDisabled = true
++                metaLock.withLock { dedicatedPrefetchDisabled = true }
+             }
+             return nil
+         }
+@@ -811,7 +814,7 @@ final class CachedHTTPInput: @unchecked Sendable {
+                         closeDedicatedPrefetchStream()
+                         dedicatedPrefetchFailures += 1
+                         if dedicatedPrefetchFailures >= 2 {
+-                            dedicatedPrefetchDisabled = true
++                            metaLock.withLock { dedicatedPrefetchDisabled = true }
+                         }
+                         consecutiveFailures += 1
+                         handlePrefetchFailure(consecutiveFailures: consecutiveFailures, condition: condition)
+diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+index b27daa7..552069a 100644
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -451,6 +451,10 @@ extension KSMEPlayer: MediaPlayerProtocol {
+         playerItem.supportsSeekPrefetch
+     }
+ 
++    public var hasDedicatedPrefetch: Bool {
++        playerItem.hasDedicatedPrefetch
++    }
++
+     public func isTimeBuffered(_ time: TimeInterval, seconds: TimeInterval = 1.5) -> Bool {
+         if time >= currentPlaybackTime - 0.5, time + min(seconds, 1.0) <= playableTime {
+             return true
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+index a661ab0..d146d9e 100644
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -367,11 +367,15 @@ extension MEPlayerItem {
+         return cache.isPrefetchActive && duration > 0 && cache.fileLength > 0
+     }
+ 
++    var hasDedicatedPrefetch: Bool {
++        cachedHTTPInput?.hasDedicatedPrefetch ?? false
++    }
++
+     func isTimeBufferedInDiskCache(_ time: TimeInterval, seconds: TimeInterval = 1.5) -> Bool {
+         guard let cache = cachedHTTPInput, let target = targetByteRange(for: time, seconds: seconds, cache: cache) else {
+             return false
+         }
+-        let needed = max(Int64(512 * 1024), min(target.end - target.start, Int64(1_572_864)))
++        let needed = max(Int64(512 * 1024), min(target.readyEnd - target.start, Int64(4_194_304)))
+         return cache.contiguousCachedBytes(from: target.start, limit: needed) >= needed
+     }
+ 
+@@ -384,14 +388,10 @@ extension MEPlayerItem {
+               let range = targetByteRange(for: time, seconds: seconds, cache: cache) else {
+             return nil
+         }
+-        let totalBytes = max(0, range.end - range.start)
+-        guard totalBytes > 0 else { return nil }
+-        // Exact container index hits only need ~1 MB–50% of the target span to begin instant cached decoding;
+-        // dedicated prefetch keeps filling the rest of the span seamlessly in parallel.
+-        let requiredBytes = range.exactIndex
+-            ? min(totalBytes, max(Int64(768 * 1024), totalBytes / 2))
+-            : min(totalBytes, max(Int64(1_048_576), totalBytes * 3 / 4))
+-        let id = cache.beginPriorityPrefetch(start: range.start, end: range.end, requiredBytes: requiredBytes, onReady: onReady)
++        let totalBytes = max(0, range.prefetchEnd - range.start)
++        let requiredBytes = min(totalBytes, max(Int64(512 * 1024), range.readyEnd - range.start))
++        guard totalBytes > 0, requiredBytes > 0 else { return nil }
++        let id = cache.beginPriorityPrefetch(start: range.start, end: range.prefetchEnd, requiredBytes: requiredBytes, onReady: onReady)
+         return (id, range.start, requiredBytes)
+     }
+ 
+@@ -428,30 +428,58 @@ extension MEPlayerItem {
+         guard tb.den > 0, tb.num > 0 else { return }
+         let secondsPerTick = Double(tb.num) / Double(tb.den)
+         let baseStart = startTime.seconds.isFinite ? startTime.seconds : 0
+-        let strideStep = max(1, Int(rawCount) / 4096)
+ 
+         var entries: [SeekIndexEntry] = []
+-        entries.reserveCapacity(min(Int(rawCount), 4097))
+-        var i = 0
+-        while i < Int(rawCount) {
+-            if let entry = avformat_index_get_entry(stream, Int32(i)) {
++        // Prefer keyframe-only timestamp probes (`AVSEEK_FLAG_BACKWARD` without `AVSEEK_FLAG_ANY`) so MP4 containers
++        // (whose index lists every P/B frame) resolve the true IDR keyframe byte offsets that `avformat_seek_file` jumps to.
++        if duration > 1 {
++            let probeCount = min(2400, max(64, Int(duration / 1.5)))
++            let step = duration / Double(probeCount)
++            entries.reserveCapacity(min(probeCount + 1, 2401))
++            for k in 0...probeCount {
++                let probeSec = min(duration, Double(k) * step)
++                let wantedTS = Int64(((probeSec + baseStart) / secondsPerTick).rounded())
++                guard let entry = avformat_index_get_entry_from_timestamp(stream, wantedTS, AVSEEK_FLAG_BACKWARD) else { continue }
+                 let pos = entry.pointee.pos
+                 let ts = entry.pointee.timestamp
+-                if pos >= 0, ts != Int64.min {
+-                    let t = Double(ts) * secondsPerTick - baseStart
+-                    if t.isFinite, t >= 0 {
+-                        if let last = entries.last {
+-                            if t > last.time + 0.15 && pos > last.pos {
++                guard pos >= 0, ts != Int64.min else { continue }
++                let t = Double(ts) * secondsPerTick - baseStart
++                guard t.isFinite, t >= 0 else { continue }
++                if let last = entries.last {
++                    if pos > last.pos && t >= last.time {
++                        entries.append(SeekIndexEntry(time: t, pos: pos))
++                    }
++                } else {
++                    entries.append(SeekIndexEntry(time: t, pos: pos))
++                }
++            }
++        }
++
++        if entries.count < 2 {
++            entries.removeAll(keepingCapacity: true)
++            let strideStep = max(1, Int(rawCount) / 4096)
++            entries.reserveCapacity(min(Int(rawCount), 4097))
++            var i = 0
++            while i < Int(rawCount) {
++                if let entry = avformat_index_get_entry(stream, Int32(i)) {
++                    let pos = entry.pointee.pos
++                    let ts = entry.pointee.timestamp
++                    if pos >= 0, ts != Int64.min {
++                        let t = Double(ts) * secondsPerTick - baseStart
++                        if t.isFinite, t >= 0 {
++                            if let last = entries.last {
++                                if t > last.time + 0.15 && pos > last.pos {
++                                    entries.append(SeekIndexEntry(time: t, pos: pos))
++                                }
++                            } else {
+                                 entries.append(SeekIndexEntry(time: t, pos: pos))
+                             }
+-                        } else {
+-                            entries.append(SeekIndexEntry(time: t, pos: pos))
+                         }
+                     }
+                 }
++                if i == Int(rawCount) - 1 { break }
++                i = min(Int(rawCount) - 1, i + strideStep)
+             }
+-            if i == Int(rawCount) - 1 { break }
+-            i = min(Int(rawCount) - 1, i + strideStep)
+         }
+         guard entries.count >= 2 else { return }
+         seekIndexLock.withLock {
+@@ -523,7 +551,7 @@ extension MEPlayerItem {
+         return a.time + (b.time - a.time) * fraction
+     }
+ 
+-    private func targetByteRange(for time: TimeInterval, seconds: TimeInterval, cache: CachedHTTPInput) -> (start: Int64, end: Int64, exactIndex: Bool)? {
++    private func targetByteRange(for time: TimeInterval, seconds: TimeInterval, cache: CachedHTTPInput) -> (start: Int64, readyEnd: Int64, prefetchEnd: Int64, exactIndex: Bool)? {
+         guard duration > 0, cache.fileLength > 0, time.isFinite else { return nil }
+         let clamped = min(max(0, time), duration)
+         let bytesPerSecond = max(256_000, estimatedBytesPerSecond(cache: cache))
+@@ -533,24 +561,31 @@ extension MEPlayerItem {
+             // Exact container keyframe offset: small 128 KB lead-in covers container cluster/audio interleaving.
+             let leadIn: Int64 = 128 * 1024
+             let start = max(0, keyframePos - leadIn)
+-            let horizonTime = min(duration, clamped + max(1.2, seconds))
+-            let estimatedSpan = Int64(min(12_582_912, max(1_572_864, bytesPerSecond * max(1.2, seconds))))
+-            let indexedEnd = indexedEndOffset(for: horizonTime, fileLength: cache.fileLength, index: indexSnapshot)
+-            let rawSpan = indexedEnd.map { max(Int64(1_572_864), ($0 - start) + 262_144) } ?? estimatedSpan
+-            let clampedSpan = min(16_777_216, max(1_572_864, rawSpan))
+-            let end = min(cache.fileLength, start + clampedSpan)
+-            guard end > start else { return nil }
+-            return (start, end, true)
++            let readyHorizon = min(duration, clamped + max(1.5, seconds))
++            let prefetchHorizon = min(duration, clamped + max(3.5, seconds + 2.0))
++            let estimatedReadySpan = Int64(min(10_485_760, max(1_572_864, bytesPerSecond * max(1.5, seconds))))
++            let estimatedPrefetchSpan = Int64(min(16_777_216, max(3_145_728, bytesPerSecond * max(3.5, seconds + 2.0))))
++            let readySpan = indexedEndOffset(for: readyHorizon, fileLength: cache.fileLength, index: indexSnapshot)
++                .map { min(14_680_064, max(Int64(1_572_864), ($0 - start) + 262_144)) } ?? estimatedReadySpan
++            let prefetchSpan = indexedEndOffset(for: prefetchHorizon, fileLength: cache.fileLength, index: indexSnapshot)
++                .map { min(20_971_520, max(readySpan, ($0 - start) + 524_288)) } ?? max(readySpan, estimatedPrefetchSpan)
++            let readyEnd = min(cache.fileLength, start + readySpan)
++            let prefetchEnd = min(cache.fileLength, start + prefetchSpan)
++            guard prefetchEnd > start else { return nil }
++            return (start, max(start + 1, readyEnd), prefetchEnd, true)
+         }
+ 
+         let ratio = clamped / duration
+         let approxOffset = Int64(Double(cache.fileLength) * ratio)
+         let leadIn: Int64 = 512 * 1024
+         let start = max(0, approxOffset - leadIn)
+-        let span = Int64(min(8_388_608, max(2_097_152, bytesPerSecond * max(1.0, seconds))))
+-        let end = min(cache.fileLength, start + span)
+-        guard end > start else { return nil }
+-        return (start, end, false)
++        let readySpan = Int64(min(8_388_608.0, max(2_097_152.0, bytesPerSecond * max(1.5, seconds))))
++        let estimatedPrefetchSpan = Int64(bytesPerSecond * max(3.0, seconds + 1.5))
++        let prefetchSpan = min(Int64(12_582_912), max(readySpan, estimatedPrefetchSpan))
++        let readyEnd = min(cache.fileLength, start + readySpan)
++        let prefetchEnd = min(cache.fileLength, start + prefetchSpan)
++        guard prefetchEnd > start else { return nil }
++        return (start, max(start + 1, readyEnd), prefetchEnd, false)
+     }
+ 
+     func consumeNeedsSeekFrameSync() -> Bool {
