@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 准备 M1 固定版本 libmpv，仅在仓库 .tools 内下载和解压；不安装系统组件。
 .DESCRIPTION
@@ -27,7 +27,13 @@ if (Test-Path -LiteralPath $dll) {
     Write-Output $dll
     return
 }
-$extractor = (Get-Command 7z -ErrorAction Stop).Source
+$extractor = (Get-Command 7z -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+if (-not $extractor -and (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
+    $extractor = 'C:\Program Files\7-Zip\7z.exe'
+}
+if (-not $extractor) {
+    throw '未找到 7z 命令行工具，请先安装 7-Zip。'
+}
 if (!(Test-Path -LiteralPath $archive)) {
     Invoke-WebRequest -Uri $dependency.url -OutFile $archive
 }
