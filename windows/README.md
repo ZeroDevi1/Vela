@@ -1,6 +1,6 @@
 # Vela for Windows
 
-Vela 的原生 Windows 客户端，使用 **C# / .NET 10 / WinUI 3 / Windows App SDK**。功能、设置项与操作流程以 macOS 版（本地 `C:\Projects\CursorProjects\Vela-iOS`）为基线，界面遵循 Windows Fluent / WinUI 3 规范。
+Vela 的原生 Windows 客户端，使用 **C# / .NET 10 / WinUI 3 / Windows App SDK**。功能、设置项与操作流程以同仓的 [`../apple/`](../apple/)（macOS 版）为基线，界面遵循 Windows Fluent / WinUI 3 规范。
 
 **当前状态（2026-10-14）：按 [macOS 对齐重做计划](docs/MACOS_PARITY_PLAN.md) 重做，W0–W9 的代码均已完成并接入界面：导航外壳与多服务器 / 多线路、首页 / 媒体库 / 搜索 / 详情、双内核播放器（mpv + 系统）、小窗 / 画中画 / VR 转平面、HDR 输出与音频直通、设置、发现 / 订阅 / Seerr / Trakt、服务器与元数据管理、离线下载。界面目前只有中文；HDR 输出、音频直通与下载尚未在对应硬件 / 真实下载上验收。逐项状态与验证记录见计划文档的「执行记录」。**
 
@@ -50,7 +50,7 @@ pwsh -NoProfile -File scripts/Collect-DependencyNotices.ps1 -BuildDirectory arti
 
 MSI 输出在 `installer/bin/Release/`，按用户安装到 `%LocalAppData%\Programs\Vela`（不需要管理员权限），带开始菜单快捷方式；新版本覆盖安装时自动替换旧版本；卸载不删除 `%LocalAppData%\Vela` 下的应用数据。安装包未签名，首次运行时 SmartScreen 会提示未知发布者。
 
-GitHub Actions（`.github/workflows/installer.yml`）：推送 `v0.1.0` 形式的 tag 时构建、测试、打包并创建附带 MSI 的草稿 Release；也可在 Actions 页手动运行并输入版本号，产物作为工作流附件。
+GitHub Actions（`../.github/workflows/windows-build.yml` 与 `../.github/workflows/windows-installer.yml`）：修改 `windows/**` 时自动运行构建与测试；推送 `windows-v0.1.0` 形式的 tag 时构建、测试、打包并创建附带 MSI 的草稿 Release；也可在 Actions 页手动运行并输入版本号，产物作为工作流附件。
 
 许可收集结果不等于分发审计完成：mpv / FFmpeg 的静态依赖与对应源码、SQLite 原生库的构建来源、运行时文件逐项核对、服务商标志的使用条件仍需人工完成后才能对外分发。
 

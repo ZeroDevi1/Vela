@@ -8,9 +8,9 @@
   面向 <strong>Jellyfin</strong>、<strong>Emby</strong> 与 <strong>Navidrome</strong> 的 Apple 原生客户端，Swift 6 + SwiftUI，适配 iOS / iPadOS / macOS 27 与 Liquid Glass。
 </p>
 
-Android 版见 [ZeroDevi1/Vela](https://github.com/ZeroDevi1/Vela)（基于 [JellyCine](https://github.com/sureshfizzy/JellyCine)）。本仓库按 Android 版的功能与约定在 Apple 平台上原生实现，不共享代码。
+Android 版见同仓 [`../android/`](../android/)（基于 [JellyCine](https://github.com/sureshfizzy/JellyCine)），Windows 版见 [`../windows/`](../windows/)。本目录按统一规格在 Apple 平台上原生实现，不共享代码。
 
-安装包见 [GitHub Releases](https://github.com/ZeroDevi1/Vela-iOS/releases)。iPhone 和 iPad 共用一个需自行签名的 IPA。Mac 打开通用 DMG 后，将 Vela 拖入「应用程序」。设备需运行 iOS、iPadOS 或 macOS 27 及以上版本。
+安装包见 [GitHub Releases](https://github.com/ZeroDevi1/Vela/releases)（标签前缀 `apple-v*`；历史版本见原归档仓库 [Vela-iOS Releases](https://github.com/ZeroDevi1/Vela-iOS/releases)）。iPhone 和 iPad 共用一个需自行签名的 IPA。Mac 打开通用 DMG 后，将 Vela 拖入「应用程序」。设备需运行 iOS、iPadOS 或 macOS 27 及以上版本。
 
 > 当前状态：应用大框架基本完成（M0–M8 代码完成，界面已与 Android 版对齐），待实机逐项验收（各项状态见路线图）。进度与排期见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 

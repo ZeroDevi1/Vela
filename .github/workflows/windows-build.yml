@@ -1,0 +1,53 @@
+name: Windows Build & Test
+
+on:
+  push:
+    branches:
+      - '**'
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: windows
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: windows/global.json
+          cache: true
+          cache-dependency-path: 'windows/**/packages.lock.json'
+
+      - name: Prepare libmpv
+        shell: pwsh
+        run: ./scripts/Prepare-M1.ps1
+
+      - name: Restore
+        run: dotnet restore Vela.slnx -p:Platform=x64 --locked-mode
+
+      - name: Build
+        run: dotnet build Vela.slnx -c Release -p:Platform=x64 --no-restore
+
+      - name: Test
+        run: dotnet test --solution Vela.slnx -c Release -p:Platform=x64 --no-build
