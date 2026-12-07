@@ -21,6 +21,9 @@ internal sealed class SettingsScreen : Screen
     private bool _clearingCache;
     private bool _isAdmin;
     private string? _adminServerId;
+    private double _savedScrollOffset;
+    private TextBlock? _updateDescription;
+    private Border? _updateActionHost;
 
     public override string Title => "设置";
 
@@ -42,7 +45,18 @@ internal sealed class SettingsScreen : Screen
         App.UpdateChecker.StateChanged -= OnUpdateStateChanged;
     }
 
-    private void OnUpdateStateChanged() => Refresh();
+    private void OnUpdateStateChanged()
+    {
+        // 就地刷新「检查更新」卡片的说明文字与按钮/进度条，绝不重建整页 ScrollViewer，避免页面跳回顶部。
+        if (_updateDescription is not null && _updateActionHost is not null)
+        {
+            var (desc, control) = BuildUpdateControl(App.UpdateChecker.State);
+            _updateDescription.Text = $"版本 {AppUpdateChecker.CurrentVersion} · {desc}";
+            _updateActionHost.Child = control;
+            return;
+        }
+        Refresh();
+    }
 
     private async Task LoadCacheUsageAsync()
     {
@@ -86,7 +100,7 @@ internal sealed class SettingsScreen : Screen
     protected override UIElement Build()
     {
         _builtState = SnapshotState;
-        return Page(
+        var scroller = Page(
             SettingsUi.Group(PageMargin, "服务器", BuildServerRows()),
             SettingsUi.Group(PageMargin, "播放", BuildPlaybackGroup()),
             SettingsUi.Group(PageMargin, "连接 / 外部服务", BuildConnectionRows()),
@@ -94,6 +108,13 @@ internal sealed class SettingsScreen : Screen
             SettingsUi.Group(PageMargin, "通用", BuildGeneralRows()),
             SettingsUi.Group(PageMargin, "隐私", BuildPrivacyRows()),
             SettingsUi.Group(PageMargin, "关于", BuildAboutRows()));
+        scroller.ViewChanged += (_, _) => _savedScrollOffset = scroller.VerticalOffset;
+        if (_savedScrollOffset > 1)
+        {
+            var restore = _savedScrollOffset;
+            scroller.Loaded += (_, _) => scroller.ChangeView(null, restore, null, disableAnimation: true);
+        }
+        return scroller;
     }
 
     private UIElement[] BuildServerRows()
@@ -296,11 +317,34 @@ internal sealed class SettingsScreen : Screen
     {
         var state = App.UpdateChecker.State;
         var (desc, action) = BuildUpdateControl(state);
+        _updateDescription = new TextBlock
+        {
+            Text = $"版本 {AppUpdateChecker.CurrentVersion} · {desc}",
+            Style = VelaStyles.CaptionSecondary,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _updateActionHost = new Border { Child = action, VerticalAlignment = VerticalAlignment.Center };
+
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new TextBlock { Text = "Vela for Windows", Style = VelaStyles.Body });
+        text.Children.Add(_updateDescription);
+        var updateRow = new Grid { ColumnSpacing = VelaTheme.SpacingL };
+        updateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        updateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        updateRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        updateRow.Children.Add(new FontIcon { Glyph = "\uE946", FontSize = 20, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(text, 1);
+        updateRow.Children.Add(text);
+        _updateActionHost.Margin = new Thickness(VelaTheme.SpacingL, 0, 0, 0);
+        Grid.SetColumn(_updateActionHost, 2);
+        updateRow.Children.Add(_updateActionHost);
+        var updateCard = new Border { Style = VelaStyles.SettingsCard, Child = updateRow };
+
         var homepage = new Button { Content = "打开主页" };
         homepage.Click += (_, _) => _ = Launcher.LaunchUriAsync(new Uri("https://github.com/ZeroDevi1/Vela"));
         return
         [
-            SettingsUi.Card("\uE946", "Vela for Windows", $"版本 {AppUpdateChecker.CurrentVersion} · {desc}", action),
+            updateCard,
             SettingsUi.Card("\uE774", "项目主页与开源协议", "ZeroDevi1/Vela · 遵循 GNU General Public License v3.0 (GPLv3)。", homepage),
             Shortcuts()
         ];
