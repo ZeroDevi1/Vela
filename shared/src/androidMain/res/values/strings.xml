@@ -1627,4 +1627,7 @@
     <string name="home_menu_switch_server">Switch Server</string>
     <string name="search_hint_unified">Movies, Shows, Episodes</string>
     <string name="player_weak_network_lower_quality">Slow network · Lower quality</string>
+    <string name="detail_director_label">Director:</string>
+    <string name="detail_creator_label">Creator:</string>
+    <string name="detail_season_number">Season %1$d</string>
 </resources>

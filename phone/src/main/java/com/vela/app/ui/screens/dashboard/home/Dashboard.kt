@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -2326,19 +2327,41 @@ private fun BrandHeader(
                 }
             }
 
+            val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+            val headerActionContainer = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f)
+            val headerActionBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            val headerActionTint = MaterialTheme.colorScheme.onSurface
+            val castConnectedTint = if (isLightTheme) Color(0xFF0B875B) else Color(0xFF62FFB6)
+
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ServerLineSwitchButton(
                     lines = lines,
                     activeLineId = activeLineId,
-                    onSwitchLine = onSwitchLine
+                    onSwitchLine = onSwitchLine,
+                    tint = headerActionTint,
+                    containerColor = headerActionContainer,
+                    borderColor = headerActionBorder,
+                    buttonSize = 36.dp,
+                    iconSize = 19.dp
                 )
-                ScreenCastButton(
-                    onConnectedClick = { openCastPlayback() },
-                    size = 34.dp
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = headerActionContainer,
+                    contentColor = headerActionTint,
+                    border = BorderStroke(1.dp, headerActionBorder),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    ScreenCastButton(
+                        onConnectedClick = { openCastPlayback() },
+                        size = 36.dp,
+                        iconSize = 19.dp,
+                        disconnectedTint = headerActionTint,
+                        connectedTint = castConnectedTint
+                    )
+                }
                 UserProfileAvatar(
                     imageUrl = userImageUrl,
                     serverTypeRaw = userServerTypeRaw,

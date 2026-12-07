@@ -309,12 +309,10 @@ fun DetailContent(
             }.orEmpty()
         }
     }
-    val directorCreditLabel = remember(directors) {
-        if (directors.any { person -> person.isCreditType("Director") }) {
-            "Director:"
-        } else {
-            "Creator:"
-        }
+    val directorCreditLabel = if (directors.any { person -> person.isCreditType("Director") }) {
+        stringResource(R.string.detail_director_label)
+    } else {
+        stringResource(R.string.detail_creator_label)
     }
     val hasDescriptionContent = !item.overview.isNullOrBlank() || !descriptionTagline.isNullOrBlank()
     val canDownloadItem = item.id != null && item.canDownload != false && !isSeerDetail
@@ -1552,13 +1550,15 @@ fun DetailContent(
                                 mediaSourceId = selectedMediaSourceId,
                                 isSeerDetail = isSeerDetail,
                                 mediaRepository = mediaRepository,
-                                onPartClick = onPlayPart
+                                onPartClick = onPlayPart,
+                                activeServerId = activeServerId
                             )
                             TrailersExtrasSection(
                                 item = item,
                                 isSeerDetail = isSeerDetail,
                                 mediaRepository = mediaRepository,
-                                onExtraClick = onRemoteTrailerClick
+                                onExtraClick = onRemoteTrailerClick,
+                                activeServerId = activeServerId
                             )
                         }
 
@@ -1577,7 +1577,8 @@ fun DetailContent(
                                 item = item,
                                 isSeerDetail = isSeerDetail,
                                 mediaRepository = mediaRepository,
-                                onExtraClick = onRemoteTrailerClick
+                                onExtraClick = onRemoteTrailerClick,
+                                activeServerId = activeServerId
                             )
                         }
 

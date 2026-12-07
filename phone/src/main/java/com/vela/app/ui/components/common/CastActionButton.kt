@@ -21,11 +21,10 @@ fun CastActionButton(
     isConnected: Boolean,
     onClick: () -> Unit,
     size: Dp = 42.dp,
+    iconSize: Dp = if (size <= 34.dp) 20.dp else 24.dp,
     disconnectedTint: Color = Color.White.copy(alpha = 0.92f),
     connectedTint: Color = Color(0xFF62FFB6)
 ) {
-    val iconSize = if (size <= 34.dp) 20.dp else 24.dp
-
     Box(
         modifier = modifier
             .size(size)

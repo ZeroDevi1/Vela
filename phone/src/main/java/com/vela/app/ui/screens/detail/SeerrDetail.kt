@@ -308,12 +308,17 @@ internal fun seerrRelatedItemsState(
     mediaRepository: MediaRepository,
     seerrRepository: SeerrRepository
 ): SeerrRelatedItemsState {
-    var localSimilarItems by remember(item.id) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
-    var seerrSimilarItems by remember(item.id) {
-        mutableStateOf<List<SeerrRecommendationTitle>>(emptyList())
+    val cachedRelated = remember(item.id, activeServerId) {
+        item.id?.takeIf { it.isNotBlank() }?.let { DetailPageCache.relatedItems(it, activeServerId) }
     }
-    var seerrRecommendedItems by remember(item.id) {
-        mutableStateOf<List<SeerrRecommendationTitle>>(emptyList())
+    var localSimilarItems by remember(item.id, activeServerId) {
+        mutableStateOf(cachedRelated?.localSimilarItems.orEmpty())
+    }
+    var seerrSimilarItems by remember(item.id, activeServerId) {
+        mutableStateOf(cachedRelated?.seerrSimilarItems.orEmpty())
+    }
+    var seerrRecommendedItems by remember(item.id, activeServerId) {
+        mutableStateOf(cachedRelated?.seerrRecommendedItems.orEmpty())
     }
 
     LaunchedEffect(item.id, activeServerId, isSeerDetail) {
@@ -325,8 +330,6 @@ internal fun seerrRelatedItemsState(
             return@LaunchedEffect
         }
 
-        seerrSimilarItems = emptyList()
-        seerrRecommendedItems = emptyList()
         val loadedLocalSimilarItems = if (isSeerDetail) {
             emptyList()
         } else {
@@ -343,6 +346,17 @@ internal fun seerrRelatedItemsState(
         }
         val scopeId = activeServerId?.takeIf { it.isNotBlank() }
         if (params == null || scopeId == null) {
+            seerrSimilarItems = emptyList()
+            seerrRecommendedItems = emptyList()
+            DetailPageCache.putRelatedItems(
+                itemId = currentItemId,
+                serverId = activeServerId,
+                state = SeerrRelatedItemsState(
+                    localSimilarItems = loadedLocalSimilarItems,
+                    seerrSimilarItems = emptyList(),
+                    seerrRecommendedItems = emptyList()
+                )
+            )
             return@LaunchedEffect
         }
 
@@ -357,13 +371,14 @@ internal fun seerrRelatedItemsState(
         } else {
             emptyList()
         }
-        seerrSimilarItems = filterSeerTitlesForRow(
+        val loadedSeerrSimilar = filterSeerTitlesForRow(
             seerrTitles = similarSeerrTitles,
             baseTitles = emptyList(),
             item = item
         )
+        seerrSimilarItems = loadedSeerrSimilar
 
-        seerrRepository.getRecommendedTitles(
+        val loadedSeerrRecommended = seerrRepository.getRecommendedTitles(
             scopeId = scopeId,
             mediaType = seerrMediaType,
             tmdbId = seerrTmdbId,
@@ -371,19 +386,29 @@ internal fun seerrRelatedItemsState(
         ).fold(
             onSuccess = { titles ->
                 val filteredTitles = titles.filterNot { title ->
-                    seerrSimilarItems.any { similar ->
+                    loadedSeerrSimilar.any { similar ->
                         similar.mediaType == title.mediaType && similar.tmdbId == title.tmdbId
                     }
                 }
-                seerrRecommendedItems = filterSeerTitlesForRow(
+                filterSeerTitlesForRow(
                     seerrTitles = filteredTitles,
                     baseTitles = loadedLocalSimilarItems,
                     item = item
                 )
             },
             onFailure = {
-                seerrRecommendedItems = emptyList()
+                emptyList()
             }
+        )
+        seerrRecommendedItems = loadedSeerrRecommended
+        DetailPageCache.putRelatedItems(
+            itemId = currentItemId,
+            serverId = activeServerId,
+            state = SeerrRelatedItemsState(
+                localSimilarItems = loadedLocalSimilarItems,
+                seerrSimilarItems = loadedSeerrSimilar,
+                seerrRecommendedItems = loadedSeerrRecommended
+            )
         )
     }
 
@@ -404,15 +429,25 @@ internal fun seerrDirectorItemsState(
     seerrRepository: SeerrRepository
 ): SeerrDirectorItemsState {
     val directorsKey = remember(directors) { directors.map { it.id }.joinToString() }
-    var directorTitles by remember(item.id, directorsKey) {
-        mutableStateOf<List<BaseItemDto>>(emptyList())
-    }
-    var seerrDirectorTitles by remember(item.id, directorsKey) {
-        mutableStateOf<List<SeerrRecommendationTitle>>(emptyList())
-    }
     val primaryDirector = directors.firstOrNull()
+    val cachedDirector = remember(item.id, primaryDirector?.id, activeServerId) {
+        val currentItemId = item.id?.takeIf { it.isNotBlank() }
+        val directorId = primaryDirector?.id?.takeIf { it.isNotBlank() }
+        if (currentItemId != null && directorId != null) {
+            DetailPageCache.directorItems(currentItemId, directorId, activeServerId)
+        } else {
+            null
+        }
+    }
+    var directorTitles by remember(item.id, directorsKey, activeServerId) {
+        mutableStateOf(cachedDirector?.localDirectorItems.orEmpty())
+    }
+    var seerrDirectorTitles by remember(item.id, directorsKey, activeServerId) {
+        mutableStateOf(cachedDirector?.seerrDirectorItems.orEmpty())
+    }
 
     LaunchedEffect(item.id, primaryDirector?.id, activeServerId, isSeerDetail) {
+        val currentItemId = item.id
         val directorId = primaryDirector?.id
         if (directorId.isNullOrBlank()) {
             directorTitles = emptyList()
@@ -456,6 +491,17 @@ internal fun seerrDirectorItemsState(
             item = item
         )
         seerrDirectorTitles = pendingSeerrTitles
+        if (!currentItemId.isNullOrBlank()) {
+            DetailPageCache.putDirectorItems(
+                itemId = currentItemId,
+                directorId = directorId,
+                serverId = activeServerId,
+                state = SeerrDirectorItemsState(
+                    localDirectorItems = baseDirectorTitles,
+                    seerrDirectorItems = pendingSeerrTitles
+                )
+            )
+        }
 
         pendingSeerrTitles
             .mapNotNull { seerrTitle ->
@@ -473,12 +519,22 @@ internal fun seerrDirectorItemsState(
                     if (directorTitles.any { it.id == localItemId }) {
                         seerrDirectorTitles =
                             seerrDirectorTitles.filterNot { it.tmdbId == seerrTitle.tmdbId }
-                        return@launch
+                    } else {
+                        directorTitles = directorTitles + localItem
+                        seerrDirectorTitles =
+                            seerrDirectorTitles.filterNot { it.tmdbId == seerrTitle.tmdbId }
                     }
-
-                    directorTitles = directorTitles + localItem
-                    seerrDirectorTitles =
-                        seerrDirectorTitles.filterNot { it.tmdbId == seerrTitle.tmdbId }
+                    if (!currentItemId.isNullOrBlank()) {
+                        DetailPageCache.putDirectorItems(
+                            itemId = currentItemId,
+                            directorId = directorId,
+                            serverId = activeServerId,
+                            state = SeerrDirectorItemsState(
+                                localDirectorItems = directorTitles,
+                                seerrDirectorItems = seerrDirectorTitles
+                            )
+                        )
+                    }
                 }
             }
     }

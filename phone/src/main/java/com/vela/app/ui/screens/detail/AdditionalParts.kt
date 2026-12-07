@@ -56,16 +56,34 @@ internal fun AdditionalPartsSection(
     isSeerDetail: Boolean,
     mediaRepository: MediaRepository,
     onPartClick: (BaseItemDto) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeServerId: String? = null
 ) {
-    var additionalParts by remember(item.id, mediaSourceId) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
+    val cachedParts = remember(item.id, mediaSourceId, activeServerId, isSeerDetail) {
+        if (isSeerDetail) {
+            emptyList()
+        } else {
+            item.id?.takeIf { it.isNotBlank() }?.let { itemId ->
+                DetailPageCache.additionalParts(itemId, mediaSourceId, activeServerId)
+            }
+        }
+    }
+    var additionalParts by remember(item.id, mediaSourceId, activeServerId) {
+        mutableStateOf(cachedParts.orEmpty())
+    }
 
-    LaunchedEffect(item.id, mediaSourceId, isSeerDetail) {
-        additionalParts = if (isSeerDetail) {
+    LaunchedEffect(item.id, mediaSourceId, activeServerId, isSeerDetail) {
+        val loaded = if (isSeerDetail) {
             emptyList()
         } else {
             val itemId = item.id?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
             mediaRepository.getAdditionalParts(itemId, mediaSourceId).getOrDefault(emptyList())
+        }
+        additionalParts = loaded
+        if (!isSeerDetail) {
+            item.id?.takeIf { it.isNotBlank() }?.let { itemId ->
+                DetailPageCache.putAdditionalParts(itemId, mediaSourceId, activeServerId, loaded)
+            }
         }
     }
 

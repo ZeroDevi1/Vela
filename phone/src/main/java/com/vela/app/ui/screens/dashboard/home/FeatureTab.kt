@@ -55,6 +55,7 @@ import com.vela.shared.ui.components.common.ShimmerEffect
 import com.vela.shared.ui.components.common.velaPressScale
 import com.vela.shared.ui.theme.velaMotion
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -802,19 +803,58 @@ internal fun HomeTopBar(
             )
         }
 
+        val isLightTheme = MaterialTheme.colorScheme.background.luminance() > 0.5f
+        val actionContainerColor = if (overArtwork) {
+            Color(0xFF15171D).copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        }
+        val actionContentColor = if (overArtwork) Color.White else MaterialTheme.colorScheme.onSurface
+        val actionBorderColor = if (overArtwork) {
+            Color.White.copy(alpha = 0.18f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        }
+        val actionElevation = if (overArtwork) 0.dp else 2.dp
+        val castConnectedTint = if (!overArtwork && isLightTheme) {
+            Color(0xFF0B875B)
+        } else {
+            Color(0xFF62FFB6)
+        }
+
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ServerLineSwitchButton(
                 lines = lines,
                 activeLineId = activeLineId,
-                onSwitchLine = onSwitchLine
+                onSwitchLine = onSwitchLine,
+                tint = actionContentColor,
+                containerColor = actionContainerColor,
+                borderColor = actionBorderColor,
+                tonalElevation = actionElevation,
+                shadowElevation = actionElevation,
+                buttonSize = 40.dp,
+                iconSize = 20.dp
             )
-            ScreenCastButton(
-                onConnectedClick = onCastButtonClick,
-                size = 38.dp
-            )
+            Surface(
+                shape = CircleShape,
+                color = actionContainerColor,
+                contentColor = actionContentColor,
+                tonalElevation = actionElevation,
+                shadowElevation = actionElevation,
+                border = BorderStroke(1.dp, actionBorderColor),
+                modifier = Modifier.size(40.dp)
+            ) {
+                ScreenCastButton(
+                    onConnectedClick = onCastButtonClick,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    disconnectedTint = actionContentColor,
+                    connectedTint = castConnectedTint
+                )
+            }
             ServerQuickMenuButton(
                 imageUrl = userProfileImageUrl,
                 serverTypeRaw = serverTypeRaw,

@@ -50,17 +50,31 @@ internal fun TrailersExtrasSection(
     isSeerDetail: Boolean,
     mediaRepository: MediaRepository,
     onExtraClick: (String, String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    activeServerId: String? = null
 ) {
-    var extras by remember(item.id) {
-        mutableStateOf(if (isSeerDetail) item.extras.orEmpty() else emptyList())
+    val cachedExtras = remember(item.id, activeServerId, isSeerDetail) {
+        if (isSeerDetail) {
+            item.extras.orEmpty()
+        } else {
+            item.id?.takeIf { it.isNotBlank() }?.let { DetailPageCache.extras(it, activeServerId) }
+        }
+    }
+    var extras by remember(item.id, activeServerId, isSeerDetail) {
+        mutableStateOf(cachedExtras.orEmpty())
     }
 
-    LaunchedEffect(item.id, isSeerDetail) {
-        extras = if (isSeerDetail) {
+    LaunchedEffect(item.id, activeServerId, isSeerDetail) {
+        val loaded = if (isSeerDetail) {
             item.extras.orEmpty()
         } else {
             mediaRepository.getTmdbExtras(item)
+        }
+        extras = loaded
+        if (!isSeerDetail) {
+            item.id?.takeIf { it.isNotBlank() }?.let { itemId ->
+                DetailPageCache.putExtras(itemId, activeServerId, loaded)
+            }
         }
     }
 

@@ -21,7 +21,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -29,7 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vela.shared.R
 import com.vela.app.download.DownloadRepositoryProvider
-import com.vela.app.ui.components.common.BackButton
 import com.vela.app.ui.components.common.BackButton
 import com.vela.app.ui.components.common.DownloadActionMenu
 import com.vela.app.ui.components.common.DownloadContent
@@ -266,6 +268,23 @@ fun SeasonDetailScreen(
         panelState = seasonDownload,
         label = "season_download_progress"
     )
+    val density = LocalDensity.current
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density)
+    val topChromeExtraPx = with(density) { (if (useTabletBackdropLayout) 64.dp else 56.dp).roundToPx() }
+    val stickyTopClearancePx = statusBarTopPx + topChromeExtraPx
+    var stickyHeaderContentHeightPx by remember { mutableIntStateOf(0) }
+    val stickyHeaderTopSpacerDp by remember(listState, stickyTopClearancePx) {
+        derivedStateOf {
+            val item0 = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }
+            val spacerPx = when {
+                item0 != null -> (stickyTopClearancePx - (item0.offset + item0.size))
+                    .coerceIn(0, stickyTopClearancePx)
+                listState.firstVisibleItemIndex >= 1 -> stickyTopClearancePx
+                else -> 0
+            }
+            with(density) { spacerPx.toDp() }
+        }
+    }
     val heroHeight = if (useTabletBackdropLayout) 430.dp else 380.dp
     val logoCompactProgress = rememberCompactProgress(
         state = listState,
@@ -291,7 +310,10 @@ fun SeasonDetailScreen(
         val targetId = pendingJumpEpisodeId ?: return@LaunchedEffect
         val index = visibleEpisodes.indexOfFirst { it.id == targetId }
         if (index >= 0) {
-            listState.scrollToItem(2 + index)
+            listState.scrollToItem(
+                index = 2 + index,
+                scrollOffset = -(stickyTopClearancePx + stickyHeaderContentHeightPx)
+            )
             pendingJumpEpisodeId = null
         }
     }
@@ -454,7 +476,7 @@ fun SeasonDetailScreen(
                             }
 
                             Text(
-                                text = seasonName ?: "Season",
+                                text = seasonName ?: stringResource(R.string.detail_season_fallback),
                                 fontSize = 16.sp,
                                 lineHeight = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -464,7 +486,11 @@ fun SeasonDetailScreen(
                             )
 
                             Text(
-                                text = "${episodes.size} episodes",
+                                text = pluralStringResource(
+                                    R.plurals.downloads_episodes_count,
+                                    episodes.size,
+                                    episodes.size
+                                ),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = scheme.onSurfaceVariant
@@ -586,30 +612,39 @@ fun SeasonDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(scheme.background)
-                            .padding(bottom = 8.dp)
                     ) {
-                        Row(
+                        if (stickyHeaderTopSpacerDp > 0.dp) {
+                            Spacer(modifier = Modifier.height(stickyHeaderTopSpacerDp))
+                        }
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .onSizeChanged { stickyHeaderContentHeightPx = it.height }
+                                .padding(bottom = 8.dp)
                         ) {
-                            Text(
-                                text = stringResource(R.string.detail_episodes),
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = scheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (episodes.size >= EpisodeJumpThreshold) {
-                                EpisodeJumpHeaderButton(onClick = { showEpisodeJump = true })
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.detail_episodes),
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = scheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (episodes.size >= EpisodeJumpThreshold) {
+                                    EpisodeJumpHeaderButton(onClick = { showEpisodeJump = true })
+                                }
                             }
+                            EpisodeRangeChips(
+                                ranges = seasonEpisodeRanges,
+                                selectedIndex = selectedEpisodeRangeIndex,
+                                onSelected = { selectedEpisodeRangeIndex = it }
+                            )
                         }
-                        EpisodeRangeChips(
-                            ranges = seasonEpisodeRanges,
-                            selectedIndex = selectedEpisodeRangeIndex,
-                            onSelected = { selectedEpisodeRangeIndex = it }
-                        )
                     }
                 }
 

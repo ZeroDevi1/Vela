@@ -121,12 +121,17 @@ fun AnimatedCard(
         )
     )
     
+    val hasOpaqueContainer = colors.containerColor.alpha > 0f
     val dynamicElevation by animateDpAsState(
-        targetValue = when {
-            !enabled -> 2.dp
-            isPressed -> 2.dp
-            isHovered -> 16.dp
-            else -> 4.dp
+        targetValue = if (!hasOpaqueContainer) {
+            0.dp
+        } else {
+            when {
+                !enabled -> 2.dp
+                isPressed -> 2.dp
+                isHovered -> 16.dp
+                else -> 4.dp
+            }
         },
         animationSpec = tween(300)
     )

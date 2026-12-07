@@ -14,10 +14,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vela.shared.R
 import com.vela.shared.preferences.Preferences
 import com.vela.shared.util.image.JellyfinPosterImage
 import com.vela.shared.util.image.imageTagFor
@@ -186,7 +189,11 @@ fun SeasonCard(
                             color = Color.Black.copy(alpha = 0.7f)
                         ) {
                             Text(
-                                text = "$episodeCount episodes",
+                                text = pluralStringResource(
+                                    R.plurals.downloads_episodes_count,
+                                    episodeCount,
+                                    episodeCount
+                                ),
                                 fontSize = 10.sp,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -214,7 +221,7 @@ fun SeasonCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = season.name ?: "Unknown Season",
+                        text = season.name ?: stringResource(R.string.detail_season_fallback),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -248,10 +255,20 @@ internal fun SeasonsSection(
     onSeasonRequest: (Int) -> Unit,
     onSeasonClick: (String, String, String?) -> Unit = { _, _, _ -> }
 ) {
-    var localSeasons by remember(seriesId) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
-    var seerrSeasons by remember(seriesId) { mutableStateOf<List<SeerrSeasonRequestOption>>(emptyList()) }
-    var isLoadingLocal by remember(seriesId) { mutableStateOf(true) }
-    var isLoadingSeerr by remember(seriesId) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val cachedSeasons = remember(seriesId, activeServerId) {
+        DetailPageCache.seasons(seriesId, activeServerId)
+    }
+    var localSeasons by remember(seriesId, activeServerId) {
+        mutableStateOf(cachedSeasons?.localSeasons.orEmpty())
+    }
+    var seerrSeasons by remember(seriesId, activeServerId) {
+        mutableStateOf(cachedSeasons?.seerrSeasons.orEmpty())
+    }
+    var isLoadingLocal by remember(seriesId, activeServerId) {
+        mutableStateOf(cachedSeasons == null)
+    }
+    var isLoadingSeerr by remember(seriesId, activeServerId) { mutableStateOf(false) }
     val seerrParams = remember(series.id, series.providerIds, series.type) {
         series.seerTitleParams()?.takeIf { (mediaType, _) -> mediaType == "tv" }
     }
@@ -265,7 +282,7 @@ internal fun SeasonsSection(
                     .filter { season -> season.seasonNumber !in localSeasonNumbers }
                     .map { season ->
                         BaseItemDto(
-                            name = "Season ${season.seasonNumber}",
+                            name = context.getString(R.string.detail_season_number, season.seasonNumber),
                             type = "Season",
                             indexNumber = season.seasonNumber,
                             childCount = season.episodeCount,
@@ -277,11 +294,22 @@ internal fun SeasonsSection(
             ).sortedBy { season -> season.indexNumber ?: 0 }
     }
 
-    LaunchedEffect(seriesId) {
-        isLoadingLocal = true
-        localSeasons = mediaRepository.getSeasons(seriesId)
+    LaunchedEffect(seriesId, activeServerId) {
+        if (cachedSeasons == null) {
+            isLoadingLocal = true
+        }
+        val loadedLocal = mediaRepository.getSeasons(seriesId)
             .getOrDefault(emptyList())
             .sortedBy { season -> season.indexNumber ?: 0 }
+        localSeasons = loadedLocal
+        DetailPageCache.putSeasons(
+            seriesId = seriesId,
+            serverId = activeServerId,
+            snapshot = DetailPageCache.SeasonsSnapshot(
+                localSeasons = loadedLocal,
+                seerrSeasons = seerrSeasons
+            )
+        )
         isLoadingLocal = false
     }
 
@@ -298,11 +326,22 @@ internal fun SeasonsSection(
             return@LaunchedEffect
         }
 
-        isLoadingSeerr = true
-        seerrSeasons = seerrRepository.getTitleSeasons(
+        if (seerrSeasons.isEmpty()) {
+            isLoadingSeerr = true
+        }
+        val loadedSeerr = seerrRepository.getTitleSeasons(
             scopeId = scopeId,
             tmdbId = tmdbId
         ).getOrDefault(emptyList())
+        seerrSeasons = loadedSeerr
+        DetailPageCache.putSeasons(
+            seriesId = seriesId,
+            serverId = activeServerId,
+            snapshot = DetailPageCache.SeasonsSnapshot(
+                localSeasons = localSeasons,
+                seerrSeasons = loadedSeerr
+            )
+        )
         isLoadingSeerr = false
     }
 
@@ -311,7 +350,7 @@ internal fun SeasonsSection(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = "Seasons",
+            text = stringResource(R.string.tv_detail_seasons),
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface

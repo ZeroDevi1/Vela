@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -35,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -52,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.vela.app.ui.components.common.AmoledDialogFrame
 import com.vela.app.ui.components.common.amoledAuthFieldColors
@@ -348,20 +351,53 @@ internal fun ServerLineSwitchButton(
     activeLineId: String?,
     enabled: Boolean = true,
     onSwitchLine: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    containerColor: Color = Color.Transparent,
+    borderColor: Color? = null,
+    tonalElevation: Dp = 0.dp,
+    shadowElevation: Dp = 0.dp,
+    buttonSize: Dp = 40.dp,
+    iconSize: Dp = 20.dp
 ) {
     if (lines.size <= 1) return
     var expanded by remember { mutableStateOf(false) }
+    val usePillSurface = containerColor != Color.Transparent || borderColor != null
     Box(modifier = modifier) {
-        IconButton(
-            enabled = enabled,
-            onClick = { expanded = true }
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Bolt,
-                contentDescription = stringResource(R.string.settings_switch_line),
-                tint = Color.White
-            )
+        if (usePillSurface) {
+            Surface(
+                onClick = { expanded = true },
+                enabled = enabled,
+                shape = CircleShape,
+                color = containerColor,
+                contentColor = tint,
+                tonalElevation = tonalElevation,
+                shadowElevation = shadowElevation,
+                border = borderColor?.let { BorderStroke(1.dp, it) },
+                modifier = Modifier.size(buttonSize)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = stringResource(R.string.settings_switch_line),
+                        tint = tint,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+        } else {
+            IconButton(
+                enabled = enabled,
+                onClick = { expanded = true },
+                modifier = Modifier.size(buttonSize)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = stringResource(R.string.settings_switch_line),
+                    tint = tint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
         }
         ServerLineSwitchMenu(
             lines = lines,

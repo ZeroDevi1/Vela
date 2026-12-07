@@ -17,6 +17,7 @@ import com.vela.app.cast.CastController
 fun ScreenCastButton(
     onConnectedClick: () -> Unit,
     size: Dp = 34.dp,
+    iconSize: Dp = if (size <= 34.dp) 20.dp else 24.dp,
     disconnectedTint: Color = Color.White.copy(alpha = 0.92f),
     connectedTint: Color = Color(0xFF62FFB6)
 ) {
@@ -38,6 +39,7 @@ fun ScreenCastButton(
             }
         },
         size = size,
+        iconSize = iconSize,
         disconnectedTint = disconnectedTint,
         connectedTint = connectedTint
     )

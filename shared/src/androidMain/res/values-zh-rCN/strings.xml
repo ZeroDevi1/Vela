@@ -1613,4 +1613,7 @@
     <string name="home_menu_switch_server">切换服务器</string>
     <string name="search_hint_unified">电影、剧集、单集</string>
     <string name="player_weak_network_lower_quality">弱网频繁缓冲 · 降低画质</string>
+    <string name="detail_director_label">导演：</string>
+    <string name="detail_creator_label">创作者：</string>
+    <string name="detail_season_number">第 %1$d 季</string>
 </resources>
