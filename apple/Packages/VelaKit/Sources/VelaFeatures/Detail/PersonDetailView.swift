@@ -199,9 +199,10 @@ struct PersonDetailView: View {
         // 人物资料缺失（服务器未刮削）不影响作品列表。
         if case .success(let value) = await detailsTask { details = value }
 
+        let shouldMerge = app.libraryPreferences.mergeVersions
         let sections = PersonWorksKind.allCases.compactMap { kind -> WorksSection? in
             guard case .success(let page) = results[kind], !page.items.isEmpty else { return nil }
-            return WorksSection(kind: kind, items: MediaItemMerger.merge(page.items), total: page.total)
+            return WorksSection(kind: kind, items: shouldMerge ? MediaItemMerger.merge(page.items) : page.items, total: page.total)
         }
         // 某一类请求失败时仍显示其余分区；全部失败才报错。
         if sections.isEmpty, let failure = results.values.compactMap({ result -> Error? in

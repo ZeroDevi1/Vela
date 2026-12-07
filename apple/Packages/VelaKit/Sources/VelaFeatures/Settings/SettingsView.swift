@@ -19,15 +19,19 @@ public struct SettingsView: View {
 
 #if os(iOS)
 private struct IOSSettingsView: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
     var body: some View {
         HistoryNavigationStack {
             Form {
                 ServersSection()
 
-                // 底部标签栏只放与 Android 版一致的 5 项（`MainTabView.shell`），发现 / 订阅从这里进入。
-                Section("探索") {
-                    NavigationLink { DiscoverPage() } label: { Label("发现", systemImage: "safari") }
-                    NavigationLink { SubscriptionsPage() } label: { Label("订阅日历", systemImage: "calendar") }
+                // 紧凑宽度（iPhone / iPad 窄分屏）底栏保持 5 项，发现 / 订阅从这里进入；宽屏 iPad 已在侧边栏直接露出。
+                if sizeClass == .compact {
+                    Section("探索") {
+                        NavigationLink { DiscoverPage() } label: { Label("发现", systemImage: "safari") }
+                        NavigationLink { SubscriptionsPage() } label: { Label("订阅日历", systemImage: "calendar") }
+                    }
                 }
 
                 Section("播放") {
@@ -37,6 +41,7 @@ private struct IOSSettingsView: View {
                 }
                 ConnectionSections()
                 StorageSection()
+                GeneralSection()
                 PrivacySection()
                 DebugPlaybackSection()
                 AboutSection()
@@ -130,12 +135,14 @@ struct StorageSection: View {
     @State private var imageCacheLimit = ImagePipeline.diskLimit
 
     var body: some View {
+        @Bindable var appPrefs = app.appPreferences
         Section("存储") {
             NavigationLink {
                 DownloadsView()
             } label: {
                 LabeledContent("下载", value: "\(app.downloads.records.filter { $0.state == .completed }.count) 项")
             }
+            Toggle("仅 Wi-Fi 下载", isOn: $appPrefs.wifiOnlyDownloads)
             LabeledContent("图片缓存") {
                 Text(imageCacheSize.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "计算中…")
             }
@@ -160,6 +167,26 @@ struct StorageSection: View {
             .disabled(imageCacheSize == 0)
         }
         .task { imageCacheSize = await ImagePipeline.shared.diskUsage() }
+    }
+}
+
+struct GeneralSection: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var appPrefs = app.appPreferences
+        Section("通用") {
+            Picker("外观主题", selection: $appPrefs.appearance) {
+                ForEach(AppPreferences.AppearanceMode.allCases, id: \.self) { mode in
+                    Text(mode.title).tag(mode)
+                }
+            }
+            Picker("网络请求超时", selection: $appPrefs.requestTimeoutSeconds) {
+                ForEach(AppPreferences.timeoutOptions, id: \.self) { seconds in
+                    Text("\(seconds) 秒").tag(seconds)
+                }
+            }
+        }
     }
 }
 
@@ -200,12 +227,48 @@ struct DebugPlaybackSection: View {
 }
 
 struct AboutSection: View {
+    @State private var updater = AppUpdateChecker()
+    @Environment(\.openURL) private var openURL
+
     var body: some View {
         Section {
             LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-")
+            HStack {
+                Button {
+                    Task { await updater.check() }
+                } label: {
+                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .disabled(updater.state == .checking)
+                Spacer(minLength: 8)
+                updateStatusView
+            }
             Link("项目主页", destination: URL(string: "https://github.com/ZeroDevi1/Vela")!)
         } footer: {
             Text("Vela 基于 JellyCine 继续开发，遵循 GPLv3。")
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusView: some View {
+        switch updater.state {
+        case .idle:
+            EmptyView()
+        case .checking:
+            ProgressView().controlSize(.small)
+        case .upToDate:
+            Text("已是最新")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        case .available(let latest, let url):
+            Button("v\(latest)") { openURL(url) }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+        case .failed:
+            Text("检查失败")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }

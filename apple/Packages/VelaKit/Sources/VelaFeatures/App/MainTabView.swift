@@ -12,13 +12,12 @@ extension FocusedValues {
     @Entry public var selectedTab: Binding<AppTab>?
 }
 
-/// 主导航外壳，按平台选择（依据 HIG Tab bars / Sidebars，2026-06 版）：
-/// - **iPhone 与 iPad**：系统 `TabView` 底部悬浮 Liquid Glass 标签栏，与 Android 版服务器页底栏一致：
-///   首页 / 我的媒体 / 收藏 / 设置 / 搜索。标签栏超过 5 项会折叠出「更多」，发现 / 订阅从设置页「探索」进入。
-///   iPad 不用系统顶部标签栏 / 侧边栏，也不再用自绘悬浮面板（第 16 轮用户决定，与 iPhone 一致，参考 SenPlayer）。
-/// - **macOS**：`NavigationSplitView` 作容器（系统悬浮玻璃、全高、工具栏排在内容区、可调宽、窗口变窄自动收起），
-///   侧边栏栏位放自绘面板内容（第 15 轮 PoC 后定案）。访问过的标签保留在视图树中（隐藏而不移除），
-///   切换回来时保留导航栈，与 `TabView` 行为一致。
+/// 主导航外壳，按平台原生形态适配（「既抽离又融合」）：
+/// - **iPhone（compact）**：系统 `TabView` 底部悬浮 Liquid Glass 标签栏（下滑自动收起），5 项顺序与 Android 一致：
+///   首页 / 我的媒体 / 收藏 / 设置 / 搜索；发现与订阅收纳在「设置 → 探索」。
+/// - **iPad（regular）**：启用 `.tabViewStyle(.sidebarAdaptable)`，提供 Liquid Glass 顶部浮动栏与可展开侧边栏，
+///   在宽屏下直接露出「发现」与「订阅」，分屏变窄时自动回退至紧凑底栏。
+/// - **macOS**：`NavigationSplitView` 原生侧边栏（含服务器切换与条目数量角标），独立设置窗口（⌘,）。
 /// 各页的数据刷新由 `.task(id:)` 按服务器触发，不依赖出现事件。
 struct MainTabView: View {
     #if DEBUG
@@ -81,28 +80,35 @@ struct MainTabView: View {
     }
 
     #if os(iOS)
-    /// 底部标签栏，下滑时收起。数量不显示为角标（标签栏会画成红色通知角标，含义不对）。
-    ///
-    /// iPad 常规宽度下系统 `TabView` 会把标签栏画在顶部：对 `TabView` 声明紧凑宽度让它画成底部悬浮标签栏，
-    /// 各页再恢复真实的宽度档（详情页宽屏版式、播放器面板等依赖它）。
+    /// 自适应 Liquid Glass 导航：iPhone 为底部 5 项悬浮标签栏（下滑收起），iPad 常规宽度自动升级为可展开侧边栏并直出发现 / 订阅。
     private var shell: some View {
         // 无网络时只保留首页（显示已下载内容）与设置，与 Android 版一致。
         let online = app.network.isOnline
+        let showsWideExplore = online && sizeClass == .regular
         return TabView(selection: $selection) {
             Tab("首页", systemImage: "house", value: AppTab.home) { page(.home) }
             if online {
                 Tab("我的媒体", systemImage: "play.square.stack", value: AppTab.media) { page(.media) }
                 Tab("收藏", systemImage: "heart", value: AppTab.favorites) { page(.favorites) }
             }
+            if showsWideExplore {
+                TabSection("探索") {
+                    Tab("发现", systemImage: "safari", value: AppTab.discover) { page(.discover) }
+                    Tab("订阅", systemImage: "calendar", value: AppTab.subscriptions) { page(.subscriptions) }
+                }
+            }
             Tab("设置", systemImage: "gearshape", value: AppTab.settings) { page(.settings) }
             if online {
                 Tab(value: AppTab.search, role: .search) { page(.search) }
             }
         }
+        .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        .environment(\.horizontalSizeClass, .compact)
         .onChange(of: online) { _, isOnline in
             if !isOnline, selection != .home, selection != .settings { selection = .home }
+        }
+        .onChange(of: sizeClass) { _, _ in
+            if !isAvailable(selection) { selection = .home }
         }
     }
     #else
@@ -143,11 +149,7 @@ struct MainTabView: View {
 
     @ViewBuilder
     private func page(_ tab: AppTab) -> some View {
-        #if os(iOS)
-        pageContent(tab).environment(\.horizontalSizeClass, sizeClass).environment(histories[tab])
-        #else
         pageContent(tab).environment(histories[tab])
-        #endif
     }
 
     @ViewBuilder
@@ -173,7 +175,7 @@ struct MainTabView: View {
             #endif
         case .discover, .subscriptions:
             #if os(iOS)
-            false
+            sizeClass == .regular
             #else
             true
             #endif

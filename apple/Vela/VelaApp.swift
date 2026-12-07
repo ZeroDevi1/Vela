@@ -36,6 +36,7 @@ struct VelaApp: App {
                 PlayerScreen(request: presentation.request)
                     .id(presentation.id)
                     .environment(app)
+                    .preferredColorScheme(app.appPreferences.appearance.colorScheme)
             }
         }
         .windowStyle(.hiddenTitleBar)

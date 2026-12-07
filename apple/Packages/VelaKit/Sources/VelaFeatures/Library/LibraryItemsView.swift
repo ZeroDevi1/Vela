@@ -453,8 +453,9 @@ struct PagedItemGrid<Header: View>: View {
             let page = try await client.items(query)
             // 偏移仍按服务器返回的条数推进；随机排序下跨页重复的条目丢弃（代价是少数条目可能取不到）。
             let fresh = page.items.filter { fetchedIDs.insert($0.id).inserted }
-            // 同一部电影的多个文件合并为一张卡片（可能跨页，因此对全部条目重新合并）。
-            items = MediaItemMerger.merge(items + fresh)
+            // 同一部电影的多个文件按偏好合并为一张卡片（可能跨页，因此对全部条目重新合并）。
+            let combined = items + fresh
+            items = app.libraryPreferences.mergeVersions ? MediaItemMerger.merge(combined) : combined
             fetchedCount += page.items.count
             total = page.total
             error = nil
@@ -756,9 +757,11 @@ private struct LibraryRecommendationsView: View {
             ("评分最高", await topRated, false),
             ("随机发现", await random, false)
         ]
+        let shouldMerge = app.libraryPreferences.mergeVersions
         rows = candidates.compactMap { title, result, landscape in
             guard let items = try? result.get(), !items.isEmpty else { return nil }
-            return Row(title: title, items: landscape ? items : MediaItemMerger.merge(items), landscape: landscape)
+            let resolved = (landscape || !shouldMerge) ? items : MediaItemMerger.merge(items)
+            return Row(title: title, items: resolved, landscape: landscape)
         }
         hasLoaded = true
     }

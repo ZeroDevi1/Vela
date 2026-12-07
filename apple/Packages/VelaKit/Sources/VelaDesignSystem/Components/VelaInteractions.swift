@@ -78,4 +78,14 @@ public extension View {
     func velaArtworkFrame(cornerRadius: CGFloat = VelaTheme.Radius.card, shadowOpacity: Double = 0.22) -> some View {
         modifier(VelaArtworkFrameModifier(cornerRadius: cornerRadius, shadowOpacity: shadowOpacity))
     }
+
+    /// 悬浮交互控件专用的 Liquid Glass 胶囊表面（用于浮标、线路切换条与顶部浮层，禁止在高频滚动卡片网格内调用）。
+    func velaGlassPill(interactive: Bool = false) -> some View {
+        glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
+    }
+
+    /// 悬浮面板专用的连续曲率 Liquid Glass 卡片表面。
+    func velaGlassSurface(cornerRadius: CGFloat = VelaTheme.Radius.panel, interactive: Bool = false) -> some View {
+        glassEffect(interactive ? .regular.interactive() : .regular, in: .rect(cornerRadius: cornerRadius, style: .continuous))
+    }
 }

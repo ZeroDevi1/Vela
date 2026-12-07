@@ -22,6 +22,8 @@ public final class DownloadManager {
     private static var backgroundCompletion: [String: () -> Void] = [:]
     /// HLS 完成后用来结束服务器转码；由 AppModel 注入。
     @ObservationIgnored public var clientProvider: ((String) -> MediaServerClient?)?
+    /// 仅在 Wi-Fi 下执行离线下载（关闭蜂窝与热点计费网络）。
+    public var wifiOnlyDownloads = false
 
     static let fileSessionID = "app.vela.downloads.file"
     static let hlsSessionID = "app.vela.downloads.hls"
@@ -87,14 +89,23 @@ public final class DownloadManager {
             records.remove(at: existing)
         }
         record.state = .downloading
+        let allowCellular = !wifiOnlyDownloads
         if source.isHLS {
+            let assetOptions: [String: Any] = [
+                AVURLAssetAllowsCellularAccessKey: allowCellular,
+                AVURLAssetAllowsExpensiveNetworkAccessKey: allowCellular
+            ]
+            let asset = AVURLAsset(url: source.url, options: assetOptions)
             let task = hlsSession.makeAssetDownloadTask(
-                downloadConfiguration: AVAssetDownloadConfiguration(asset: AVURLAsset(url: source.url), title: record.title)
+                downloadConfiguration: AVAssetDownloadConfiguration(asset: asset, title: record.title)
             )
             task.taskDescription = record.id
             task.resume()
         } else {
-            let task = fileSession.downloadTask(with: source.url)
+            var request = URLRequest(url: source.url)
+            request.allowsCellularAccess = allowCellular
+            request.allowsExpensiveNetworkAccess = allowCellular
+            let task = fileSession.downloadTask(with: request)
             task.taskDescription = "\(record.id)|\(source.fileExtension)"
             task.resume()
         }

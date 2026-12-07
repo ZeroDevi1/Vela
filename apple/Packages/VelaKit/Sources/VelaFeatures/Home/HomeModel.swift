@@ -71,7 +71,7 @@ final class HomeModel {
         hasLoaded && failures.isEmpty && featured.isEmpty && resume.isEmpty && nextUp.isEmpty && shelves.allSatisfy(\.items.isEmpty)
     }
 
-    func load(client: MediaServerClient) async {
+    func load(client: MediaServerClient, mergeVersions: Bool = true) async {
         genreShelves = [:]
         async let featuredTask = capture {
             try await client.items(ItemQuery(
@@ -103,7 +103,7 @@ final class HomeModel {
         switch await librariesTask {
         case .success(let views):
             libraries = views.filter { Self.shelfQuery(for: $0) != nil }
-            shelves = await loadShelves(libraries: libraries, client: client, failures: &failures)
+            shelves = await loadShelves(libraries: libraries, client: client, mergeVersions: mergeVersions, failures: &failures)
         case .failure(let error):
             failures["媒体库"] = error.localizedDescription
         }
@@ -111,7 +111,7 @@ final class HomeModel {
         hasLoaded = true
     }
 
-    private func loadShelves(libraries: [MediaItem], client: MediaServerClient, failures: inout [String: String]) async -> [LibraryShelf] {
+    private func loadShelves(libraries: [MediaItem], client: MediaServerClient, mergeVersions: Bool, failures: inout [String: String]) async -> [LibraryShelf] {
         let results = await withTaskGroup(of: (Int, Result<(items: [MediaItem], total: Int), any Error>).self) { group in
             for (index, library) in libraries.enumerated() {
                 guard let query = Self.shelfQuery(for: library) else { continue }
@@ -126,7 +126,8 @@ final class HomeModel {
             let library = libraries[index]
             switch result {
             case .success(let page) where !page.items.isEmpty:
-                shelves.append(LibraryShelf(library: library, items: MediaItemMerger.merge(page.items), total: page.total))
+                let items = mergeVersions ? MediaItemMerger.merge(page.items) : page.items
+                shelves.append(LibraryShelf(library: library, items: items, total: page.total))
             case .success:
                 break
             case .failure(let error):
@@ -160,7 +161,7 @@ final class HomeModel {
     }
 
     /// 加载某个分类的风格分区：取该类型条目最多的若干风格，每个风格一行最新条目。
-    func loadGenres(_ category: Category, client: MediaServerClient) async {
+    func loadGenres(_ category: Category, client: MediaServerClient, mergeVersions: Bool = true) async {
         guard let type = category.itemType, genreShelves[category]?.value == nil else { return }
         genreShelves[category] = .loading
         do {
@@ -175,7 +176,7 @@ final class HomeModel {
                         query.genreIDs = [genre.id]
                         // 单个风格失败只少一行，不影响其他风格。
                         guard let items = try? await client.items(query).items, !items.isEmpty else { return (index, nil) }
-                        return (index, GenreShelf(genre: genre, items: MediaItemMerger.merge(items)))
+                        return (index, GenreShelf(genre: genre, items: mergeVersions ? MediaItemMerger.merge(items) : items))
                     }
                 }
                 var collected: [(Int, GenreShelf?)] = []

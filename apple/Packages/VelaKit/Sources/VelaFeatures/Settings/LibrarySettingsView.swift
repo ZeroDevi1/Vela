@@ -40,12 +40,16 @@ struct LibrarySettingsView: View {
             }
 
             Section("列表") {
+                Toggle("合并多版本", isOn: $prefs.mergeVersions)
                 Toggle("列表中显示合集", isOn: $prefs.showCollections)
                 Picker("混合内容优先展示视图", selection: $prefs.mixedContentView) {
                     ForEach(LibraryPreferences.MixedContentView.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 Picker("视频首选版本", selection: $prefs.preferredVersion) {
                     ForEach(MediaVersionPreference.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if app.servers.activeServer?.kind == .emby {
+                    Toggle("Emby 海报增强器", isOn: $prefs.enableEmbyPosterEnhancers)
                 }
             }
 

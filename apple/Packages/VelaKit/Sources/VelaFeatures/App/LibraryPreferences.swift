@@ -25,6 +25,10 @@ public final class LibraryPreferences {
     public var showPlayButton: Bool { didSet { save(showPlayButton, "library.showPlayButton") } }
 
     // MARK: 列表
+    /// 客户端按 TMDB / IMDb id 合并同一电影的多个版本条目（默认开启，与 Android 端一致）。
+    public var mergeVersions: Bool { didSet { save(mergeVersions, "library.mergeVersions") } }
+    /// Emby 服务器是否允许海报增强器叠加角标（关闭时请求原图）。
+    public var enableEmbyPosterEnhancers: Bool { didSet { save(enableEmbyPosterEnhancers, "library.embyPosterEnhancers") } }
     /// 媒体库列表中把属于合集的电影折叠为合集条目。
     public var showCollections: Bool { didSet { save(showCollections, "library.showCollections") } }
     /// 混合内容（未指定类型）媒体库默认打开的视图。
@@ -63,6 +67,8 @@ public final class LibraryPreferences {
         showNextUp = value("library.showNextUp", true)
         useEpisodeImages = value("library.useEpisodeImages", true)
         showPlayButton = value("library.showPlayButton", false)
+        mergeVersions = value("library.mergeVersions", true)
+        enableEmbyPosterEnhancers = value("library.embyPosterEnhancers", true)
         showCollections = value("library.showCollections", false)
         mixedContentView = raw("library.mixedContentView", .folders)
         preferredVersion = MediaVersionPreference.stored(defaults.string(forKey: "library.preferredVersion")) ?? .serverDefault

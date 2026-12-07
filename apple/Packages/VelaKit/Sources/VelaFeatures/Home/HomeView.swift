@@ -68,10 +68,10 @@ struct HomeView: View {
             .navigationDestination(for: GenreRoute.self) { GenreItemsView(route: $0) }
             .detailDestinations()
             .refreshableLoad { await load() }
-            .task(id: app.servers.activeServer?.baseURL) { await load() }
-            .task(id: TaskKey(category: category, server: app.servers.activeServer?.baseURL)) {
+            .task(id: HomeLoadKey(server: app.servers.activeServer?.baseURL, mergeVersions: prefs.mergeVersions)) { await load() }
+            .task(id: TaskKey(category: category, server: app.servers.activeServer?.baseURL, mergeVersions: prefs.mergeVersions)) {
                 guard let client = app.activeClient else { return }
-                await model.loadGenres(category, client: client)
+                await model.loadGenres(category, client: client, mergeVersions: prefs.mergeVersions)
             }
             #if DEBUG
             .task(id: app.servers.activeServer?.baseURL) { await openDebugLaunchItem() }
@@ -93,9 +93,15 @@ struct HomeView: View {
     }
     #endif
 
+    private struct HomeLoadKey: Hashable {
+        var server: URL?
+        var mergeVersions: Bool
+    }
+
     private struct TaskKey: Hashable {
         var category: HomeModel.Category
         var server: URL?
+        var mergeVersions: Bool
     }
 
     private var prefs: LibraryPreferences { app.libraryPreferences }
@@ -288,7 +294,7 @@ struct HomeView: View {
 
     private func load() async {
         guard let client = app.activeClient else { return }
-        await model.load(client: client)
+        await model.load(client: client, mergeVersions: prefs.mergeVersions)
         prefetchInitialArtwork()
     }
 

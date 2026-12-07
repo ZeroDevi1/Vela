@@ -374,7 +374,12 @@ public struct MediaServerClient: Sendable {
     // MARK: - 图片
 
     /// 图片地址带 tag，内容变化时 URL 随之变化，因此可以长期缓存。没有对应 tag 时返回 nil，避免请求必然 404 的地址。
-    public func imageURL(for item: MediaItem, kind imageKind: MediaItem.ImageKind, maxWidth: Int) -> URL? {
+    public func imageURL(
+        for item: MediaItem,
+        kind imageKind: MediaItem.ImageKind,
+        maxWidth: Int,
+        enableImageEnhancers: Bool = true
+    ) -> URL? {
         let target: (id: String, tag: String)?
         switch imageKind {
         case .backdrop:
@@ -389,14 +394,20 @@ public struct MediaServerClient: Sendable {
             target = item.imageTags[imageKind].map { (item.id, $0) }
         }
         guard let target else { return nil }
+        var query: [URLQueryItem] = [
+            .init(name: "tag", value: target.tag),
+            .init(name: "maxWidth", value: String(maxWidth)),
+            .init(name: "quality", value: "90")
+        ]
+        // Emby 海报增强器（角标插件等）：关闭时透传禁用参数，与 Android 端一致。
+        if kind == .emby, !enableImageEnhancers, imageKind == .primary {
+            query.append(.init(name: "HasImageEnhancers", value: "false"))
+            query.append(.init(name: "EnableImageEnhancers", value: "false"))
+        }
         return try? HTTPClient.makeURL(
             baseURL: baseURL,
             path: "/Items/\(target.id)/Images/\(imageKind.rawValue)",
-            query: [
-                .init(name: "tag", value: target.tag),
-                .init(name: "maxWidth", value: String(maxWidth)),
-                .init(name: "quality", value: "90")
-            ]
+            query: query
         )
     }
 }

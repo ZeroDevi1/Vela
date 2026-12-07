@@ -1,4 +1,5 @@
 import Foundation
+import os
 import VelaCore
 
 public enum APIError: LocalizedError, Sendable {
@@ -62,7 +63,7 @@ public struct APIRequest: Sendable {
         method: Method = .get,
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        timeout: TimeInterval = 20,
+        timeout: TimeInterval = HTTPClient.defaultRequestTimeout,
         reportsTransportFailure: Bool = true,
         retriesOnConnectionLost: Bool = false
     ) {
@@ -82,6 +83,14 @@ public struct APIRequest: Sendable {
 
 /// 无状态 HTTP 执行器。鉴权头由调用方传入，便于同一 client 并发服务多台服务器。
 public struct HTTPClient: Sendable {
+    /// 全局默认请求超时（秒），由通用设置写入，供所有未显式覆盖超时的请求读取。
+    private static let defaultTimeoutLock = OSAllocatedUnfairLock<TimeInterval>(initialState: 20)
+
+    public static var defaultRequestTimeout: TimeInterval {
+        get { defaultTimeoutLock.withLock { $0 } }
+        set { defaultTimeoutLock.withLock { $0 = max(5, newValue) } }
+    }
+
     private let session: URLSession
     /// 连接层失败（超时、无法连接主机等）时回调，参数为请求的 base URL；多线路路由据此触发重新探测。
     /// 用户取消与 HTTP 状态码错误不会回调。

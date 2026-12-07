@@ -33,6 +33,7 @@ public struct VelaRootView: View {
             }
         }
         .tint(VelaTheme.accent)
+        .preferredColorScheme(app.appPreferences.appearance.colorScheme)
         .velaPlaybackEnvironment()
         .environment(\.posterDisplay, posterDisplay)
         #if os(iOS)
@@ -112,7 +113,7 @@ private struct LineSwitchBanner: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
+            .velaGlassPill(interactive: true)
             .padding(.top, 8)
             .transition(.move(edge: .top).combined(with: .opacity))
             .onTapGesture { app.lineRouter.dismissNotice() }

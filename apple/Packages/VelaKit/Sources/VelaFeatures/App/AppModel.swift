@@ -16,6 +16,7 @@ public final class AppModel {
     public let playbackResolver = PlaybackResolver()
     public let playerPreferences = PlayerPreferences()
     public let libraryPreferences = LibraryPreferences()
+    public let appPreferences = AppPreferences()
     /// 多线路自动路由。
     public let lineRouter: LineRouter
     /// TMDB 发现 / 目录。
@@ -92,6 +93,10 @@ public final class AppModel {
         self.capabilities = PlaybackCapabilityProbe.current()
         router.start()
         downloads.clientProvider = { [weak self] serverID in self?.client(forServerID: serverID) }
+        downloads.wifiOnlyDownloads = appPreferences.wifiOnlyDownloads
+        appPreferences.onWifiOnlyChanged = { [weak self] enabled in
+            self?.downloads.wifiOnlyDownloads = enabled
+        }
         // 统计图片磁盘缓存并按上限淘汰；之后写入时累计维护，不再反复枚举目录。
         Task.detached(priority: .background) { await ImagePipeline.shared.trimDiskCache() }
     }
@@ -181,7 +186,12 @@ public final class AppModel {
     }
 
     public func imageURL(for item: MediaItem, kind: MediaItem.ImageKind, maxWidth: Int) -> URL? {
-        client(forServerID: item.serverID)?.imageURL(for: item, kind: kind, maxWidth: maxWidth)
+        client(forServerID: item.serverID)?.imageURL(
+            for: item,
+            kind: kind,
+            maxWidth: maxWidth,
+            enableImageEnhancers: libraryPreferences.enableEmbyPosterEnhancers
+        )
     }
 }
 

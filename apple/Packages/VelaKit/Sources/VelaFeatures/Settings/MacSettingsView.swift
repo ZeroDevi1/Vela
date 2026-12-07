@@ -8,6 +8,7 @@ import SwiftUI
 /// 标签栏自绘（图标 + 文字，选中项强调色），与页面上下排列。窗口尺寸由 Settings 场景的
 /// `.windowResizability(.contentSize)` 固定为本视图尺寸，避免窗口比内容矮时顶部被裁掉。
 struct MacSettingsView: View {
+    @Environment(AppModel.self) private var app
     @AppStorage("settings.mac.tab") private var selection: SettingsTab = .general
 
     var body: some View {
@@ -20,6 +21,7 @@ struct MacSettingsView: View {
         .navigationTitle(selection.title)
         // 固定尺寸：各页长短不一，统一尺寸避免切换标签时窗口跳动，长页面在窗口内滚动。
         .frame(width: 680, height: 620)
+        .preferredColorScheme(app.appPreferences.appearance.colorScheme)
     }
 
     @ViewBuilder
@@ -29,6 +31,7 @@ struct MacSettingsView: View {
             NavigationStack {
                 Form {
                     ServersSection()
+                    GeneralSection()
                     Section("本机能力") { CapabilityRows() }
                     StorageSection()
                     PrivacySection()

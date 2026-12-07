@@ -455,7 +455,7 @@ private struct SearchSuggestionsView: View {
         return parts.dropFirst().reduce(parts[0]) { $0 + AttributedString("  •  ") + $1 }
     }
 
-    /// 循环翻页没有首尾，指示器与 Android 相同：最多 7 个圆点，红色长条固定在正中，越靠两侧越小越淡。
+    /// 循环翻页没有首尾，指示器与全端品牌规范一致：最多 7 个圆点，品牌蓝长条固定在正中，越靠两侧越小越淡。
     private func pageDots(count: Int) -> some View {
         let visible = min(count, 7)
         let center = visible / 2
@@ -463,7 +463,7 @@ private struct SearchSuggestionsView: View {
             ForEach(0..<visible, id: \.self) { slot in
                 let distance = abs(slot - center)
                 Capsule()
-                    .fill(distance == 0 ? Color.red : Color.primary.opacity(distance == 1 ? 0.32 : 0.24))
+                    .fill(distance == 0 ? VelaTheme.accent : Color.primary.opacity(distance == 1 ? 0.32 : 0.24))
                     .frame(width: distance == 0 ? 16 : (distance == 1 ? 8 : 6), height: 6)
             }
         }
