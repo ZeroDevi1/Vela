@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- |
 | [`android/`](android/) | Android 手机 / 平板 / Android TV | Kotlin、Jetpack Compose、Gradle | 包含 `:phone`、`:tv`、`:shared`、`:data`、`:core` 模块，详见 [`android/README.md`](android/README.md) |
 | [`apple/`](apple/) | iOS / iPadOS / macOS | Swift 6、SwiftUI、AVPlayer / KSPlayer | 适配 iOS / iPadOS / macOS 27 与 Liquid Glass，详见 [`apple/README.md`](apple/README.md) |
-| [`windows/`](windows/) | Windows（规划中） | 待定 | 未来 Windows 客户端目录，详见 [`windows/README.md`](windows/README.md) |
+| [`windows/`](windows/) | Windows 11 x64 | C#、.NET 10、WinUI 3、libmpv | 遵循 Fluent / WinUI 3 规范，详见 [`windows/README.md`](windows/README.md) |
 | [`specs/`](specs/) | 全平台共用 | Markdown | 跨端功能规格、交互约定与功能对齐矩阵 |
 
 ## 本地开发快速入口
@@ -34,15 +34,26 @@ cd apple
 open Vela.xcodeproj
 ```
 
+### Windows
+
+要求 Windows 11 x64 与 `.NET SDK 10.0.401`，首次构建前拉取锁定版本的 libmpv：
+
+```powershell
+cd windows
+pwsh -NoProfile -File scripts/Prepare-M1.ps1
+dotnet restore Vela.slnx -p:Platform=x64 --locked-mode
+dotnet build Vela.slnx -c Release -p:Platform=x64 --no-restore
+```
+
 ## 发布与版本标签约定
 
 为了避免多端独立发版冲突，GitHub Releases 统一使用**平台前缀 Tag** 触发对应 CI：
 
 - **Android / TV**：`android-v<版本号>`（例如 `android-v1.3.34`，需与 `android/build.gradle` 中的 `appVersionName` 一致）
 - **Apple (iOS / iPadOS / macOS)**：`apple-v<版本号>`（例如 `apple-v1.3.38`）
-- **Windows（未来）**：`windows-v<版本号>`
+- **Windows**：`windows-v<版本号>`（例如 `windows-v0.1.0`）
 
-CI 工作流按目录路径（`paths`）隔离：只修改 `android/**` 仅触发 Android 构建，只修改 `apple/**` 仅触发 Apple 构建。
+CI 工作流按目录路径（`paths`）隔离：修改某一端目录仅触发对应端构建。
 
 ## 许可证
 
