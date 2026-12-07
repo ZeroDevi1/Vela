@@ -4,6 +4,7 @@ import VelaDesignSystem
 import VelaNetwork
 #if os(iOS)
 import AVKit
+import UIKit
 #endif
 
 /// 当前服务器首页，布局与 Android 版一致：
@@ -16,7 +17,6 @@ struct HomeView: View {
     @Environment(\.playMedia) private var playMedia
     @State private var model = HomeModel()
     @State private var heroAmbientTone: Color?
-    @State private var isAddingServer = false
     @SceneStorage("home.category") private var category: HomeModel.Category = .home
     /// `MainTabView` 按标签注入；调试启动参数据此推入详情页。
     @Environment(NavigationHistory.self) private var history: NavigationHistory?
@@ -32,21 +32,28 @@ struct HomeView: View {
 
     private var onlineBody: some View {
         let featured = featuredItems
+        #if os(iOS)
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        // iPad（全屏与窄分屏均适用）采用 SenPlayer 风格全幅沉浸头图；iPhone 保持卡片式轮播。
+        let showsImmersiveHero = prefs.showHero && !featured.isEmpty && (isPad || (layout.isWide && prefs.heroStyle == .backdrop))
+        #else
+        let isPad = false
         let showsImmersiveHero = prefs.showHero && !featured.isEmpty && layout.isWide && prefs.heroStyle == .backdrop
+        #endif
         return HistoryNavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
                     #if os(iOS)
-                    // iPhone 紧凑宽度下使用页内顶部栏；iPad 常规宽度（sidebarAdaptable）使用系统导航栏工具栏，
-                    // 避免隐藏导航栏遮掉系统侧边栏切换按钮，或与顶部浮动标签栏叠压。
-                    if isCompact {
-                        HomeTopBar(category: $category)
+                    // 全幅沉浸头图（iPad）下顶栏改为悬浮覆盖在头图上方；非全幅模式（iPhone 或关闭轮播时）随内容排布。
+                    if !showsImmersiveHero {
+                        HomeTopBar(category: $category, padStyle: isPad)
                     }
                     #endif
                     if prefs.showHero, !featured.isEmpty {
                         HomeCarousel(
                             items: featured,
                             compact: isCompact,
+                            isPad: isPad,
                             layout: layout,
                             style: prefs.heroStyle,
                             size: prefs.heroSize,
@@ -79,20 +86,20 @@ struct HomeView: View {
                     .transition(.opacity)
                 }
             }
-            #if os(macOS)
             .ignoresSafeArea(edges: showsImmersiveHero ? .top : [])
+            #if os(macOS)
             .toolbarBackgroundVisibility(showsImmersiveHero ? .hidden : .automatic, for: .windowToolbar)
+            #else
+            .overlay(alignment: .top) {
+                if showsImmersiveHero {
+                    HomeTopBar(category: $category, padStyle: isPad)
+                }
+            }
             #endif
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
-            .toolbar(isCompact ? .hidden : .automatic, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbar {
-                if !isCompact {
-                    HomePadToolbar(category: $category, isAddingServer: $isAddingServer)
-                }
-            }
-            .sheet(isPresented: $isAddingServer) { AddServerView() }
             #else
             // Mac 用精简窗口工具栏承载分类、线路与下载入口（服务器切换已归口到原生侧边栏）。
             .toolbar { HomeToolbar(category: $category) }
@@ -411,6 +418,7 @@ private struct GenreItemsView: View {
 private struct HomeCarousel: View {
     let items: [MediaItem]
     let compact: Bool
+    let isPad: Bool
     let layout: VelaLayout
     /// 海报（竖版，露出更多相邻卡片）或背景图（横版）。
     let style: LibraryPreferences.ArtworkStyle
@@ -445,6 +453,7 @@ private struct HomeCarousel: View {
     init(
         items: [MediaItem],
         compact: Bool,
+        isPad: Bool,
         layout: VelaLayout,
         style: LibraryPreferences.ArtworkStyle,
         size: LibraryPreferences.HeroSize,
@@ -452,6 +461,7 @@ private struct HomeCarousel: View {
     ) {
         self.items = items
         self.compact = compact
+        self.isPad = isPad
         self.layout = layout
         self.style = style
         self.size = size
@@ -463,15 +473,21 @@ private struct HomeCarousel: View {
     private var copies: Int { items.count > 1 ? 3 : 1 }
     private var middle: Int { copies / 2 }
 
-    private var immersive: Bool { layout.isWide && style == .backdrop }
+    private var immersive: Bool { isPad || (layout.isWide && style == .backdrop) }
 
-    /// 轮播高度（pt）：「大号」为基准，按 `HeroSize.scale` 缩放；macOS 收敛高度以保证下方分区首屏露出。
+    /// 轮播高度（pt）：「大号」为基准，按 `HeroSize.scale` 缩放；iPad / macOS 收敛高度使首屏自然露出下方「继续观看」。
     private var height: CGFloat {
-        let base: CGFloat = if immersive {
+        let base: CGFloat = if isPad {
+            switch layout {
+            case .expanded: 530
+            case .regular: 470
+            case .compact: 490
+            }
+        } else if immersive {
             #if os(macOS)
             layout == .expanded ? 500 : 440
             #else
-            layout == .expanded ? 600 : 500
+            layout == .expanded ? 560 : 480
             #endif
         } else if style == .poster {
             compact ? 360 : 460
@@ -506,7 +522,9 @@ private struct HomeCarousel: View {
                         ForEach(slots, id: \.self) { slot in
                             NavigationLink(value: items[slot.index]) {
                                 Group {
-                                    if isImmersive {
+                                    if isPad {
+                                        PadImmersiveHeroCard(item: items[slot.index], layout: layout)
+                                    } else if isImmersive {
                                         ImmersiveHeroCard(item: items[slot.index], margin: layout.pageMargin)
                                     } else {
                                         CarouselCard(item: items[slot.index], style: style)
@@ -564,19 +582,25 @@ private struct HomeCarousel: View {
                 withAnimation(.easeInOut(duration: 0.18)) { hoveringHero = hovering }
             }
             #endif
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: isPad ? .bottom : .bottomTrailing) {
                 if immersive, items.count > 1 {
-                    PageDots(count: items.count, current: visible?.index ?? 0)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        #if os(macOS)
-                        .background(Color.black.opacity(0.55), in: .capsule)
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-                        #else
-                        .glassEffect(.regular, in: .capsule)
-                        #endif
-                        .padding(.trailing, layout.pageMargin)
-                        .padding(.bottom, VelaTheme.Spacing.l)
+                    if isPad {
+                        // iPad 参考 SenPlayer：页码点居中贴在头图底沿，自然衔接到下方「继续观看」。
+                        PageDots(count: items.count, current: visible?.index ?? 0, adaptiveTint: true)
+                            .padding(.bottom, VelaTheme.Spacing.s)
+                    } else {
+                        PageDots(count: items.count, current: visible?.index ?? 0)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            #if os(macOS)
+                            .background(Color.black.opacity(0.55), in: .capsule)
+                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
+                            #else
+                            .glassEffect(.regular, in: .capsule)
+                            #endif
+                            .padding(.trailing, layout.pageMargin)
+                            .padding(.bottom, VelaTheme.Spacing.l)
+                    }
                 }
             }
 
@@ -748,6 +772,133 @@ private struct ImmersiveHeroCard: View {
     }
 }
 
+/// iPad 全幅沉浸头图（参考 SenPlayer + Liquid Glass 规范）：
+/// 宽屏展示横幅剧照、台前调度窄窗自动切换竖版海报，底部柔和消融到页面背景色（深浅色均无硬切边），
+/// 居中呈现作品 Logo、年份与类型、简介和评分。
+private struct PadImmersiveHeroCard: View {
+    let item: MediaItem
+    let layout: VelaLayout
+    @Environment(AppModel.self) private var app
+
+    private var artworkURL: URL? {
+        if layout.isWide {
+            app.imageURL(for: item, kind: .backdrop, maxWidth: 1920)
+                ?? app.imageURL(for: item, kind: .primary, maxWidth: 1200)
+        } else {
+            app.imageURL(for: item, kind: .primary, maxWidth: 1000)
+                ?? app.imageURL(for: item, kind: .backdrop, maxWidth: 1280)
+        }
+    }
+
+    var body: some View {
+        Color.clear
+            .overlay {
+                RemoteArtwork(url: artworkURL, placeholderSymbol: "film")
+            }
+            .overlay {
+                ZStack {
+                    // 顶部轻压暗保证状态栏与悬浮 Liquid Glass 胶囊在浅色画面上依然清晰。
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.22), location: 0),
+                            .init(color: .clear, location: 0.22)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    // 底部无缝融入页面背景色，深浅色模式下均自然过渡到下方内容分区。
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.34),
+                            .init(color: Color.homeBackground.opacity(0.30), location: 0.54),
+                            .init(color: Color.homeBackground.opacity(0.80), location: 0.78),
+                            .init(color: Color.homeBackground, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+            }
+            .overlay(alignment: .bottom) {
+                VStack(spacing: 8) {
+                    if let logo = app.client(forServerID: item.serverID)?.logoURL(for: item, maxWidth: 800) {
+                        CachedImage(url: logo, contentMode: .fit) { title }
+                            .frame(maxWidth: layout.isWide ? 340 : 240, maxHeight: layout.isWide ? 84 : 66)
+                            .shadow(color: .black.opacity(0.30), radius: 8, y: 2)
+                            .accessibilityLabel(item.name)
+                    } else {
+                        title
+                    }
+
+                    if let subtitleLine {
+                        Text(subtitleLine)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.primary.opacity(0.82))
+                            .lineLimit(1)
+                    }
+
+                    if let overview = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines), !overview.isEmpty {
+                        Text(overview)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(layout.isWide ? 3 : 2)
+                            .frame(maxWidth: layout.isWide ? 660 : 340)
+                    }
+
+                    badgesRow
+                }
+                .padding(.horizontal, layout.pageMargin)
+                .padding(.bottom, VelaTheme.Spacing.xl + 10)
+            }
+            .clipped()
+            .contentShape(.rect)
+    }
+
+    private var title: some View {
+        Text(item.name)
+            .font(layout.isWide ? .largeTitle.weight(.bold) : .title2.weight(.bold))
+            .foregroundStyle(.primary)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+    }
+
+    private var subtitleLine: String? {
+        var parts: [String] = []
+        if let year = item.productionYear { parts.append(String(year)) }
+        if !item.genres.isEmpty { parts.append(item.genres.prefix(3).joined(separator: " / ")) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var badgesRow: some View {
+        let hasRating = (item.communityRating ?? 0) > 0
+        let official = item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasOfficial = official?.isEmpty == false
+        if hasRating || hasOfficial {
+            HStack(spacing: 10) {
+                if let rating = item.communityRating, rating > 0 {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill").foregroundStyle(.yellow)
+                        Text(rating.formatted(.number.precision(.fractionLength(1))))
+                    }
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary.opacity(0.88))
+                }
+                if let official, !official.isEmpty {
+                    Text(official)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.primary.opacity(0.78))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(.primary.opacity(0.08), in: .capsule)
+                        .overlay(Capsule().strokeBorder(.primary.opacity(0.16), lineWidth: 0.6))
+                }
+            }
+        }
+    }
+}
+
 /// 轮播页码点：当前页弹性拉伸为胶囊。
 private struct PageDots: View {
     let count: Int
@@ -866,66 +1017,111 @@ struct CarouselMetadataRow: View {
 
 // MARK: - 顶部悬浮栏
 
-/// 左：分类胶囊（首页 / 电影 / 剧集）；右：线路切换（多条线路时）、投屏、头像（切换服务器 / 下载 / 添加服务器）。
+/// iPhone：左分类胶囊，右线路 / 投屏 / 头像；
+/// iPad（参考 SenPlayer + Liquid Glass）：左服务器名称胶囊 + 分类胶囊（共享 `GlassEffectContainer` 融合），右线路 / 投屏圆形玻璃按钮。
 private struct HomeTopBar: View {
     @Binding var category: HomeModel.Category
+    var padStyle = false
     @Environment(AppModel.self) private var app
+    @Environment(\.isCompactLayout) private var isCompact
     @State private var isAddingServer = false
 
     var body: some View {
         // 顶栏的玻璃控件放进同一容器：相邻玻璃一起渲染、互相融合，而不是各自取样叠加（HIG Materials）。
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                Menu {
-                    Picker("分类", selection: $category) {
-                        ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "play.tv.fill")
-                            .foregroundStyle(VelaTheme.accent)
-                        Text(category.title).font(.headline)
-                        Image(systemName: "chevron.down").font(.caption.weight(.bold))
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 44)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                if padStyle {
+                    serverPill
+                    categoryPill(showSymbol: !isCompact)
+                    Spacer(minLength: 8)
+                    trailingUtilities
+                } else {
+                    categoryPill(showSymbol: true)
+                    Spacer(minLength: 8)
+                    trailingUtilities
+                    avatarButton
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("分类：\(category.title)")
-
-                Spacer()
-
-                if let server = app.servers.activeServer, server.lines.count > 1 {
-                    Menu { LineMenuContent(server: server) } label: { circleIcon("bolt.fill") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("切换线路")
-                }
-
-                #if os(iOS)
-                AirPlayButton()
-                    .frame(width: 44, height: 44)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                #endif
-
-                Menu {
-                    ServerMenuContent { isAddingServer = true }
-                } label: {
-                    CachedImage(url: app.activeClient?.userImageURL) {
-                        Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
-                    }
-                    .frame(width: 40, height: 40)
-                    .clipShape(.circle)
-                    .padding(2)
-                    .glassEffect(.regular.interactive(), in: .circle)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
             }
         }
         .velaPageMargin()
-        .padding(.top, 4)
+        .padding(.top, padStyle ? 8 : 4)
         .sheet(isPresented: $isAddingServer) { AddServerView() }
+    }
+
+    private var serverPill: some View {
+        Menu {
+            ServerMenuContent { isAddingServer = true }
+        } label: {
+            HStack(spacing: 8) {
+                CachedImage(url: app.activeClient?.userImageURL) {
+                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                }
+                .frame(width: 28, height: 28)
+                .clipShape(.circle)
+                Text(app.servers.activeServer?.displayName ?? "服务器")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 14)
+            .frame(height: 44)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
+    }
+
+    private func categoryPill(showSymbol: Bool) -> some View {
+        Menu {
+            Picker("分类", selection: $category) {
+                ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if showSymbol {
+                    Image(systemName: "play.tv.fill")
+                        .foregroundStyle(VelaTheme.accent)
+                }
+                Text(category.title).font(padStyle ? .subheadline.weight(.semibold) : .headline)
+                Image(systemName: "chevron.down").font(.caption.weight(.bold))
+            }
+            .padding(.horizontal, padStyle && isCompact ? 13 : 16)
+            .frame(height: 44)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("分类：\(category.title)")
+    }
+
+    @ViewBuilder
+    private var trailingUtilities: some View {
+        if let server = app.servers.activeServer, server.lines.count > 1 {
+            Menu { LineMenuContent(server: server) } label: { circleIcon("bolt.fill") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换线路")
+        }
+
+        #if os(iOS)
+        AirPlayButton()
+            .frame(width: 44, height: 44)
+            .glassEffect(.regular.interactive(), in: .circle)
+        #endif
+    }
+
+    private var avatarButton: some View {
+        Menu {
+            ServerMenuContent { isAddingServer = true }
+        } label: {
+            CachedImage(url: app.activeClient?.userImageURL) {
+                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+            }
+            .frame(width: 40, height: 40)
+            .clipShape(.circle)
+            .padding(2)
+            .glassEffect(.regular.interactive(), in: .circle)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
     }
 
     private func circleIcon(_ name: String) -> some View {
@@ -971,48 +1167,6 @@ private struct ServerMenuContent: View {
         Button("添加服务器…", systemImage: "plus", action: addServer)
     }
 }
-
-#if os(iOS)
-/// iPad 常规宽度首页工具栏：与 `.tabViewStyle(.sidebarAdaptable)` 系统侧边栏切换按钮及顶部浮动标签栏共存，
-/// 避免隐藏导航栏导致侧边栏入口消失，或与页内自定义顶栏重叠。
-private struct HomePadToolbar: ToolbarContent {
-    @Binding var category: HomeModel.Category
-    @Binding var isAddingServer: Bool
-    @Environment(AppModel.self) private var app
-
-    var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Menu {
-                Picker("分类", selection: $category) {
-                    ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
-                }
-            } label: {
-                Label(category.title, systemImage: "play.tv.fill")
-            }
-            .accessibilityLabel("分类：\(category.title)")
-
-            if let server = app.servers.activeServer, server.lines.count > 1 {
-                Menu { LineMenuContent(server: server) } label: { Label("线路", systemImage: "bolt.fill") }
-                    .accessibilityLabel("切换线路")
-            }
-
-            AirPlayButton()
-                .frame(width: 32, height: 32)
-
-            Menu {
-                ServerMenuContent { isAddingServer = true }
-            } label: {
-                CachedImage(url: app.activeClient?.userImageURL) {
-                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
-                }
-                .frame(width: 28, height: 28)
-                .clipShape(.circle)
-            }
-            .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
-        }
-    }
-}
-#endif
 
 #if os(macOS)
 /// Mac 首页工具栏：精简为分类分段控件、线路切换与下载入口（服务器管理已收口至原生侧边栏）。

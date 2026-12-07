@@ -6,6 +6,7 @@ public struct VelaCommands: Commands {
     @FocusedBinding(\.selectedTab) private var selectedTab
     @FocusedValue(\.toggleSidebar) private var toggleSidebar
     @FocusedValue(\.navigationHistory) private var history
+    @FocusedValue(\.focusSearch) private var focusSearch
 
     public init() {}
 
@@ -24,7 +25,12 @@ public struct VelaCommands: Commands {
             item("发现", .discover, key: "4")
             item("订阅", .subscriptions, key: "5")
             Divider()
-            item("搜索", .search, key: "f")
+            Button("搜索") {
+                selectedTab = .search
+                focusSearch?()
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(selectedTab == nil)
             Divider()
             Button("显示或隐藏边栏") { toggleSidebar?() }
                 .keyboardShortcut("s", modifiers: [.control, .command])

@@ -19,19 +19,15 @@ public struct SettingsView: View {
 
 #if os(iOS)
 private struct IOSSettingsView: View {
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
     var body: some View {
         HistoryNavigationStack {
             Form {
                 ServersSection()
 
-                // 紧凑宽度（iPhone / iPad 窄分屏）底栏保持 5 项，发现 / 订阅从这里进入；宽屏 iPad 已在侧边栏直接露出。
-                if sizeClass == .compact {
-                    Section("探索") {
-                        NavigationLink { DiscoverPage() } label: { Label("发现", systemImage: "safari") }
-                        NavigationLink { SubscriptionsPage() } label: { Label("订阅日历", systemImage: "calendar") }
-                    }
+                // iPhone 与 iPad 均采用 5 项底部悬浮标签栏，发现 / 订阅统一收纳在「设置 → 探索」。
+                Section("探索") {
+                    NavigationLink { DiscoverPage() } label: { Label("发现", systemImage: "safari") }
+                    NavigationLink { SubscriptionsPage() } label: { Label("订阅日历", systemImage: "calendar") }
                 }
 
                 Section("播放") {

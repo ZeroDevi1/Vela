@@ -21,15 +21,17 @@ struct SubscriptionsPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
             if app.subscriptions.isConnected {
                 Picker("视图", selection: $mode) {
                     Text("日历").tag(Mode.calendar)
                     Text("我的订阅").tag(Mode.mine)
                 }
                 .pickerStyle(.segmented)
-                .padding(.horizontal, VelaTheme.Spacing.l)
+                .velaPageMargin()
                 .padding(.vertical, VelaTheme.Spacing.s)
             }
+            #endif
             switch app.subscriptions.isConnected ? mode : .calendar {
             case .calendar: CalendarListView()
             case .mine: MySubscriptionsView()
@@ -37,8 +39,25 @@ struct SubscriptionsPage: View {
         }
         .navigationTitle("订阅")
         .toolbar {
+            #if os(macOS)
+            if app.subscriptions.isConnected {
+                ToolbarItem(placement: .principal) {
+                    Picker("视图", selection: $mode) {
+                        Text("日历").tag(Mode.calendar)
+                        Text("我的订阅").tag(Mode.mine)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
+            } else {
+                ToolbarSpacer(.flexible)
+            }
+            #endif
             ToolbarItem(placement: .primaryAction) {
                 Button(app.subscriptions.isConnected ? "MoviePilot" : "连接 MoviePilot", systemImage: "link") { isConnecting = true }
+                    #if os(macOS)
+                    .help(app.subscriptions.isConnected ? "管理 MoviePilot 连接" : "连接 MoviePilot")
+                    #endif
             }
         }
         .navigationDestination(for: CatalogTitle.self) { CatalogDetailView(title: $0) }
@@ -53,31 +72,66 @@ struct SubscriptionsPage: View {
 
 private struct CalendarListView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.isCompactLayout) private var isCompact
     @Environment(\.openURL) private var openURL
     @State private var feed: LoadState<CalendarFeed> = .idle
+
+    private var columns: [GridItem] {
+        isCompact
+            ? [GridItem(.flexible(), alignment: .top)]
+            : [GridItem(.adaptive(minimum: 320), spacing: VelaTheme.Spacing.m, alignment: .top)]
+    }
 
     var body: some View {
         Group {
             switch feed {
             case .loaded(let feed):
-                List {
-                    if let warning = feed.warning {
-                        Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if feed.entries.isEmpty {
-                        ContentUnavailableView("近期没有播出", systemImage: "calendar")
-                    }
-                    ForEach(groups(feed.entries), id: \.date) { group in
-                        Section(sectionTitle(group.date)) {
-                            ForEach(group.entries) { entry in row(entry) }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
+                        if let warning = feed.warning {
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.orange.opacity(0.10), in: .rect(cornerRadius: VelaTheme.Radius.card, style: .continuous))
                         }
+                        if feed.entries.isEmpty {
+                            ContentUnavailableView("近期没有播出", systemImage: "calendar")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                        } else {
+                            ForEach(groups(feed.entries), id: \.date) { group in
+                                VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                        Text(sectionTitle(group.date))
+                                            .font(.title3.weight(.semibold))
+                                        Text("\(group.entries.count)")
+                                            .font(.caption.weight(.medium).monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 2)
+                                            .background(.primary.opacity(0.06), in: .capsule)
+                                    }
+                                    LazyVGrid(columns: columns, spacing: VelaTheme.Spacing.m) {
+                                        ForEach(group.entries) { entry in row(entry) }
+                                    }
+                                }
+                            }
+                        }
+                        Label(
+                            feed.source == "Bangumi"
+                                ? "数据来自 Bangumi 公开放送表（本周每日放送，不含集数）。连接 MoviePilot 后显示你的订阅。"
+                                : "数据来自 MoviePilot 订阅，显示过去 \(CalendarRules.pastDays) 天至未来 \(CalendarRules.futureDays) 天。",
+                            systemImage: "info.circle"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, VelaTheme.Spacing.xs)
                     }
-                    Section {
-                    } footer: {
-                        Text(feed.source == "Bangumi"
-                             ? "数据来自 Bangumi 公开放送表（本周每日放送，不含集数）。连接 MoviePilot 后显示你的订阅。"
-                             : "数据来自 MoviePilot 订阅，显示过去 \(CalendarRules.pastDays) 天至未来 \(CalendarRules.futureDays) 天。")
-                    }
+                    .padding(.vertical, VelaTheme.Spacing.l)
+                    .velaPageMargin()
                 }
             case .failed(let message):
                 LoadFailureView(message: message) { Task { await load() } }
@@ -91,11 +145,17 @@ private struct CalendarListView: View {
 
     @ViewBuilder
     private func row(_ entry: CalendarEntry) -> some View {
-        let content = CalendarRow(entry: entry)
+        let isNavigable = entry.catalog != nil
+        let isExternal = entry.catalog == nil && entry.sourceURL != nil
+        let content = CalendarRow(entry: entry, trailingSymbol: isNavigable ? "chevron.right" : (isExternal ? "arrow.up.right" : nil))
         if let catalog = entry.catalog {
             NavigationLink(value: catalog) { content }
+                .buttonStyle(.velaCard)
+                .velaCardHover(cornerRadius: VelaTheme.Radius.card)
         } else if let url = entry.sourceURL {
-            Button { openURL(url) } label: { content }.buttonStyle(.plain)
+            Button { openURL(url) } label: { content }
+                .buttonStyle(.velaCard)
+                .velaCardHover(cornerRadius: VelaTheme.Radius.card)
         } else {
             content
         }
@@ -124,23 +184,41 @@ private struct CalendarListView: View {
 
 private struct CalendarRow: View {
     let entry: CalendarEntry
+    var trailingSymbol: String?
 
     var body: some View {
         HStack(spacing: VelaTheme.Spacing.m) {
             RemoteArtwork(url: entry.posterURL, placeholderSymbol: "tv")
-                .frame(width: 48, height: 72)
-                .clipShape(.rect(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(entry.title).font(.headline).lineLimit(2)
+                .frame(width: 54, height: 80)
+                .velaArtworkFrame(cornerRadius: 9)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                 if let label = entry.episodeLabel {
                     Text(label).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 } else if let original = entry.originalTitle, original != entry.title {
                     Text(original).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
+            Spacer(minLength: 4)
+            if let trailingSymbol {
+                Image(systemName: trailingSymbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
         }
-        .padding(.vertical, 2)
-        .contentShape(.rect)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.04), in: .rect(cornerRadius: VelaTheme.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: VelaTheme.Radius.card, style: .continuous)
+                .strokeBorder(.primary.opacity(0.07), lineWidth: 0.65)
+                .allowsHitTesting(false)
+        }
+        .contentShape(.rect(cornerRadius: VelaTheme.Radius.card, style: .continuous))
     }
 }
 
@@ -148,35 +226,46 @@ private struct CalendarRow: View {
 
 private struct MySubscriptionsView: View {
     @Environment(AppModel.self) private var app
+    @Environment(\.isCompactLayout) private var isCompact
     @State private var records: LoadState<[SubscriptionRecord]> = .idle
     @State private var pendingRemoval: SubscriptionRecord?
     @State private var actionError: String?
+
+    private var columns: [GridItem] {
+        isCompact
+            ? [GridItem(.flexible(), alignment: .top)]
+            : [GridItem(.adaptive(minimum: 340), spacing: VelaTheme.Spacing.m, alignment: .top)]
+    }
 
     var body: some View {
         Group {
             switch records {
             case .loaded(let records):
-                List {
-                    if let actionError {
-                        Label(actionError, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                    }
-                    if records.isEmpty {
-                        ContentUnavailableView("还没有订阅", systemImage: "bookmark", description: Text("在发现页的作品详情中点「订阅」添加。"))
-                    }
-                    ForEach(records) { record in
-                        Group {
-                            if let catalog = record.catalogTitle {
-                                NavigationLink(value: catalog) { SubscriptionRow(record: record) }
-                            } else {
-                                SubscriptionRow(record: record)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.l) {
+                        if let actionError {
+                            Label(actionError, systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.red.opacity(0.10), in: .rect(cornerRadius: VelaTheme.Radius.card, style: .continuous))
+                        }
+                        if records.isEmpty {
+                            ContentUnavailableView("还没有订阅", systemImage: "bookmark", description: Text("在发现页的作品详情中点「订阅」添加。"))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                        } else {
+                            LazyVGrid(columns: columns, spacing: VelaTheme.Spacing.m) {
+                                ForEach(records) { record in
+                                    subscriptionCard(record)
+                                }
                             }
                         }
-                        .swipeActions {
-                            if app.subscriptions.allowsRemoval {
-                                Button("取消订阅", systemImage: "trash", role: .destructive) { pendingRemoval = record }
-                            }
-                        }
                     }
+                    .padding(.vertical, VelaTheme.Spacing.l)
+                    .velaPageMargin()
                 }
             case .failed(let message):
                 LoadFailureView(message: message) { Task { await load() } }
@@ -200,6 +289,26 @@ private struct MySubscriptionsView: View {
         }
     }
 
+    @ViewBuilder
+    private func subscriptionCard(_ record: SubscriptionRecord) -> some View {
+        let onRemove: (() -> Void)? = app.subscriptions.allowsRemoval ? { pendingRemoval = record } : nil
+        let content = SubscriptionRow(record: record, onRemove: onRemove)
+        Group {
+            if let catalog = record.catalogTitle {
+                NavigationLink(value: catalog) { content }
+                    .buttonStyle(.velaCard)
+                    .velaCardHover(cornerRadius: VelaTheme.Radius.card)
+            } else {
+                content
+            }
+        }
+        .contextMenu {
+            if app.subscriptions.allowsRemoval {
+                Button("取消订阅", systemImage: "trash", role: .destructive) { pendingRemoval = record }
+            }
+        }
+    }
+
     private func load() async {
         if records.value == nil { records = .loading }
         records = LoadState(await capture { try await app.subscriptions.subscriptions() })
@@ -218,26 +327,56 @@ private struct MySubscriptionsView: View {
 
 private struct SubscriptionRow: View {
     let record: SubscriptionRecord
+    var onRemove: (() -> Void)?
 
     var body: some View {
         HStack(spacing: VelaTheme.Spacing.m) {
             RemoteArtwork(url: record.posterURL, placeholderSymbol: "bookmark")
-                .frame(width: 48, height: 72)
-                .clipShape(.rect(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(record.name).font(.headline).lineLimit(2)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                .frame(width: 54, height: 80)
+                .velaArtworkFrame(cornerRadius: 9)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(record.name)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 0)
-            if !record.stateText.isEmpty {
-                Text(record.stateText)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(.tint.opacity(0.15), in: .capsule)
+            Spacer(minLength: 4)
+            HStack(spacing: 6) {
+                if !record.stateText.isEmpty {
+                    Text(record.stateText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.tint.opacity(0.14), in: .capsule)
+                }
+                if let onRemove {
+                    Button(role: .destructive, action: onRemove) {
+                        Image(systemName: "trash")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 28)
+                            .background(.primary.opacity(0.06), in: .circle)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消订阅 \(record.name)")
+                }
             }
         }
-        .padding(.vertical, 2)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.04), in: .rect(cornerRadius: VelaTheme.Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: VelaTheme.Radius.card, style: .continuous)
+                .strokeBorder(.primary.opacity(0.07), lineWidth: 0.65)
+                .allowsHitTesting(false)
+        }
+        .contentShape(.rect(cornerRadius: VelaTheme.Radius.card, style: .continuous))
     }
 
     private var detail: String {

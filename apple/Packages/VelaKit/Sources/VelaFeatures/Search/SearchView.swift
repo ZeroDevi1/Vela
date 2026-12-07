@@ -18,6 +18,9 @@ struct SearchView: View {
     @State private var suggestions: [MediaItem]?
     /// 推荐翻页的虚拟页号（见 `SearchSuggestionsView.pageCount`），条目为 `suggestions[page % count]`。
     @State private var suggestionPage: Int?
+    #if os(macOS)
+    @FocusState private var isSearchFocused: Bool
+    #endif
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
 
@@ -41,9 +44,23 @@ struct SearchView: View {
                 }
             }
             .navigationTitle(app.servers.activeServer?.displayName ?? "搜索")
+            #if os(macOS)
+            .toolbarBackgroundVisibility(trimmedQuery.isEmpty ? .hidden : .automatic, for: .windowToolbar)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    MacSearchField(query: $query, focused: $isSearchFocused)
+                }
+            }
+            .focusedSceneValue(\.focusSearch, { isSearchFocused = true })
+            .onAppear {
+                // 切入搜索页（或按 ⌘F）时自动聚焦输入框，直接键入即可搜索。
+                Task { @MainActor in isSearchFocused = true }
+            }
+            #endif
             .navigationDestination(for: SearchCategoryRoute.self) { SearchCategoryView(route: $0) }
             .detailDestinations()
         }
+        #if os(iOS)
         .searchable(text: $query, prompt: "电影、剧集、单集")
         // 输入联想：已返回结果中最匹配的标题，点按补全为该标题再搜索。
         .searchSuggestions {
@@ -51,6 +68,7 @@ struct SearchView: View {
                 Label(title, systemImage: "magnifyingglass").searchCompletion(title)
             }
         }
+        #endif
         // 输入停顿 300ms 后再搜索（与 Android 一致）；切换类型或服务器时重新搜索。
         .task(id: SearchKey(query: trimmedQuery, kinds: kinds, serverID: app.servers.activeServer?.id)) {
             try? await Task.sleep(for: .milliseconds(300))
@@ -161,6 +179,7 @@ struct SearchView: View {
         .velaPageMargin()
     }
 
+    #if os(iOS)
     private var completions: [String] {
         guard case .success(let items) = results else { return [] }
         var seen: [String] = []
@@ -170,6 +189,7 @@ struct SearchView: View {
         }
         return seen
     }
+    #endif
 
     /// 服务器推荐（与 Android `getSuggestions(mediaType = "Movie,Series", limit = 15)` 相同）。
     /// 推荐接口报错（旧版服务器未实现）或返回为空（新服务器尚无观看记录）时，改取随机电影 / 剧集，避免整页空白；
@@ -319,17 +339,13 @@ private struct SearchSuggestionsView: View {
     private func index(of page: Int, count: Int) -> Int { count == 0 ? 0 : page % count }
 
     var body: some View {
+        let items = items ?? []
+        let currentPage = page ?? Self.initialPage(count: items.count)
+        let currentItem = items.isEmpty ? nil : items[index(of: currentPage, count: items.count)]
         GeometryReader { proxy in
             // 手机卡片宽 280pt，宽屏固定 320pt（Android `SuggestionsCard` / 平板 `tabletPageWidth`）。
             let cardWidth: CGFloat = isCompact ? min(280, proxy.size.width - 96) : 320
-            let items = items ?? []
-            let currentPage = page ?? Self.initialPage(count: items.count)
-            let currentItem = items.isEmpty ? nil : items[index(of: currentPage, count: items.count)]
             ZStack {
-                Color.homeBackground.ignoresSafeArea()
-                if let currentItem {
-                    background(currentItem)
-                }
                 if items.isEmpty {
                     if self.items != nil {
                         ContentUnavailableView(
@@ -362,6 +378,16 @@ private struct SearchSuggestionsView: View {
                     .padding(.vertical, VelaTheme.Spacing.s)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            ZStack {
+                Color.homeBackground
+                if let currentItem {
+                    background(currentItem)
+                }
+            }
+            .ignoresSafeArea()
         }
     }
 
@@ -382,7 +408,6 @@ private struct SearchSuggestionsView: View {
                 )
             )
             .overlay(LinearGradient(colors: [.clear, base.opacity(0.2), base.opacity(0.8)], startPoint: .top, endPoint: .bottom))
-            .ignoresSafeArea()
             .animation(.easeInOut(duration: 0.4), value: item.id)
             .accessibilityHidden(true)
     }
@@ -471,3 +496,37 @@ private struct SearchSuggestionsView: View {
         .accessibilityHidden(true)
     }
 }
+
+#if os(macOS)
+/// macOS 搜索页顶部工具栏输入条：承载在 `.principal` 槽位（系统以 Liquid Glass 胶囊呈现），
+/// 避免 `.searchable` 挂在 `NavigationSplitView` detail 嵌套 `NavigationStack` 外层时在 macOS 上完全不显示的问题。
+private struct MacSearchField: View {
+    @Binding var query: String
+    var focused: FocusState<Bool>.Binding
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField("搜索电影、剧集、单集", text: $query)
+                .textFieldStyle(.plain)
+                .focused(focused)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                    focused.wrappedValue = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索内容")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 340, height: 28)
+    }
+}
+#endif
