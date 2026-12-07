@@ -531,4 +531,13 @@ extension MediaServerClient {
             : "/Videos/\(itemID)/Subtitles/\(streamIndex)"
         _ = try await httpClient.data(APIRequest(path, method: .delete), baseURL: baseURL, headers: requestHeaders)
     }
+
+    /// 从服务器删除条目（需要管理员权限，会删除对应媒体记录/文件，调用前必须二次确认）。
+    public func deleteItem(id: String) async throws {
+        _ = try await httpClient.data(
+            APIRequest("/Items/\(id)", method: .delete, reportsTransportFailure: false),
+            baseURL: baseURL,
+            headers: requestHeaders
+        )
+    }
 }

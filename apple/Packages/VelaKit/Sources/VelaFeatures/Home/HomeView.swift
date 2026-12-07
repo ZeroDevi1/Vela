@@ -15,6 +15,7 @@ struct HomeView: View {
     @Environment(\.velaLayout) private var layout
     @Environment(\.playMedia) private var playMedia
     @State private var model = HomeModel()
+    @State private var heroAmbientTone: Color?
     @SceneStorage("home.category") private var category: HomeModel.Category = .home
     /// `MainTabView` 按标签注入；调试启动参数据此推入详情页。
     @Environment(NavigationHistory.self) private var history: NavigationHistory?
@@ -39,7 +40,14 @@ struct HomeView: View {
                     HomeTopBar(category: $category)
                     #endif
                     if prefs.showHero, !featured.isEmpty {
-                        HomeCarousel(items: featured, compact: isCompact, layout: layout, style: prefs.heroStyle, size: prefs.heroSize)
+                        HomeCarousel(
+                            items: featured,
+                            compact: isCompact,
+                            layout: layout,
+                            style: prefs.heroStyle,
+                            size: prefs.heroSize,
+                            ambientTone: $heroAmbientTone
+                        )
                     }
                     if category == .home {
                         homeContent
@@ -49,6 +57,24 @@ struct HomeView: View {
                 }
                 .padding(.bottom, VelaTheme.Spacing.xl)
             }
+            .background(alignment: .top) {
+                if !showsImmersiveHero, prefs.showHero, !featured.isEmpty, let tone = heroAmbientTone {
+                    // 氛围主色挂在 ScrollView 外层并延伸进顶部安全区，避免在状态栏下沿和顶栏处被硬切出横线或灰带。
+                    LinearGradient(
+                        stops: [
+                            .init(color: tone.opacity(0.22), location: 0),
+                            .init(color: tone.opacity(0.12), location: 0.45),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 540)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+                }
+            }
             #if os(macOS)
             .ignoresSafeArea(edges: showsImmersiveHero ? .top : [])
             .toolbarBackgroundVisibility(showsImmersiveHero ? .hidden : .automatic, for: .windowToolbar)
@@ -56,6 +82,7 @@ struct HomeView: View {
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
             #else
             // Mac 用精简窗口工具栏承载分类、线路与下载入口（服务器切换已归口到原生侧边栏）。
             .toolbar { HomeToolbar(category: $category) }
@@ -378,6 +405,7 @@ private struct HomeCarousel: View {
     /// 海报（竖版，露出更多相邻卡片）或背景图（横版）。
     let style: LibraryPreferences.ArtworkStyle
     let size: LibraryPreferences.HeroSize
+    @Binding var ambientTone: Color?
 
     /// 第几份副本中的第几个条目。
     private struct Slot: Hashable {
@@ -397,8 +425,6 @@ private struct HomeCarousel: View {
     @State private var isScrolling = false
     /// 居中卡片正在播放预告片：暂停自动翻页，播完后立即翻到下一页。
     @State private var trailerPlaying = false
-    /// 当前居中封面的柔和氛围主色，随滑动平滑过渡。
-    @State private var ambientTone: Color?
     #if os(macOS)
     @State private var hoveringHero = false
     #endif
@@ -406,12 +432,20 @@ private struct HomeCarousel: View {
 
     private static let interval: Duration = .seconds(8)
 
-    init(items: [MediaItem], compact: Bool, layout: VelaLayout, style: LibraryPreferences.ArtworkStyle, size: LibraryPreferences.HeroSize) {
+    init(
+        items: [MediaItem],
+        compact: Bool,
+        layout: VelaLayout,
+        style: LibraryPreferences.ArtworkStyle,
+        size: LibraryPreferences.HeroSize,
+        ambientTone: Binding<Color?>
+    ) {
         self.items = items
         self.compact = compact
         self.layout = layout
         self.style = style
         self.size = size
+        self._ambientTone = ambientTone
         _position = State(initialValue: ScrollPosition(id: Slot(copy: items.count > 1 ? 1 : 0, index: 0), anchor: .center))
     }
 
@@ -538,20 +572,6 @@ private struct HomeCarousel: View {
 
             if !immersive, items.count > 1 {
                 PageDots(count: items.count, current: visible?.index ?? 0, adaptiveTint: true)
-            }
-        }
-        .background {
-            if !immersive, let ambientTone {
-                RadialGradient(
-                    colors: [ambientTone.opacity(0.32), ambientTone.opacity(0.08), .clear],
-                    center: .center,
-                    startRadius: 20,
-                    endRadius: 320
-                )
-                .scaleEffect(x: 1.5, y: 1.25)
-                .offset(y: -16)
-                .allowsHitTesting(false)
-                .transition(.opacity)
             }
         }
         .task(id: currentItem?.id) {

@@ -279,6 +279,15 @@ public final class PlayerController {
 
     // MARK: - 片段
 
+    /// 用于界面展示的总时长（秒）：起播加载期间内核尚未解析出时长时，回退元数据已知时长，
+    /// 避免进度条显示 `--:--`、滑块停在 0% 或章节分段缺失。
+    public var displayDuration: TimeInterval {
+        let actual = engine.duration
+        if actual > 0, actual.isFinite { return actual }
+        let known = source?.knownDuration ?? 0
+        return known > 0 && known.isFinite ? known : 0
+    }
+
     /// 当前位置所在的片段（不含片尾：片尾由「下一集」提示处理）。
     public var activeSkippableSegment: PlaybackSegment? {
         let time = engine.currentTime

@@ -381,24 +381,39 @@ struct PlayedMark: View {
     }
 }
 
-/// 季页面：单集超过 50 集时按区间分页（例如 1-50、51-100），避免长篇番剧一次渲染上千行。
+/// 季页面：对齐 Android 端季详情质感（圆角剧照 Hero + 剧集 Logo + 播放/下载双按钮 + 剧集搜索 + 独立圆角剧集卡），
+/// 单集超过 20 集时按区间分页（1-20、21-40 …）。
 struct SeasonDetailView: View {
     let route: SeasonRoute
     @Environment(AppModel.self) private var app
     @Environment(\.playMedia) private var playMedia
+    @Environment(\.colorScheme) private var colorScheme
     @State private var episodes: LoadState<[MediaItem]> = .idle
     @State private var rangeIndex = 0
     @State private var showsSeasonDownload = false
+    @State private var isSearchingEpisodes = false
+    @State private var episodeQuery = ""
 
     /// 每段集数，与 Android 一致（1-20、21-40 …）。
     private static let pageSize = 20
 
+    private var client: MediaServerClient? { app.client(forServerID: route.series.serverID) }
+
     var body: some View {
         content
+            #if os(macOS)
             .navigationTitle("\(route.series.name) · \(route.season.name)")
             .toolbar {
                 Button("下载本季", systemImage: "arrow.down.circle") { showsSeasonDownload = true }
             }
+            #else
+            .ignoresSafeArea(edges: .top)
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
+            .toolbar(.hidden, for: .tabBar)
+            .navigationTitle("\(route.series.name) · \(route.season.name)")
+            #endif
             .sheet(isPresented: $showsSeasonDownload) {
                 SeasonDownloadSheet(
                     seriesID: route.series.id, seasonID: route.season.id,
@@ -447,70 +462,233 @@ struct SeasonDetailView: View {
     private static let macCardWidth: CGFloat = 240
     #else
     private var content: some View {
-        List {
-            switch episodes {
-            case .loaded(let all):
-                Section {
-                    header(all)
-                }
-                .listRowBackground(Color.clear)
-                if all.count > Self.pageSize {
-                    Section {
-                        ScrollView(.horizontal) {
-                            HStack(spacing: VelaTheme.Spacing.s) {
-                                ForEach(0..<pageCount(all), id: \.self) { index in
-                                    let range = pageRange(index, total: all.count)
-                                    Button("\(range.lowerBound + 1)-\(range.upperBound)") { rangeIndex = index }
-                                        .buttonStyle(.bordered)
-                                        .tint(index == rangeIndex ? VelaTheme.accent : nil)
-                                        .fontWeight(index == rangeIndex ? .bold : .regular)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.l) {
+                seasonHero
+
+                VStack(alignment: .leading, spacing: VelaTheme.Spacing.l) {
+                    switch episodes {
+                    case .loaded(let all):
+                        header(all)
+                        episodeSectionHeader
+                        if isSearchingEpisodes {
+                            episodeSearchField
+                        } else if all.count > Self.pageSize {
+                            rangePills(total: all.count)
+                        }
+                        let visible = visibleEpisodes(from: all)
+                        if visible.isEmpty {
+                            ContentUnavailableView("没有匹配的剧集", systemImage: "magnifyingglass")
+                                .padding(.vertical, VelaTheme.Spacing.xl)
+                        } else {
+                            LazyVStack(spacing: VelaTheme.Spacing.m) {
+                                ForEach(visible) { episode in
+                                    NavigationLink(value: episode) {
+                                        EpisodeCardRow(episode: episode)
+                                    }
+                                    .buttonStyle(.velaCard)
+                                    .itemContextMenu(episode)
                                 }
                             }
                         }
-                        .velaHideHorizontalScrollIndicators()
-                        .velaHorizontalPaging()
-                        .listRowBackground(Color.clear)
+                    case .failed(let message):
+                        LoadFailureView(message: message) { Task { await load() } }
+                            .padding(.top, VelaTheme.Spacing.l)
+                    default:
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, VelaTheme.Spacing.xxl)
                     }
                 }
-                Section {
-                    ForEach(all[pageRange(rangeIndex, total: all.count)]) { episode in
-                        NavigationLink(value: episode) { EpisodeRow(episode: episode) }
-                            .itemContextMenu(episode)
-                            .swipeActions(edge: .leading) {
-                                Button("播放", systemImage: "play.fill") { playMedia(.item(episode)) }.tint(VelaTheme.accentDeep)
-                            }
+                .velaPageMargin()
+            }
+            .padding(.bottom, VelaTheme.Spacing.xxl)
+        }
+        .background(Color.homeBackground.ignoresSafeArea())
+    }
+
+    /// 顶部沉浸式圆角剧照 + 剧集 Logo，对齐 Android 季详情舞台观感。
+    private var seasonHero: some View {
+        let heroURL = app.imageURL(for: route.season, kind: .backdrop, maxWidth: 1600)
+            ?? app.imageURL(for: route.series, kind: .backdrop, maxWidth: 1600)
+            ?? app.imageURL(for: route.season, kind: .primary, maxWidth: 1200)
+            ?? app.imageURL(for: route.series, kind: .primary, maxWidth: 1200)
+        return Color.clear
+            .frame(height: 350)
+            .frame(maxWidth: .infinity)
+            .overlay {
+                ZStack {
+                    RemoteArtwork(url: heroURL, placeholderSymbol: "tv")
+                        .visualEffect { content, proxy in
+                            let minY = proxy.frame(in: .scrollView).minY
+                            let stretch = max(0, minY)
+                            return content
+                                .scaleEffect(1 + stretch / 380, anchor: .center)
+                                .offset(y: minY < 0 ? -minY * 0.14 : -stretch * 0.35)
+                        }
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.28), location: 0),
+                            .init(color: .clear, location: 0.34),
+                            .init(color: .black.opacity(0.42), location: 0.72),
+                            .init(color: .black.opacity(0.84), location: 1)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .allowsHitTesting(false)
+                }
+            }
+            .clipShape(
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 26,
+                    bottomTrailingRadius: 26,
+                    topTrailingRadius: 0,
+                    style: .continuous
+                )
+            )
+            .overlay(alignment: .bottomLeading) {
+                Group {
+                    if let logo = client?.logoURL(for: route.series, maxWidth: 800) {
+                        CachedImage(url: logo, contentMode: .fit) {
+                            Text(route.series.name)
+                                .font(.title.bold())
+                                .foregroundStyle(.white)
+                        }
+                        .frame(maxWidth: 230, maxHeight: 88, alignment: .leading)
+                    } else {
+                        Text(route.series.name)
+                            .font(.title.bold())
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
                     }
                 }
-            case .failed(let message):
-                LoadFailureView(message: message) { Task { await load() } }
-            default:
-                ProgressView().frame(maxWidth: .infinity)
+                .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
+                .velaPageMargin()
+                .padding(.bottom, 18)
+            }
+    }
+
+    private var episodeSectionHeader: some View {
+        HStack {
+            Text("剧集")
+                .font(.title3.weight(.bold))
+            Spacer()
+            Button {
+                withAnimation(VelaTheme.Motion.snappy) {
+                    isSearchingEpisodes.toggle()
+                    if !isSearchingEpisodes { episodeQuery = "" }
+                }
+            } label: {
+                Image(systemName: isSearchingEpisodes ? "xmark.circle.fill" : "magnifyingglass")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(isSearchingEpisodes ? VelaTheme.accent : .primary)
+                    .frame(width: 34, height: 34)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isSearchingEpisodes ? "关闭剧集搜索" : "搜索剧集")
+        }
+        .padding(.top, VelaTheme.Spacing.xs)
+    }
+
+    private var episodeSearchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("搜索集号、标题或简介", text: $episodeQuery)
+                .textFieldStyle(.plain)
+            if !episodeQuery.isEmpty {
+                Button { episodeQuery = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
             }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(.quaternary.opacity(0.5), in: .capsule)
+    }
+
+    private func rangePills(total: Int) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: VelaTheme.Spacing.s) {
+                ForEach(0..<pageCount(total), id: \.self) { index in
+                    let range = pageRange(index, total: total)
+                    let selected = index == rangeIndex
+                    Button {
+                        withAnimation(VelaTheme.Motion.snappy) { rangeIndex = index }
+                    } label: {
+                        Text("\(range.lowerBound + 1)-\(range.upperBound)")
+                            .font(.subheadline.weight(selected ? .semibold : .medium).monospacedDigit())
+                            .foregroundStyle(selected ? .white : .primary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(
+                                selected ? AnyShapeStyle(VelaTheme.accent) : AnyShapeStyle(Color.primary.opacity(0.07)),
+                                in: .capsule
+                            )
+                    }
+                    .buttonStyle(.velaPress)
+                }
+            }
+        }
+        .velaHideHorizontalScrollIndicators()
+    }
+
+    private func visibleEpisodes(from all: [MediaItem]) -> [MediaItem] {
+        let keyword = episodeQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isSearchingEpisodes, !keyword.isEmpty {
+            return all.filter { episode in
+                episode.name.localizedCaseInsensitiveContains(keyword)
+                    || (episode.overview?.localizedCaseInsensitiveContains(keyword) ?? false)
+                    || (episode.indexNumber.map(String.init)?.localizedCaseInsensitiveContains(keyword) ?? false)
+            }
+        }
+        return Array(all[pageRange(rangeIndex, total: all.count)])
     }
     #endif
 
-    /// 季名、集数与播放按钮（播放第一个未看完的单集，全部看完时从第一集开始）。
+    /// 季名、集数与「播放 / 下载」并排主操作按钮（播放第一个未看完的单集，全部看完时从第一集开始）。
     private func header(_ all: [MediaItem]) -> some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
-            Text(route.season.name).font(.title2.weight(.bold))
-            Text("\(all.count) 集").foregroundStyle(.secondary)
-            if let target = all.first(where: { !$0.isPlayed }) ?? all.first {
-                Button { playMedia(.item(target)) } label: {
-                    Label(target.episodeLabel.map { "播放 \($0)" } ?? "播放", systemImage: "play.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+        VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(route.season.name).font(.title2.weight(.bold))
+                Text("\(all.count) 集").font(.subheadline).foregroundStyle(.secondary)
+            }
+            HStack(spacing: VelaTheme.Spacing.m) {
+                if let target = all.first(where: { !$0.isPlayed }) ?? all.first {
+                    Button { playMedia(.item(target)) } label: {
+                        Label(target.episodeLabel.map { "播放 \($0)" } ?? "播放", systemImage: "play.fill")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .background(VelaTheme.accent, in: .capsule)
+                    }
+                    .buttonStyle(.velaPress)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(VelaTheme.accent)
-                .foregroundStyle(.white)
-                .controlSize(.large)
+                #if !os(macOS)
+                Button { showsSeasonDownload = true } label: {
+                    Label("下载", systemImage: "arrow.down.to.line")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                        .background(
+                            colorScheme == .dark ? Color.white.opacity(0.10) : Color.primary.opacity(0.05),
+                            in: .capsule
+                        )
+                        .overlay(Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 0.8))
+                }
+                .buttonStyle(.velaPress)
+                #endif
             }
         }
     }
 
-    private func pageCount(_ items: [MediaItem]) -> Int { (items.count + Self.pageSize - 1) / Self.pageSize }
+    private func pageCount(_ total: Int) -> Int { (total + Self.pageSize - 1) / Self.pageSize }
 
     private func pageRange(_ index: Int, total: Int) -> Range<Int> {
         let start = min(index * Self.pageSize, total)
@@ -518,7 +696,7 @@ struct SeasonDetailView: View {
     }
 
     private func load() async {
-        guard let client = app.client(forServerID: route.series.serverID) else { return }
+        guard let client else { return }
         episodes = .loading
         let result = await capture { try await client.episodes(seriesID: route.series.id, seasonID: route.season.id) }
         episodes = LoadState(result)
@@ -529,37 +707,55 @@ struct SeasonDetailView: View {
     }
 }
 
-private struct EpisodeRow: View {
+/// 独立圆角剧集卡片（对齐 Android 季详情卡片样式，去除系统 List 合并白底与右侧披露箭头）。
+private struct EpisodeCardRow: View {
     let episode: MediaItem
     @Environment(AppModel.self) private var app
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-        HStack(alignment: .top, spacing: VelaTheme.Spacing.m) {
-            RemoteArtwork(url: app.imageURL(for: episode, kind: .primary, maxWidth: 400), placeholderSymbol: "play.rectangle")
-                .frame(width: 150, height: 84)
-                .overlay(alignment: .bottom) {
-                    if let fraction = episode.playedFraction {
-                        ProgressView(value: fraction).tint(VelaTheme.accent).padding(4)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: VelaTheme.Spacing.m) {
+                RemoteArtwork(url: app.imageURL(for: episode, kind: .primary, maxWidth: 400), placeholderSymbol: "play.rectangle")
+                    .frame(width: 146, height: 82)
+                    .overlay(alignment: .bottom) {
+                        if let fraction = episode.playedFraction {
+                            ProgressView(value: fraction).tint(VelaTheme.accent).padding(4)
+                        }
+                    }
+                    .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                    .overlay(alignment: .topTrailing) { PlayedMark(played: episode.isPlayed) }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("\(episode.indexNumber.map { "\($0). " } ?? "")\(episode.name)")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    if let runtime = MediaFormat.runtime(episode.runTimeTicks) {
+                        Text(runtime)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                .clipShape(.rect(cornerRadius: 10))
-                .overlay(alignment: .topTrailing) { PlayedMark(played: episode.isPlayed) }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("\(episode.indexNumber.map { "\($0). " } ?? "")\(episode.name)")
-                    .font(.headline)
-                    .lineLimit(2)
-                if let runtime = MediaFormat.runtime(episode.runTimeTicks) {
-                    Text(runtime).font(.subheadline).foregroundStyle(.secondary)
-                }
+                Spacer(minLength: 0)
+            }
+            if let overview = episode.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
             }
         }
-        .padding(.vertical, 4)
-        // 简介放在缩略图下方整行显示（与 Android 一致），比挤在右侧能显示更多内容。
-        if let overview = episode.overview, !overview.isEmpty {
-            Text(overview).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
-        }
-        }
+        .padding(14)
+        .background(
+            colorScheme == .dark ? Color.white.opacity(0.06) : Color.primary.opacity(0.035),
+            in: .rect(cornerRadius: 16, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(.primary.opacity(colorScheme == .dark ? 0.10 : 0.08), lineWidth: 0.7)
+        )
     }
 }
 

@@ -340,6 +340,8 @@ public struct PlaybackSource: Sendable, Hashable {
     public var subtitle: String?
     /// 起播位置（秒）；断点续播时使用。
     public var startTime: TimeInterval
+    /// 服务器元数据已知的总时长（秒）；内核起播加载尚未解析出时长时用于进度条与时间显示兜底。
+    public var knownDuration: TimeInterval
     /// 部分 CDN / 直链需要的额外请求头。AVPlayer 通过私有选项注入，不保证所有分片都生效，优先使用 URL 鉴权。
     public var httpHeaders: [String: String]
     /// 已知原始文件格式，但串流 URL 没有对应扩展名时，供 AVPlayer 识别容器。
@@ -368,6 +370,7 @@ public struct PlaybackSource: Sendable, Hashable {
         title: String,
         subtitle: String? = nil,
         startTime: TimeInterval = 0,
+        knownDuration: TimeInterval = 0,
         httpHeaders: [String: String] = [:],
         mimeType: String? = nil,
         vrLayout: VRLayout? = nil,
@@ -384,6 +387,7 @@ public struct PlaybackSource: Sendable, Hashable {
         self.title = title
         self.subtitle = subtitle
         self.startTime = startTime
+        self.knownDuration = knownDuration
         self.httpHeaders = httpHeaders
         self.mimeType = mimeType
         self.vrLayout = vrLayout

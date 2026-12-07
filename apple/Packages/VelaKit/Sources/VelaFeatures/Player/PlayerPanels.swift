@@ -66,7 +66,12 @@ struct PlayerPanelHost: View {
                     .ignoresSafeArea()
 
                 sized(card, in: proxy.size)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 28))
+                    // 叠加深色高对比底衬 + 深色着色玻璃，避免亮场 HDR 视频或浅色系统反射导致白色文字失去可读性。
+                    .background(
+                        Color(red: 0.06, green: 0.07, blue: 0.09).opacity(0.68),
+                        in: .rect(cornerRadius: 28, style: .continuous)
+                    )
+                    .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 28))
                     .overlay(
                         RoundedRectangle(cornerRadius: 28, style: .continuous)
                             .strokeBorder(.white.opacity(0.18), lineWidth: 0.6)
@@ -189,6 +194,12 @@ struct PlayerPanelPopover: View {
         .frame(width: 360)
         .frame(maxHeight: Self.maxHeight(panel), alignment: .top)
         .fixedSize(horizontal: false, vertical: Self.fitsContent(panel))
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+        // macOS Liquid Glass popover 在深色播放器上方易呈现亮灰底导致白字难以辨认，显式压暗 popover 底衬保证高对比度。
+        .presentationBackground {
+            Color(red: 0.08, green: 0.09, blue: 0.11).opacity(0.92)
+        }
         .onAppear { session.controller.pinControls(true) }
         .onDisappear { session.controller.pinControls(false) }
     }
@@ -862,7 +873,7 @@ private struct QualityPanel: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(option.label).font(.body.weight(isSelected ? .semibold : .regular))
                                     if option.bitrate == nil {
-                                        Text("不限制码率").font(.caption).foregroundStyle(.white.opacity(0.6))
+                                        Text("不限制码率").font(.caption).foregroundStyle(.white.opacity(0.76))
                                     }
                                 }
                                 Spacer()
@@ -929,7 +940,7 @@ private struct EpisodeInfoPanel: View {
                 if let date = item.premiereDate {
                     Text(date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits)))
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.6))
+                        .foregroundStyle(.white.opacity(0.76))
                 }
                 if let rating = item.communityRating {
                     Label(String(format: "%.1f", rating), systemImage: "star.fill")

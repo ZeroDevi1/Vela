@@ -2,6 +2,9 @@ import SwiftUI
 import VelaCore
 import VelaDesignSystem
 import VelaNetwork
+#if os(iOS)
+import AVKit
+#endif
 
 /// 条目详情（电影 / 剧集 / 单集 / 季）。版式与 Android 版一致：模糊剧照铺底，Logo 与元数据左对齐，
 /// 已看 / 收藏 / 更多放在导航栏（iOS 原生位置），下方按内容类型展示分区。
@@ -12,10 +15,22 @@ struct ItemDetailView: View {
     /// 按本页实际宽度分档（侧边栏展开、分屏时比整窗窄）；写入环境供子视图使用。
     @State private var layout: VelaLayout = .compact
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
     @State private var model: DetailModel
     /// 当前账号是否为服务器管理员（决定是否显示「管理元数据」）。
     @State private var isAdmin = false
-    @State private var showsMetadataManager = false
+    @State private var showsMoreSheet = false
+    @State private var pendingOverflowAction: OverflowAction?
+    @State private var metadataDestination: MetadataDestination?
+    @State private var showsDownloadOptions = false
+    @State private var confirmDeleteItem = false
+    @State private var deleteError: String?
+
+    private enum OverflowAction {
+        case download
+        case metadata(MetadataDestination)
+        case delete
+    }
 
     init(item: MediaItem) {
         _model = State(initialValue: DetailModel(item: item))
@@ -53,11 +68,70 @@ struct ItemDetailView: View {
         // 宽屏的已看 / 收藏 / 更多放在头图右侧操作列，导航栏只留返回按钮（与 Forward 一致）。
         .toolbar { if !layout.isWide { toolbarActions } }
         .navigationTitle(item.name)
-        .sheet(isPresented: $showsMetadataManager) {
-            MetadataManagerView(item: item, mediaSource: model.selectedSource) {
+        .sheet(isPresented: $showsMoreSheet, onDismiss: performPendingOverflowAction) {
+            DetailOverflowSheet(
+                item: item,
+                posterURL: app.imageURL(for: item, kind: .primary, maxWidth: 320),
+                canPlayFromBeginning: playTarget != nil,
+                canDownload: item.kind == .movie || item.kind == .episode,
+                hasTrailer: hasAvailableTrailer,
+                isAdmin: isAdmin,
+                canIdentify: MediaServerClient.remoteSearchType(for: item.kind) != nil,
+                canEditSubtitles: item.kind.isPlayable,
+                canRefreshMetadata: item.kind != .episode,
+                isRefreshingMetadata: model.isRefreshingMetadata,
+                onPlayFromBeginning: {
+                    showsMoreSheet = false
+                    if let target = playTarget { playFromBeginning(target) }
+                },
+                onPlayTrailer: {
+                    showsMoreSheet = false
+                    playFirstTrailer()
+                },
+                onDownload: {
+                    pendingOverflowAction = .download
+                    showsMoreSheet = false
+                },
+                onOpenMetadata: { destination in
+                    pendingOverflowAction = .metadata(destination)
+                    showsMoreSheet = false
+                },
+                onRefreshMetadata: {
+                    showsMoreSheet = false
+                    guard let client else { return }
+                    Task { await model.refreshMetadata(client: client) }
+                },
+                onDelete: {
+                    pendingOverflowAction = .delete
+                    showsMoreSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $metadataDestination) { destination in
+            MetadataManagerView(
+                item: item,
+                mediaSource: model.selectedSource,
+                initialDestination: destination
+            ) {
                 guard let client else { return }
                 model.reloadAfterMetadataChange(client: client)
             }
+        }
+        .sheet(isPresented: $showsDownloadOptions) {
+            DownloadOptionsSheet(item: model.playbackItem, source: model.selectedSource)
+        }
+        .alert("删除「\(item.name)」？", isPresented: $confirmDeleteItem) {
+            Button("删除", role: .destructive) { Task { await deleteCurrentItem() } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("该操作会从服务器永久删除此条目及其关联文件，无法撤销。")
+        }
+        .alert("删除失败", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+            Button("好") {}
+        } message: {
+            Text(deleteError ?? "")
         }
         .task(id: item.serverID) { isAdmin = (try? await client?.isAdministrator()) ?? false }
         .environment(\.velaLayout, layout)
@@ -185,27 +259,30 @@ struct ItemDetailView: View {
                     guard let client else { return }
                     Task { await model.toggleFavorite(client: client) }
                 }
+                #if os(macOS)
                 Menu { moreMenuItems } label: {
                     Image(systemName: "ellipsis")
-                        #if os(macOS)
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: moreSize, height: moreSize)
                         .background(Color.white.opacity(0.14), in: .circle)
                         .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-                        #else
+                }
+                .menuIndicator(.hidden)
+                .buttonStyle(.velaPress)
+                .help("更多")
+                .accessibilityLabel("更多")
+                #else
+                Button { showsMoreSheet = true } label: {
+                    Image(systemName: "ellipsis")
                         .font(.title3)
                         .foregroundStyle(.primary)
                         .frame(width: moreSize, height: moreSize)
                         .glassEffect(.regular.interactive(), in: .circle)
-                        #endif
                 }
-                .menuIndicator(.hidden)
                 .buttonStyle(.velaPress)
-                #if os(macOS)
-                .help("更多")
-                #endif
                 .accessibilityLabel("更多")
+                #endif
                 Spacer(minLength: 0)
                 WideRatingRow(item: item)
             }
@@ -375,19 +452,73 @@ struct ItemDetailView: View {
             }
             .sensoryFeedback(.impact(weight: .light), trigger: item.isFavorite)
 
+            #if os(iOS)
+            Button("更多", systemImage: "ellipsis") { showsMoreSheet = true }
+            #else
             Menu("更多", systemImage: "ellipsis") { moreMenuItems }
+            #endif
         }
     }
 
-    /// 「更多」菜单：从头播放、刷新元数据。
+    private var hasAvailableTrailer: Bool {
+        !model.trailers.isEmpty || !(model.details?.remoteTrailers.isEmpty ?? true)
+    }
+
+    private func playFirstTrailer() {
+        if let local = model.trailers.first {
+            playMedia(.item(local))
+        } else if let remote = model.details?.remoteTrailers.first {
+            openURL(remote.url)
+        }
+    }
+
+    private func performPendingOverflowAction() {
+        guard let action = pendingOverflowAction else { return }
+        pendingOverflowAction = nil
+        switch action {
+        case .download:
+            showsDownloadOptions = true
+        case .metadata(let destination):
+            metadataDestination = destination
+        case .delete:
+            confirmDeleteItem = true
+        }
+    }
+
+    private func deleteCurrentItem() async {
+        guard let client else { return }
+        do {
+            try await client.deleteItem(id: item.id)
+            dismiss()
+        } catch {
+            deleteError = error.localizedDescription
+        }
+    }
+
+    /// macOS「更多」菜单：与 iOS 底部操作面板对齐，直出常用与元数据管理动作。
     @ViewBuilder
     private var moreMenuItems: some View {
-        // 剧集页的目标是下一集：同样可以从头播放该集。
-        if let target = playTarget, target.playedFraction != nil {
+        if let target = playTarget {
             Button("从头开始播放", systemImage: "arrow.counterclockwise") { playFromBeginning(target) }
         }
+        if hasAvailableTrailer {
+            Button("播放预告片", systemImage: "film") { playFirstTrailer() }
+        }
+        if item.kind == .movie || item.kind == .episode {
+            Button("下载", systemImage: "arrow.down.to.line") { showsDownloadOptions = true }
+        }
+        if isAdmin || item.kind != .episode {
+            Divider()
+        }
         if isAdmin {
-            Button("管理元数据", systemImage: "slider.horizontal.3") { showsMetadataManager = true }
+            Button("编辑元数据", systemImage: "pencil") { metadataDestination = .edit }
+            Button("编辑图片", systemImage: "photo.on.rectangle") { metadataDestination = .images }
+            if item.kind.isPlayable {
+                Button("修改字幕", systemImage: "captions.bubble") { metadataDestination = .subtitles }
+            }
+            if MediaServerClient.remoteSearchType(for: item.kind) != nil {
+                Button("识别", systemImage: "magnifyingglass") { metadataDestination = .identify }
+            }
         }
         // 单集的元数据随剧集刷新：在剧集入口操作可一次更新全部季与单集。
         if item.kind != .episode {
@@ -396,6 +527,10 @@ struct ItemDetailView: View {
                 Task { await model.refreshMetadata(client: client) }
             }
             .disabled(model.isRefreshingMetadata)
+        }
+        if isAdmin {
+            Divider()
+            Button("删除", systemImage: "trash", role: .destructive) { confirmDeleteItem = true }
         }
     }
 
@@ -902,6 +1037,179 @@ struct ExpandableText: View {
         .accessibilityHint(expanded ? "轻点收起" : "轻点展开全文")
     }
 }
+
+/// 详情页「更多」底部操作面板（对齐 Android `DetailOverflowSheet`）：
+/// 顶部展示海报、片名与年份/集号，下方分组直出播放/投屏/预告片/下载与管理员元数据/删除动作。
+private struct DetailOverflowSheet: View {
+    let item: MediaItem
+    let posterURL: URL?
+    let canPlayFromBeginning: Bool
+    let canDownload: Bool
+    let hasTrailer: Bool
+    let isAdmin: Bool
+    let canIdentify: Bool
+    let canEditSubtitles: Bool
+    let canRefreshMetadata: Bool
+    let isRefreshingMetadata: Bool
+    let onPlayFromBeginning: () -> Void
+    let onPlayTrailer: () -> Void
+    let onDownload: () -> Void
+    let onOpenMetadata: (MetadataDestination) -> Void
+    let onRefreshMetadata: () -> Void
+    let onDelete: () -> Void
+
+    private var subtitle: String? {
+        if item.kind == .episode {
+            return item.episodeLabel
+        }
+        return item.productionYear.map(String.init)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    RemoteArtwork(url: posterURL, placeholderSymbol: "film")
+                        .frame(width: 54, height: 80)
+                        .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.kind == .episode ? (item.seriesName ?? item.name) : item.name)
+                            .font(.headline)
+                            .lineLimit(2)
+                        if let subtitle {
+                            Text(subtitle)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.bottom, 12)
+
+                if canPlayFromBeginning {
+                    actionRow(
+                        title: "从头开始播放",
+                        systemImage: "play.fill",
+                        emphasized: true,
+                        action: onPlayFromBeginning
+                    )
+                }
+
+                #if os(iOS)
+                DetailAirPlayActionRow()
+                #endif
+
+                if hasTrailer {
+                    actionRow(title: "播放预告片", systemImage: "film", action: onPlayTrailer)
+                }
+
+                if canDownload {
+                    actionRow(title: "下载", systemImage: "arrow.down.to.line", action: onDownload)
+                }
+
+                if isAdmin || canRefreshMetadata {
+                    Divider()
+                        .padding(.vertical, 6)
+                }
+
+                if isAdmin {
+                    actionRow(title: "编辑元数据", systemImage: "pencil") { onOpenMetadata(.edit) }
+                    actionRow(title: "编辑图片", systemImage: "photo.on.rectangle") { onOpenMetadata(.images) }
+                    if canEditSubtitles {
+                        actionRow(title: "修改字幕", systemImage: "captions.bubble") { onOpenMetadata(.subtitles) }
+                    }
+                    if canIdentify {
+                        actionRow(title: "识别", systemImage: "magnifyingglass") { onOpenMetadata(.identify) }
+                    }
+                }
+
+                if canRefreshMetadata {
+                    actionRow(
+                        title: item.kind == .series ? "刷新元数据（全部剧集）" : "刷新元数据",
+                        systemImage: "arrow.clockwise",
+                        disabled: isRefreshingMetadata,
+                        action: onRefreshMetadata
+                    )
+                }
+
+                if isAdmin {
+                    actionRow(title: "删除", systemImage: "trash", destructive: true, action: onDelete)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 28)
+        }
+    }
+
+    private func actionRow(
+        title: String,
+        systemImage: String,
+        emphasized: Bool = false,
+        destructive: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: systemImage)
+                    .font(.body.weight(.medium))
+                    .frame(width: 24)
+                Text(title)
+                    .font(.body.weight(emphasized ? .semibold : .regular))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(destructive ? Color.red : Color.primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .background(
+                emphasized ? Color.primary.opacity(0.08) : Color.clear,
+                in: .rect(cornerRadius: 14, style: .continuous)
+            )
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+    }
+}
+
+#if os(iOS)
+/// 详情「更多」弹窗内的 AirPlay 投屏行：复用系统 `AVRoutePickerView`，与普通操作行视觉对齐。
+private struct DetailAirPlayActionRow: View {
+    var body: some View {
+        ZStack(alignment: .leading) {
+            HStack(spacing: 14) {
+                Image(systemName: "airplayvideo")
+                    .font(.body.weight(.medium))
+                    .frame(width: 24)
+                Text("投屏")
+                    .font(.body)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .allowsHitTesting(false)
+
+            TransparentAirPlayTrigger()
+                .frame(maxWidth: .infinity, minHeight: 46)
+        }
+    }
+}
+
+private struct TransparentAirPlayTrigger: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let view = AVRoutePickerView()
+        view.prioritizesVideoDevices = true
+        view.tintColor = .clear
+        view.activeTintColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+#endif
 
 struct UnplayedBadge: View {
     let count: Int?

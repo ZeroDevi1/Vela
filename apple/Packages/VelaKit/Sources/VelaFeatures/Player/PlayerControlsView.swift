@@ -83,13 +83,18 @@ struct PlayerControlsView: View {
             && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
         return ZStack {
             VStack(spacing: 0) {
-                topSection(landscape: landscape, compact: compact)
-                    .opacity(chrome)
-                    .overlay(alignment: .top) {
-                        if showTopScrubTime {
-                            ScrubTimeIndicator(controller: controller)
-                        }
+                VStack(spacing: 4) {
+                    topSection(landscape: landscape, compact: compact)
+                    #if os(iOS)
+                    PlayerTopStatusStrip(controller: controller, landscape: landscape)
+                    #endif
+                }
+                .opacity(chrome)
+                .overlay(alignment: .top) {
+                    if showTopScrubTime {
+                        ScrubTimeIndicator(controller: controller)
                     }
+                }
                 Spacer(minLength: 0)
                 bottomSection(landscape: landscape, chrome: chrome)
                     .opacity(isGestureScrub ? 0 : 1)
@@ -191,8 +196,7 @@ struct PlayerControlsView: View {
                     .background {
                         Circle()
                             .fill(Self.buttonFill)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
-                            .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
                     }
                     .accessibilityLabel("AirPlay")
             }
@@ -258,8 +262,7 @@ struct PlayerControlsView: View {
             .background {
                 Capsule()
                     .fill(Self.buttonFill)
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
-                    .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
             }
             .contentShape(.capsule)
         }
@@ -559,8 +562,7 @@ struct PlayerControlsView: View {
         .padding(.vertical, 5)
         .padding(.horizontal, 4)
         .background(Capsule().fill(Self.buttonFill))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
-        .shadow(color: .black.opacity(0.32), radius: 8, y: 3)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
     }
 
     /// 按步长调整并对齐到 0.05×，消除浮点累加误差。
@@ -700,16 +702,25 @@ struct PlayerControlsView: View {
     /// 串流画质 / 剧集或分段 / 音轨 / 字幕（与 Android 版顺序一致）。
     private var bottomActions: some View {
         HStack(spacing: 12) {
-            // 串流画质只对服务器条目有意义（由服务器按码率上限转码）。
+            // 串流画质只对服务器条目有意义（由服务器按码率上限转码）；采用 HQ 徽标与 Android 端语义一致。
             if session.item != nil {
-                circleButton(
-                    session.maxBitrateOverride == nil ? "sparkles.tv" : "sparkles.tv.fill",
-                    label: "串流画质",
-                    size: Self.barButtonSize,
-                    isActive: session.maxBitrateOverride != nil
-                ) { open(.quality) }
-                    .disabled(session.isSwitchingStream)
-                    .playerPanelPopover([.quality], panel: $panel, session: session, arrowEdge: .top)
+                let isQualityLimited = session.maxBitrateOverride != nil
+                Button { open(.quality) } label: {
+                    Text("HQ")
+                        .font(.system(size: Self.barButtonSize * 0.27, weight: .bold, design: .rounded))
+                        .tracking(0.3)
+                        .foregroundStyle(isQualityLimited ? VelaTheme.accentLight : Color.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2.5)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .strokeBorder(isQualityLimited ? VelaTheme.accentLight : Color.white.opacity(0.9), lineWidth: 1.4)
+                        )
+                }
+                .buttonStyle(OverlayCircleButtonStyle(size: Self.barButtonSize, isActive: isQualityLimited))
+                .accessibilityLabel("串流画质")
+                .disabled(session.isSwitchingStream)
+                .playerPanelPopover([.quality], panel: $panel, session: session, arrowEdge: .top)
             }
             if !session.seasonEpisodes.isEmpty {
                 circleButton("list.bullet", label: "剧集列表", size: Self.barButtonSize) { open(.episodes) }
@@ -740,8 +751,8 @@ struct PlayerControlsView: View {
 
     // MARK: - 通用
 
-    /// 圆形按钮底色（低 GPU 占用，配合细高光描边保持 iOS 精致通透感）。
-    static let buttonFill = Color.black.opacity(0.40)
+    /// 圆形按钮底色（收轻不透明度与描边，降低对竖屏画面的视觉遮挡）。
+    static let buttonFill = Color.black.opacity(0.28)
 
     /// 顶栏与底栏按钮的直径：iOS 按触控目标取 44pt；macOS 用鼠标操作，取接近系统工具栏控件的 32pt。
     #if os(macOS)
@@ -826,10 +837,9 @@ private struct PlayPauseControl: View {
         ZStack {
             Circle()
                 .fill(PlayerControlsView.buttonFill)
-                .overlay(Circle().strokeBorder(.white.opacity(0.24), lineWidth: 0.75))
-                .shadow(color: .black.opacity(0.40), radius: 12, y: 4)
+                .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
             if buffering {
-                ProgressView().controlSize(.large).tint(.white)
+                PlayerBufferingRing(size: size * 0.48)
             } else {
                 Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: size * 0.43, weight: .semibold))
@@ -905,9 +915,8 @@ private struct OverlayCircleButtonStyle: ButtonStyle {
                         .fill(PlayerControlsView.buttonFill)
                         .overlay(
                             Circle()
-                                .strokeBorder(isActive ? VelaTheme.accentLight.opacity(0.45) : Color.white.opacity(0.18), lineWidth: 0.6)
+                                .strokeBorder(isActive ? VelaTheme.accentLight.opacity(0.45) : Color.white.opacity(0.12), lineWidth: 0.5)
                         )
-                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
                 }
                 .contentShape(.circle)
                 .opacity(isEnabled ? 1 : 0.4)
@@ -926,7 +935,7 @@ private struct PlaybackTimeLabel: View {
         let prebuffering = controller.engine.isPrebufferingSeek
         let position = controller.scrubTime
             ?? (prebuffering ? controller.engine.currentTime : (controller.engine.pendingSeekPosition ?? controller.engine.currentTime))
-        let duration = controller.engine.duration
+        let duration = controller.displayDuration
         let remaining = controller.preferences.progressTimeMode == .remaining && duration > 0
         // 时长未知（起播中、直播）时不显示误导性的 0:00。
         let total = duration <= 0 ? "--:--" : remaining ? "-" + PlayerTime.format(max(0, duration - position)) : PlayerTime.format(duration)
@@ -964,7 +973,7 @@ fileprivate struct PlayerScrubber: View {
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let duration = controller.engine.duration
+            let duration = controller.displayDuration
             let prebufferingTarget = controller.engine.isPrebufferingSeek ? controller.engine.pendingSeekPosition : nil
             let position = controller.scrubTime
                 ?? (prebufferingTarget != nil ? controller.engine.currentTime : (controller.engine.pendingSeekPosition ?? controller.engine.currentTime))
@@ -1036,10 +1045,10 @@ fileprivate struct PlayerScrubber: View {
             }
         }
         .frame(height: Self.height)
-        .disabled(controller.engine.duration <= 0)
+        .disabled(controller.displayDuration <= 0)
         .accessibilityElement()
         .accessibilityLabel("播放进度")
-        .accessibilityValue("\(PlayerTime.format(controller.engine.currentTime)) / \(PlayerTime.format(controller.engine.duration))")
+        .accessibilityValue("\(PlayerTime.format(controller.engine.currentTime)) / \(PlayerTime.format(controller.displayDuration))")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: controller.skipForward()
@@ -1282,7 +1291,7 @@ struct PlayerSeekPreviewOverlay: View {
 
     @ViewBuilder
     private func gestureScrubCard(time: TimeInterval, compact: Bool) -> some View {
-        let duration = controller.engine.duration
+        let duration = controller.displayDuration
         let delta = time - controller.scrubOrigin
         let showThumbnail = controller.preferences.scrubPreview == .window && controller.scrubPreview.isEnabled
         let thumbWidth: CGFloat = compact ? 204 : 244
@@ -1327,7 +1336,7 @@ struct PlayerSeekPreviewOverlay: View {
             .frame(maxWidth: showThumbnail ? thumbWidth : 240)
         }
         .padding(showThumbnail ? 10 : 14)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 20))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
@@ -1367,7 +1376,7 @@ struct PlayerSeekPreviewOverlay: View {
             }
         }
         .padding(9)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 18))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
@@ -1484,7 +1493,7 @@ private struct ScrubTimeIndicator: View {
 
     var body: some View {
         if let time = controller.scrubTime {
-            let duration = controller.engine.duration
+            let duration = controller.displayDuration
             let offset = time - controller.scrubOrigin
             let progress = duration > 0 ? min(1, max(0, time / duration)) : 0
             let buffered = duration > 0 ? min(1, max(progress, controller.engine.bufferedTime / duration)) : progress
@@ -1528,7 +1537,7 @@ private struct ScrubTimeIndicator: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .glassEffect(.regular.tint(.black.opacity(0.55)), in: .rect(cornerRadius: 18))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
@@ -1551,7 +1560,7 @@ struct PlayerHUDView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 18)
                     .padding(.vertical, 11)
-                    .glassEffect(.regular, in: .capsule)
+                    .glassEffect(.regular.tint(.black.opacity(0.55)), in: .capsule)
                     .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
                     .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -1625,6 +1634,86 @@ struct PlayerHUDView: View {
         }
     }
 }
+
+/// 中央细圆环缓冲指示器（对齐 Android 播放器的轻盈动效，替代过粗的系统大菊花）。
+private struct PlayerBufferingRing: View {
+    let size: CGFloat
+    @State private var spinning = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0.08, to: 0.78)
+            .stroke(
+                AngularGradient(
+                    colors: [.white.opacity(0.15), .white],
+                    center: .center
+                ),
+                style: StrokeStyle(lineWidth: 2.8, lineCap: .round)
+            )
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(spinning ? 360 : 0))
+            .onAppear {
+                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
+                    spinning = true
+                }
+            }
+            .accessibilityLabel("正在缓冲")
+    }
+}
+
+#if os(iOS)
+/// 顶栏下方紧凑状态条（电量、时间、实时网速），对齐 Android 端播放控制层信息密度；仅在控制层显示时采样。
+private struct PlayerTopStatusStrip: View {
+    let controller: PlayerController
+    let landscape: Bool
+    @State private var sampler = DeviceMetricsSampler()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let battery = DeviceMetrics.batteryLevel()
+            let engineBps = controller.engine.networkThroughput.map { $0 / 8.0 }
+            let sampledBps = sampler.networkBytesPerSecond(at: context.date)
+            let speedText = (engineBps ?? sampledBps).flatMap(Self.formatByteRate)
+
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                if let battery {
+                    let percent = Int((battery * 100).rounded())
+                    Text("\(percent)")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.black.opacity(0.88))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(percent <= 20 ? Color.orange : Color(red: 0.27, green: 0.84, blue: 0.47))
+                        )
+                }
+                Text(context.date.formatted(date: .omitted, time: .shortened))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                if let speedText {
+                    Text(speedText)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.88))
+                }
+            }
+            .foregroundStyle(.white.opacity(0.92))
+            .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
+            .padding(.horizontal, landscape ? 18 : 16)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private static func formatByteRate(_ bytesPerSecond: Double) -> String? {
+        guard bytesPerSecond.isFinite, bytesPerSecond >= 0 else { return nil }
+        if bytesPerSecond >= 1_000_000 {
+            return String(format: "%.1f MB/s", bytesPerSecond / 1_000_000)
+        }
+        return String(format: "%.0f KB/s", bytesPerSecond / 1_000)
+    }
+}
+#endif
 
 /// 系统 AirPlay 路由选择按钮。
 #if os(iOS)

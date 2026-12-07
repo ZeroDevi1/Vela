@@ -95,7 +95,7 @@ public struct PlayerScreen: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 11)
-                .glassEffect(.regular, in: .capsule)
+                .glassEffect(.regular.tint(.black.opacity(0.55)), in: .capsule)
                 .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
                 .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
             case .failed(let message):
@@ -238,7 +238,7 @@ public struct PlayerScreen: View {
                 .font(.footnote)
                 .foregroundStyle(.white)
                 .padding(10)
-                .glassEffect(.regular, in: .capsule)
+                .glassEffect(.regular.tint(.black.opacity(0.55)), in: .capsule)
                 .frame(maxHeight: .infinity, alignment: .top)
                 .padding(.top, 72)
         }

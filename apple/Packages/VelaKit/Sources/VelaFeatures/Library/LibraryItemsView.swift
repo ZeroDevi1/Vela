@@ -51,6 +51,7 @@ struct LibraryItemsView: View {
         VStack(spacing: 0) {
             TabPills(tabs: tabs, selection: $tab)
                 .velaPageMargin()
+                .padding(.top, VelaTheme.Spacing.xs)
                 .padding(.bottom, VelaTheme.Spacing.s)
 
             switch tab {
@@ -77,10 +78,12 @@ struct LibraryItemsView: View {
             }
         }
         .navigationTitle(library.name)
-        .navigationSubtitle(counts.total > 0 ? "\(counts.loaded) / \(counts.total) 项" : "")
         #if os(iOS)
+        // iOS 下工具条已显示总数，取消 inline 导航栏副标题并隐藏导航栏背景分隔线，避免顶栏出现横线及副标题被挤压裁切。
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         #else
+        .navigationSubtitle(counts.total > 0 ? "\(counts.loaded) / \(counts.total) 项" : "")
         .toolbar {
             if tab == .all {
                 ToolbarItemGroup(placement: .primaryAction) {

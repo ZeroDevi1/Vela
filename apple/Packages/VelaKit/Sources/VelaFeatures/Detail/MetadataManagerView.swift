@@ -3,18 +3,58 @@ import VelaCore
 import VelaDesignSystem
 import VelaNetwork
 
+/// 元数据管理的直达目标，供详情页「更多」弹窗一键进入对应子页。
+enum MetadataDestination: String, Identifiable {
+    case edit, identify, images, subtitles
+    var id: String { rawValue }
+}
+
 /// 管理员的元数据管理（与 Android 版元数据页一致）：编辑基本信息、识别、图片管理、字幕管理。
 /// 只在详情页「更多」菜单中对管理员显示；所有写操作提交到服务器后即对所有客户端生效。
 struct MetadataManagerView: View {
     let item: MediaItem
     /// 详情页当前选中的媒体源：字幕管理按它列出与删除外挂字幕。
     let mediaSource: MediaSourceInfo?
+    /// 非 nil 时跳过入口列表，直接进入对应管理子页。
+    var initialDestination: MetadataDestination? = nil
     /// 有修改时回调，详情页据此重新加载。
     let onChange: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
+            rootContent
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    // 直达编辑/识别等子页时，子页会占用 `.confirmationAction`（如「保存」），关闭按钮改放左侧 `.cancellationAction`。
+                    ToolbarItem(placement: initialDestination == nil ? .confirmationAction : .cancellationAction) {
+                        Button(initialDestination == nil ? "完成" : "关闭") { dismiss() }
+                    }
+                }
+        }
+        // 与设置页一致的分组样式，加在导航栈上使推入的子页面经环境继承（macOS 默认的分栏表单不适合这里的长文本与图片）。
+        .formStyle(.grouped)
+        #if os(macOS)
+        // macOS 的 sheet 按内容理想尺寸定大小，表单的理想高度接近 0，不设下限只剩标题栏；
+        // 编辑、识别、图片等子页面也在这个导航栈里推入，按其中内容最多的页面取尺寸。
+        .frame(minWidth: 560, minHeight: 640)
+        #endif
+    }
+
+    @ViewBuilder
+    private var rootContent: some View {
+        switch initialDestination {
+        case .edit:
+            MetadataEditView(item: item, onChange: onChange)
+        case .identify:
+            IdentifyView(item: item, onChange: onChange)
+        case .images:
+            ImageManagerView(item: item, onChange: onChange)
+        case .subtitles:
+            SubtitleManagerView(item: item, mediaSource: mediaSource, onChange: onChange)
+        case nil:
             Form {
                 Section {
                     NavigationLink { MetadataEditView(item: item, onChange: onChange) } label: {
@@ -38,18 +78,7 @@ struct MetadataManagerView: View {
                 }
             }
             .navigationTitle(item.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
-        // 与设置页一致的分组样式，加在导航栈上使推入的子页面经环境继承（macOS 默认的分栏表单不适合这里的长文本与图片）。
-        .formStyle(.grouped)
-        #if os(macOS)
-        // macOS 的 sheet 按内容理想尺寸定大小，表单的理想高度接近 0，不设下限只剩标题栏；
-        // 编辑、识别、图片等子页面也在这个导航栈里推入，按其中内容最多的页面取尺寸。
-        .frame(minWidth: 560, minHeight: 640)
-        #endif
     }
 }
 

@@ -423,13 +423,15 @@ final class PlayerSession {
         return client.logoURL(for: item, maxWidth: 480)
     }
 
-    /// 标题旁的动态范围标记；SDR 或未知时为 nil。
+    /// 标题旁的动态范围标记；SDR 或未知时为 nil。起播加载期或无损转封装时回退原文件视频流元数据。
     var dynamicRangeLabel: String? {
         if let actual = (controller.engine as? any PlaybackMediaInfoProviding)?.mediaInfo {
             return actual.dynamicRange == "SDR" ? nil : actual.dynamicRange
         }
-        guard stream?.method == .directPlay else { return nil }
-        guard let video = stream?.mediaSource.videoStream else { return nil }
+        guard let stream else { return nil }
+        let keepsVideoRange = stream.method == .directPlay
+            || !PlaybackEngineChoice.reencodesVideo(reasons: stream.transcodeReasons)
+        guard keepsVideoRange, let video = stream.mediaSource.videoStream else { return nil }
         return Self.dynamicRangeLabel(for: video)
     }
 
@@ -520,6 +522,7 @@ final class PlayerSession {
                 title: item.seriesName ?? item.name,
                 subtitle: item.episodeLabel.map { "\($0) · \(item.name)" },
                 startTime: startTime,
+                knownDuration: item.runTimeTicks.map(Ticks.seconds) ?? 0,
                 vrLayout: vrLayout,
                 forwardBufferDuration: forwardBufferDuration,
                 bitrate: bitrate,

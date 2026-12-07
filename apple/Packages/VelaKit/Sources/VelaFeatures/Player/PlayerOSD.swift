@@ -54,7 +54,7 @@ struct PlayerOSD: View {
         if options.frameRate { lines.append(engine.currentFrameRate().map { String(format: "%.2f fps", $0) } ?? "-- fps") }
         if options.networkSpeed { lines.append("网速 " + (sampler.networkBytesPerSecond(at: date).map(Self.byteRate) ?? "--")) }
         if options.playbackSpeed { lines.append("倍速 \(engine.rate.formatted())×") }
-        if options.playbackTime { lines.append("\(PlayerTime.format(engine.currentTime)) / \(PlayerTime.format(engine.duration))") }
+        if options.playbackTime { lines.append("\(PlayerTime.format(engine.currentTime)) / \(PlayerTime.format(controller.displayDuration))") }
         if options.cpuUsage { lines.append("CPU " + (DeviceMetrics.cpuUsage().map { "\(Int($0))%" } ?? "--")) }
         if options.battery { lines.append("电量 " + (DeviceMetrics.batteryLevel().map { "\(Int($0 * 100))%" } ?? "--")) }
         return lines
