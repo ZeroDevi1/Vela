@@ -1,0 +1,125 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace Vela.DesignSystem;
+
+/// <summary>间距与圆角的统一取值（DIP）。</summary>
+public static class VelaTheme
+{
+    public const double SpacingXS = 4;
+    public const double SpacingS = 8;
+    public const double SpacingM = 12;
+    public const double SpacingL = 16;
+    public const double SpacingXL = 24;
+    /// <summary>卡片画面与浮层的圆角，与系统 OverlayCornerRadius 同值。</summary>
+    public const double CardRadius = 8;
+    /// <summary>控件与图片上小角标的圆角，与系统 ControlCornerRadius 同值。</summary>
+    public const double ControlRadius = 4;
+    /// <summary>主窗口高标题栏的高度（含搜索框时的 Windows 11 规范值）。页面内容默认从它下方开始；沉浸式头图延伸到它下面。</summary>
+    public const double TitleBarHeight = 48;
+}
+
+/// <summary>
+/// 经磁盘缓存加载的远程图片：加载中或失败时显示灰底图标占位，加载完成后显示图片。
+/// 已解码的位图在进程内按地址缓存（最近使用的若干张），列表滚动复用时不闪烁。只在界面线程使用。
+/// </summary>
+public sealed partial class RemoteImage : Grid
+{
+    /// <summary>把图片地址解析为本地文件路径（磁盘缓存 / 下载）；失败返回 null。由应用启动时设置，未设置时只显示占位。</summary>
+    public static Func<Uri, Task<string?>>? Loader { get; set; }
+
+    /// <summary>内存中保留的已解码位图数量上限。经验值：约覆盖几屏卡片，海报按显示宽度解码后每张几百 KB。</summary>
+    private const int MemoryLimit = 300;
+    private static readonly Dictionary<Uri, LinkedListNode<(Uri Url, BitmapImage Image)>> Memory = [];
+    private static readonly LinkedList<(Uri Url, BitmapImage Image)> MemoryOrder = new();
+
+    private readonly Image _image = new() { Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly FontIcon _placeholder = new() { FontSize = 24, Opacity = 0.4 };
+    private Uri? _source;
+
+    /// <param name="placeholderGlyph">占位图标（Segoe Fluent Icons 字形）；空字符串只显示灰底。</param>
+    public RemoteImage(string placeholderGlyph = "")
+    {
+        // 占位底色用样式而不是取出的画刷，才能跟随主题切换；调用方可用本地 Background 覆盖（如透明的 Logo）。
+        Style = VelaStyles.ImagePlaceholder;
+        _placeholder.Glyph = placeholderGlyph;
+        Children.Add(_placeholder);
+        Children.Add(_image);
+    }
+
+    /// <summary>解码宽度（像素）：按显示尺寸解码，避免把大图完整解码进内存。0 为原始尺寸。</summary>
+    public int DecodePixelWidth { get; set; }
+
+    /// <summary>占位图标字形；空字符串只显示底色。</summary>
+    public string PlaceholderGlyph
+    {
+        get => _placeholder.Glyph;
+        set => _placeholder.Glyph = value;
+    }
+
+    public Stretch Stretch
+    {
+        get => _image.Stretch;
+        set => _image.Stretch = value;
+    }
+
+    /// <summary>图片地址；null 时显示占位。卡片被复用到别的条目时不残留旧图。</summary>
+    public Uri? Source
+    {
+        get => _source;
+        set
+        {
+            if (_source == value) return;
+            _source = value;
+            _image.Source = null;
+            _placeholder.Visibility = Visibility.Visible;
+            if (value is null) return;
+            if (Memory.TryGetValue(value, out var node))
+            {
+                MemoryOrder.Remove(node);
+                MemoryOrder.AddFirst(node);
+                Show(node.Value.Image);
+                return;
+            }
+            _ = LoadAsync(value);
+        }
+    }
+
+    private void Show(BitmapImage image)
+    {
+        _image.Source = image;
+        _placeholder.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task LoadAsync(Uri url)
+    {
+        if (Loader is not { } loader) return;
+        var path = await loader(url);
+        // 等待期间控件可能已被复用到别的条目。
+        if (path is null || _source != url) return;
+        var bitmap = new BitmapImage { UriSource = new Uri(path) };
+        if (DecodePixelWidth > 0) bitmap.DecodePixelWidth = DecodePixelWidth;
+        Remember(url, bitmap);
+        Show(bitmap);
+    }
+
+    private static void Remember(Uri url, BitmapImage image)
+    {
+        if (Memory.ContainsKey(url)) return;
+        Memory[url] = MemoryOrder.AddFirst((url, image));
+        while (Memory.Count > MemoryLimit)
+        {
+            Memory.Remove(MemoryOrder.Last!.Value.Url);
+            MemoryOrder.RemoveLast();
+        }
+    }
+
+    /// <summary>清空内存中的位图（清除图片缓存时调用）。</summary>
+    public static void ClearMemory()
+    {
+        Memory.Clear();
+        MemoryOrder.Clear();
+    }
+}

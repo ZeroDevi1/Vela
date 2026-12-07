@@ -1,0 +1,8 @@
+**/bin/
+**/obj/
+.vs/
+artifacts/
+.tools/
+*.user
+*.binlog
+**/__pycache__/

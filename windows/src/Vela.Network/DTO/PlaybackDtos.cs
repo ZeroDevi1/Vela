@@ -1,0 +1,174 @@
+using Vela.Core;
+
+namespace Vela.Network;
+
+internal sealed record PlaybackInfoBody
+{
+    public required string UserId { get; init; }
+    public required int MaxStreamingBitrate { get; init; }
+    public required long StartTimeTicks { get; init; }
+    public string? MediaSourceId { get; init; }
+    public int? AudioStreamIndex { get; init; }
+    /// <summary>默认 -1（不选字幕）：否则服务器可能按用户偏好选中图形字幕并强制烧录转码。</summary>
+    public int SubtitleStreamIndex { get; init; } = -1;
+    public required DeviceProfile DeviceProfile { get; init; }
+    public bool EnableDirectPlay => true;
+    public bool EnableDirectStream => true;
+    public bool EnableTranscoding => true;
+    /// <summary>允许视频流复制：HEVC / DV 只需转封装成 HLS，不触发服务器重编码。</summary>
+    public bool AllowVideoStreamCopy => true;
+    public bool AllowAudioStreamCopy => true;
+    public bool AutoOpenLiveStream => true;
+}
+
+public sealed record PlaybackInfoResponse
+{
+    public IReadOnlyList<MediaSourceInfo> MediaSources { get; init => field = value ?? []; } = [];
+    public string? PlaySessionId { get; init; }
+}
+
+public sealed record MediaSourceInfo
+{
+    public required string Id { get; init; }
+    public string? Name { get; init; }
+    public string? Path { get; init; }
+    /// <summary><c>File</c> / <c>Http</c> 等；STRM 条目通常是 <c>Http</c>。</summary>
+    public string? Protocol { get; init; }
+    public string? Container { get; init; }
+    public long? Size { get; init; }
+    public int? Bitrate { get; init; }
+    public bool SupportsDirectPlay { get; init; }
+    public bool SupportsDirectStream { get; init; }
+    public bool SupportsTranscoding { get; init; }
+    /// <summary>服务器决定转码 / 转封装时给出的相对 URL（已含 PlaySessionId 等参数）。</summary>
+    public string? TranscodingUrl { get; init; }
+    public bool? IsRemote { get; init; }
+    public long? RunTimeTicks { get; init; }
+    public IReadOnlyList<MediaStreamInfo> MediaStreams { get; init => field = value ?? []; } = [];
+    /// <summary>服务器按用户语言偏好选出的默认音轨（<c>MediaStream.Index</c>）。</summary>
+    public int? DefaultAudioStreamIndex { get; init; }
+    /// <summary>服务器选出的默认字幕；null 或 -1 表示默认不显示。</summary>
+    public int? DefaultSubtitleStreamIndex { get; init; }
+    /// <summary><c>VideoFile</c> / <c>Iso</c> / <c>Dvd</c> / <c>BluRay</c>（原盘文件夹或镜像）。</summary>
+    public string? VideoType { get; init; }
+    /// <summary>镜像类型：<c>Dvd</c> / <c>BluRay</c>；非镜像为 null。</summary>
+    public string? IsoType { get; init; }
+
+    /// <summary>
+    /// 蓝光 / DVD 原盘（BDMV、VIDEO_TS 文件夹或 ISO 镜像）。播放器不读取原盘结构，只能由服务器读取后转封装 / 转码。
+    /// 服务器字段缺失时按容器与路径判断。
+    /// </summary>
+    public bool IsDiscImage
+    {
+        get
+        {
+            if (VideoType?.ToLowerInvariant() is "iso" or "dvd" or "bluray") return true;
+            if (IsoType is not null) return true;
+            var containers = (Container ?? "").ToLowerInvariant().Split(',');
+            if (containers.Any(name => name is "iso" or "bluray" or "dvd" or "bdmv")) return true;
+            var path = (Path ?? "").ToLowerInvariant().Replace('\\', '/');
+            return path.EndsWith(".iso", StringComparison.Ordinal) || path.EndsWith("/bdmv", StringComparison.Ordinal)
+                || path.Contains("/bdmv/", StringComparison.Ordinal) || path.EndsWith("/video_ts", StringComparison.Ordinal)
+                || path.Contains("/video_ts/", StringComparison.Ordinal);
+        }
+    }
+
+    public MediaStreamInfo? VideoStream => MediaStreams.FirstOrDefault(stream => stream.Type == "Video");
+    public IReadOnlyList<MediaStreamInfo> AudioStreams => [.. MediaStreams.Where(stream => stream.Type == "Audio")];
+    public IReadOnlyList<MediaStreamInfo> SubtitleStreams => [.. MediaStreams.Where(stream => stream.Type == "Subtitle")];
+}
+
+public sealed record MediaStreamInfo
+{
+    public required int Index { get; init; }
+    /// <summary><c>Video</c> / <c>Audio</c> / <c>Subtitle</c>。</summary>
+    public required string Type { get; init; }
+    public string? Codec { get; init; }
+    /// <summary>封装层的编码标签，例如 HEVC 的 <c>hvc1</c> / <c>hev1</c>。</summary>
+    public string? CodecTag { get; init; }
+    public string? Profile { get; init; }
+    public int? BitDepth { get; init; }
+    public double? Level { get; init; }
+    public string? Title { get; init; }
+    public int? BitRate { get; init; }
+    public double? RealFrameRate { get; init; }
+    public string? AspectRatio { get; init; }
+    public string? PixelFormat { get; init; }
+    public bool? IsInterlaced { get; init; }
+    public string? ChannelLayout { get; init; }
+    public int? SampleRate { get; init; }
+    public string? Language { get; init; }
+    public string? DisplayTitle { get; init; }
+    public int? Width { get; init; }
+    public int? Height { get; init; }
+    /// <summary><c>SDR</c> / <c>HDR10</c> / <c>HDR10Plus</c> / <c>DOVI</c> / <c>DOVIWithHDR10</c> / <c>HLG</c> 等（Jellyfin 10.9+）。</summary>
+    public string? VideoRangeType { get; init; }
+    /// <summary>Emby / 旧版 Jellyfin：<c>SDR</c> / <c>HDR</c>，不区分具体格式。</summary>
+    public string? VideoRange { get; init; }
+    /// <summary>Emby：<c>Hdr10</c> / <c>Hdr10Plus</c> / <c>DolbyVision</c> / <c>HyperLogGamma</c> 等（Jellyfin 无此字段）。</summary>
+    public string? ExtendedVideoType { get; init; }
+    /// <summary>传递函数：<c>smpte2084</c>（PQ，HDR10 / 杜比视界）、<c>arib-std-b67</c>（HLG）、<c>bt709</c>（SDR）。</summary>
+    public string? ColorTransfer { get; init; }
+    /// <summary>Jellyfin：杜比视界 Profile（5 / 7 / 8 …）。</summary>
+    public int? DvProfile { get; init; }
+    /// <summary>Emby：杜比视界细分类型，如 <c>DoviProfile81</c>（Profile 8.1）、<c>DoviProfile76</c>、<c>DoviProfile50</c>。</summary>
+    public string? ExtendedVideoSubType { get; init; }
+    public int? Channels { get; init; }
+    public bool? IsDefault { get; init; }
+    public bool? IsExternal { get; init; }
+    public bool? IsForced { get; init; }
+    /// <summary>服务器判定的文本字幕（可转 WebVTT）；图形字幕（PGS / VobSub）只能烧录或由内核渲染。</summary>
+    public bool? IsTextSubtitleStream { get; init; }
+
+    /// <summary>杜比视界 Profile；不是杜比视界或服务器未给出时为 null。</summary>
+    public int? DolbyVisionProfile
+    {
+        get
+        {
+            if (DvProfile is > 0) return DvProfile;
+            const string prefix = "doviprofile";
+            var subType = ExtendedVideoSubType?.ToLowerInvariant();
+            if (subType is null || !subType.StartsWith(prefix, StringComparison.Ordinal)) return null;
+            var digits = new string([.. subType[prefix.Length..].TakeWhile(char.IsAsciiDigit)]);
+            if (digits.Length == 0) return null;
+            // 末位是兼容 ID（81 → Profile 8 / 兼容 1）；Profile 10 写作 101 / 102 等三位数。
+            return int.Parse(digits.Length >= 2 ? digits[..^1] : digits, System.Globalization.CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>音轨是否为杜比全景声（服务器在 Profile / 标题中注明，如 <c>Dolby Digital Plus + Dolby Atmos</c>）。</summary>
+    public bool IsDolbyAtmos =>
+        new[] { Profile, DisplayTitle, Title }.Any(text => text?.Contains("atmos", StringComparison.OrdinalIgnoreCase) == true);
+
+    /// <summary>是否文本字幕；服务器未给 <see cref="IsTextSubtitleStream"/> 时按编码判断。</summary>
+    public bool IsTextSubtitle => IsTextSubtitleStream
+        ?? Codec?.ToLowerInvariant() is not ("pgssub" or "pgs" or "hdmv_pgs_subtitle" or "dvdsub" or "dvd_subtitle" or "dvbsub" or "dvb_subtitle" or "vobsub");
+
+    /// <summary>音轨 / 字幕的展示信息（中文语言名、采样率、码率、标记）；视频流返回 null。</summary>
+    public TrackLabel? TrackLabel
+    {
+        get
+        {
+            TrackKind kind;
+            switch (Type)
+            {
+                case "Audio": kind = TrackKind.Audio; break;
+                case "Subtitle": kind = TrackKind.Subtitle; break;
+                default: return null;
+            }
+            return TrackLabelFormatter.Label(new TrackAttributes
+            {
+                Kind = kind, Index = Index, Language = Language, Title = Title, DisplayTitle = DisplayTitle, Codec = Codec,
+                Channels = Channels, ChannelLayout = ChannelLayout, SampleRate = SampleRate, BitRate = BitRate,
+                IsDefault = IsDefault ?? false, IsForced = IsForced ?? false, IsExternal = IsExternal ?? false
+            });
+        }
+    }
+}
+
+/// <summary>一次播放上报所需的状态快照。</summary>
+/// <param name="Position">当前位置，单位秒。</param>
+/// <param name="PlayMethod"><c>DirectPlay</c> / <c>DirectStream</c> / <c>Transcode</c>。</param>
+public sealed record PlaybackReportState(
+    string ItemId, string MediaSourceId, string? PlaySessionId, double Position, bool IsPaused, string PlayMethod,
+    int? AudioStreamIndex, int? SubtitleStreamIndex);

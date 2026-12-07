@@ -1,0 +1,44 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/Vela.App/Vela.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.Core/Vela.Core.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.Data/Vela.Data.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.DesignSystem/Vela.DesignSystem.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.Network/Vela.Network.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/Vela.Player/Vela.Player.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Vela.Core.Tests/Vela.Core.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="tests/Vela.Data.Tests/Vela.Data.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="tests/Vela.Network.Tests/Vela.Network.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="tests/Vela.Player.Tests/Vela.Player.Tests.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Vela.Cli/Vela.Cli.csproj">
+      <Platform Project="x64" />
+    </Project>
+  </Folder>
+</Solution>

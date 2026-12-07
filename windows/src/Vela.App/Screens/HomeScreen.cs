@@ -1,0 +1,266 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Vela.Core;
+using Vela.Data;
+using Vela.DesignSystem;
+using Vela.Network;
+
+namespace Vela.App;
+
+/// <summary>
+/// 首页：分类（首页 / 电影 / 剧集）、轮播、媒体库、继续观看、接下来、各库最近添加；电影 / 剧集分类下按风格分区。
+/// 数据按屏幕实例缓存：返回首页不重复请求，手动刷新或切换服务器（标签被重建）时重新加载。
+/// 没有网络时改为显示已下载的内容（离线首页），网络恢复后回到正常首页。
+/// </summary>
+internal sealed class HomeScreen : Screen
+{
+    private HomeContent? _content;
+    private string? _error;
+    private bool _loading;
+    private HomeCategory _category = HomeCategory.Home;
+    /// <summary>分类 → 风格分区；切换到该分类时才加载。null 值表示加载失败，原因在 <see cref="_genreErrors"/>。</summary>
+    private readonly Dictionary<HomeCategory, IReadOnlyList<GenreShelf>> _genres = [];
+    private readonly Dictionary<HomeCategory, string> _genreErrors = [];
+    private CancellationTokenSource? _loadSource;
+
+    public override string Title => "首页";
+
+    /// <summary>离线首页的下载列表；只在离线显示期间存在。</summary>
+    private DownloadList? _offline;
+
+    public override void Appeared()
+    {
+        App.Network.PropertyChanged += OnNetworkChanged;
+        App.Downloads.PropertyChanged += OnDownloadsChanged;
+        if (_content is null && !_loading && App.Network.IsOnline) _ = LoadAsync();
+    }
+
+    public override void Disappeared()
+    {
+        App.Network.PropertyChanged -= OnNetworkChanged;
+        App.Downloads.PropertyChanged -= OnDownloadsChanged;
+        _loadSource?.Cancel();
+    }
+
+    private void OnNetworkChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(NetworkStatus.IsOnline)) return;
+        Refresh();
+        if (App.Network.IsOnline && _content is null && !_loading) _ = LoadAsync();
+    }
+
+    private void OnDownloadsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => _offline?.Update();
+
+    /// <summary>离线首页：说明 + 已完成的下载（点按离线播放）。</summary>
+    private ScrollViewer OfflineView()
+    {
+        _offline = new DownloadList(App, () => XamlRoot, completedOnly: true);
+        var list = (FrameworkElement)_offline.Element;
+        list.Margin = new Thickness(PageMargin, 0, PageMargin, 0);
+        return Page(
+            new InfoBar
+            {
+                Severity = InfoBarSeverity.Informational, IsOpen = true, IsClosable = false, Title = "当前没有网络连接",
+                Message = "可以播放已下载的内容。", Margin = new Thickness(PageMargin, 0, PageMargin, 0)
+            },
+            list);
+    }
+
+    private async Task LoadAsync()
+    {
+        if (App.ActiveClient is not { } client)
+        {
+            _error = "无法连接当前服务器，请重新登录";
+            Refresh();
+            return;
+        }
+        _loadSource?.Cancel();
+        var source = _loadSource = new CancellationTokenSource();
+        _loading = true;
+        _error = null;
+        Refresh();
+        try
+        {
+            var content = await HomeLoader.LoadAsync(client, source.Token);
+            if (source.IsCancellationRequested) return;
+            _content = content;
+            _genres.Clear();
+            _genreErrors.Clear();
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            if (_loadSource == source) _loading = false;
+        }
+        Refresh();
+        if (_category != HomeCategory.Home) _ = LoadGenresAsync(_category);
+    }
+
+    private async Task LoadGenresAsync(HomeCategory category)
+    {
+        if (_genres.ContainsKey(category) || App.ActiveClient is not { } client) return;
+        _genreErrors.Remove(category);
+        var (shelves, error) = await TryLoad(() => HomeLoader.LoadGenresAsync(category, client));
+        if (shelves is not null) _genres[category] = shelves;
+        else if (error is not null) _genreErrors[category] = error;
+        Refresh();
+    }
+
+    protected override UIElement Build()
+    {
+        _offline = null;
+        if (!App.Network.IsOnline) return OfflineView();
+        var stack = new StackPanel { Spacing = VelaTheme.SpacingXL, Padding = new Thickness(0, VelaTheme.SpacingXS, 0, VelaTheme.SpacingXL) };
+        if (_content is null)
+        {
+            stack.Children.Add(_error is { } error ? Failure(error, () => _ = LoadAsync()) : Loading());
+        }
+        else if (_category == HomeCategory.Home)
+        {
+            foreach (var section in HomeSections(_content)) stack.Children.Add(section);
+        }
+        else
+        {
+            foreach (var section in GenreSections(_category)) stack.Children.Add(section);
+        }
+        // 工具条固定在内容区顶部，不随内容滚动；首屏高度留给轮播与分区。
+        var scroller = new ScrollViewer { Content = stack };
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        Grid.SetRow(scroller, 1);
+        root.Children.Add(Toolbar());
+        root.Children.Add(scroller);
+        return root;
+    }
+
+    /// <summary>页面顶部：分类分段、线路菜单与刷新。</summary>
+    private Grid Toolbar()
+    {
+        // SelectorBar 的项自带 12 的左内边距，向左收回使文字与页面边距对齐。
+        var bar = new SelectorBar { Margin = new Thickness(-12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        foreach (var category in Enum.GetValues<HomeCategory>())
+        {
+            bar.Items.Add(new SelectorBarItem { Text = category.Title(), Tag = category, IsSelected = category == _category });
+        }
+        bar.SelectionChanged += (sender, args) =>
+        {
+            if (sender.SelectedItem?.Tag is not HomeCategory category || category == _category) return;
+            _category = category;
+            Refresh();
+            if (category != HomeCategory.Home) _ = LoadGenresAsync(category);
+        };
+
+        var refresh = new AppBarButton { Icon = new FontIcon { Glyph = "" }, Label = "刷新", IsEnabled = !_loading };
+        refresh.Click += (_, _) => _ = LoadAsync();
+        var commands = new CommandBar { DefaultLabelPosition = CommandBarDefaultLabelPosition.Right, Background = null };
+        if (LineMenu() is { } lines) commands.PrimaryCommands.Add(lines);
+        commands.PrimaryCommands.Add(refresh);
+
+        var grid = new Grid { Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(commands, 1);
+        grid.Children.Add(bar);
+        grid.Children.Add(commands);
+        return grid;
+    }
+
+    /// <summary>线路菜单：列出当前服务器的线路，选择即手动切换；只有一条线路时不显示。</summary>
+    private AppBarButton? LineMenu()
+    {
+        if (App.Servers.ActiveServer is not { Lines.Count: > 1 } server) return null;
+        var flyout = new MenuFlyout();
+        foreach (var line in server.Lines)
+        {
+            var entry = new ToggleMenuFlyoutItem { Text = LineRouting.DisplayName(line), IsChecked = line.Id == server.ActiveLineId };
+            entry.Click += (_, _) =>
+            {
+                App.LineRouter.SwitchManually(server.Id, line.Id);
+                _ = LoadAsync();
+            };
+            flyout.Items.Add(entry);
+        }
+        return new AppBarButton
+        {
+            Icon = new FontIcon { Glyph = "" }, Label = LineRouting.DisplayName(server.ActiveLine), Flyout = flyout
+        };
+    }
+
+    private IEnumerable<UIElement> HomeSections(HomeContent content)
+    {
+        var preferences = App.LibraryPreferences;
+        if (content.IsEmpty)
+        {
+            yield return Message("", "这台服务器还没有内容", "添加媒体库并完成扫描后，内容会出现在这里。");
+            yield break;
+        }
+        if (preferences.ShowHero && content.Featured.Count > 0)
+        {
+            yield return new HeroCarousel(App, content.Featured, Cards.OpenItem);
+        }
+        foreach (var (name, reason) in content.Failures) yield return Warning($"{name}：{reason}");
+
+        if (preferences.ShowMyMedia && content.Libraries.Count > 0)
+        {
+            yield return new MediaShelf(
+                "媒体库", [.. content.Libraries.Select(library => Cards.Landscape(library, Cards.LandscapeWidth, subtitle: ""))], PageMargin);
+        }
+        if (preferences.ShowResume && content.Resume.Count > 0)
+        {
+            yield return new MediaShelf(
+                "继续观看", [.. content.Resume.Select(item => Cards.Resume(item))], PageMargin,
+                MediaShelf.ViewAllButton(content.ResumeTotal, () => Open(new ItemListScreen(HomeListRoute.Resume))));
+        }
+        if (preferences.ShowNextUp && content.NextUp.Count > 0)
+        {
+            yield return new MediaShelf(
+                "接下来", [.. content.NextUp.Select(item => Cards.Resume(item))], PageMargin,
+                MediaShelf.ViewAllButton(content.NextUpTotal, () => Open(new ItemListScreen(HomeListRoute.NextUp))));
+        }
+        foreach (var shelf in content.Shelves)
+        {
+            // 「隐藏已观看」只作用于最近添加等分区，继续观看不受影响。
+            var items = preferences.HideWatched ? shelf.Items.Where(item => !item.IsPlayed).ToList() : shelf.Items;
+            if (items.Count == 0) continue;
+            var library = shelf.Library;
+            yield return new MediaShelf(
+                $"最近添加 · {library.Name}", [.. items.Select(item => Cards.Poster(item))], PageMargin,
+                // 临时按添加日期进入，不覆盖该库记住的排序。
+                MediaShelf.ViewAllButton(null, () => Open(new LibraryScreen(library, HomeLoader.ShelfQuery(library) is { SortBy: { } sort } ? new LibrarySort(sort, true) : null))));
+        }
+    }
+
+    private IEnumerable<UIElement> GenreSections(HomeCategory category)
+    {
+        if (_genreErrors.TryGetValue(category, out var error))
+        {
+            yield return Failure(error, () => _ = LoadGenresAsync(category));
+            yield break;
+        }
+        if (!_genres.TryGetValue(category, out var shelves))
+        {
+            yield return Loading();
+            yield break;
+        }
+        if (shelves.Count == 0)
+        {
+            yield return Message("", "没有风格", $"这台服务器的{category.Title()}还没有风格信息。");
+            yield break;
+        }
+        var type = category.ItemType()!;
+        foreach (var shelf in shelves)
+        {
+            var genre = shelf.Genre;
+            yield return new MediaShelf(
+                genre.Name, [.. shelf.Items.Select(item => Cards.Poster(item))], PageMargin,
+                MediaShelf.ViewAllButton(null, () => Open(new QueryGridScreen(
+                    genre.Name, genre.ServerId,
+                    new ItemQuery { IncludeItemTypes = [type], Recursive = true, GenreIds = [genre.Id] },
+                    new LibrarySort(ItemSortField.DateCreated, true)))));
+        }
+    }
+}

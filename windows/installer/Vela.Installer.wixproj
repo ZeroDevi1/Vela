@@ -1,0 +1,32 @@
+<!--
+  Vela 的 MSI 安装包（WiX v5，按用户安装，不需要管理员权限）。不在 Vela.slnx 中：它打包的是 dotnet publish 的输出，
+  须先发布，再用 ProductVersion 与 AppPublishDir（发布目录的绝对路径）构建本项目。完整命令见 README 的「安装包」
+  与 .github/workflows/installer.yml。
+
+  选 WiX v5：MS-RL 许可，无附加条款（v6 起附带开源维护费 EULA）。工具链以 MSBuild SDK 形式从 NuGet 还原，不需要在机器上安装。
+-->
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <!-- MSI 版本只认前三段数字（主.次.修订）。 -->
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.1.0</ProductVersion>
+    <!-- 发布目录（输入）。不用 MSBuild 的标准属性 PublishDir，以免与发布相关的目标混淆。 -->
+    <AppPublishDir Condition="'$(AppPublishDir)' == ''">$(MSBuildThisFileDirectory)..\artifacts\Vela-win-x64</AppPublishDir>
+    <!--
+      命令行传入的属性是全局属性，项目里不能改写，所以另算一个以反斜杠结尾的内部值：命令行里不必（也不应）以反斜杠结尾，
+      带空格的路径以 \" 结尾时会被当成转义引号。
+    -->
+    <HarvestDir>$([MSBuild]::EnsureTrailingSlash('$(AppPublishDir)'))</HarvestDir>
+    <OutputName>Vela-$(ProductVersion)-win-x64</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <!--
+      ICE03 / ICE60：部分第三方 DLL（Windows App SDK、运行时）的版本资源里写着非法或多个语言 ID，WiX 原样填入 File 表的 Language 列，
+      校验因此报错。该列只用于按语言选择性安装，本包不按语言安装，不影响安装结果。依赖更新后若仍要启用这两项校验，需先确认上游已修正。
+    -->
+    <SuppressIces>ICE03;ICE60</SuppressIces>
+    <DefineConstants>ProductVersion=$(ProductVersion);PublishDir=$(HarvestDir);RepoRoot=$(MSBuildThisFileDirectory)..</DefineConstants>
+  </PropertyGroup>
+
+  <Target Name="CheckPublishDir" BeforeTargets="Build">
+    <Error Condition="!Exists('$(HarvestDir)Vela.App.exe')" Text="找不到 $(HarvestDir)Vela.App.exe：先运行 dotnet publish，并用 -p:AppPublishDir 指向发布目录。" />
+  </Target>
+</Project>

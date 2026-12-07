@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.26100.0</TargetPlatformMinVersion>
+    <RootNamespace>Vela.App</RootNamespace>
+    <!-- 与 Windows App SDK 资源的语言标记（zh-CN）一致；写 zh-Hans 时生成 PRI 报「默认语言没有资源」（PRI257）。 -->
+    <DefaultLanguage>zh-CN</DefaultLanguage>    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets/vela-app.ico</ApplicationIcon>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <PublishTrimmed>false</PublishTrimmed>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- WinUI 与 .NET 默认项均可能收集图标；先去重，再统一声明发布复制规则。 -->
+    <Content Remove="Assets/vela-app.ico;Assets/vela-app-icon.png" />
+    <Content Include="Assets/vela-app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets/vela-app-icon.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- libmpv 由 scripts/Prepare-M1.ps1 下载并校验到 .tools/mpv；缺失时应用仍可构建，播放改用系统内核。 -->
+    <Content Include="../../.tools/mpv/libmpv-2.dll" Condition="Exists('../../.tools/mpv/libmpv-2.dll')" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
+    <PackageReference Include="CommunityToolkit.Mvvm" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../Vela.Data/Vela.Data.csproj" />
+    <ProjectReference Include="../Vela.Player/Vela.Player.csproj" />
+    <ProjectReference Include="../Vela.DesignSystem/Vela.DesignSystem.csproj" />
+  </ItemGroup>
+  <!-- Unpackaged 发布必须携带编译后的 XAML 和应用 PRI；SDK 的默认发布清单未包含这些生成项。 -->
+  <Target Name="IncludeWinUIResourcesInPublish" AfterTargets="ComputeFilesToPublish">
+    <Error Condition="!Exists('$(TargetDir)$(TargetName).pri')" Text="缺少 WinUI 应用资源索引，请先完成 XAML 构建。" />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(TargetDir)$(TargetName).pri">
+        <RelativePath>$(TargetName).pri</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <_VelaCompiledXaml Include="$(TargetDir)**/*.xbf" Exclude="$(TargetDir)publish/**" />
+      <ResolvedFileToPublish Include="@(_VelaCompiledXaml)">
+        <RelativePath>%(_VelaCompiledXaml.RecursiveDir)%(_VelaCompiledXaml.Filename)%(_VelaCompiledXaml.Extension)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+</Project>
