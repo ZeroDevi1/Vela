@@ -17,6 +17,10 @@ struct HomeView: View {
     @Environment(\.playMedia) private var playMedia
     @State private var model = HomeModel()
     @State private var heroAmbientTone: Color?
+    @State private var resolvingPlayItemID: String?
+    #if os(iOS)
+    @State private var isAddingServer = false
+    #endif
     @SceneStorage("home.category") private var category: HomeModel.Category = .home
     /// `MainTabView` 按标签注入；调试启动参数据此推入详情页。
     @Environment(NavigationHistory.self) private var history: NavigationHistory?
@@ -32,33 +36,39 @@ struct HomeView: View {
 
     private var onlineBody: some View {
         let featured = featuredItems
+        let showsHero = prefs.showHero && !featured.isEmpty
         #if os(iOS)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        // iPad（全屏与窄分屏均适用）采用 SenPlayer 风格全幅沉浸头图；iPhone 保持卡片式轮播。
-        let showsImmersiveHero = prefs.showHero && !featured.isEmpty && (isPad || (layout.isWide && prefs.heroStyle == .backdrop))
         #else
         let isPad = false
-        let showsImmersiveHero = prefs.showHero && !featured.isEmpty && layout.isWide && prefs.heroStyle == .backdrop
         #endif
         return HistoryNavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: VelaTheme.Spacing.xl) {
                     #if os(iOS)
-                    // 全幅沉浸头图（iPad）下顶栏改为悬浮覆盖在头图上方；非全幅模式（iPhone 或关闭轮播时）随内容排布。
-                    if !showsImmersiveHero {
-                        HomeTopBar(category: $category, padStyle: isPad)
+                    // iPhone 保留页内紧凑 Liquid Glass 顶栏；iPad 走系统原生透明 NavigationBar + .toolbar，
+                    // 由 iPadOS 自动避让窗口模式左上角红黄绿控制按钮与顶部菜单栏。
+                    if !isPad {
+                        HomeTopBar(category: $category)
                     }
                     #endif
-                    if prefs.showHero, !featured.isEmpty {
+                    if showsHero {
                         HomeCarousel(
                             items: featured,
-                            compact: isCompact,
                             isPad: isPad,
                             layout: layout,
                             style: prefs.heroStyle,
                             size: prefs.heroSize,
-                            ambientTone: $heroAmbientTone
+                            resolvingPlayItemID: resolvingPlayItemID,
+                            ambientTone: $heroAmbientTone,
+                            onPlay: { item in Task { await playFeatured(item) } },
+                            onOpen: { item in history?.push(item) }
                         )
+                        #if os(macOS)
+                        .padding(.top, VelaTheme.Spacing.s)
+                        #else
+                        .padding(.top, isPad ? VelaTheme.Spacing.xs : 0)
+                        #endif
                     }
                     if category == .home {
                         homeContent
@@ -69,42 +79,43 @@ struct HomeView: View {
                 .padding(.bottom, VelaTheme.Spacing.xl)
             }
             .background(alignment: .top) {
-                if !showsImmersiveHero, prefs.showHero, !featured.isEmpty, let tone = heroAmbientTone {
-                    // 氛围主色挂在 ScrollView 外层并延伸进顶部安全区，避免在状态栏下沿和顶栏处被硬切出横线或灰带。
+                if showsHero, let tone = heroAmbientTone {
+                    // Vela 标志性氛围主色光晕：从当前影片画框背后向透明顶栏与安全区柔和漫射，深浅色下均自然融合。
                     LinearGradient(
                         stops: [
-                            .init(color: tone.opacity(0.22), location: 0),
-                            .init(color: tone.opacity(0.12), location: 0.45),
+                            .init(color: tone.opacity(0.24), location: 0),
+                            .init(color: tone.opacity(0.11), location: 0.48),
                             .init(color: .clear, location: 1)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 540)
+                    .frame(height: 560)
                     .ignoresSafeArea(edges: .top)
                     .allowsHitTesting(false)
                     .transition(.opacity)
                 }
             }
-            .ignoresSafeArea(edges: showsImmersiveHero ? .top : [])
             #if os(macOS)
-            .toolbarBackgroundVisibility(showsImmersiveHero ? .hidden : .automatic, for: .windowToolbar)
-            #else
-            .overlay(alignment: .top) {
-                if showsImmersiveHero {
-                    HomeTopBar(category: $category, padStyle: isPad)
-                }
-            }
+            .toolbarBackgroundVisibility(showsHero ? .hidden : .automatic, for: .windowToolbar)
             #endif
             .sensoryFeedback(.selection, trigger: category)
             #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar)
+            .toolbar(isPad ? .visible : .hidden, for: .navigationBar)
             .toolbarBackground(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if isPad {
+                    HomePadToolbar(category: $category, isCompact: isCompact, isAddingServer: $isAddingServer)
+                }
+            }
+            .sheet(isPresented: $isAddingServer) { AddServerView() }
+            .navigationTitle(isPad ? "" : (app.servers.activeServer?.displayName ?? "首页"))
             #else
             // Mac 用精简窗口工具栏承载分类、线路与下载入口（服务器切换已归口到原生侧边栏）。
             .toolbar { HomeToolbar(category: $category) }
-            #endif
             .navigationTitle(app.servers.activeServer?.displayName ?? "首页")
+            #endif
             .navigationDestination(for: HomeListRoute.self) { route in
                 if route == .downloads { DownloadsView() } else { HomeListView(route: route) }
             }
@@ -342,6 +353,31 @@ struct HomeView: View {
         prefetchInitialArtwork()
     }
 
+    /// 展台「立即播放」：电影/单集直接起播；剧集先解析下一集（失败则回退首集），无可用剧集时进入详情页。
+    private func playFeatured(_ item: MediaItem) async {
+        if item.kind.isPlayable {
+            playMedia(.item(item))
+            return
+        }
+        guard item.kind == .series, let client = app.client(forServerID: item.serverID) ?? app.activeClient else {
+            history?.push(item)
+            return
+        }
+        guard resolvingPlayItemID == nil else { return }
+        resolvingPlayItemID = item.id
+        defer { resolvingPlayItemID = nil }
+
+        if let nextUp = try? await client.nextUp(seriesID: item.id) {
+            playMedia(.item(nextUp))
+            return
+        }
+        if let firstEpisode = try? await client.episodes(seriesID: item.id).first {
+            playMedia(.item(firstEpisode))
+            return
+        }
+        history?.push(item)
+    }
+
     /// 预热首屏与紧邻分区的海报 / 横版图到内存缓存，降低首页上下滑动首次出现时的解码抖动。
     private func prefetchInitialArtwork() {
         var urls: [URL] = []
@@ -404,26 +440,20 @@ private struct GenreItemsView: View {
 
 // MARK: - 轮播
 
-/// 卡片式轮播（Android 版「紧凑」样式）：当前卡片居中、两侧露出相邻卡片，8 秒自动翻页，首尾相接循环。
-/// 不用 `TabView(.page)`：macOS 不支持，且无法露出相邻卡片。
-///
-/// 循环：条目重复三份，从中间一份开始；滚动停下后若落在首尾两份，无动画地跳回中间一份的同一条目，
-/// 因此第一张左侧也有卡片，末尾翻到开头也只滑一格。
-/// 当前卡片按可见度判断（完全可见的那一张），不用 `scrollPosition(id:)` 的回写：动画滚动途中它会写入经过的卡片，
-/// 自动翻页以此为起点会一次跳过好几张。拖动期间不自动翻页。
-///
-/// 宽屏（`VelaLayout.isWide`）且选择「背景图」样式时改为沉浸式大头图（与宽屏详情页头图同风格）：
-/// 每页铺满宽度、无间隙与圆角，左下为 Logo、元数据与两行简介，循环与自动翻页逻辑不变。
-/// 「海报」样式保持卡片轮播，尊重用户设置。
+/// Vela 影院展台（Framed Cinema Stage）：
+/// 以对齐页边距的连续大圆角画框呈现推荐影片，配合背景氛围主色光晕、左下非对称编辑排版、
+/// 「立即播放 / 查看详情」玻璃操作坞与右下交互式切页胶囊，全端（iPhone / iPad / macOS）保持统一辨识度。
 private struct HomeCarousel: View {
     let items: [MediaItem]
-    let compact: Bool
     let isPad: Bool
     let layout: VelaLayout
-    /// 海报（竖版，露出更多相邻卡片）或背景图（横版）。
+    /// 紧凑宽度下的画幅偏好：海报（竖版）或背景图（横版）；宽屏统一展示影院横幅画框。
     let style: LibraryPreferences.ArtworkStyle
     let size: LibraryPreferences.HeroSize
+    let resolvingPlayItemID: String?
     @Binding var ambientTone: Color?
+    let onPlay: (MediaItem) -> Void
+    let onOpen: (MediaItem) -> Void
 
     /// 第几份副本中的第几个条目。
     private struct Slot: Hashable {
@@ -443,29 +473,30 @@ private struct HomeCarousel: View {
     @State private var isScrolling = false
     /// 居中卡片正在播放预告片：暂停自动翻页，播完后立即翻到下一页。
     @State private var trailerPlaying = false
-    #if os(macOS)
-    @State private var hoveringHero = false
-    #endif
     @Environment(AppModel.self) private var app
 
     private static let interval: Duration = .seconds(8)
 
     init(
         items: [MediaItem],
-        compact: Bool,
         isPad: Bool,
         layout: VelaLayout,
         style: LibraryPreferences.ArtworkStyle,
         size: LibraryPreferences.HeroSize,
-        ambientTone: Binding<Color?>
+        resolvingPlayItemID: String?,
+        ambientTone: Binding<Color?>,
+        onPlay: @escaping (MediaItem) -> Void,
+        onOpen: @escaping (MediaItem) -> Void
     ) {
         self.items = items
-        self.compact = compact
         self.isPad = isPad
         self.layout = layout
         self.style = style
         self.size = size
+        self.resolvingPlayItemID = resolvingPlayItemID
         self._ambientTone = ambientTone
+        self.onPlay = onPlay
+        self.onOpen = onOpen
         _position = State(initialValue: ScrollPosition(id: Slot(copy: items.count > 1 ? 1 : 0, index: 0), anchor: .center))
     }
 
@@ -473,26 +504,22 @@ private struct HomeCarousel: View {
     private var copies: Int { items.count > 1 ? 3 : 1 }
     private var middle: Int { copies / 2 }
 
-    private var immersive: Bool { isPad || (layout.isWide && style == .backdrop) }
+    private var stageCornerRadius: CGFloat { layout.isWide ? VelaTheme.Radius.hero : 22 }
 
-    /// 轮播高度（pt）：「大号」为基准，按 `HeroSize.scale` 缩放；iPad / macOS 收敛高度使首屏自然露出下方「继续观看」。
+    /// 展台高度（pt）：按 `HeroSize.scale` 缩放，收敛高度确保首屏下方「媒体库 / 继续观看」自然露出。
     private var height: CGFloat {
-        let base: CGFloat = if isPad {
-            switch layout {
-            case .expanded: 530
-            case .regular: 470
-            case .compact: 490
-            }
-        } else if immersive {
+        let base: CGFloat = if layout.isWide {
             #if os(macOS)
-            layout == .expanded ? 500 : 440
+            layout == .expanded ? 430 : 390
             #else
-            layout == .expanded ? 560 : 480
+            layout == .expanded ? 440 : 400
             #endif
+        } else if isPad {
+            410
         } else if style == .poster {
-            compact ? 360 : 460
+            410
         } else {
-            compact ? 260 : 380
+            280
         }
         return base * size.scale
     }
@@ -507,57 +534,49 @@ private struct HomeCarousel: View {
     }
 
     var body: some View {
-        VStack(spacing: immersive ? 0 : 12) {
+        VStack(spacing: 12) {
             GeometryReader { proxy in
-                let cardWidth = if immersive {
-                    proxy.size.width
-                } else if style == .poster {
-                    min(proxy.size.width * 0.8, proxy.size.height * 2 / 3)
-                } else {
-                    proxy.size.width * (compact ? 0.82 : 0.62)
-                }
-                let isImmersive = immersive
+                let cardWidth = max(240, proxy.size.width - layout.pageMargin * 2)
+                let spacing: CGFloat = layout.isWide ? VelaTheme.Spacing.l : VelaTheme.Spacing.m
+                let radius = stageCornerRadius
                 ScrollView(.horizontal) {
-                    LazyHStack(spacing: isImmersive ? 0 : 10) {
+                    LazyHStack(spacing: spacing) {
                         ForEach(slots, id: \.self) { slot in
-                            NavigationLink(value: items[slot.index]) {
-                                Group {
-                                    if isPad {
-                                        PadImmersiveHeroCard(item: items[slot.index], layout: layout)
-                                    } else if isImmersive {
-                                        ImmersiveHeroCard(item: items[slot.index], margin: layout.pageMargin)
-                                    } else {
-                                        CarouselCard(item: items[slot.index], style: style)
+                            let item = items[slot.index]
+                            VelaCinemaStageCard(
+                                item: item,
+                                layout: layout,
+                                isPad: isPad,
+                                style: style,
+                                cornerRadius: radius,
+                                isResolvingPlay: resolvingPlayItemID == item.id,
+                                onPlay: { onPlay(item) },
+                                onOpen: { onOpen(item) }
+                            )
+                            .frame(width: cardWidth, height: proxy.size.height)
+                            .overlay {
+                                if slot == visible, !isScrolling, app.libraryPreferences.autoplayTrailers {
+                                    InlineTrailerOverlay(item: item) {
+                                        trailerPlaying = true
+                                    } onFinish: {
+                                        guard trailerPlaying else { return }
+                                        trailerPlaying = false
+                                        advance()
                                     }
-                                }
-                                .frame(width: cardWidth, height: proxy.size.height)
-                                .overlay {
-                                    if slot == visible, !isScrolling, app.libraryPreferences.autoplayTrailers {
-                                        InlineTrailerOverlay(item: items[slot.index]) {
-                                            trailerPlaying = true
-                                        } onFinish: {
-                                            guard trailerPlaying else { return }
-                                            trailerPlaying = false
-                                            advance()
-                                        }
-                                        .clipShape(.rect(cornerRadius: isImmersive ? 0 : VelaTheme.Radius.hero, style: .continuous))
-                                    }
+                                    .clipShape(.rect(cornerRadius: radius, style: .continuous))
+                                    .allowsHitTesting(false)
                                 }
                             }
-                            .buttonStyle(.velaCard)
-                            // 非宽屏沉浸模式增加轻盈的横向景深过渡；沉浸模式跳过 scrollTransition 避免无效每帧计算。
-                            .modifier(CarouselDepthTransition(enabled: !isImmersive))
                         }
                     }
                     .scrollTargetLayout()
                 }
-                .scrollClipDisabled(!immersive)
-                .contentMargins(.horizontal, (proxy.size.width - cardWidth) / 2, for: .scrollContent)
+                .scrollClipDisabled(false)
+                .contentMargins(.horizontal, layout.pageMargin, for: .scrollContent)
                 .scrollTargetBehavior(.viewAligned)
                 .velaHideHorizontalScrollIndicators()
                 .scrollPosition($position, anchor: .center)
-                // 居中的卡片完全可见，两侧只露出一部分。
-                .onScrollTargetVisibilityChange(idType: Slot.self, threshold: 0.95) { ids in
+                .onScrollTargetVisibilityChange(idType: Slot.self, threshold: 0.9) { ids in
                     if let id = ids.first { visible = id }
                 }
                 .onScrollPhaseChange { _, phase in
@@ -566,51 +585,24 @@ private struct HomeCarousel: View {
                 }
             }
             .frame(height: height)
-            #if os(macOS)
-            .overlay {
-                if immersive, items.count > 1, hoveringHero {
-                    HStack {
-                        carouselStepButton("上一项", symbol: "chevron.left") { step(by: -1) }
-                        Spacer(minLength: 0)
-                        carouselStepButton("下一项", symbol: "chevron.right") { step(by: 1) }
-                    }
-                    .padding(.horizontal, layout.pageMargin * 0.5)
-                    .transition(.opacity)
-                }
-            }
-            .onHover { hovering in
-                withAnimation(.easeInOut(duration: 0.18)) { hoveringHero = hovering }
-            }
-            #endif
-            .overlay(alignment: isPad ? .bottom : .bottomTrailing) {
-                if immersive, items.count > 1 {
-                    if isPad {
-                        // iPad 参考 SenPlayer：页码点居中贴在头图底沿，自然衔接到下方「继续观看」。
-                        PageDots(count: items.count, current: visible?.index ?? 0, adaptiveTint: true)
-                            .padding(.bottom, VelaTheme.Spacing.s)
-                    } else {
-                        PageDots(count: items.count, current: visible?.index ?? 0)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            #if os(macOS)
-                            .background(Color.black.opacity(0.55), in: .capsule)
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
-                            #else
-                            .glassEffect(.regular, in: .capsule)
-                            #endif
-                            .padding(.trailing, layout.pageMargin)
-                            .padding(.bottom, VelaTheme.Spacing.l)
-                    }
+            .overlay(alignment: .bottomTrailing) {
+                if layout.isWide, items.count > 1 {
+                    stagePagerCapsule
+                        .padding(.trailing, layout.pageMargin + 20)
+                        .padding(.bottom, 20)
                 }
             }
 
-            if !immersive, items.count > 1 {
+            if !layout.isWide, items.count > 1 {
                 PageDots(count: items.count, current: visible?.index ?? 0, adaptiveTint: true)
             }
         }
         .task(id: currentItem?.id) {
-            guard !immersive, let item = currentItem,
-                  let url = app.imageURL(for: item, kind: style == .poster ? .primary : .backdrop, maxWidth: 200),
+            guard let item = currentItem else { return }
+            let usePoster = !layout.isWide && (isPad || style == .poster)
+            let url = app.imageURL(for: item, kind: usePoster ? .primary : .backdrop, maxWidth: 200)
+                ?? app.imageURL(for: item, kind: usePoster ? .backdrop : .primary, maxWidth: 200)
+            guard let url,
                   let image = await ImagePipeline.shared.image(for: url),
                   let hsb = BackdropTone.darkTone(for: image) else { return }
             withAnimation(VelaTheme.Motion.smooth) {
@@ -629,6 +621,35 @@ private struct HomeCarousel: View {
         }
     }
 
+    /// 宽屏展台右下角交互式切页胶囊：支持触控 / 触控板 / 鼠标直接切换上一部与下一部。
+    private var stagePagerCapsule: some View {
+        HStack(spacing: 10) {
+            stageStepButton("上一项", symbol: "chevron.left") { step(by: -1) }
+            PageDots(count: items.count, current: visible?.index ?? 0)
+            stageStepButton("下一项", symbol: "chevron.right") { step(by: 1) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        #if os(macOS)
+        .background(Color.black.opacity(0.54), in: .capsule)
+        .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.6))
+        #else
+        .glassEffect(.regular.tint(.black.opacity(0.36)), in: .capsule)
+        #endif
+    }
+
+    private func stageStepButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(width: 24, height: 24)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.velaPress)
+        .accessibilityLabel(label)
+    }
+
     private func advance() {
         step(by: 1)
     }
@@ -645,23 +666,8 @@ private struct HomeCarousel: View {
         } else {
             next = Slot(copy: current.copy, index: targetIndex)
         }
-        withAnimation(.easeInOut(duration: 0.55)) { position.scrollTo(id: next, anchor: .center) }
+        withAnimation(.easeInOut(duration: 0.50)) { position.scrollTo(id: next, anchor: .center) }
     }
-
-    #if os(macOS)
-    private func carouselStepButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(Color.black.opacity(0.60), in: .circle)
-                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-        }
-        .buttonStyle(.velaPress)
-        .accessibilityLabel(label)
-    }
-    #endif
 
     /// 停在首尾两份副本时跳回中间一份的同一条目（无动画，画面不变）。
     private func recenter() {
@@ -674,120 +680,31 @@ private struct HomeCarousel: View {
     }
 }
 
-/// 仅在非沉浸卡片轮播时挂载 `scrollTransition`，沉浸大头图零每帧闭包计算。
-private struct CarouselDepthTransition: ViewModifier {
-    let enabled: Bool
-
-    func body(content: Content) -> some View {
-        if enabled {
-            content.scrollTransition(.interactive, axis: .horizontal) { view, phase in
-                let amount = min(abs(phase.value), 1)
-                return view
-                    .scaleEffect(CGFloat(1 - 0.065 * amount))
-                    .opacity(1 - 0.18 * amount)
-                    .offset(y: CGFloat(6 * amount))
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// 宽屏沉浸式头图的一页：背景图铺满，左侧与底部压暗，左下为 Logo / 标题、元数据与两行简介（与页面边距对齐）。
-private struct ImmersiveHeroCard: View {
-    let item: MediaItem
-    let margin: CGFloat
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        Color.clear
-            .overlay {
-                RemoteArtwork(url: app.imageURL(for: item, kind: .backdrop, maxWidth: 1920), placeholderSymbol: "film")
-            }
-            .overlay {
-                // 顶部轻压暗承托透明工具栏，左侧与底部两道渐变确保白色片名 Logo 与简介始终锐利可读。
-                ZStack {
-                    #if os(macOS)
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.34), location: 0),
-                            .init(color: .clear, location: 0.24)
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    #endif
-                    LinearGradient(colors: [.black.opacity(0.58), .clear], startPoint: .leading, endPoint: .init(x: 0.58, y: 0.5))
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.36),
-                            .init(color: .black.opacity(0.42), location: 0.68),
-                            .init(color: .black.opacity(0.82), location: 1)
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                info
-                    .frame(maxWidth: 560, alignment: .leading)
-                    .padding(.leading, margin)
-                    .padding(.trailing, margin + 120)
-                    .padding(.bottom, VelaTheme.Spacing.xl)
-            }
-            #if os(macOS)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(.primary.opacity(0.08))
-                    .frame(height: 0.5)
-            }
-            #endif
-            .clipped()
-            .contentShape(.rect)
-    }
-
-    private var info: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let logo = app.client(forServerID: item.serverID)?.logoURL(for: item, maxWidth: 800) {
-                CachedImage(url: logo, contentMode: .fit) { title }
-                    .frame(maxWidth: 360, maxHeight: 110, alignment: .leading)
-                    .accessibilityLabel(item.name)
-            } else {
-                title
-            }
-            CarouselMetadataRow(item: item)
-            if let overview = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines), !overview.isEmpty {
-                Text(overview)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .lineLimit(2)
-            }
-        }
-        .foregroundStyle(.white)
-    }
-
-    private var title: some View {
-        Text(item.name)
-            .font(.largeTitle.weight(.bold))
-            .lineLimit(2)
-    }
-}
-
-/// iPad 全幅沉浸头图（参考 SenPlayer + Liquid Glass 规范）：
-/// 宽屏展示横幅剧照、台前调度窄窗自动切换竖版海报，底部柔和消融到页面背景色（深浅色均无硬切边），
-/// 居中呈现作品 Logo、年份与类型、简介和评分。
-private struct PadImmersiveHeroCard: View {
+/// Vela 原创大圆角影院展台卡片：
+/// 保留画面主体通透感，仅在左下信息区压出局部暗角，承载 Logo / 标题、元数据、两行简介与
+/// 「立即播放 / 查看详情」玻璃操作坞；点击画框空白处进入详情，按钮独立响应弹簧按压，横滑时画框不抽搐露边。
+private struct VelaCinemaStageCard: View {
     let item: MediaItem
     let layout: VelaLayout
+    let isPad: Bool
+    let style: LibraryPreferences.ArtworkStyle
+    let cornerRadius: CGFloat
+    let isResolvingPlay: Bool
+    let onPlay: () -> Void
+    let onOpen: () -> Void
     @Environment(AppModel.self) private var app
 
     private var artworkURL: URL? {
         if layout.isWide {
-            app.imageURL(for: item, kind: .backdrop, maxWidth: 1920)
+            return app.imageURL(for: item, kind: .backdrop, maxWidth: 1920)
                 ?? app.imageURL(for: item, kind: .primary, maxWidth: 1200)
-        } else {
-            app.imageURL(for: item, kind: .primary, maxWidth: 1000)
+        }
+        if isPad || style == .poster {
+            return app.imageURL(for: item, kind: .primary, maxWidth: 1000)
                 ?? app.imageURL(for: item, kind: .backdrop, maxWidth: 1280)
         }
+        return app.imageURL(for: item, kind: .backdrop, maxWidth: 1280)
+            ?? app.imageURL(for: item, kind: .primary, maxWidth: 1000)
     }
 
     var body: some View {
@@ -796,106 +713,110 @@ private struct PadImmersiveHeroCard: View {
                 RemoteArtwork(url: artworkURL, placeholderSymbol: "film")
             }
             .overlay {
+                // 局部左下与底沿暗角：保证右上与画面主体通透，同时让左下文字与玻璃按钮在深浅色模式下都达到高对比度。
                 ZStack {
-                    // 顶部轻压暗保证状态栏与悬浮 Liquid Glass 胶囊在浅色画面上依然清晰。
                     LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(0.22), location: 0),
-                            .init(color: .clear, location: 0.22)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+                        colors: [.black.opacity(layout.isWide ? 0.64 : 0.30), .clear],
+                        startPoint: .leading,
+                        endPoint: .init(x: layout.isWide ? 0.64 : 0.72, y: 0.45)
                     )
-                    // 底部无缝融入页面背景色，深浅色模式下均自然过渡到下方内容分区。
                     LinearGradient(
                         stops: [
-                            .init(color: .clear, location: 0.34),
-                            .init(color: Color.homeBackground.opacity(0.30), location: 0.54),
-                            .init(color: Color.homeBackground.opacity(0.80), location: 0.78),
-                            .init(color: Color.homeBackground, location: 1.0)
+                            .init(color: .clear, location: 0.28),
+                            .init(color: .black.opacity(0.38), location: 0.60),
+                            .init(color: .black.opacity(0.86), location: 1.0)
                         ],
                         startPoint: .top,
                         endPoint: .bottom
                     )
                 }
+                .allowsHitTesting(false)
             }
-            .overlay(alignment: .bottom) {
-                VStack(spacing: 8) {
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: layout.isWide ? 10 : 8) {
                     if let logo = app.client(forServerID: item.serverID)?.logoURL(for: item, maxWidth: 800) {
                         CachedImage(url: logo, contentMode: .fit) { title }
-                            .frame(maxWidth: layout.isWide ? 340 : 240, maxHeight: layout.isWide ? 84 : 66)
-                            .shadow(color: .black.opacity(0.30), radius: 8, y: 2)
+                            .frame(maxWidth: layout.isWide ? 320 : 220, maxHeight: layout.isWide ? 82 : 54, alignment: .leading)
+                            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
                             .accessibilityLabel(item.name)
                     } else {
                         title
                     }
 
-                    if let subtitleLine {
-                        Text(subtitleLine)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary.opacity(0.82))
-                            .lineLimit(1)
-                    }
+                    CarouselMetadataRow(item: item)
 
-                    if let overview = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines), !overview.isEmpty {
+                    if let overview = item.overview?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !overview.isEmpty,
+                       layout.isWide || isPad || style == .poster {
                         Text(overview)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(layout.isWide ? 3 : 2)
-                            .frame(maxWidth: layout.isWide ? 660 : 340)
+                            .font(layout.isWide ? .subheadline : .caption)
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(2)
+                            .frame(maxWidth: layout.isWide ? 500 : .infinity, alignment: .leading)
                     }
 
-                    badgesRow
+                    actionDock
+                        .padding(.top, layout.isWide ? 4 : 2)
                 }
-                .padding(.horizontal, layout.pageMargin)
-                .padding(.bottom, VelaTheme.Spacing.xl + 10)
+                .foregroundStyle(.white)
+                .padding(.leading, layout.isWide ? 28 : 18)
+                .padding(.trailing, layout.isWide ? 190 : 18)
+                .padding(.bottom, layout.isWide ? 24 : 18)
             }
-            .clipped()
-            .contentShape(.rect)
+            .velaArtworkFrame(cornerRadius: cornerRadius, shadowOpacity: 0.30)
+            .contentShape(.rect(cornerRadius: cornerRadius, style: .continuous))
+            .onTapGesture { onOpen() }
+    }
+
+    private var actionDock: some View {
+        HStack(spacing: 10) {
+            Button(action: onPlay) {
+                HStack(spacing: 6) {
+                    if isResolvingPlay {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "play.fill")
+                            .font(.caption.weight(.bold))
+                    }
+                    Text(layout.isWide ? "立即播放" : "播放")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, layout.isWide ? 18 : 15)
+                .frame(height: layout.isWide ? 38 : 34)
+                .background(VelaTheme.accent, in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.24), lineWidth: 0.6))
+            }
+            .buttonStyle(.velaPress)
+            .disabled(isResolvingPlay)
+
+            NavigationLink(value: item) {
+                HStack(spacing: 5) {
+                    Image(systemName: "info.circle")
+                        .font(.caption.weight(.semibold))
+                    Text(layout.isWide ? "查看详情" : "详情")
+                        .font(.subheadline.weight(.medium))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, layout.isWide ? 16 : 14)
+                .frame(height: layout.isWide ? 38 : 34)
+                #if os(macOS)
+                .background(Color.white.opacity(0.16), in: .capsule)
+                .overlay(Capsule().strokeBorder(.white.opacity(0.26), lineWidth: 0.6))
+                #else
+                .glassEffect(.regular.tint(.black.opacity(0.28)).interactive(), in: .capsule)
+                #endif
+            }
+            .buttonStyle(.velaPress)
+        }
     }
 
     private var title: some View {
         Text(item.name)
-            .font(layout.isWide ? .largeTitle.weight(.bold) : .title2.weight(.bold))
-            .foregroundStyle(.primary)
-            .multilineTextAlignment(.center)
+            .font(layout.isWide ? .title.weight(.bold) : .title2.weight(.bold))
             .lineLimit(2)
-    }
-
-    private var subtitleLine: String? {
-        var parts: [String] = []
-        if let year = item.productionYear { parts.append(String(year)) }
-        if !item.genres.isEmpty { parts.append(item.genres.prefix(3).joined(separator: " / ")) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    @ViewBuilder
-    private var badgesRow: some View {
-        let hasRating = (item.communityRating ?? 0) > 0
-        let official = item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasOfficial = official?.isEmpty == false
-        if hasRating || hasOfficial {
-            HStack(spacing: 10) {
-                if let rating = item.communityRating, rating > 0 {
-                    HStack(spacing: 3) {
-                        Image(systemName: "star.fill").foregroundStyle(.yellow)
-                        Text(rating.formatted(.number.precision(.fractionLength(1))))
-                    }
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.primary.opacity(0.88))
-                }
-                if let official, !official.isEmpty {
-                    Text(official)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary.opacity(0.78))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(.primary.opacity(0.08), in: .capsule)
-                        .overlay(Capsule().strokeBorder(.primary.opacity(0.16), lineWidth: 0.6))
-                }
-            }
-        }
     }
 }
 
@@ -924,59 +845,6 @@ private struct PageDots: View {
             return active ? VelaTheme.accent : Color.primary.opacity(0.22)
         }
         return active ? .white : .white.opacity(0.42)
-    }
-}
-
-private struct CarouselCard: View {
-    let item: MediaItem
-    let style: LibraryPreferences.ArtworkStyle
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        Color.clear
-            .overlay {
-                RemoteArtwork(
-                    url: style == .poster
-                        ? app.imageURL(for: item, kind: .primary, maxWidth: 800)
-                        : app.imageURL(for: item, kind: .backdrop, maxWidth: 1280),
-                    placeholderSymbol: "film"
-                )
-            }
-            .overlay {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(0.18), location: 0),
-                        .init(color: .clear, location: 0.45),
-                        .init(color: .black.opacity(0.35), location: 0.75),
-                        .init(color: .black.opacity(0.75), location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-            }
-            .overlay(alignment: .bottom) { info.padding(.horizontal, 18).padding(.bottom, 16) }
-            .velaArtworkFrame(cornerRadius: VelaTheme.Radius.hero, shadowOpacity: 0.34)
-            .contentShape(.rect(cornerRadius: VelaTheme.Radius.hero, style: .continuous))
-    }
-
-    private var info: some View {
-        VStack(spacing: 6) {
-            if let logo = app.client(forServerID: item.serverID)?.logoURL(for: item, maxWidth: 600) {
-                CachedImage(url: logo, contentMode: .fit) { title }
-                    .frame(maxWidth: 240, maxHeight: 70)
-                    .accessibilityLabel(item.name)
-            } else {
-                title
-            }
-            CarouselMetadataRow(item: item)
-        }
-        .foregroundStyle(.white)
-    }
-
-    private var title: some View {
-        Text(item.name)
-            .font(.title2.weight(.bold))
-            .multilineTextAlignment(.center)
-            .lineLimit(2)
     }
 }
 
@@ -1017,111 +885,67 @@ struct CarouselMetadataRow: View {
 
 // MARK: - 顶部悬浮栏
 
-/// iPhone：左分类胶囊，右线路 / 投屏 / 头像；
-/// iPad（参考 SenPlayer + Liquid Glass）：左服务器名称胶囊 + 分类胶囊（共享 `GlassEffectContainer` 融合），右线路 / 投屏圆形玻璃按钮。
+#if os(iOS)
+/// iPhone 顶部悬浮栏：左分类胶囊（首页 / 电影 / 剧集），右线路切换（多条线路时）、投屏与服务器头像。
 private struct HomeTopBar: View {
     @Binding var category: HomeModel.Category
-    var padStyle = false
     @Environment(AppModel.self) private var app
-    @Environment(\.isCompactLayout) private var isCompact
     @State private var isAddingServer = false
 
     var body: some View {
         // 顶栏的玻璃控件放进同一容器：相邻玻璃一起渲染、互相融合，而不是各自取样叠加（HIG Materials）。
         GlassEffectContainer(spacing: 10) {
             HStack(spacing: 10) {
-                if padStyle {
-                    serverPill
-                    categoryPill(showSymbol: !isCompact)
-                    Spacer(minLength: 8)
-                    trailingUtilities
-                } else {
-                    categoryPill(showSymbol: true)
-                    Spacer(minLength: 8)
-                    trailingUtilities
-                    avatarButton
+                Menu {
+                    Picker("分类", selection: $category) {
+                        ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.tv.fill")
+                            .foregroundStyle(VelaTheme.accent)
+                        Text(category.title).font(.headline)
+                        Image(systemName: "chevron.down").font(.caption.weight(.bold))
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                    .glassEffect(.regular.interactive(), in: .capsule)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("分类：\(category.title)")
+
+                Spacer(minLength: 8)
+
+                if let server = app.servers.activeServer, server.lines.count > 1 {
+                    Menu { LineMenuContent(server: server) } label: { circleIcon("bolt.fill") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("切换线路")
+                }
+
+                #if os(iOS)
+                AirPlayButton()
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                #endif
+
+                Menu {
+                    ServerMenuContent { isAddingServer = true }
+                } label: {
+                    CachedImage(url: app.activeClient?.userImageURL) {
+                        Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                    }
+                    .frame(width: 40, height: 40)
+                    .clipShape(.circle)
+                    .padding(2)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
             }
         }
         .velaPageMargin()
-        .padding(.top, padStyle ? 8 : 4)
+        .padding(.top, 4)
         .sheet(isPresented: $isAddingServer) { AddServerView() }
-    }
-
-    private var serverPill: some View {
-        Menu {
-            ServerMenuContent { isAddingServer = true }
-        } label: {
-            HStack(spacing: 8) {
-                CachedImage(url: app.activeClient?.userImageURL) {
-                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
-                }
-                .frame(width: 28, height: 28)
-                .clipShape(.circle)
-                Text(app.servers.activeServer?.displayName ?? "服务器")
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .padding(.leading, 8)
-            .padding(.trailing, 14)
-            .frame(height: 44)
-            .glassEffect(.regular.interactive(), in: .capsule)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
-    }
-
-    private func categoryPill(showSymbol: Bool) -> some View {
-        Menu {
-            Picker("分类", selection: $category) {
-                ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                if showSymbol {
-                    Image(systemName: "play.tv.fill")
-                        .foregroundStyle(VelaTheme.accent)
-                }
-                Text(category.title).font(padStyle ? .subheadline.weight(.semibold) : .headline)
-                Image(systemName: "chevron.down").font(.caption.weight(.bold))
-            }
-            .padding(.horizontal, padStyle && isCompact ? 13 : 16)
-            .frame(height: 44)
-            .glassEffect(.regular.interactive(), in: .capsule)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("分类：\(category.title)")
-    }
-
-    @ViewBuilder
-    private var trailingUtilities: some View {
-        if let server = app.servers.activeServer, server.lines.count > 1 {
-            Menu { LineMenuContent(server: server) } label: { circleIcon("bolt.fill") }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换线路")
-        }
-
-        #if os(iOS)
-        AirPlayButton()
-            .frame(width: 44, height: 44)
-            .glassEffect(.regular.interactive(), in: .circle)
-        #endif
-    }
-
-    private var avatarButton: some View {
-        Menu {
-            ServerMenuContent { isAddingServer = true }
-        } label: {
-            CachedImage(url: app.activeClient?.userImageURL) {
-                Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
-            }
-            .frame(width: 40, height: 40)
-            .clipShape(.circle)
-            .padding(2)
-            .glassEffect(.regular.interactive(), in: .circle)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
     }
 
     private func circleIcon(_ name: String) -> some View {
@@ -1131,6 +955,64 @@ private struct HomeTopBar: View {
             .glassEffect(.regular.interactive(), in: .circle)
     }
 }
+
+/// iPad 原生透明导航栏工具栏：
+/// 宽屏在 `.principal` 呈现与 macOS 呼应的分段分类胶囊；窄窗（台前调度 / 分屏）在 `.topBarLeading` 退化为精简下拉，
+/// 由 iPadOS 原生导航栏自动避让左上角红黄绿窗口控制与顶部菜单栏，并自带滚动边缘 Liquid Glass 柔化。
+private struct HomePadToolbar: ToolbarContent {
+    @Binding var category: HomeModel.Category
+    let isCompact: Bool
+    @Binding var isAddingServer: Bool
+    @Environment(AppModel.self) private var app
+
+    var body: some ToolbarContent {
+        if isCompact {
+            ToolbarItem(placement: .topBarLeading) {
+                Menu {
+                    Picker("分类", selection: $category) {
+                        ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(category.title).font(.subheadline.weight(.semibold))
+                        Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                    }
+                }
+                .accessibilityLabel("分类：\(category.title)")
+            }
+        } else {
+            ToolbarItem(placement: .principal) {
+                Picker("分类", selection: $category) {
+                    ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+            }
+        }
+
+        ToolbarItemGroup(placement: .primaryAction) {
+            if let server = app.servers.activeServer, server.lines.count > 1 {
+                Menu { LineMenuContent(server: server) } label: { Label("线路", systemImage: "bolt.fill") }
+                    .accessibilityLabel("切换线路")
+            }
+
+            AirPlayButton()
+                .frame(width: 32, height: 32)
+
+            Menu {
+                ServerMenuContent { isAddingServer = true }
+            } label: {
+                CachedImage(url: app.activeClient?.userImageURL) {
+                    Image(systemName: "person.crop.circle.fill").resizable().foregroundStyle(.secondary)
+                }
+                .frame(width: 28, height: 28)
+                .clipShape(.circle)
+            }
+            .accessibilityLabel("服务器：\(app.servers.activeServer?.displayName ?? "")")
+        }
+    }
+}
+#endif
 
 /// 线路切换菜单的内容（iOS 顶部栏与 Mac 工具栏共用）。
 private struct LineMenuContent: View {

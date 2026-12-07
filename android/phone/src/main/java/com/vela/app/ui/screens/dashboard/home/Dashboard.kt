@@ -1876,6 +1876,7 @@ fun Dashboard(
                             onNavigateToDownloads = onNavigateToDownloads,
                             onAddServer = onAddServer,
                             onItemClick = onNavigateToDetail,
+                            onPlayMediaId = onNavigateToPlayer,
                             onLogout = onLogout,
                             onProfileClick = { showAccountOverview = true },
                             onCategorySelected = { category ->

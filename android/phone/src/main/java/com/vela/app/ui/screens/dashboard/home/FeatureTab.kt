@@ -38,12 +38,15 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -172,6 +175,7 @@ fun FeatureTab(
     onNavigateToDownloads: () -> Unit = {},
     onAddServer: () -> Unit = {},
     onItemClick: (BaseItemDto) -> Unit = {},
+    onPlayMediaId: ((String) -> Unit)? = null,
     onLogout: () -> Unit = {},
     onProfileClick: () -> Unit = {},
     onCastButtonClick: () -> Unit = {},
@@ -212,7 +216,9 @@ fun FeatureTab(
     }
 
     val configuration = LocalConfiguration.current
-    val isPosterStyle = carouselStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER
+    val isWideScreen = configuration.screenWidthDp >= 600
+    val isPosterStyle = !isWideScreen && carouselStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER
+    var resolvingPlayItemId by remember { mutableStateOf<String?>(null) }
     val featuredRowState = remember(
         selectedCategory,
         carouselHeight,
@@ -224,9 +230,9 @@ fun FeatureTab(
         lazyListState = featuredRowState,
         snapPosition = SnapPosition.Center
     )
-    val imageCacheByItemId = remember(carouselStyle) { mutableStateMapOf<String, FeatureCardImages>() }
-    val preloadedItemIds = remember(carouselStyle) { mutableStateListOf<String>() }
-    var stableFeaturedItems by remember(selectedCategory, carouselStyle) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
+    val imageCacheByItemId = remember(isPosterStyle) { mutableStateMapOf<String, FeatureCardImages>() }
+    val preloadedItemIds = remember(isPosterStyle) { mutableStateListOf<String>() }
+    var stableFeaturedItems by remember(selectedCategory, isPosterStyle) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     val metadataQualifiedFeaturedItems = remember(featuredItems, isPosterStyle) {
         derivedStateOf {
             if (isPosterStyle) {
@@ -310,11 +316,12 @@ fun FeatureTab(
         configuration.screenWidthDp,
         configuration.screenHeightDp
     ) { mutableStateOf(false) }
-    val heroSizing = remember(configuration.screenHeightDp, carouselHeight, carouselStyle) {
+    val heroSizing = remember(configuration.screenHeightDp, configuration.screenWidthDp, carouselHeight, carouselStyle) {
         featureHeroSizing(
             heightMode = carouselHeight,
             screenHeight = configuration.screenHeightDp.dp,
-            artworkStyle = carouselStyle
+            artworkStyle = carouselStyle,
+            screenWidth = configuration.screenWidthDp.dp
         )
     }
     val screenWidth = configuration.screenWidthDp.dp
@@ -323,13 +330,7 @@ fun FeatureTab(
     val heroCardWidth = remember(screenWidth, heroSizing) {
         heroSizing.compactCardWidth(screenWidth)
     }
-    val portraitHorizontalPadding = remember(screenWidth, heroCardWidth, heroSizing) {
-        if (heroSizing.isPortraitPoster && heroCardWidth != null) {
-            ((screenWidth - heroCardWidth) / 2f).coerceAtLeast(16.dp)
-        } else {
-            heroSizing.carouselHorizontalPadding
-        }
-    }
+    val stageHorizontalPadding = heroSizing.carouselHorizontalPadding
     val centeredCardIndex by remember(featuredRowState) {
         derivedStateOf {
             val layoutInfo = featuredRowState.layoutInfo
@@ -642,15 +643,45 @@ fun FeatureTab(
         )
     }
 
+    val onPlayFeatured: (BaseItemDto) -> Unit = { item ->
+        val itemId = item.id
+        if (onPlayMediaId == null || itemId.isNullOrBlank()) {
+            onItemClick(item)
+        } else if (!item.type.equals("Series", ignoreCase = true)) {
+            onPlayMediaId(itemId)
+        } else if (resolvingPlayItemId == null) {
+            resolvingPlayItemId = itemId
+            switchLineScope.launch {
+                try {
+                    val targetId = withContext(Dispatchers.IO) {
+                        mediaRepository.getNextUpItems(seriesId = itemId, limit = 1)
+                            .getOrNull()
+                            ?.firstOrNull()
+                            ?.id
+                            ?: mediaRepository.getEpisodes(seriesId = itemId, limit = 1)
+                                .getOrNull()
+                                ?.firstOrNull()
+                                ?.id
+                    }
+                    if (!targetId.isNullOrBlank()) {
+                        onPlayMediaId(targetId)
+                    } else {
+                        onItemClick(item)
+                    }
+                } finally {
+                    resolvingPlayItemId = null
+                }
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        if (heroSizing.isPortraitPoster) {
-            // 竖版海报模式：顶部栏位于轮播上方（与 iOS 首页一致），不遮挡海报主体。
-            topBarContent(false)
-        }
+        // 统一由顶部栏承托分类 / 线路 / 投屏 / 头像，下方呈现对齐页边距的大圆角 Vela 影院展台。
+        topBarContent(false)
 
         Box(
             modifier = Modifier
@@ -663,9 +694,9 @@ fun FeatureTab(
                         state = featuredRowState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
-                            start = portraitHorizontalPadding,
+                            start = stageHorizontalPadding,
                             top = heroSizing.carouselTopPadding,
-                            end = portraitHorizontalPadding
+                            end = stageHorizontalPadding
                         ),
                         horizontalArrangement = Arrangement.spacedBy(heroSizing.carouselItemSpacing),
                         flingBehavior = featuredFlingBehavior
@@ -683,6 +714,9 @@ fun FeatureTab(
                                 verticalParallaxOffsetPx = verticalParallaxOffsetPx,
                                 images = cachedImages,
                                 onClick = { onItemClick(item) },
+                                onPlayClick = { onPlayFeatured(item) },
+                                isResolvingPlay = resolvingPlayItemId != null && resolvingPlayItemId == item.id,
+                                isWideScreen = isWideScreen,
                                 heroSizing = heroSizing,
                                 modifier = heroCardWidth?.let { Modifier.width(it) }
                                     ?: Modifier.fillParentMaxWidth(heroSizing.cardWidthFraction),
@@ -717,32 +751,14 @@ fun FeatureTab(
                     modifier = Modifier.padding(top = heroSizing.carouselTopPadding)
                 )
             }
-
-            if (!heroSizing.isPortraitPoster) {
-                Box(modifier = Modifier.align(Alignment.TopStart)) {
-                    topBarContent(true)
-                }
-            }
-
-            if (!heroSizing.isPortraitPoster && resolvedFeaturedItems.value.size > 1) {
-                val activeDot = centeredCardIndex % resolvedFeaturedItems.value.size
-                HeroPageIndicator(
-                    count = resolvedFeaturedItems.value.size,
-                    activeIndex = activeDot,
-                    onArtwork = true,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 8.dp)
-                )
-            }
         }
 
-        if (heroSizing.isPortraitPoster && resolvedFeaturedItems.value.size > 1) {
+        if (resolvedFeaturedItems.value.size > 1) {
             val activeDot = centeredCardIndex % resolvedFeaturedItems.value.size
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 4.dp),
+                    .padding(top = 10.dp, bottom = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 HeroPageIndicator(
@@ -1269,6 +1285,9 @@ private fun FeatureHeroCard(
     verticalParallaxOffsetPx: Float,
     images: FeatureCardImages?,
     onClick: () -> Unit,
+    onPlayClick: () -> Unit,
+    isResolvingPlay: Boolean,
+    isWideScreen: Boolean,
     heroSizing: FeatureHeroSizing,
     modifier: Modifier = Modifier,
     isAutoplayTrailersEnabled: Boolean = false,
@@ -1317,13 +1336,11 @@ private fun FeatureHeroCard(
     }
 
     val heroInteraction = remember { MutableInteractionSource() }
+    val playInteraction = remember { MutableInteractionSource() }
+    val detailInteraction = remember { MutableInteractionSource() }
     val backgroundColor = MaterialTheme.colorScheme.background
-    val cardElevation = if (isPortraitPoster) 10.dp else 0.dp
-    val cardBorder = if (isPortraitPoster) {
-        BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-    } else {
-        null
-    }
+    val cardElevation = 8.dp
+    val cardBorder = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f))
 
     val lowImageRequest = remember(context, lowBackdropUrl) {
         lowBackdropUrl?.takeIf { it.isNotBlank() }?.let { url ->
@@ -1367,10 +1384,19 @@ private fun FeatureHeroCard(
     val overlayGradient = remember(heroSizing.lowerGradientAlpha, heroSizing.bottomGradientAlpha) {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color.Black.copy(alpha = 0.18f),
-                0.50f to Color.Transparent,
-                0.78f to Color.Black.copy(alpha = heroSizing.lowerGradientAlpha),
+                0.0f to Color.Transparent,
+                0.28f to Color.Transparent,
+                0.60f to Color.Black.copy(alpha = heroSizing.lowerGradientAlpha),
                 1.0f to Color.Black.copy(alpha = heroSizing.bottomGradientAlpha)
+            )
+        )
+    }
+    val leadingScrimGradient = remember(isWideScreen) {
+        Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.0f to Color.Black.copy(alpha = if (isWideScreen) 0.62f else 0.30f),
+                0.65f to Color.Transparent,
+                1.0f to Color.Transparent
             )
         )
     }
@@ -1398,18 +1424,7 @@ private fun FeatureHeroCard(
         interactionSource = heroInteraction,
         modifier = modifier
             .fillMaxWidth()
-            .height(heroSizing.height)
-            .graphicsLayer {
-                if (isPortraitPoster) {
-                    val depth = centerDistanceFractionState.value.coerceIn(0f, 1f)
-                    val s = 1f - 0.065f * depth
-                    scaleX = s
-                    scaleY = s
-                    alpha = 1f - 0.18f * depth
-                    translationY = 6.dp.toPx() * depth
-                }
-            }
-            .velaPressScale(heroInteraction, pressedScale = 0.975f),
+            .height(heroSizing.height),
         shape = RoundedCornerShape(heroSizing.cardCornerRadius),
         border = cardBorder,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -1474,6 +1489,11 @@ private fun FeatureHeroCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(leadingScrimGradient)
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
                     .background(overlayGradient)
             )
             Box(
@@ -1524,7 +1544,7 @@ private fun FeatureHeroCard(
 
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(
                         horizontal = heroSizing.contentHorizontalPadding,
@@ -1533,13 +1553,10 @@ private fun FeatureHeroCard(
                     .graphicsLayer {
                         val influence = if (isCompactHero) 0f else centerDistanceFractionState.value.coerceIn(0f, 1f)
                         alpha = 1f - (0.35f * influence)
-                        val s = 1f - (0.05f * influence)
-                        scaleX = s
-                        scaleY = s
-                        translationY = 12f * influence
+                        translationY = 10f * influence
                     },
                 verticalArrangement = Arrangement.spacedBy(heroSizing.contentSpacing),
-                horizontalAlignment = Alignment.CenterHorizontally
+                horizontalAlignment = Alignment.Start
             ) {
                 if (logoImageRequest != null) {
                     var logoFailed by remember(logoUrl) { mutableStateOf(false) }
@@ -1551,30 +1568,31 @@ private fun FeatureHeroCard(
                                 itemName
                             ),
                             contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
                             onError = { logoFailed = true },
                             modifier = Modifier
                                 .height(heroSizing.logoHeight)
                                 .fillMaxWidth(heroSizing.logoWidthFraction)
                                 .graphicsLayer { alpha = logoAlpha }
                         )
-                    } else if (isPortraitPoster) {
+                    } else {
                         Text(
                             text = itemName,
-                            style = MaterialTheme.typography.titleLarge,
+                            style = if (isWideScreen) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
-                            textAlign = TextAlign.Center,
+                            textAlign = TextAlign.Start,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else if (isPortraitPoster) {
+                } else {
                     Text(
                         text = itemName,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = if (isWideScreen) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1585,8 +1603,99 @@ private fun FeatureHeroCard(
                     isCompactHero = isCompactHero,
                     metaAlpha = metaAlpha,
                     metaOffset = metaOffset,
-                    isPosterStyle = isPortraitPoster
+                    isPosterStyle = isPortraitPoster,
+                    horizontalAlignment = Alignment.Start
                 )
+
+                val overviewText = item.overview?.trim()?.takeIf { it.isNotEmpty() }
+                if (overviewText != null && (isWideScreen || isPortraitPoster)) {
+                    Text(
+                        text = overviewText,
+                        style = if (isWideScreen) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.84f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = if (isWideScreen) 480.dp else 360.dp)
+                    )
+                }
+
+                // Vela 影院展台「即点即播」操作坞：主按钮品牌强调色一键起播，次按钮半透玻璃态进入详情。
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 4.dp)
+                ) {
+                    Surface(
+                        onClick = onPlayClick,
+                        enabled = !isResolvingPlay,
+                        interactionSource = playInteraction,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.24f)),
+                        modifier = Modifier.velaPressScale(playInteraction, pressedScale = 0.94f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (isWideScreen) 18.dp else 15.dp,
+                                vertical = if (isWideScreen) 9.dp else 7.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isResolvingPlay) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.play),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = onClick,
+                        interactionSource = detailInteraction,
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.28f)),
+                        modifier = Modifier.velaPressScale(detailInteraction, pressedScale = 0.94f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(
+                                horizontal = if (isWideScreen) 16.dp else 13.dp,
+                                vertical = if (isWideScreen) 9.dp else 7.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.dashboard_more_info),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
             }
         }
     }

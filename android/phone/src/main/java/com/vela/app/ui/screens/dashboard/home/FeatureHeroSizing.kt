@@ -37,24 +37,23 @@ private fun FeatureHeroSizing.viewportWidth(screenWidth: Dp): Dp {
 }
 
 internal fun FeatureHeroSizing.compactCardWidth(screenWidth: Dp): Dp? {
-    if (!isCompact) return null
+    val viewportWidth = viewportWidth(screenWidth)
+    if (!isCompact) return viewportWidth.coerceAtLeast(240.dp)
 
     if (isPortraitPoster) {
         val maxPortraitWidth = height * (2f / 3f)
-        return (screenWidth * cardWidthFraction)
+        return (viewportWidth * cardWidthFraction)
             .coerceAtMost(maxPortraitWidth)
-            .coerceIn(180.dp, 310.dp)
+            .coerceIn(180.dp, 340.dp)
     }
 
-    val viewportWidth = viewportWidth(screenWidth)
     return (viewportWidth * cardWidthFraction)
         .coerceAtMost(height * 2.4f)
         .coerceAtMost(560.dp)
 }
 
 internal fun FeatureHeroSizing.initialCarouselIndex(infiniteStartIndex: Int): Int {
-    if (isPortraitPoster) return infiniteStartIndex
-    return if (isCompact && infiniteStartIndex > 0) infiniteStartIndex - 1 else infiniteStartIndex
+    return infiniteStartIndex
 }
 
 internal fun FeatureHeroSizing.initialCarouselScrollOffsetPx(
@@ -62,127 +61,53 @@ internal fun FeatureHeroSizing.initialCarouselScrollOffsetPx(
     cardWidth: Dp?,
     density: Density
 ): Int {
-    if (isPortraitPoster) return 0
-    if (!isCompact || cardWidth == null) return 0
-
-    return with(density) {
-        val availableWidth = viewportWidth(screenWidth)
-        val activeCardStart = if (availableWidth >= 520.dp) {
-            ((availableWidth - cardWidth) / 2f).coerceAtLeast(32.dp)
-        } else {
-            32.dp
-        }
-
-        (cardWidth + carouselItemSpacing - activeCardStart)
-            .roundToPx()
-            .coerceAtLeast(0)
-    }
+    return 0
 }
 
 internal fun featureHeroSizing(
     heightMode: String,
     screenHeight: Dp,
-    artworkStyle: String = Preferences.FEATURE_CAROUSEL_STYLE_POSTER
+    artworkStyle: String = Preferences.FEATURE_CAROUSEL_STYLE_POSTER,
+    screenWidth: Dp = 400.dp
 ): FeatureHeroSizing {
-    if (artworkStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER) {
-        val scale = when (heightMode) {
-            Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL -> 0.80f
-            Preferences.FEATURE_CAROUSEL_HEIGHT_MEDIUM -> 0.90f
-            else -> 1.0f
-        }
-        val baseHeight = (screenHeight * 0.44f).coerceIn(330.dp, 420.dp)
-        val posterHeight = baseHeight * scale
-        return FeatureHeroSizing(
-            height = posterHeight,
-            logoHeight = (58.dp * scale).coerceAtLeast(44.dp),
-            logoWidthFraction = 0.78f,
-            logoFallbackHeight = 24.dp,
-            contentHorizontalPadding = 16.dp,
-            contentVerticalPadding = 14.dp,
-            contentSpacing = 6.dp,
-            bottomFadeHeight = 40.dp,
-            lowerGradientAlpha = 0.36f,
-            bottomGradientAlpha = 0.78f,
-            bottomEdgeHeight = 0.dp,
-            bottomEdgeAlpha = 0f,
-            vignetteAlpha = 0.14f,
-            backdropParallaxMultiplier = 0f,
-            backdropScale = 1.0f,
-            cardWidthFraction = 0.64f,
-            cardCornerRadius = 26.dp,
-            carouselTopPadding = 6.dp,
-            carouselHorizontalPadding = 0.dp,
-            carouselItemSpacing = 12.dp,
-            isPortraitPoster = true
-        )
+    val isWideScreen = screenWidth >= 600.dp
+    val scale = when (heightMode) {
+        Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL -> 0.82f
+        Preferences.FEATURE_CAROUSEL_HEIGHT_MEDIUM -> 0.92f
+        else -> 1.0f
+    }
+    val horizontalMargin = if (isWideScreen) 24.dp else 16.dp
+    val usePortraitStage = !isWideScreen && artworkStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER
+
+    // Vela 影院展台（Framed Cinema Stage）：全画幅均以对齐页边距的大圆角画框呈现，
+    // 顶部栏稳定排布在画框上方，不遮挡影片画面并确保首屏下方内容自然露出。
+    val stageHeight = when {
+        isWideScreen -> (screenHeight * 0.46f).coerceIn(320.dp, 430.dp) * scale
+        usePortraitStage -> (screenHeight * 0.46f).coerceIn(340.dp, 420.dp) * scale
+        else -> (screenHeight * 0.34f).coerceIn(250.dp, 320.dp) * scale
     }
 
-    return when (heightMode) {
-        Preferences.FEATURE_CAROUSEL_HEIGHT_SMALL -> FeatureHeroSizing(
-            height = (screenHeight * 0.25f).coerceIn(180.dp, 260.dp),
-            logoHeight = 48.dp,
-            logoWidthFraction = 0.56f,
-            logoFallbackHeight = 22.dp,
-            contentHorizontalPadding = 16.dp,
-            contentVerticalPadding = 12.dp,
-            contentSpacing = 5.dp,
-            bottomFadeHeight = 24.dp,
-            lowerGradientAlpha = 0.24f,
-            bottomGradientAlpha = 0.38f,
-            bottomEdgeHeight = 16.dp,
-            bottomEdgeAlpha = 0.58f,
-            vignetteAlpha = 0.10f,
-            backdropParallaxMultiplier = 0f,
-            backdropScale = 1.03f,
-            cardWidthFraction = 0.80f,
-            cardCornerRadius = 26.dp,
-            carouselTopPadding = 108.dp,
-            carouselHorizontalPadding = 0.dp,
-            carouselItemSpacing = 10.dp
-        )
-        Preferences.FEATURE_CAROUSEL_HEIGHT_MEDIUM -> FeatureHeroSizing(
-            height = (screenHeight * 0.48f).coerceIn(320.dp, 520.dp),
-            logoHeight = 76.dp,
-            logoWidthFraction = 0.72f,
-            logoFallbackHeight = 26.dp,
-            contentHorizontalPadding = 16.dp,
-            contentVerticalPadding = 16.dp,
-            contentSpacing = 6.dp,
-            bottomFadeHeight = 46.dp,
-            lowerGradientAlpha = 0.28f,
-            bottomGradientAlpha = 0.46f,
-            bottomEdgeHeight = 22.dp,
-            bottomEdgeAlpha = 0.64f,
-            vignetteAlpha = 0.22f,
-            backdropParallaxMultiplier = 0.58f,
-            backdropScale = 1.0f,
-            cardWidthFraction = 1f,
-            cardCornerRadius = 0.dp,
-            carouselTopPadding = 0.dp,
-            carouselHorizontalPadding = 0.dp,
-            carouselItemSpacing = 0.dp
-        )
-        else -> FeatureHeroSizing(
-            height = (screenHeight * 0.72f).coerceIn(480.dp, 760.dp),
-            logoHeight = 96.dp,
-            logoWidthFraction = 0.82f,
-            logoFallbackHeight = 30.dp,
-            contentHorizontalPadding = 18.dp,
-            contentVerticalPadding = 18.dp,
-            contentSpacing = 8.dp,
-            bottomFadeHeight = 64.dp,
-            lowerGradientAlpha = 0.48f,
-            bottomGradientAlpha = 0.72f,
-            bottomEdgeHeight = 18.dp,
-            bottomEdgeAlpha = 0.72f,
-            vignetteAlpha = 0.32f,
-            backdropParallaxMultiplier = 0.40f,
-            backdropScale = 1.14f,
-            cardWidthFraction = 1f,
-            cardCornerRadius = 0.dp,
-            carouselTopPadding = 0.dp,
-            carouselHorizontalPadding = 0.dp,
-            carouselItemSpacing = 0.dp
-        )
-    }
+    return FeatureHeroSizing(
+        height = stageHeight,
+        logoHeight = (if (isWideScreen) 72.dp else 54.dp) * scale,
+        logoWidthFraction = if (isWideScreen) 0.56f else 0.72f,
+        logoFallbackHeight = if (isWideScreen) 28.dp else 24.dp,
+        contentHorizontalPadding = if (isWideScreen) 26.dp else 18.dp,
+        contentVerticalPadding = if (isWideScreen) 22.dp else 16.dp,
+        contentSpacing = if (isWideScreen) 8.dp else 6.dp,
+        bottomFadeHeight = if (isWideScreen) 72.dp else 52.dp,
+        lowerGradientAlpha = 0.38f,
+        bottomGradientAlpha = 0.86f,
+        bottomEdgeHeight = 0.dp,
+        bottomEdgeAlpha = 0f,
+        vignetteAlpha = 0.14f,
+        backdropParallaxMultiplier = 0f,
+        backdropScale = 1.0f,
+        cardWidthFraction = 1f,
+        cardCornerRadius = if (isWideScreen) 26.dp else 22.dp,
+        carouselTopPadding = 4.dp,
+        carouselHorizontalPadding = horizontalMargin,
+        carouselItemSpacing = if (isWideScreen) 16.dp else 12.dp,
+        isPortraitPoster = usePortraitStage
+    )
 }
