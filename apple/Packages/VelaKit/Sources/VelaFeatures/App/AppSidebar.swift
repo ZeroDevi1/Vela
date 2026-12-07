@@ -76,15 +76,11 @@ struct SidebarPanel: View {
         .sheet(isPresented: $isAddingServer) { AddServerView() }
     }
 
-    @ViewBuilder
     private func navRow(_ tab: AppTab, _ title: String, _ symbol: String, count: Int? = nil) -> some View {
-        let label = Label(title, systemImage: symbol)
+        // macOS List(selection:) 要求 .tag 位于行最外层；.badge(0) 会自动隐藏角标。
+        Label(title, systemImage: symbol)
+            .badge(max(0, count ?? 0))
             .tag(tab)
-        if let count, count > 0 {
-            label.badge(count)
-        } else {
-            label
-        }
     }
 }
 
