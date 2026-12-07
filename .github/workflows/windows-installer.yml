@@ -86,7 +86,7 @@ jobs:
           }
           if (-not (Test-Path $iscc)) { throw "未找到 Inno Setup 编译器 ISCC.exe" }
           $publish = (Resolve-Path artifacts/Vela-win-x64).Path
-          $outDir = (New-Item -ItemType Directory -Force -Path artifacts/release).Path
+          $outDir = (New-Item -ItemType Directory -Force -Path artifacts/release).FullName
           & $iscc "/DAppVersion=${{ steps.version.outputs.value }}" "/DAppPublishDir=$publish" "/DOutputDir=$outDir" installer/Vela.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup 安装包构建失败：$LASTEXITCODE" }
 
@@ -96,7 +96,9 @@ jobs:
           $publish = (Resolve-Path artifacts/Vela-win-x64).Path
           dotnet build installer/Vela.Installer.wixproj -c Release -p:ProductVersion=${{ steps.version.outputs.core }} "-p:AppPublishDir=$publish"
           if ($LASTEXITCODE -ne 0) { throw "MSI 构建失败：$LASTEXITCODE" }
-          Copy-Item "installer/bin/Release/Vela-${{ steps.version.outputs.core }}-win-x64.msi" "artifacts/release/Vela-${{ steps.version.outputs.value }}-win-x64.msi" -Force
+          $msi = Get-ChildItem "installer/bin" -Recurse -Filter "Vela-*.msi" | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+          if (-not $msi) { throw "未找到生成的 MSI 安装包" }
+          Copy-Item $msi.FullName "artifacts/release/Vela-${{ steps.version.outputs.value }}-win-x64.msi" -Force
 
       - name: Build Portable ZIP & SHA256SUMS
         shell: pwsh

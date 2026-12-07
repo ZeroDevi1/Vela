@@ -1,4 +1,4 @@
-; Vela for Windows Inno Setup 安装程序脚本（生成 Vela-{version}-win-x64-Setup.exe）
+﻿; Vela for Windows Inno Setup 安装程序脚本（生成 Vela-{version}-win-x64-Setup.exe）
 ; 默认按当前用户安装到 %LocalAppData%\Programs\Vela（免 UAC 提权），安装时也允许切换为所有用户。
 
 #ifndef AppVersion
@@ -25,8 +25,8 @@ AppUpdatesURL=https://github.com/ZeroDevi1/Vela/releases
 DefaultDirName={autopf}\Vela
 DefaultGroupName=Vela
 DisableProgramGroupPage=yes
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutputDir}
@@ -51,8 +51,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut / 创建桌面快�
 Source: "{#AppPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Vela"; Filename: "{app}\Vela.App.exe"; IconFilename: "{app}\Assets\vela-app.ico"
-Name: "{autodesktop}\Vela"; Filename: "{app}\Vela.App.exe"; IconFilename: "{app}\Assets\vela-app.ico"; Tasks: desktopicon
+Name: "{autoprograms}\Vela"; Filename: "{app}\Vela.App.exe"
+Name: "{autodesktop}\Vela"; Filename: "{app}\Vela.App.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Vela.App.exe"; Description: "Launch Vela / 立即启动 Vela"; Flags: nowait postinstall skipifsilent
