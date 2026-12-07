@@ -23,6 +23,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -49,6 +51,7 @@ import com.vela.app.ui.screens.cast.CastPlayback
 import com.vela.app.ui.screens.cast.loadCastPlaybackData
 import com.vela.app.ui.components.common.ScreenCastButton
 import com.vela.shared.ui.components.common.*
+import com.vela.shared.ui.theme.LocalPosterDisplayPrefs
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.MediaStream
 import com.vela.data.model.HomeLibrarySectionData
@@ -1233,6 +1236,18 @@ fun Dashboard(
         .collectAsStateWithLifecycle(
             initialValue = preferences.isNextUpEnabled()
         )
+    val hideWatchedEnabled by preferences.HideWatchedEnabled()
+        .collectAsStateWithLifecycle(
+            initialValue = preferences.isHideWatchedEnabled()
+        )
+    val useEpisodeImagesEnabled by preferences.UseEpisodeImagesEnabled()
+        .collectAsStateWithLifecycle(
+            initialValue = preferences.isUseEpisodeImagesEnabled()
+        )
+    val showContinuePlayButton by preferences.ShowContinuePlayButtonEnabled()
+        .collectAsStateWithLifecycle(
+            initialValue = preferences.isShowContinuePlayButtonEnabled()
+        )
     val seerrStudiosEnabled by preferences.SeerrStudiosEnabled()
         .collectAsStateWithLifecycle(
             initialValue = preferences.isSeerrStudiosEnabled()
@@ -1970,6 +1985,9 @@ fun Dashboard(
                             totalCount = continueWatchingTotalCount,
                             isLoading = continueWatchingQuery.isLoading && ContinueWatchingItems.isEmpty(),
                             error = if (continueWatchingQuery.isError) continueWatchingQuery.error else null,
+                            useEpisodeImages = useEpisodeImagesEnabled,
+                            showPlayButton = showContinuePlayButton,
+                            onPlayClick = { item -> item.id?.let(onNavigateToPlayer) },
                             onViewAllClick = {
                                 onNavigateToViewAll("ALL", RESUME_VIEW_ALL_PARENT_ID, continueWatchingTitle)
                             },
@@ -2003,6 +2021,9 @@ fun Dashboard(
                             totalCount = nextUpTotalCount,
                             isLoading = nextUpQuery.isLoading && NextUpItems.isEmpty(),
                             error = if (nextUpQuery.isError) nextUpQuery.error else null,
+                            useEpisodeImages = useEpisodeImagesEnabled,
+                            showPlayButton = showContinuePlayButton,
+                            onPlayClick = { item -> item.id?.let(onNavigateToPlayer) },
                             onViewAllClick = {
                                 onNavigateToViewAll("ALL", NEXT_UP_VIEW_ALL_PARENT_ID, nextUpTitle)
                             },
@@ -2032,8 +2053,15 @@ fun Dashboard(
                             items = libraries,
                             key = { index, section -> section.libraryId.ifBlank { "library_$index" } }
                         ) { _, section ->
+                            val filteredSection = remember(section, hideWatchedEnabled) {
+                                if (!hideWatchedEnabled) {
+                                    section
+                                } else {
+                                    section.copy(items = section.items.filter { it.userData?.played != true })
+                                }
+                            }
                             BurstLibrarySection(
-                                section = section,
+                                section = filteredSection,
                                 mediaRepository = mediaRepository,
                                 disablePosterEnhancers = disablePosterEnhancers,
                                 onItemClick = onNavigateToDetail,
@@ -2751,6 +2779,9 @@ private fun ContinueWatchingSection(
     totalCount: Int = items.size,
     isLoading: Boolean,
     error: String?,
+    useEpisodeImages: Boolean = true,
+    showPlayButton: Boolean = false,
+    onPlayClick: ((BaseItemDto) -> Unit)? = null,
     onViewAllClick: (() -> Unit)? = null,
     onItemClick: (BaseItemDto) -> Unit = {}
 ) {
@@ -2816,11 +2847,17 @@ private fun ContinueWatchingSection(
                         val item = items.getOrNull(index)
                         if (item != null) {
                             val stableOnClick = remember(item.id) { { onItemClick(item) } }
+                            val stableOnPlay = remember(item.id, onPlayClick) {
+                                onPlayClick?.let { handler -> { handler(item) } }
+                            }
 
                             Box {
                                 ContinueWatchingCard(
                                     item = item,
                                     mediaRepository = mediaRepository,
+                                    useEpisodeImages = useEpisodeImages,
+                                    showPlayButton = showPlayButton,
+                                    onPlayClick = stableOnPlay,
                                     onClick = stableOnClick
                                 )
                             }
@@ -2869,6 +2906,9 @@ private fun ContinueWatchingSection(
 private fun ContinueWatchingCard(
     item: BaseItemDto,
     mediaRepository: MediaRepository,
+    useEpisodeImages: Boolean = true,
+    showPlayButton: Boolean = false,
+    onPlayClick: (() -> Unit)? = null,
     onClick: () -> Unit = {}
 ) {
     val stableItem = remember(item.id, item.userData) { StableBaseItem.from(item) }
@@ -2957,13 +2997,14 @@ private fun ContinueWatchingCard(
             Box(
                 modifier = Modifier.fillMaxSize()
             ) {
+                val preferEpisodeThumb = useEpisodeImages && stableItem.type == "Episode"
                 ImageLoader(
                     itemId = stableItem.id,
                     seriesId = stableItem.seriesId,
-                    imageType = "Thumb",
-                    fallbackImageType = "Backdrop",
-                    extraFallbackImageTypes = listOf("Primary"),
-                    preferSeriesIdForThumbBackdrop = true,
+                    imageType = if (preferEpisodeThumb) "Primary" else "Thumb",
+                    fallbackImageType = if (preferEpisodeThumb) "Thumb" else "Backdrop",
+                    extraFallbackImageTypes = if (preferEpisodeThumb) listOf("Backdrop") else listOf("Primary"),
+                    preferSeriesIdForThumbBackdrop = !preferEpisodeThumb,
                     allowRgb565 = false,
                     contentDescription = stableItem.name,
                     modifier = Modifier.fillMaxSize(),
@@ -2975,6 +3016,30 @@ private fun ContinueWatchingCard(
                     itemType = stableItem.type, // Pass item type for proper episode handling
                     imageTag = null
                 )
+
+                if (showPlayButton && onPlayClick != null) {
+                    val playInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = onPlayClick,
+                        interactionSource = playInteraction,
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.58f),
+                        contentColor = Color.White,
+                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(40.dp)
+                            .velaPressScale(playInteraction, pressedScale = 0.90f)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.play),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
 
                 remainingText.takeIf { it.isNotBlank() }?.let { text ->
                     PosterTextBadge(
@@ -3298,6 +3363,7 @@ internal fun LibraryItemCard(
                     }
                 }
 
+                val posterPrefs = LocalPosterDisplayPrefs.current
                 if (!watchedFeedStyle && (isFullyWatched || (episodeCount == null && stableItem.isWatched))) {
                     WatchedIndicatorBadge(
                         modifier = Modifier
@@ -3306,19 +3372,54 @@ internal fun LibraryItemCard(
                     )
                 }
 
+                val communityRating = item.communityRating
+                if (!useWatchedSeriesBadge && posterPrefs.showRating && communityRating != null && communityRating > 0f) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.68f),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.2f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = Color(0xFFFFD54F),
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f", communityRating),
+                                fontSize = 10.sp,
+                                lineHeight = 10.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
             }
         }
 
+        val titlePrefs = LocalPosterDisplayPrefs.current
+        val titleAlignment = if (titlePrefs.titleAlignStart) TextAlign.Start else TextAlign.Center
+        val columnAlignment = if (titlePrefs.titleAlignStart) Alignment.Start else Alignment.CenterHorizontally
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(titleAreaHeight)
                 .padding(top = titleTopPadding, start = 4.dp, end = 4.dp),
-            contentAlignment = Alignment.TopCenter
+            contentAlignment = if (titlePrefs.titleAlignStart) Alignment.TopStart else Alignment.TopCenter
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                horizontalAlignment = columnAlignment
             ) {
                 Text(
                     text = displayName,
@@ -3328,7 +3429,7 @@ internal fun LibraryItemCard(
                     maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis,
                     lineHeight = titleLineHeight,
-                    textAlign = TextAlign.Center,
+                    textAlign = titleAlignment,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -3341,7 +3442,7 @@ internal fun LibraryItemCard(
                         lineHeight = metadataLineHeight,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
+                        textAlign = titleAlignment,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

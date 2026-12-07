@@ -35,6 +35,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import com.vela.app.locale.AppLanguageManager
 import com.vela.app.theme.AppThemeManager
+import com.vela.shared.ui.theme.PosterDisplayPrefs
 import com.vela.shared.ui.theme.VelaTheme
 import com.vela.app.ui.navigation.AppNavigation
 import com.vela.app.ui.splash.SplashScreen
@@ -150,13 +151,45 @@ class VelaActivity : ComponentActivity() {
             val themeMode by preferences.ThemeMode().collectAsStateWithLifecycle(
                 initialValue = initialThemeMode
             )
+            val dynamicColorEnabled by preferences.DynamicColorEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isDynamicColorEnabled()
+            )
+            val posterTitleAlignment by preferences.PosterTitleAlignment().collectAsStateWithLifecycle(
+                initialValue = preferences.getPosterTitleAlignment()
+            )
+            val showPosterRating by preferences.ShowPosterRatingEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isShowPosterRatingEnabled()
+            )
+            val showPlayedMark by preferences.ShowPlayedMarkEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isShowPlayedMarkEnabled()
+            )
+            val showUnplayedCount by preferences.ShowUnplayedCountEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isShowUnplayedCountEnabled()
+            )
+            val posterDisplayPrefs = remember(
+                posterTitleAlignment,
+                showPosterRating,
+                showPlayedMark,
+                showUnplayedCount
+            ) {
+                PosterDisplayPrefs(
+                    titleAlignStart = posterTitleAlignment == Preferences.POSTER_TITLE_ALIGN_START,
+                    showRating = showPosterRating,
+                    showPlayedMark = showPlayedMark,
+                    showUnplayedCount = showUnplayedCount
+                )
+            }
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (themeMode) {
                 Preferences.THEME_MODE_LIGHT -> false
                 Preferences.THEME_MODE_DARK -> true
                 else -> systemDark
             }
-            VelaTheme(darkTheme = darkTheme) {
+            VelaTheme(
+                darkTheme = darkTheme,
+                dynamicColor = dynamicColorEnabled,
+                posterDisplayPrefs = posterDisplayPrefs
+            ) {
                 val initialSessionSnapshot = startupSessionSnapshot
                 LaunchedEffect(initialSessionSnapshot != null) {
                     if (initialSessionSnapshot != null) {

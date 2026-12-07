@@ -119,14 +119,15 @@ fun PlayerSettingsScreen(
     val context = LocalContext.current
     val viewModel: PlayerSettingsViewModel = viewModel { PlayerSettingsViewModel(context) }
     val uiState by viewModel.uiState.collectAsState()
-    val decodingColor = Color(0xFF3B82F6)
-    val transcodingColor = Color(0xFF8B5CF6)
-    val videoColor = Color(0xFFF97316)
-    val gesturesColor = Color(0xFF14B8A6)
-    val seekingColor = Color(0xFFEF4444)
-    val performanceColor = Color(0xFF22C55E)
-    val cacheColor = Color(0xFF06B6D4)
-    val renderingColor = Color(0xFFF59E0B)
+    val scheme = MaterialTheme.colorScheme
+    val decodingColor = scheme.primary
+    val transcodingColor = scheme.tertiary
+    val videoColor = scheme.primary
+    val gesturesColor = scheme.secondary
+    val seekingColor = scheme.primary
+    val performanceColor = scheme.tertiary
+    val cacheColor = scheme.secondary
+    val renderingColor = scheme.primary
 
     Scaffold(
         topBar = {
@@ -782,8 +783,8 @@ fun SubtitleSettingsScreen(
 ) {
     val context = LocalContext.current
     val playerPreferences = remember { PlayerPreferences(context) }
-    val subtitleAccent = Color(0xFF6366F1)
-    val positionAccent = Color(0xFF0EA5E9)
+    val subtitleAccent = MaterialTheme.colorScheme.primary
+    val positionAccent = MaterialTheme.colorScheme.tertiary
 
     var textScaleHundredths by remember {
         mutableIntStateOf((playerPreferences.getSubtitleScale() * 100f).roundToInt())
@@ -993,7 +994,7 @@ private fun SectionLabel(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.labelLarge,
-        color = Color(0xFF8B93B8),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 20.dp, top = 8.dp, bottom = 4.dp)
     )
 }
@@ -1035,19 +1036,7 @@ internal fun SwitchSettingsItem(
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
-                enabled = enabled,
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color.White,
-                    checkedTrackColor = accentColor,
-                    checkedBorderColor = accentColor,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.outline,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                    disabledCheckedThumbColor = Color.White.copy(alpha = 0.7f),
-                    disabledCheckedTrackColor = accentColor.copy(alpha = 0.45f),
-                    disabledUncheckedThumbColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                    disabledUncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                )
+                enabled = enabled
             )
         }
     )
@@ -1115,7 +1104,7 @@ private fun BaseSettingsItem(
             tint = when {
                 isDestructive -> MaterialTheme.colorScheme.error
                 !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-                else -> Color(0xFFD0D4E4)
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
             },
             modifier = Modifier.size(22.dp)
         )

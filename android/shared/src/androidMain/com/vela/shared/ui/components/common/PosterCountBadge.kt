@@ -17,13 +17,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vela.shared.ui.theme.LocalPosterDisplayPrefs
 
 @Composable
 fun PosterCountBadge(
     count: Int,
     modifier: Modifier = Modifier
 ) {
-    if (count <= 0) return
+    if (count <= 0 || !LocalPosterDisplayPrefs.current.showUnplayedCount) return
 
     val badgeSize = if (count >= 100) 24.dp else 20.dp
     val displayCount = if (count >= 100) "99+" else count.toString()

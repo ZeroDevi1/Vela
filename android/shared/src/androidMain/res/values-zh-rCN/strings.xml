@@ -1616,4 +1616,26 @@
     <string name="detail_director_label">导演：</string>
     <string name="detail_creator_label">创作者：</string>
     <string name="detail_season_number">第 %1$d 季</string>
+    <string name="settings_dynamic_color">跟随壁纸动态配色</string>
+    <string name="settings_dynamic_color_subtitle">根据系统壁纸生成 Material You 主题色</string>
+    <string name="settings_status_connected">已连接</string>
+    <string name="settings_status_disconnected">未连接</string>
+    <string name="interface_hide_watched">隐藏已观看项目</string>
+    <string name="interface_hide_watched_subtitle">首页轮播与最近添加分区隐藏已看完的条目</string>
+    <string name="interface_use_episode_images">使用“集”图片</string>
+    <string name="interface_use_episode_images_subtitle">继续观看与接下来卡片优先显示单集截图</string>
+    <string name="interface_show_continue_play_button">显示播放按钮</string>
+    <string name="interface_show_continue_play_button_subtitle">继续观看卡片叠加快捷播放按钮，点击直接续播</string>
+    <string name="interface_section_poster">海报偏好</string>
+    <string name="interface_poster_title_alignment">名称对齐方式</string>
+    <string name="interface_poster_title_align_center">居中</string>
+    <string name="interface_poster_title_align_start">左对齐</string>
+    <string name="interface_show_poster_rating">显示社区评分</string>
+    <string name="interface_show_played_mark">显示已播放标记</string>
+    <string name="interface_show_unplayed_count">显示剩余播放数量</string>
+    <string name="interface_section_detail">详情页</string>
+    <string name="interface_detail_show_cast">显示演职人员</string>
+    <string name="interface_detail_show_media_info">显示媒体信息</string>
+    <string name="interface_detail_show_external_links">显示外部链接</string>
+    <string name="interface_detail_show_similar">显示类似作品</string>
 </resources>

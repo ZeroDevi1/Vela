@@ -9,7 +9,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -93,10 +95,22 @@ private val LightColorScheme = lightColorScheme(
     surfaceContainerHighest = VelaLightSurfaceContainerHighest
 )
 
+/** 全端对齐的海报与角标显示偏好；经由主题边界注入，避免列表逐层透传参数。 */
+@Immutable
+data class PosterDisplayPrefs(
+    val titleAlignStart: Boolean = false,
+    val showRating: Boolean = true,
+    val showPlayedMark: Boolean = true,
+    val showUnplayedCount: Boolean = true
+)
+
+val LocalPosterDisplayPrefs = compositionLocalOf { PosterDisplayPrefs() }
+
 @Composable
 fun VelaTheme(
     darkTheme: Boolean = true,
     dynamicColor: Boolean = false,
+    posterDisplayPrefs: PosterDisplayPrefs = PosterDisplayPrefs(),
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -119,8 +133,11 @@ fun VelaTheme(
         }
     }
 
-    // Motion 与其余 M3 token 在同一主题边界提供，组件和页面只消费语义规格。
-    CompositionLocalProvider(LocalVelaMotion provides VelaMotion) {
+    // Motion、海报显示偏好与其余 M3 token 在同一主题边界提供，组件和页面只消费语义规格。
+    CompositionLocalProvider(
+        LocalVelaMotion provides VelaMotion,
+        LocalPosterDisplayPrefs provides posterDisplayPrefs
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = VelaTypography,

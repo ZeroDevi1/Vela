@@ -3,6 +3,7 @@ package com.vela.app.ui.screens.dashboard.settings
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,7 +22,9 @@ import com.vela.shared.R
 // 与 iOS「播放设置 / 播放手势 / 界面偏好」中 Android 原来缺少的项（见 iOS 仓库 docs/PLAN.md 第 4.3 节对照表）。
 // 设置直接读写 PlayerBehaviorPreferences，播放器在下次读取时生效（多数在下一次进入播放器时）。
 
-private val behaviorColor = Color(0xFF6366F1)
+private val behaviorColor: Color
+    @Composable
+    get() = MaterialTheme.colorScheme.primary
 
 @Composable
 private fun rememberBehaviorPreferences(): PlayerBehaviorPreferences {

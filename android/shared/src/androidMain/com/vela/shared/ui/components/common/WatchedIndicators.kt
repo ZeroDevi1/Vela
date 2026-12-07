@@ -24,12 +24,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.vela.shared.R
+import com.vela.shared.ui.theme.LocalPosterDisplayPrefs
 import com.vela.shared.ui.theme.velaMotion
 
 @Composable
 fun WatchedIndicatorBadge(
     modifier: Modifier = Modifier
 ) {
+    if (!LocalPosterDisplayPrefs.current.showPlayedMark) return
     Surface(
         modifier = modifier.size(20.dp),
         shape = RoundedCornerShape(10.dp),

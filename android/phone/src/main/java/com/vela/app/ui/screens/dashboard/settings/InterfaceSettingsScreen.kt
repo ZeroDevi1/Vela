@@ -14,11 +14,21 @@ import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Business
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Filter9Plus
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Recommend
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,6 +101,28 @@ fun InterfaceSettingsScreen(
         .collectAsStateWithLifecycle(initialValue = preferences.isSeerrStudiosEnabled())
     val seerrNetworksEnabled by preferences.SeerrNetworksEnabled()
         .collectAsStateWithLifecycle(initialValue = preferences.isSeerrNetworksEnabled())
+    val hideWatchedEnabled by preferences.HideWatchedEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isHideWatchedEnabled())
+    val useEpisodeImagesEnabled by preferences.UseEpisodeImagesEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isUseEpisodeImagesEnabled())
+    val showContinuePlayButtonEnabled by preferences.ShowContinuePlayButtonEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isShowContinuePlayButtonEnabled())
+    val posterTitleAlignment by preferences.PosterTitleAlignment()
+        .collectAsStateWithLifecycle(initialValue = preferences.getPosterTitleAlignment())
+    val showPosterRatingEnabled by preferences.ShowPosterRatingEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isShowPosterRatingEnabled())
+    val showPlayedMarkEnabled by preferences.ShowPlayedMarkEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isShowPlayedMarkEnabled())
+    val showUnplayedCountEnabled by preferences.ShowUnplayedCountEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isShowUnplayedCountEnabled())
+    val detailShowCastEnabled by preferences.DetailShowCastEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isDetailShowCastEnabled())
+    val detailShowMediaInfoEnabled by preferences.DetailShowMediaInfoEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isDetailShowMediaInfoEnabled())
+    val detailShowExternalLinksEnabled by preferences.DetailShowExternalLinksEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isDetailShowExternalLinksEnabled())
+    val detailShowSimilarEnabled by preferences.DetailShowSimilarEnabled()
+        .collectAsStateWithLifecycle(initialValue = preferences.isDetailShowSimilarEnabled())
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -228,6 +260,48 @@ fun InterfaceSettingsScreen(
                                 }
                             )
                         }
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_hide_watched),
+                                subtitle = stringResource(R.string.interface_hide_watched_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.VisibilityOff,
+                                trailing = {
+                                    Switch(
+                                        checked = hideWatchedEnabled,
+                                        onCheckedChange = preferences::setHideWatchedEnabled
+                                    )
+                                }
+                            )
+                        }
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_use_episode_images),
+                                subtitle = stringResource(R.string.interface_use_episode_images_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.Image,
+                                trailing = {
+                                    Switch(
+                                        checked = useEpisodeImagesEnabled,
+                                        onCheckedChange = preferences::setUseEpisodeImagesEnabled
+                                    )
+                                }
+                            )
+                        }
+                        add {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_show_continue_play_button),
+                                subtitle = stringResource(R.string.interface_show_continue_play_button_subtitle),
+                                subtitleMaxLines = 2,
+                                icon = Icons.Rounded.PlayCircle,
+                                trailing = {
+                                    Switch(
+                                        checked = showContinuePlayButtonEnabled,
+                                        onCheckedChange = preferences::setShowContinuePlayButtonEnabled
+                                    )
+                                }
+                            )
+                        }
                     }
                 )
             }
@@ -274,6 +348,119 @@ fun InterfaceSettingsScreen(
                             }
                         }
                     }
+                )
+            }
+
+            item {
+                SettingsGroup(
+                    title = stringResource(R.string.interface_section_poster),
+                    dividerInset = 72.dp,
+                    rows = listOf(
+                        {
+                            SegmentedSettingRow(
+                                label = stringResource(R.string.interface_poster_title_alignment),
+                                options = listOf(
+                                    Preferences.POSTER_TITLE_ALIGN_CENTER to stringResource(R.string.interface_poster_title_align_center),
+                                    Preferences.POSTER_TITLE_ALIGN_START to stringResource(R.string.interface_poster_title_align_start)
+                                ),
+                                selectedKey = posterTitleAlignment,
+                                onSelect = preferences::setPosterTitleAlignment
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_show_poster_rating),
+                                icon = Icons.Rounded.Star,
+                                trailing = {
+                                    Switch(
+                                        checked = showPosterRatingEnabled,
+                                        onCheckedChange = preferences::setShowPosterRatingEnabled
+                                    )
+                                }
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_show_played_mark),
+                                icon = Icons.Rounded.CheckCircle,
+                                trailing = {
+                                    Switch(
+                                        checked = showPlayedMarkEnabled,
+                                        onCheckedChange = preferences::setShowPlayedMarkEnabled
+                                    )
+                                }
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_show_unplayed_count),
+                                icon = Icons.Rounded.Filter9Plus,
+                                trailing = {
+                                    Switch(
+                                        checked = showUnplayedCountEnabled,
+                                        onCheckedChange = preferences::setShowUnplayedCountEnabled
+                                    )
+                                }
+                            )
+                        }
+                    )
+                )
+            }
+
+            item {
+                SettingsGroup(
+                    title = stringResource(R.string.interface_section_detail),
+                    dividerInset = 72.dp,
+                    rows = listOf(
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_detail_show_cast),
+                                icon = Icons.Rounded.Groups,
+                                trailing = {
+                                    Switch(
+                                        checked = detailShowCastEnabled,
+                                        onCheckedChange = preferences::setDetailShowCastEnabled
+                                    )
+                                }
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_detail_show_media_info),
+                                icon = Icons.Rounded.Info,
+                                trailing = {
+                                    Switch(
+                                        checked = detailShowMediaInfoEnabled,
+                                        onCheckedChange = preferences::setDetailShowMediaInfoEnabled
+                                    )
+                                }
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_detail_show_external_links),
+                                icon = Icons.Rounded.Link,
+                                trailing = {
+                                    Switch(
+                                        checked = detailShowExternalLinksEnabled,
+                                        onCheckedChange = preferences::setDetailShowExternalLinksEnabled
+                                    )
+                                }
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.interface_detail_show_similar),
+                                icon = Icons.Rounded.Recommend,
+                                trailing = {
+                                    Switch(
+                                        checked = detailShowSimilarEnabled,
+                                        onCheckedChange = preferences::setDetailShowSimilarEnabled
+                                    )
+                                }
+                            )
+                        }
+                    )
                 )
             }
 

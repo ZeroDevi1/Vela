@@ -8,8 +8,8 @@ Vela is a dark-first personal media client. The interface should feel cinematic 
 
 ## Color roles
 
-- Brand source: `branding/vela/` (`#1565C0`, `#64B5F6`, `#7C4DFF`, near-black `#05070B`).
-- Runtime source: `shared/src/androidMain/com/vela/shared/ui/theme/Color.kt`.
+- Brand source: `branding/vela/` (`#1565C0`, `#64B5F6`, `#7C4DFF`, near-black `#05070B`), shared across Android / Apple / Windows (see `../specs/brand-and-tokens.md`).
+- Runtime source: `shared/src/androidMain/com/vela/shared/ui/theme/Color.kt` (MD3 tonal derivation; optional Dynamic Color on Android 12+, default off to keep brand identity).
 - Pages consume `MaterialTheme.colorScheme`; do not add local near-duplicate background, card, text, or accent constants.
 - Use `primary` for the main action and focus, `secondaryContainer` for selected navigation, `tertiaryContainer` for non-blocking warnings, and `error` only for destructive or failed states.
 - Express elevation with `surfaceContainerLowest` through `surfaceContainerHighest`, not arbitrary black/gray values.
@@ -23,7 +23,7 @@ Vela is a dark-first personal media client. The interface should feel cinematic 
 ## Layout and navigation
 
 - Use `Scaffold` as the owner of system insets and bottom navigation padding. Nested screens must not reserve guessed bottom-bar heights.
-- Compact windows use the M3 Expressive `ShortNavigationBar` (64 dp, pill indicator, default item colors); larger layouts may move to adaptive navigation when the existing navigation stack is migrated.
+- Compact windows (`< 600 dp`) use the M3 Expressive `ShortNavigationBar` (64 dp, pill indicator, scroll-hide); medium windows (`600–839 dp`) switch to `NavigationRail`, and expanded windows (`>= 840 dp`) use a permanent navigation drawer that directly exposes Discover and Subscriptions.
 - Keep page content edge-to-edge only when imagery benefits from it. Text and controls use a 16 dp horizontal baseline and 8 dp spacing rhythm.
 - Back behavior and navigation history remain platform-standard.
 
@@ -42,7 +42,7 @@ Vela is a dark-first personal media client. The interface should feel cinematic 
 ## Player overlay
 
 - Readability comes from top and bottom gradient scrims, not per-control glass containers. Only the center transport buttons and gesture pills carry a translucent black fill.
-- Keep device telemetry (battery, clock, raw network speed) out of the chrome; network rate appears only while buffering. Low-frequency toggles (hardware decoding, VR) live in the overflow menu.
+- Device telemetry OSD (clock, FPS, network speed, battery) and custom button visibility are opt-in via player interface preferences; by default keep the chrome minimal and show network rate only while buffering. Low-frequency toggles (hardware decoding, VR) live in the overflow menu.
 - The seek bar uses the Expressive slider shape: vertical handle, gaps around the handle, track split at chapter marks.
 - Single-choice panels (tracks, quality, projection) slide in from the end edge in landscape and rise from the bottom in portrait; selection is a `secondaryContainer` row plus a check, never a per-type accent color.
 - Every search field submits through the IME Search action; single-line fields declare `ImeAction.Next` until the last field of a form.

@@ -1630,4 +1630,26 @@
     <string name="detail_director_label">Director:</string>
     <string name="detail_creator_label">Creator:</string>
     <string name="detail_season_number">Season %1$d</string>
+    <string name="settings_dynamic_color">Dynamic color</string>
+    <string name="settings_dynamic_color_subtitle">Adapt accent colors from system wallpaper (Material You)</string>
+    <string name="settings_status_connected">Connected</string>
+    <string name="settings_status_disconnected">Not connected</string>
+    <string name="interface_hide_watched">Hide watched items</string>
+    <string name="interface_hide_watched_subtitle">Hide watched titles from home carousel and recently added shelves</string>
+    <string name="interface_use_episode_images">Use episode images</string>
+    <string name="interface_use_episode_images_subtitle">Show episode thumbnails instead of series backdrops on Continue Watching</string>
+    <string name="interface_show_continue_play_button">Show play button</string>
+    <string name="interface_show_continue_play_button_subtitle">Show a quick-play button on Continue Watching cards</string>
+    <string name="interface_section_poster">Poster preferences</string>
+    <string name="interface_poster_title_alignment">Title alignment</string>
+    <string name="interface_poster_title_align_center">Center</string>
+    <string name="interface_poster_title_align_start">Start</string>
+    <string name="interface_show_poster_rating">Show community rating</string>
+    <string name="interface_show_played_mark">Show watched mark</string>
+    <string name="interface_show_unplayed_count">Show unplayed count</string>
+    <string name="interface_section_detail">Detail page</string>
+    <string name="interface_detail_show_cast">Show cast &amp; crew</string>
+    <string name="interface_detail_show_media_info">Show media info</string>
+    <string name="interface_detail_show_external_links">Show external links</string>
+    <string name="interface_detail_show_similar">Show similar items</string>
 </resources>

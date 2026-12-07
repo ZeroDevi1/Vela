@@ -51,6 +51,8 @@ import com.vela.shared.R
 import com.vela.data.network.sameServerUrl
 import com.vela.data.preferences.NetworkPreferences
 import com.vela.data.repository.AuthRepository
+import com.vela.data.repository.SubscriptionRepository
+import com.vela.data.repository.TraktRepository
 import android.hardware.display.DisplayManager
 import android.media.MediaCodecInfo
 import android.view.Display
@@ -108,6 +110,13 @@ fun Settings(
     val themeMode by preferences.ThemeMode().collectAsStateWithLifecycle(
         initialValue = preferences.getThemeMode()
     )
+    val dynamicColorEnabled by preferences.DynamicColorEnabled().collectAsStateWithLifecycle(
+        initialValue = preferences.isDynamicColorEnabled()
+    )
+    val subscriptionRepo = remember(context) { SubscriptionRepository(context) }
+    val traktRepo = remember(context) { TraktRepository.getInstance(context.applicationContext) }
+    var moviePilotConnected by remember { mutableStateOf(subscriptionRepo.loggedIn) }
+    var traktConnected by remember { mutableStateOf(traktRepo.loggedIn) }
     var showThemeDialog by remember { mutableStateOf(false) }
     val viewModel: SettingsViewModel = viewModel { SettingsViewModel(context) }
     val serverSwitchViewModel: ServerSwitchViewModel = viewModel {
@@ -143,6 +152,8 @@ fun Settings(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 playerEngine = playerPreferences.getPlayerEngine()
+                moviePilotConnected = subscriptionRepo.loggedIn
+                traktConnected = traktRepo.loggedIn
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -286,13 +297,35 @@ fun Settings(
             }
 
             item {
-                // MoviePilot / Trakt / Seerr 的登录与状态都在「连接」页，与 iOS 的发现 / 订阅 / 同步分组对应。
+                // MoviePilot / Trakt / Seerr 的连接状态在一级行直接外显，与 Apple 端一致。
+                val connectedText = stringResource(R.string.settings_status_connected)
+                val disconnectedText = stringResource(R.string.settings_status_disconnected)
+                val seerrConnected = uiState.seerr.status == SeerrConnectionStatus.CONNECTED ||
+                    uiState.seerr.hasSavedConnection
                 SettingsGroup(
                     title = stringResource(R.string.settings_connections),
                     rows = listOf(
-                        { SettingsRow(title = "MoviePilot", onClick = onNavigateToConnections) },
-                        { SettingsRow(title = "Trakt", onClick = onNavigateToConnections) },
-                        { SettingsRow(title = stringResource(R.string.settings_seerr), onClick = onNavigateToConnections) }
+                        {
+                            SettingsRow(
+                                title = "MoviePilot",
+                                value = if (moviePilotConnected) connectedText else disconnectedText,
+                                onClick = onNavigateToConnections
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = "Trakt",
+                                value = if (traktConnected) connectedText else disconnectedText,
+                                onClick = onNavigateToConnections
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.settings_seerr),
+                                value = if (seerrConnected) connectedText else disconnectedText,
+                                onClick = onNavigateToConnections
+                            )
+                        }
                     )
                 )
             }
@@ -332,23 +365,38 @@ fun Settings(
                 }
                 SettingsGroup(
                     title = stringResource(R.string.settings_general),
-                    rows = listOf(
-                        {
+                    rows = buildList {
+                        add {
                             SettingsRow(
                                 title = stringResource(R.string.settings_theme),
                                 value = themeLabel,
                                 onClick = { showThemeDialog = true }
                             )
-                        },
-                        {
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            add {
+                                SettingsRow(
+                                    title = stringResource(R.string.settings_dynamic_color),
+                                    subtitle = stringResource(R.string.settings_dynamic_color_subtitle),
+                                    subtitleMaxLines = 2,
+                                    trailing = {
+                                        Switch(
+                                            checked = dynamicColorEnabled,
+                                            onCheckedChange = preferences::setDynamicColorEnabled
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        add {
                             SettingsRow(
                                 title = stringResource(R.string.settings_language),
                                 value = stringResource(R.string.settings_auto),
                                 onClick = { openAppLanguageSettings(context) }
                             )
-                        },
-                        { SettingsRow(title = stringResource(R.string.settings_network), onClick = { showNetworkDialog = true }) }
-                    )
+                        }
+                        add { SettingsRow(title = stringResource(R.string.settings_network), onClick = { showNetworkDialog = true }) }
+                    }
                 )
             }
 

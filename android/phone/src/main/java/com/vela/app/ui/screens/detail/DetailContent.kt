@@ -168,6 +168,14 @@ fun DetailContent(
     }
     val mergeVersionsEnabled by preferences.MergeVersionsEnabled()
         .collectAsState(initial = preferences.isMergeVersionsEnabled())
+    val detailShowCast by preferences.DetailShowCastEnabled()
+        .collectAsState(initial = preferences.isDetailShowCastEnabled())
+    val detailShowMediaInfo by preferences.DetailShowMediaInfoEnabled()
+        .collectAsState(initial = preferences.isDetailShowMediaInfoEnabled())
+    val detailShowExternalLinks by preferences.DetailShowExternalLinksEnabled()
+        .collectAsState(initial = preferences.isDetailShowExternalLinksEnabled())
+    val detailShowSimilar by preferences.DetailShowSimilarEnabled()
+        .collectAsState(initial = preferences.isDetailShowSimilarEnabled())
     val shouldMergeVersions = forceMergeVersions || mergeVersionsEnabled
     val metadataScrollState = rememberScrollState()
     val detailListState = rememberLazyListState()
@@ -1534,11 +1542,13 @@ fun DetailContent(
                         }
 
 
-                        CastCrewSection(
-                            item = item,
-                            mediaRepository = mediaRepository,
-                            onPersonClick = onPersonClick
-                        )
+                        if (detailShowCast) {
+                            CastCrewSection(
+                                item = item,
+                                mediaRepository = mediaRepository,
+                                onPersonClick = onPersonClick
+                            )
+                        }
 
                         if (item.type == "Movie") {
                             PhotosSection(
@@ -1563,13 +1573,17 @@ fun DetailContent(
                         }
 
                         if (!isSeerDetail) {
-                            ExternalLinksSection(urls = item.externalUrls.orEmpty())
-                            MediaInfoSection(
-                                item = item,
-                                mediaSources = activeMediaSources,
-                                streams = effectiveMediaStreams,
-                                smallFileSizeLabel = smallFileSizeLabel
-                            )
+                            if (detailShowExternalLinks) {
+                                ExternalLinksSection(urls = item.externalUrls.orEmpty())
+                            }
+                            if (detailShowMediaInfo) {
+                                MediaInfoSection(
+                                    item = item,
+                                    mediaSources = activeMediaSources,
+                                    streams = effectiveMediaStreams,
+                                    smallFileSizeLabel = smallFileSizeLabel
+                                )
+                            }
                         }
 
                         if (item.type != "Movie") {
@@ -1582,15 +1596,17 @@ fun DetailContent(
                             )
                         }
 
-                        Recommendations(
-                            item = item,
-                            directors = directors,
-                            isSeerDetail = isSeerDetail,
-                            activeServerId = activeServerId,
-                            mediaRepository = mediaRepository,
-                            seerrRepository = seerrRepository,
-                            onItemClick = onSimilarItemClick
-                        )
+                        if (detailShowSimilar) {
+                            Recommendations(
+                                item = item,
+                                directors = directors,
+                                isSeerDetail = isSeerDetail,
+                                activeServerId = activeServerId,
+                                mediaRepository = mediaRepository,
+                                seerrRepository = seerrRepository,
+                                onItemClick = onSimilarItemClick
+                            )
+                        }
                     }
                 }
             }

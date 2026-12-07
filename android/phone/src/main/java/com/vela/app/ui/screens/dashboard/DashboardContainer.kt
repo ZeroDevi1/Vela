@@ -1,6 +1,7 @@
 package com.vela.app.ui.screens.dashboard
 import android.content.res.Configuration
 import com.vela.app.ui.screens.dashboard.settings.PlayerSettingsPage
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -9,6 +10,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,6 +44,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import kotlin.math.sqrt
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -200,10 +205,16 @@ fun DashboardContainer(
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
     val bottomBarHeight = 68.dp
+    val screenWidthDp = configuration.screenWidthDp
+    val screenHeightDp = configuration.screenHeightDp
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val isTablet = configuration.screenWidthDp >= 600
-    val shouldUseMobileBarWidth = isLandscape || isTablet
-    val mobileLikeBarWidth = (min(configuration.screenWidthDp, configuration.screenHeightDp) - 32)
+    // 区分真大屏（平板 / 展开折叠屏）与手机横屏（高 < 500dp）：
+    // 紧凑屏保持底部 ShortNavigationBar；中屏（600–839dp）用 NavigationRail；宽屏（>= 840dp）用常驻侧栏。
+    val useNavigationRail = screenWidthDp in 600..839 && screenHeightDp >= 500
+    val useNavigationDrawer = screenWidthDp >= 840 && screenHeightDp >= 500
+    val useSideNavigation = useNavigationRail || useNavigationDrawer
+    val shouldUseMobileBarWidth = isLandscape && !useSideNavigation
+    val mobileLikeBarWidth = (min(screenWidthDp, screenHeightDp) - 32)
         .dp
         .coerceIn(320.dp, 390.dp)
     val navigationBarInsetPx = WindowInsets.navigationBars.getBottom(density).toFloat()
@@ -464,13 +475,37 @@ fun DashboardContainer(
         )
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
+    val navHaptic = LocalHapticFeedback.current
+    val navigationDestinations = if (isNetworkAvailable) {
+        listOf(
+            DashboardDestination.Home,
+            DashboardDestination.MyMedia,
+            DashboardDestination.Favorites,
+            DashboardDestination.Settings,
+            DashboardDestination.Search
+        )
+    } else {
+        sideDestinations
+    }
+    val sidePrimaryDestinations = if (isNetworkAvailable) {
+        listOf(
+            DashboardDestination.Home,
+            DashboardDestination.MyMedia,
+            DashboardDestination.Favorites,
+            DashboardDestination.Search
+        )
+    } else {
+        listOf(DashboardDestination.Home)
+    }
+    val activeServerLabel = accountActiveServer?.displayName()?.takeIf { it.isNotBlank() }
+        ?: accountActiveServer?.serverName?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.app_name)
+
+    val mainContent: @Composable () -> Unit = {
         Box(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
         ) {
             // Main content area with transitions and parallax effect
             NavHost(
@@ -483,7 +518,7 @@ fun DashboardContainer(
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (isNetworkAvailable) {
+                        if (isNetworkAvailable && !useSideNavigation) {
                             Modifier.nestedScroll(bottomBarScrollConnection)
                         } else {
                             Modifier
@@ -588,8 +623,9 @@ fun DashboardContainer(
                             onNavigateToSubtitleSettings = onNavigateToSubtitleSettings,
                             onNavigateToInterfaceSettings = onNavigateToInterfaceSettings,
                             onNavigateToConnections = onNavigateToConnections,
-                            onNavigateToDiscover = onNavigateToDiscover,
-                            onNavigateToCalendar = onNavigateToCalendar,
+                            // 平板/折叠屏侧栏已直出发现与订阅，设置页不再重复显示探索分组。
+                            onNavigateToDiscover = if (useSideNavigation) null else onNavigateToDiscover,
+                            onNavigateToCalendar = if (useSideNavigation) null else onNavigateToCalendar,
                             onNavigateToDownloads = onNavigateToDownloads,
                             onNavigateToCacheSettings = onNavigateToCacheSettings,
                             onNavigateToAbout = onNavigateToAbout,
@@ -604,47 +640,232 @@ fun DashboardContainer(
                 }
             }
 
-            // 底栏 5 项顺序与 iOS 端对齐：首页 / 我的媒体 / 收藏 / 设置 / 搜索（离线仅保留首页与设置）。
-            val navigationDestinations = if (isNetworkAvailable) {
-                listOf(
-                    DashboardDestination.Home,
-                    DashboardDestination.MyMedia,
-                    DashboardDestination.Favorites,
-                    DashboardDestination.Settings,
-                    DashboardDestination.Search
-                )
-            } else {
-                sideDestinations
-            }
-            val navHaptic = LocalHapticFeedback.current
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .then(if (shouldUseMobileBarWidth) Modifier.widthIn(max = mobileLikeBarWidth) else Modifier)
-                    .graphicsLayer {
-                        translationY = bottomBarTranslationPx
-                        alpha = bottomBarAlpha
-                    }
-            ) {
-                HorizontalDivider(
-                    thickness = 0.5.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
-                )
-                ShortNavigationBar(
-                    // M3 Expressive flexible navigation bar 统一选中态、语义和系统栏 inset；
-                    // 图标配合 fastSpatialSpec 做轻微弹性放大，兼顾触感与规范。
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            if (!useSideNavigation) {
+                // 紧凑屏底栏 5 项顺序与 iOS 端对齐：首页 / 我的媒体 / 收藏 / 设置 / 搜索（离线仅保留首页与设置）。
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (shouldUseMobileBarWidth) Modifier.widthIn(max = mobileLikeBarWidth) else Modifier)
+                        .graphicsLayer {
+                            translationY = bottomBarTranslationPx
+                            alpha = bottomBarAlpha
+                        }
                 ) {
-                    navigationDestinations.forEach { destination ->
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                    )
+                    ShortNavigationBar(
+                        // M3 Expressive flexible navigation bar 统一选中态、语义和系统栏 inset；
+                        // 图标配合 fastSpatialSpec 做轻微弹性放大，兼顾触感与规范。
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        navigationDestinations.forEach { destination ->
+                            val isSelected = currentRoute == destination.route
+                            val title = stringResource(destination.titleRes)
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (isSelected) 1.08f else 1f,
+                                animationSpec = motion.fastSpatialSpec(),
+                                label = "dashboardTabScale"
+                            )
+
+                            ShortNavigationBarItem(
+                                selected = isSelected,
+                                onClick = {
+                                    if (!isSelected) {
+                                        navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    navigateToDestination(destination)
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isSelected) destination.selectedIcon else destination.unselectedIcon,
+                                        contentDescription = null,
+                                        modifier = Modifier.graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
+                                    )
+                                },
+                                label = { Text(title, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    when {
+        useNavigationDrawer -> {
+            PermanentNavigationDrawer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background),
+                drawerContent = {
+                    PermanentDrawerSheet(
+                        modifier = Modifier.width(236.dp),
+                        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        drawerContentColor = MaterialTheme.colorScheme.onSurface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Surface(
+                                onClick = { showAccountSheet = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    width = 0.8.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.app_name),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = activeServerLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Rounded.SwapHoriz,
+                                        contentDescription = stringResource(R.string.settings_switch_server),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            sidePrimaryDestinations.forEach { destination ->
+                                val isSelected = currentRoute == destination.route
+                                val iconScale by animateFloatAsState(
+                                    targetValue = if (isSelected) 1.08f else 1f,
+                                    animationSpec = motion.fastSpatialSpec(),
+                                    label = "drawerTabScale"
+                                )
+                                NavigationDrawerItem(
+                                    selected = isSelected,
+                                    onClick = {
+                                        if (!isSelected) {
+                                            navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        navigateToDestination(destination)
+                                    },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (isSelected) destination.selectedIcon else destination.unselectedIcon,
+                                            contentDescription = null,
+                                            modifier = Modifier.graphicsLayer {
+                                                scaleX = iconScale
+                                                scaleY = iconScale
+                                            }
+                                        )
+                                    },
+                                    label = { Text(stringResource(destination.titleRes), maxLines = 1) }
+                                )
+                            }
+
+                            if (isNetworkAvailable) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_section_explore),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                                )
+                                NavigationDrawerItem(
+                                    selected = false,
+                                    onClick = {
+                                        navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onNavigateToDiscover()
+                                    },
+                                    icon = { Icon(Icons.Rounded.Explore, contentDescription = null) },
+                                    label = { Text(stringResource(R.string.catalog_discover), maxLines = 1) }
+                                )
+                                NavigationDrawerItem(
+                                    selected = false,
+                                    onClick = {
+                                        navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onNavigateToCalendar()
+                                    },
+                                    icon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) },
+                                    label = { Text(stringResource(R.string.settings_subscription_calendar), maxLines = 1) }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            val isSettingsSelected = currentRoute == DashboardDestination.Settings.route
+                            NavigationDrawerItem(
+                                selected = isSettingsSelected,
+                                onClick = {
+                                    if (!isSettingsSelected) {
+                                        navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    navigateToDestination(DashboardDestination.Settings)
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (isSettingsSelected) {
+                                            DashboardDestination.Settings.selectedIcon
+                                        } else {
+                                            DashboardDestination.Settings.unselectedIcon
+                                        },
+                                        contentDescription = null
+                                    )
+                                },
+                                label = { Text(stringResource(DashboardDestination.Settings.titleRes), maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+            ) {
+                mainContent()
+            }
+        }
+        useNavigationRail -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    sidePrimaryDestinations.forEach { destination ->
                         val isSelected = currentRoute == destination.route
-                        val title = stringResource(destination.titleRes)
                         val iconScale by animateFloatAsState(
                             targetValue = if (isSelected) 1.08f else 1f,
                             animationSpec = motion.fastSpatialSpec(),
-                            label = "dashboardTabScale"
+                            label = "railTabScale"
                         )
-
-                        ShortNavigationBarItem(
+                        NavigationRailItem(
                             selected = isSelected,
                             onClick = {
                                 if (!isSelected) {
@@ -662,11 +883,71 @@ fun DashboardContainer(
                                     }
                                 )
                             },
-                            label = { Text(title, maxLines = 1) }
+                            label = { Text(stringResource(destination.titleRes), maxLines = 1) }
                         )
                     }
+                    if (isNetworkAvailable) {
+                        HorizontalDivider(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .padding(vertical = 6.dp),
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = {
+                                navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onNavigateToDiscover()
+                            },
+                            icon = { Icon(Icons.Rounded.Explore, contentDescription = null) },
+                            label = { Text(stringResource(R.string.catalog_discover), maxLines = 1) }
+                        )
+                        NavigationRailItem(
+                            selected = false,
+                            onClick = {
+                                navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onNavigateToCalendar()
+                            },
+                            icon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) },
+                            label = { Text(stringResource(R.string.sub_tab), maxLines = 1) }
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    val isSettingsSelected = currentRoute == DashboardDestination.Settings.route
+                    NavigationRailItem(
+                        selected = isSettingsSelected,
+                        onClick = {
+                            if (!isSettingsSelected) {
+                                navHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            navigateToDestination(DashboardDestination.Settings)
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = if (isSettingsSelected) {
+                                    DashboardDestination.Settings.selectedIcon
+                                } else {
+                                    DashboardDestination.Settings.unselectedIcon
+                                },
+                                contentDescription = null
+                            )
+                        },
+                        label = { Text(stringResource(DashboardDestination.Settings.titleRes), maxLines = 1) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                VerticalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    mainContent()
                 }
             }
+        }
+        else -> {
+            mainContent()
         }
     }
 }

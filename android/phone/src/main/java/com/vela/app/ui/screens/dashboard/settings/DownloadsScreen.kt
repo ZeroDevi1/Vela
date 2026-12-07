@@ -92,7 +92,9 @@ import com.vela.data.repository.MediaRepositoryProvider
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val DownloadAccentColor = Color(0xFF22D3EE)
+private val DownloadAccentColor: Color
+    @Composable
+    get() = MaterialTheme.colorScheme.primary
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

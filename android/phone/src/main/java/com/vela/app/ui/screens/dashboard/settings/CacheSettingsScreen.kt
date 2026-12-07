@@ -122,7 +122,7 @@ fun CacheSettingsScreen(
                         subtitle = stringResource(R.string.cache_settings_cache_images_summary),
                         checked = uiState.imageCachingEnabled,
                         onCheckedChange = viewModel::setImageCachingEnabled,
-                        accentColor = Color(0xFF22D3EE)
+                        accentColor = scheme.primary
                     )
                     CacheDivider()
                     CacheActionItem(
@@ -135,7 +135,7 @@ fun CacheSettingsScreen(
                         },
                         enabled = uiState.imageCachingEnabled,
                         onClick = { showCacheSizeDialog = true },
-                        accentColor = Color(0xFF60A5FA)
+                        accentColor = scheme.secondary
                     )
                 }
             }
