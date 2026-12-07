@@ -1,16 +1,7 @@
 name: Windows Build & Test
 
+# 仅支持手动触发，避免每次推送重复构建；正式构建由版本号标签（windows-v*）在 windows-installer.yml 触发。
 on:
-  push:
-    branches:
-      - '**'
-    paths:
-      - 'windows/**'
-      - '.github/workflows/windows-build.yml'
-  pull_request:
-    paths:
-      - 'windows/**'
-      - '.github/workflows/windows-build.yml'
   workflow_dispatch:
 
 permissions:

@@ -1,16 +1,7 @@
 name: Apple Build Apps
 
+# 仅支持手动触发，避免每次推送重复构建；正式构建由版本号标签（apple-v*）在 apple-release.yml 触发。
 on:
-  push:
-    branches:
-      - '**'
-    paths:
-      - 'apple/**'
-      - '.github/workflows/apple-build.yml'
-  pull_request:
-    paths:
-      - 'apple/**'
-      - '.github/workflows/apple-build.yml'
   workflow_dispatch:
 
 permissions:

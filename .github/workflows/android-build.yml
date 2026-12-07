@@ -1,18 +1,7 @@
 name: Android Build APK
 
+# 仅支持手动触发，避免每次推送重复构建；正式构建由版本号标签（android-v*）在 android-release.yml 触发。
 on:
-  push:
-    branches:
-      - '**'
-    paths:
-      - 'android/**'
-      - '.github/workflows/android-build.yml'
-      - '.github/actions/upload-apks/**'
-  pull_request:
-    paths:
-      - 'android/**'
-      - '.github/workflows/android-build.yml'
-      - '.github/actions/upload-apks/**'
   workflow_dispatch:
 
 permissions:
