@@ -43,7 +43,9 @@ internal class PlaybackSegmentPrefetcher(
     private val durationMs: () -> Long,
     private val readFrontierBytes: () -> Long,
     private val playerBufferAheadMs: () -> Long = { Long.MAX_VALUE },
-    private val isPlayerPaused: () -> Boolean = { false }
+    private val isPlayerPaused: () -> Boolean = { false },
+    private val isAppInBackground: () -> Boolean = { false },
+    private val playbackSpeed: () -> Float = { 1f }
 ) {
     private class PrioritySeekRequest(
         val id: Long,
@@ -82,6 +84,11 @@ internal class PlaybackSegmentPrefetcher(
     /** 用户跳转进度时调用，立即打断旧位置的预取并重新锚定到新位置。 */
     fun notifySeek() {
         seekEpoch.incrementAndGet()
+        wakeupSignal.trySend(Unit)
+    }
+
+    /** 前后台、暂停或倍速等状态变化时唤醒循环，及时让位或恢复预取。 */
+    fun notifyStateChanged() {
         wakeupSignal.trySend(Unit)
     }
 
@@ -294,11 +301,17 @@ internal class PlaybackSegmentPrefetcher(
                 continue
             }
 
+            // 应用退至后台时彻底挂起预取，避免后台持续占用 Wi-Fi、CPU 与闪存写盘导致发热耗电。
+            if (isAppInBackground()) {
+                sleepOrWake(BACKGROUND_POLL_MS)
+                continue
+            }
+
             // 起播稳定且主播放器缓冲充裕（或用户暂停蓄水）时再预热容器索引，避免弱网开播初期抢占主链路带宽。
             if (!indexWarmedUp && !shouldYieldToMainPlayer()) {
                 indexWarmedUp = true
                 indexLocator.warmUp {
-                    job?.isActive != true || activePrioritySeek != null || shouldYieldToMainPlayer()
+                    job?.isActive != true || activePrioritySeek != null || isAppInBackground() || shouldYieldToMainPlayer()
                 }
                 if (activePrioritySeek != null) continue
             }
@@ -317,7 +330,13 @@ internal class PlaybackSegmentPrefetcher(
 
             val epochNow = seekEpoch.get()
             val anchor = computeAnchorByte(totalSize)
-            val horizonBytes = computeHorizonBytes(unmetered, batterySaving)
+            val rawHorizonBytes = computeHorizonBytes(unmetered, batterySaving)
+            // 前台暂停时最多向前蓄水一小段即可，防止长时间暂停把数百 MiB 写满闪存造成持续发热。
+            val horizonBytes = if (isPlayerPaused()) {
+                minOf(rawHorizonBytes, PAUSED_PREFETCH_HORIZON_BYTES)
+            } else {
+                rawHorizonBytes
+            }
             val targetEnd = (anchor + horizonBytes).coerceAtMost(totalSize)
 
             // 跳转后、初次启动或游标落后于当前播放锚点时，重新对齐到对齐边界。
@@ -363,6 +382,7 @@ internal class PlaybackSegmentPrefetcher(
                         job?.isActive == true &&
                             activePrioritySeek == null &&
                             seekEpoch.get() == activeEpoch &&
+                            !isAppInBackground() &&
                             !shouldYieldToMainPlayer()
                     }
                 )
@@ -532,17 +552,21 @@ internal class PlaybackSegmentPrefetcher(
     }
 
     /**
-     * 主播放器正在缓冲、拖动预览，或播放中前向内存缓冲尚未达到安全水位时让出带宽；
-     * 暂停期间允许继续向共享磁盘缓存蓄水，让弱网下短暂暂停即可攒出长段连续缓冲。
+     * 主播放器正在缓冲、拖动预览、处于高倍速或前向内存缓冲尚未达到安全水位时让出带宽；
+     * 前台暂停期间允许小幅向共享磁盘缓存蓄水（受 [PAUSED_PREFETCH_HORIZON_BYTES] 封顶），退后台后彻底停拉。
      */
     private fun shouldYieldToMainPlayer(): Boolean {
-        if (isPlayerLoading() || isScrubbingActive()) return true
+        if (isAppInBackground() || isPlayerLoading() || isScrubbingActive()) return true
         if (isPlayerPaused()) return false
-        val minSafeBufferMs = if ((bitrateBps ?: 0) >= HIGH_BITRATE_THRESHOLD_BPS) {
+        val speed = playbackSpeed().coerceAtLeast(1f)
+        // 高倍速播放时主播放器码率与磁盘读取成倍放大，主动让出带宽与 SimpleCache 锁避免抢占导致卡顿。
+        if (speed >= HIGH_SPEED_YIELD_THRESHOLD) return true
+        val baseSafeBufferMs = if ((bitrateBps ?: 0) >= HIGH_BITRATE_THRESHOLD_BPS) {
             MAIN_PLAYER_SAFE_BUFFER_HIGH_BITRATE_MS
         } else {
             MAIN_PLAYER_SAFE_BUFFER_DEFAULT_MS
         }
+        val minSafeBufferMs = (baseSafeBufferMs * speed).toLong()
         val duration = durationMs()
         val position = currentPositionMs().coerceAtLeast(0L)
         val remainingMs = if (duration > 0L) (duration - position).coerceAtLeast(0L) else Long.MAX_VALUE
@@ -649,6 +673,10 @@ internal class PlaybackSegmentPrefetcher(
         private const val INITIAL_SETTLE_DELAY_MS = 250L
         private const val YIELD_POLL_MS = 220L
         private const val IDLE_POLL_MS = 1_000L
+        private const val BACKGROUND_POLL_MS = 2_000L
+        /** 前台暂停时最多向前预蓄 64 MiB，避免长时间暂停持续满速写盘发热。 */
+        private const val PAUSED_PREFETCH_HORIZON_BYTES = 64L * MEBIBYTE
+        private const val HIGH_SPEED_YIELD_THRESHOLD = 1.5f
         private const val INTER_SEGMENT_DELAY_MS = 10L
         private const val ERROR_BACKOFF_BASE_MS = 1_500L
         private const val MAX_ERROR_BACKOFF_MS = 30_000L

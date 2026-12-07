@@ -465,6 +465,7 @@ fun PlayerScreen(
             ?: initialItemDetails?.name,
         durationMs = viewModel.getDuration(),
         playing = playerState.isPlaying || playerState.playWhenReady,
+        playbackSpeed = playerState.playbackSpeed,
         artworkUrl = viewModel.posterUrl,
         canSkip = canWatchNextEpisode || canWatchPreviousEpisode,
         positionProvider = viewModel::getCurrentPosition,

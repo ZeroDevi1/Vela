@@ -29,7 +29,8 @@ internal class MpvPlaybackHealthGuard(
         val cacheAheadMs: Long,
         val hwdecCurrent: String?,
         val fastRenderActive: Boolean,
-        val canSoftwareFallback: Boolean
+        val canSoftwareFallback: Boolean,
+        val playbackSpeed: Double = 1.0
     )
 
     private var warmupUntilMs = 0L
@@ -155,13 +156,16 @@ internal class MpvPlaybackHealthGuard(
         }
 
         val lightweightRenderActive = sample.fastRenderActive || renderDegraded
-        if (lightweightRenderActive && deltaVo >= SUSTAINED_VO_DROP_THRESHOLD) {
+        val isHighSpeed = sample.playbackSpeed > HIGH_SPEED_GUARD_THRESHOLD
+        if (!isHighSpeed && lightweightRenderActive && deltaVo >= SUSTAINED_VO_DROP_THRESHOLD) {
             sustainedVoDropWindows++
         } else {
             sustainedVoDropWindows = 0
         }
 
+        // 高倍速下屏幕上屏帧率与倍速后的视频帧率常无法整除，VO 丢帧属正常行为，禁止因倍速将硬解永久降级为 6 线程 CPU 软解。
         if (
+            !isHighSpeed &&
             sample.canSoftwareFallback &&
             !softwareFallbackTriggered &&
             isMediaCodecActive(sample.hwdecCurrent) &&
@@ -203,5 +207,6 @@ internal class MpvPlaybackHealthGuard(
         const val SUSTAINED_VO_DROP_WINDOWS_THRESHOLD = 2
         const val AVSYNC_STALL_THRESHOLD_SEC = 0.35
         const val AVSYNC_STALL_WINDOWS_THRESHOLD = 2
+        const val HIGH_SPEED_GUARD_THRESHOLD = 1.25
     }
 }

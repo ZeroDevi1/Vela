@@ -45,6 +45,14 @@ object PlaybackMediaSession {
     private var lastMediaId: String? = null
     @Volatile
     private var lastPlaying: Boolean = false
+    @Volatile
+    private var lastPlaybackSpeed: Float = 1f
+    @Volatile
+    private var lastMetadataKey: String? = null
+    @Volatile
+    private var lastNotificationKey: String? = null
+    @Volatile
+    private var foregroundServiceRunning: Boolean = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var artworkJob: Job? = null
@@ -66,7 +74,6 @@ object PlaybackMediaSession {
                 isActive = true
             }
         }
-        PlaybackMediaService.start(app)
     }
 
     fun detach(context: Context, controller: Controller) {
@@ -113,55 +120,111 @@ object PlaybackMediaSession {
         positionMs: Long,
         playing: Boolean,
         artworkUrl: String?,
-        canSkip: Boolean
+        canSkip: Boolean,
+        playbackSpeed: Float = 1f
     ) {
         val app = context.applicationContext
         val active = session ?: return
+        val mediaChanged = mediaId != lastMediaId
         lastMediaId = mediaId
         lastPlaying = playing
-        active.setSessionActivity(PlaybackMediaService.contentPendingIntent(app, mediaId))
-        active.setMetadata(
-            MediaMetadataCompat.Builder()
-                .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, mediaId.orEmpty())
-                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
-                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, subtitle.orEmpty())
-                .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, subtitle.orEmpty())
-                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs.coerceAtLeast(0L))
-                .apply {
-                    lastArtwork?.let { bitmap ->
-                        putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap)
-                        putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bitmap)
+        lastPlaybackSpeed = playbackSpeed
+        if (mediaChanged) {
+            active.setSessionActivity(PlaybackMediaService.contentPendingIntent(app, mediaId))
+        }
+
+        val artworkIdentity = lastArtwork?.let(System::identityHashCode) ?: 0
+        val metadataKey = "$mediaId|$title|$subtitle|$durationMs|$artworkIdentity"
+        if (metadataKey != lastMetadataKey) {
+            lastMetadataKey = metadataKey
+            active.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID, mediaId.orEmpty())
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
+                    .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, subtitle.orEmpty())
+                    .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, subtitle.orEmpty())
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs.coerceAtLeast(0L))
+                    .apply {
+                        lastArtwork?.let { bitmap ->
+                            putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap)
+                            putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bitmap)
+                        }
                     }
-                }
-                .build()
-        )
+                    .build()
+            )
+        }
+
         active.setPlaybackState(
             playbackState(
                 playing = playing,
                 positionMs = positionMs,
                 durationMs = durationMs,
-                canSkip = canSkip
+                canSkip = canSkip,
+                playbackSpeed = playbackSpeed
             )
         )
         active.isActive = true
-        lastNotification = buildMediaNotification(
-            context = app,
-            session = active,
-            title = title,
-            subtitle = subtitle,
-            playing = playing,
-            artwork = lastArtwork
-        )
-        lastNotification?.let { notification ->
-            val manager = app.getSystemService(android.app.NotificationManager::class.java)
-            manager.notify(PlaybackMediaService.NOTIFICATION_ID, notification)
+
+        val notificationKey = "$mediaId|$title|$subtitle|$playing|$artworkIdentity"
+        if (notificationKey != lastNotificationKey || lastNotification == null) {
+            lastNotificationKey = notificationKey
+            lastNotification = buildMediaNotification(
+                context = app,
+                session = active,
+                title = title,
+                subtitle = subtitle,
+                playing = playing,
+                artwork = lastArtwork
+            )
+            if (foregroundServiceRunning) {
+                lastNotification?.let { notification ->
+                    val manager = app.getSystemService(android.app.NotificationManager::class.java)
+                    manager.notify(PlaybackMediaService.NOTIFICATION_ID, notification)
+                }
+            }
         }
-        PlaybackMediaService.start(app)
+        if (playing && !foregroundServiceRunning) {
+            foregroundServiceRunning = true
+            PlaybackMediaService.start(app)
+        }
         if (artworkUrl != lastArtworkUrl) {
             lastArtworkUrl = artworkUrl
-            loadArtwork(app, artworkUrl, mediaId, title, subtitle, durationMs, positionMs, playing, canSkip)
+            loadArtwork(app, artworkUrl, mediaId, title, subtitle, durationMs, positionMs, playing, canSkip, playbackSpeed)
         }
+    }
+
+    /** 仅校准播放位置与状态，不重发封面 Bitmap、不刷通知、不重复启动前台服务。 */
+    fun syncPosition(
+        durationMs: Long,
+        positionMs: Long,
+        playing: Boolean,
+        canSkip: Boolean,
+        playbackSpeed: Float = 1f
+    ) {
+        val active = session ?: return
+        lastPlaying = playing
+        lastPlaybackSpeed = playbackSpeed
+        active.setPlaybackState(
+            playbackState(
+                playing = playing,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                canSkip = canSkip,
+                playbackSpeed = playbackSpeed
+            )
+        )
+    }
+
+    /** 播放器非画中画退后台暂停时释放前台服务保活，避免阻止系统休眠导致发热耗电。 */
+    fun suspendForeground(context: Context) {
+        val app = context.applicationContext
+        if (foregroundServiceRunning) {
+            foregroundServiceRunning = false
+            runCatching { app.stopService(Intent(app, PlaybackMediaService::class.java)) }
+        }
+        app.getSystemService(android.app.NotificationManager::class.java)
+            .cancel(PlaybackMediaService.NOTIFICATION_ID)
     }
 
     fun stop(context: Context) {
@@ -172,6 +235,10 @@ object PlaybackMediaSession {
         lastNotification = null
         lastMediaId = null
         lastPlaying = false
+        lastPlaybackSpeed = 1f
+        lastMetadataKey = null
+        lastNotificationKey = null
+        foregroundServiceRunning = false
         session?.let { active ->
             active.setPlaybackState(
                 PlaybackStateCompat.Builder()
@@ -197,7 +264,8 @@ object PlaybackMediaSession {
         durationMs: Long,
         positionMs: Long,
         playing: Boolean,
-        canSkip: Boolean
+        canSkip: Boolean,
+        playbackSpeed: Float
     ) {
         artworkJob?.cancel()
         if (url.isNullOrBlank()) {
@@ -218,7 +286,8 @@ object PlaybackMediaSession {
                     positionMs = positionMs,
                     playing = playing,
                     artworkUrl = url,
-                    canSkip = canSkip
+                    canSkip = canSkip,
+                    playbackSpeed = playbackSpeed
                 )
             }
         }

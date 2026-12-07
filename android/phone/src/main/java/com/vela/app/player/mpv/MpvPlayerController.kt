@@ -152,6 +152,11 @@ class MpvPlayerController(
     private var runtimeSoftwareFallback = false
     @Volatile
     private var currentSpeed = 1.0
+    private var lastAppliedInterpolation: String? = null
+    private var lastAppliedVideoSync: String? = null
+    private var lastAppliedFramedrop: String? = null
+    private var lastAppliedSkipLoopFilter: String? = null
+    private var lastAppliedFastSoftwareDecode: String? = null
     private var vrShaderActive = false
     /** gpu-next 上视角走动态 uniform；gpu 上视角烘焙进 #define，需换文件重载。 */
     private var vrDynamicLook = false
@@ -828,9 +833,27 @@ class MpvPlayerController(
         MPVLib.setPropertyDouble("speed", value)
         applySurfaceFrameRate()
         applyRenderQuality()
-        // 长按预览只改 speed：切 interpolation / video-sync / framedrop 会清解码缓冲，造成一帧卡顿。
         if (retunePerformance) {
+            // 倍速 >= 1.5x 时若仍在走 mediacodec-copy（CPU 回读每帧），主动切零拷贝避免内存带宽瓶颈与严重发热。
+            if (value >= 1.5 && !runtimeSkipColorCopy && effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY) {
+                runtimeSkipColorCopy = true
+                applyColorHwdec()
+                applyDolbyDecodeOptions(asOptions = false)
+            }
             applySpeedPerformance(value)
+        } else {
+            // 长按预览不切 video-sync / framedrop 以免清缓冲掉帧，但仍关闭插帧减轻 GPU 瞬时压力。
+            val smoothMotion = deviceTier != MpvDeviceTier.LOW &&
+                playerPreferences.getMpvSmoothMotion() &&
+                !heavySource &&
+                !highThroughputSource &&
+                !runtimeFastRender &&
+                !vrShaderActive
+            val targetInterpolation = MpvPlaybackTuning.interpolation(smoothMotion, value)
+            if (targetInterpolation != lastAppliedInterpolation) {
+                lastAppliedInterpolation = targetInterpolation
+                MPVLib.setPropertyString("interpolation", targetInterpolation)
+            }
         }
     }
 
@@ -1041,7 +1064,8 @@ class MpvPlayerController(
             cacheAheadMs = cacheAheadMs,
             hwdecCurrent = hwdecCurrent,
             fastRenderActive = fastActive,
-            canSoftwareFallback = if (dropsIncreased) canSoftwareFallbackNow() else false
+            canSoftwareFallback = if (dropsIncreased) canSoftwareFallbackNow() else false,
+            playbackSpeed = currentSpeed
         )
         val action = synchronized(brokenPtsDetector) {
             if (!canRepairBrokenPts) MpvPlaybackHealthGuard.Action.None else healthGuard.onSample(sample)
@@ -1734,6 +1758,8 @@ class MpvPlayerController(
             heavySource = heavySource,
             isSoftwareDecoding = effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_NONE
         )
+        val skipLoopValue = if (skipLoopFilter) "nonkey" else "default"
+        val fastDecodeValue = if (fastSoftwareDecode) "yes" else "no"
         if (asOptions) {
             MPVLib.setOptionString("interpolation", interpolation)
             MPVLib.setOptionString("video-sync", videoSync)
@@ -1741,17 +1767,35 @@ class MpvPlayerController(
             MPVLib.setOptionString("hr-seek-framedrop", "yes")
             MPVLib.setOptionString("video-latency-hacks", "no")
             MPVLib.setOptionString("vd-lavc-skipframe", "default")
-            MPVLib.setOptionString(
-                "vd-lavc-skiploopfilter",
-                if (skipLoopFilter) "nonkey" else "default"
-            )
-            MPVLib.setOptionString("vd-lavc-fast", if (fastSoftwareDecode) "yes" else "no")
+            MPVLib.setOptionString("vd-lavc-skiploopfilter", skipLoopValue)
+            MPVLib.setOptionString("vd-lavc-fast", fastDecodeValue)
+            lastAppliedInterpolation = interpolation
+            lastAppliedVideoSync = videoSync
+            lastAppliedFramedrop = framedrop
+            lastAppliedSkipLoopFilter = skipLoopValue
+            lastAppliedFastSoftwareDecode = fastDecodeValue
         } else {
-            setMpv("interpolation", interpolation)
-            setMpv("video-sync", videoSync)
-            setMpv("framedrop", framedrop)
-            setMpv("vd-lavc-skiploopfilter", if (skipLoopFilter) "nonkey" else "default")
-            setMpv("vd-lavc-fast", if (fastSoftwareDecode) "yes" else "no")
+            // 仅在目标值变化时写入 mpv 属性，避免连续点按 +/- 倍速时在主线程重复争抢 mpv 核心锁。
+            if (interpolation != lastAppliedInterpolation) {
+                lastAppliedInterpolation = interpolation
+                setMpv("interpolation", interpolation)
+            }
+            if (videoSync != lastAppliedVideoSync) {
+                lastAppliedVideoSync = videoSync
+                setMpv("video-sync", videoSync)
+            }
+            if (framedrop != lastAppliedFramedrop) {
+                lastAppliedFramedrop = framedrop
+                setMpv("framedrop", framedrop)
+            }
+            if (skipLoopValue != lastAppliedSkipLoopFilter) {
+                lastAppliedSkipLoopFilter = skipLoopValue
+                setMpv("vd-lavc-skiploopfilter", skipLoopValue)
+            }
+            if (fastDecodeValue != lastAppliedFastSoftwareDecode) {
+                lastAppliedFastSoftwareDecode = fastDecodeValue
+                setMpv("vd-lavc-fast", fastDecodeValue)
+            }
         }
     }
 

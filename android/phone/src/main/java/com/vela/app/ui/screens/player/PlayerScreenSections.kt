@@ -79,6 +79,7 @@ import com.vela.player.core.SkippableSegmentAction
 import com.vela.player.core.SkippableSegmentType
 import com.vela.player.preferences.PlayerBehaviorPreferences
 import com.vela.player.preferences.PlayerPreferences
+import com.vela.app.playback.PlaybackMediaSession
 import com.vela.app.ui.player.findActivity
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -198,17 +199,29 @@ internal fun PlayerScreenEffects(
         }
     }
 
+    var isHostStopped by remember { mutableStateOf(false) }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             onLifecycleChange(event)
             val activity = context.findActivity()
-            if (
-                event == Lifecycle.Event.ON_STOP &&
-                activity?.isInPictureInPictureMode != true &&
-                activity?.isChangingConfigurations != true
-            ) {
-                // ON_PAUSE 也会在进入 PiP 时触发；仅真正退到后台后暂停，并保留用户原有的暂停状态。
-                viewModel.pause()
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    isHostStopped = false
+                    viewModel.onHostForegrounded()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    if (
+                        activity?.isInPictureInPictureMode != true &&
+                        activity?.isChangingConfigurations != true
+                    ) {
+                        // ON_PAUSE 也会在进入 PiP 时触发；仅真正退到后台后暂停，停止预取、轮询并解除前台服务保活。
+                        isHostStopped = true
+                        viewModel.onHostBackgrounded()
+                        PlaybackMediaSession.suspendForeground(context)
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -302,7 +315,8 @@ internal fun PlayerScreenEffects(
         }
     }
 
-    LaunchedEffect(viewModel.exoPlayer, viewModel.mpvPlayer) {
+    LaunchedEffect(viewModel.exoPlayer, viewModel.mpvPlayer, isHostStopped) {
+        if (isHostStopped) return@LaunchedEffect
         while (true) {
             val currentPosition = viewModel.getCurrentPosition()
             val bufferedPosition = viewModel.getBufferedPosition()

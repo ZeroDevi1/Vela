@@ -35,6 +35,9 @@ internal object MpvRenderLoad {
     /** `operating-rate` 相对片源帧率的倍数，对应长按倍速和最常用的 2x。 */
     private const val OPERATING_RATE_SPEED_HEADROOM = 2f
 
+    /** 倍速达到该值即走轻量单 Pass 渲染，降低 24/25fps 片源在 2x~2.5x 倍速下的 GPU 负载与发热。 */
+    private const val FAST_RENDER_SPEED_THRESHOLD = 1.5
+
     /** 倍速后上屏帧率超过该值（帧/秒）时改用轻量渲染；取所有屏幕都支持的 60Hz。 */
     private const val FAST_RENDER_OUTPUT_FPS = 60.0
 
@@ -83,6 +86,7 @@ internal object MpvRenderLoad {
     ): Boolean {
         if (tier == MpvDeviceTier.LOW) return true
         if (heavySource || highThroughputSource) return true
+        if (speed >= FAST_RENDER_SPEED_THRESHOLD) return true
         if (needsFastRender(heavySource, videoFps, speed)) return true
         if (tier == MpvDeviceTier.MID) {
             val video = videoStream(mediaStreams)
@@ -133,7 +137,7 @@ internal object MpvRenderLoad {
                 if (tier == MpvDeviceTier.HIGH) (effectiveFps * OPERATING_RATE_SPEED_HEADROOM).roundToInt()
                 else effectiveFps.roundToInt().coerceAtMost(HEAVY_SOURCE_MAX_OPERATING_RATE)
             }
-            pixels >= FOUR_K_MIN_PIXELS && tier == MpvDeviceTier.HIGH -> HIGH_BITRATE_MIN_OPERATING_RATE
+            // 普通 4K 24/30fps（非高码率）在 1x 播放时不强锁 60fps 频点，交由 SoC DVFS 动态节能降温。
             else -> null
         } ?: return null
 

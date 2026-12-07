@@ -16,6 +16,7 @@ fun SystemMediaSessionEffect(
     subtitle: String?,
     durationMs: Long,
     playing: Boolean,
+    playbackSpeed: Float = 1f,
     artworkUrl: String?,
     canSkip: Boolean,
     positionProvider: () -> Long,
@@ -63,19 +64,27 @@ fun SystemMediaSessionEffect(
             positionMs = positionHandler.value(),
             playing = playing,
             artworkUrl = artworkUrl,
-            canSkip = canSkip
+            canSkip = canSkip,
+            playbackSpeed = playbackSpeed
         )
     }
 
-    LaunchedEffect(mediaId, title, subtitle, durationMs, playing, artworkUrl, canSkip) {
+    LaunchedEffect(mediaId, title, subtitle, durationMs, playing, playbackSpeed, artworkUrl, canSkip) {
         publish()
     }
 
-    LaunchedEffect(playing, mediaId, title) {
+    // 系统 MediaSession 已根据 playbackSpeed 自动推算进度，低频校准即可，避免每秒跨 Binder 刷通知与封面图。
+    LaunchedEffect(playing, mediaId, title, playbackSpeed) {
         if (!playing || title.isBlank()) return@LaunchedEffect
         while (isActive) {
-            delay(1_000)
-            publish()
+            delay(15_000)
+            PlaybackMediaSession.syncPosition(
+                durationMs = durationMs,
+                positionMs = positionHandler.value(),
+                playing = playing,
+                canSkip = canSkip,
+                playbackSpeed = playbackSpeed
+            )
         }
     }
 }

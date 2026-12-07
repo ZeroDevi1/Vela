@@ -213,6 +213,15 @@ class PlayerViewModel @Inject constructor(
     private var latestExoBufferAheadMs: Long = 0L
     @Volatile
     private var scrubInteractionActive: Boolean = false
+    @Volatile
+    private var isHostInBackground: Boolean = false
+    @Volatile
+    private var cachedDiskBufferedRanges: List<LongRange> = emptyList()
+    @Volatile
+    private var cachedDiskBufferedMs: Long = 0L
+    @Volatile
+    private var lastDiskCacheQueryAtMs: Long = 0L
+    private var diskCacheQueryJob: Job? = null
     private var hasRenderedFirstFrame = false
     private var mpvExternalSubtitleUrls: Map<Int, String> = emptyMap()
     private var remotePlaybackRequestKey: String? = null
@@ -1672,6 +1681,7 @@ class PlayerViewModel @Inject constructor(
         if (isMpvPlayback()) {
             _playerState.value = _playerState.value.copy(isPlaying = true, playWhenReady = true)
         }
+        segmentPrefetcher?.notifyStateChanged()
     }
 
     fun pause() {
@@ -1681,7 +1691,22 @@ class PlayerViewModel @Inject constructor(
         if (isMpvPlayback()) {
             _playerState.value = _playerState.value.copy(isPlaying = false, playWhenReady = false)
         }
+        segmentPrefetcher?.notifyStateChanged()
         persistPosition()
+    }
+
+    /** 播放页非画中画退至后台：暂停播放并挂起后台预取与抽帧，避免后台持续消耗网络/CPU/闪存。 */
+    fun onHostBackgrounded() {
+        isHostInBackground = true
+        pause()
+        scrubGrabber?.preempt()
+        segmentPrefetcher?.notifyStateChanged()
+    }
+
+    /** 播放页回到前台：允许预取与抽帧按播放状态恢复。 */
+    fun onHostForegrounded() {
+        isHostInBackground = false
+        segmentPrefetcher?.notifyStateChanged()
     }
 
     fun seekToProgress(progress: Float, exact: Boolean = true) {
@@ -1714,6 +1739,7 @@ class PlayerViewModel @Inject constructor(
         if (remember) rememberPeachPlaybackRate(playbackSpeed)
         exoPlayer?.setPlaybackSpeed(playbackSpeed)
         mpvPlayer?.setSpeed(playbackSpeed.toDouble(), retunePerformance = retunePerformance)
+        segmentPrefetcher?.notifyStateChanged()
         _playerState.value = _playerState.value.copy(playbackSpeed = playbackSpeed)
     }
 
@@ -1952,12 +1978,13 @@ class PlayerViewModel @Inject constructor(
             val mpv = mpvPlayer ?: return 0L
             mpv.bufferedPosition.coerceAtLeast(position)
         }
-        val diskBuffered = segmentPrefetcher?.estimateContiguousCachedPositionMs(position, duration) ?: position
+        scheduleDiskCacheSnapshotRefresh(position = position, duration = duration, playerBuffered = playerBuffered)
+        val diskBuffered = cachedDiskBufferedMs.takeIf { it >= position } ?: position
         val raw = maxOf(playerBuffered, diskBuffered)
         return if (duration > 0L) raw.coerceAtMost(duration) else raw
     }
 
-    /** 返回进度条上所有已缓冲的时间区间（毫秒，含内存与多段磁盘缓存）。 */
+    /** 返回进度条上所有已缓冲的时间区间（毫秒，含内存与多段磁盘缓存）；磁盘区间在 IO 线程低频刷新，避免阻塞主线程。 */
     fun getBufferedRanges(): List<LongRange> {
         val duration = getDuration()
         if (duration <= 0L) return emptyList()
@@ -1966,13 +1993,29 @@ class PlayerViewModel @Inject constructor(
             .coerceIn(position, duration)
         val prefetcher = segmentPrefetcher
         if (prefetcher != null) {
-            return prefetcher.getBufferedTimeRanges(
+            scheduleDiskCacheSnapshotRefresh(position = position, duration = duration, playerBuffered = playerBuffered)
+            val cached = cachedDiskBufferedRanges
+            if (cached.isNotEmpty()) return cached
+        }
+        return if (playerBuffered > position) listOf(position..playerBuffered) else emptyList()
+    }
+
+    private fun scheduleDiskCacheSnapshotRefresh(position: Long, duration: Long, playerBuffered: Long) {
+        val prefetcher = segmentPrefetcher ?: return
+        if (duration <= 0L || isHostInBackground) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastDiskCacheQueryAtMs < 1_200L || diskCacheQueryJob?.isActive == true) return
+        lastDiskCacheQueryAtMs = now
+        diskCacheQueryJob = viewModelScope.launch(Dispatchers.IO) {
+            val diskBuffered = prefetcher.estimateContiguousCachedPositionMs(position, duration)
+            val ranges = prefetcher.getBufferedTimeRanges(
                 totalDurationMs = duration,
                 currentPositionMs = position,
                 playerBufferedMs = playerBuffered
             )
+            cachedDiskBufferedMs = diskBuffered
+            cachedDiskBufferedRanges = ranges
         }
-        return if (playerBuffered > position) listOf(position..playerBuffered) else emptyList()
     }
 
     fun isPlayingNow(): Boolean = exoPlayer?.isPlaying == true || mpvPlayer?.isPlaying == true
@@ -2014,13 +2057,20 @@ class PlayerViewModel @Inject constructor(
             playerBufferAheadMs = {
                 mpvPlayer?.bufferAheadMs ?: latestExoBufferAheadMs
             },
-            isPlayerPaused = { !_playerState.value.playWhenReady }
+            isPlayerPaused = { !_playerState.value.playWhenReady },
+            isAppInBackground = { isHostInBackground },
+            playbackSpeed = { playbackSpeed }
         ).also { it.start() }
     }
 
     private fun stopSegmentPrefetcher() {
         segmentPrefetcher?.stop()
         segmentPrefetcher = null
+        diskCacheQueryJob?.cancel()
+        diskCacheQueryJob = null
+        cachedDiskBufferedRanges = emptyList()
+        cachedDiskBufferedMs = 0L
+        lastDiskCacheQueryAtMs = 0L
     }
 
     fun updateNextEpisodeCache(
@@ -2398,6 +2448,7 @@ class PlayerViewModel @Inject constructor(
             var consecutiveFailures = 0
             for (positionMs in scrubSweepPositions(_playerState.value.duration)) {
                 while (
+                    isHostInBackground || !_playerState.value.playWhenReady ||
                     scrubPreviewQueued || seekTransitionYieldingSweep ||
                     _playerState.value.isLoading || playbackSpeed > 1f ||
                     isMainBufferLowForSweep(remote)
@@ -2577,7 +2628,15 @@ class PlayerViewModel @Inject constructor(
      * 它在播放页销毁时执行，此时返回转场已经结束，不会卡住下层页面的首帧。
      */
     fun prepareExit() {
+        isHostInBackground = true
         initializationJob?.cancel()
+        stopSegmentPrefetcher()
+        cancelNextEpisodePrefetch()
+        scrubWarmJob?.cancel()
+        scrubWarmJob = null
+        scrubSweepJob?.cancel()
+        scrubSweepJob = null
+        scrubGrabber?.preempt()
         exoPlayer?.pause()
         mpvPlayer?.pause()
         persistPosition()

@@ -200,7 +200,8 @@ internal fun playbackState(
     playing: Boolean,
     positionMs: Long,
     durationMs: Long,
-    canSkip: Boolean
+    canSkip: Boolean,
+    playbackSpeed: Float = 1f
 ): PlaybackStateCompat {
     val actions = PlaybackStateCompat.ACTION_PLAY or
         PlaybackStateCompat.ACTION_PAUSE or
@@ -217,7 +218,7 @@ internal fun playbackState(
         .setState(
             if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
             positionMs.coerceAtLeast(0L),
-            if (playing) 1f else 0f
+            if (playing) playbackSpeed.coerceIn(0.25f, 4f) else 0f
         )
         .setBufferedPosition(durationMs.coerceAtLeast(0L))
         .build()
