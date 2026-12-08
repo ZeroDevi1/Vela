@@ -45,7 +45,7 @@ public final class AppUpdateChecker {
         case failed(String)
     }
 
-    private static let tagPrefix = "apple-v"
+    private nonisolated static let tagPrefix = "apple-v"
     private static let endpoint = URL(string: "https://api.github.com/repos/ZeroDevi1/Vela/releases?per_page=100")!
     private static let ignoredVersionKey = "vela.update.ignoredVersion"
 
