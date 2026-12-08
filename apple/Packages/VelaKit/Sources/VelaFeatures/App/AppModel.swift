@@ -31,6 +31,8 @@ public final class AppModel {
     public let downloads = DownloadManager()
     /// 网络状态：无网络时首页回退到已下载内容。
     public let network = NetworkStatus()
+    /// Apple 平台更新检查（仅查询 `apple-v*` 并提示复制安装包链接，不在应用内下载或外部跳转）。
+    public let updateChecker = AppUpdateChecker()
     let music = MusicSession()
     @ObservationIgnored private weak var videoPlaybackOwner: PlayerSession?
     /// 启动时探测一次；外接显示器变化导致的 HDR 能力变化在播放前重新探测。

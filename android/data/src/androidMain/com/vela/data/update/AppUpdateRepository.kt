@@ -42,8 +42,9 @@ class AppUpdateRepository(context: Context) {
     }
 
     /**
-     * 依次尝试镜像候选，最后直连。代理可能 403、超时或返回 HTML 错误页，这些都视为该候选失败；
-     * 只有直连 404 才说明仓库确实没有 Release。
+     * 依次尝试镜像候选，最后直连；仅从 Releases 列表中选取 `android-v*` 正式发行版。
+     * 代理可能 403、超时、返回 HTML 错误页或缓存陈旧列表，这些都视为该候选失败；
+     * 只有直连 404 或直连结果中无任何 Android 发行版才返回 NO_RELEASE。
      */
     suspend fun checkLatest(): AppUpdateRelease = withContext(Dispatchers.IO) {
         val prefixes = mirrorCandidatePrefixes(preferences.getMirror(), forApi = true)
@@ -52,7 +53,7 @@ class AppUpdateRepository(context: Context) {
             currentCoroutineContext().ensureActive()
             val isDirect = prefix.isEmpty()
             val request = Request.Builder()
-                .url(accelerateGithubUrl(GITHUB_LATEST_RELEASE_URL, prefix))
+                .url(accelerateGithubUrl(GITHUB_RELEASES_URL, prefix))
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/vnd.github+json")
                 .get()
@@ -67,7 +68,9 @@ class AppUpdateRepository(context: Context) {
                     if (!response.isSuccessful) {
                         throw AppUpdateCheckException("HTTP ${response.code}")
                     }
-                    parseGithubReleaseJson(body)
+                    parseLatestAndroidReleaseJson(body) ?: throw AppUpdateCheckException(
+                        if (isDirect) "NO_RELEASE" else "No Android release"
+                    )
                 }
             } catch (error: AppUpdateCheckException) {
                 if (error.message == "NO_RELEASE") throw error

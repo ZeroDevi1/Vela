@@ -3,11 +3,13 @@ package com.vela.data.update
 import com.vela.data.network.VelaJson
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 
 const val GITHUB_OWNER = "ZeroDevi1"
 const val GITHUB_REPO = "Vela"
-const val GITHUB_LATEST_RELEASE_URL =
-    "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+const val ANDROID_RELEASE_TAG_PREFIX = "android-v"
+const val GITHUB_RELEASES_URL =
+    "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=100"
 
 enum class AppFlavor(val fileToken: String) {
     Phone("phone"),
@@ -58,6 +60,8 @@ internal data class GithubReleaseDto(
     val name: String? = null,
     val body: String? = null,
     @SerialName("html_url") val htmlUrl: String,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
     val assets: List<GithubAssetDto> = emptyList()
 )
 
@@ -111,8 +115,18 @@ fun sanitizeMirrorPrefix(raw: String): String? {
     return trimmed.trimEnd('/') + "/"
 }
 
+fun isAndroidReleaseTag(tagName: String): Boolean {
+    return tagName.trim().startsWith(ANDROID_RELEASE_TAG_PREFIX, ignoreCase = true)
+}
+
 fun versionNameFromTag(tagName: String): String {
-    return tagName.trim().removePrefix("v").removePrefix("V")
+    val trimmed = tagName.trim()
+    val withoutPlatform = if (trimmed.startsWith("android-", ignoreCase = true)) {
+        trimmed.substring("android-".length)
+    } else {
+        trimmed
+    }
+    return withoutPlatform.removePrefix("v").removePrefix("V")
 }
 
 fun compareVersions(left: String, right: String): Int {
@@ -132,14 +146,34 @@ fun isNewerVersion(latest: String, current: String): Boolean {
 
 fun parseGithubReleaseJson(json: String): AppUpdateRelease {
     val dto = VelaJson.decodeFromString(GithubReleaseDto.serializer(), json)
-    val versionName = versionNameFromTag(dto.tagName)
+    return dto.toAppUpdateRelease()
+}
+
+/**
+ * 从单仓多端共享的 Releases 列表中筛选最新的 Android 正式版（`android-v*` 且包含有效 Android APK 产物），
+ * 按语义版本号取最大值，彻底隔离 Windows / Apple 等其他平台的发布。
+ */
+fun parseLatestAndroidReleaseJson(json: String): AppUpdateRelease? {
+    val dtos = VelaJson.decodeFromString(ListSerializer(GithubReleaseDto.serializer()), json)
+    return dtos
+        .asSequence()
+        .filter { !it.draft && !it.prerelease && isAndroidReleaseTag(it.tagName) }
+        .map { it.toAppUpdateRelease() }
+        .filter { it.assets.isNotEmpty() }
+        .reduceOrNull { best, candidate ->
+            if (compareVersions(candidate.versionName, best.versionName) > 0) candidate else best
+        }
+}
+
+private fun GithubReleaseDto.toAppUpdateRelease(): AppUpdateRelease {
+    val versionName = versionNameFromTag(tagName)
     return AppUpdateRelease(
-        tagName = dto.tagName,
+        tagName = tagName,
         versionName = versionName,
-        title = dto.name?.takeIf { it.isNotBlank() } ?: dto.tagName,
-        notes = dto.body.orEmpty().trim(),
-        htmlUrl = dto.htmlUrl,
-        assets = dto.assets.mapNotNull(::parseGithubAsset)
+        title = name?.takeIf { it.isNotBlank() } ?: tagName,
+        notes = body.orEmpty().trim(),
+        htmlUrl = htmlUrl,
+        assets = assets.mapNotNull(::parseGithubAsset)
     )
 }
 

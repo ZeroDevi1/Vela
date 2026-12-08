@@ -223,19 +223,24 @@ struct DebugPlaybackSection: View {
 }
 
 struct AboutSection: View {
-    @State private var updater = AppUpdateChecker()
-    @Environment(\.openURL) private var openURL
+    @Environment(AppModel.self) private var app
+    @State private var presentedRelease: AppUpdateChecker.Release?
 
     var body: some View {
         Section {
-            LabeledContent("版本", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-")
+            LabeledContent("版本", value: app.updateChecker.currentVersion)
             HStack {
                 Button {
-                    Task { await updater.check() }
+                    Task {
+                        await app.updateChecker.check(manual: true)
+                        if case .available(let release) = app.updateChecker.state {
+                            presentedRelease = release
+                        }
+                    }
                 } label: {
                     Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
                 }
-                .disabled(updater.state == .checking)
+                .disabled(app.updateChecker.state == .checking)
                 Spacer(minLength: 8)
                 updateStatusView
             }
@@ -243,11 +248,18 @@ struct AboutSection: View {
         } footer: {
             Text("Vela 基于 JellyCine 继续开发，遵循 GPLv3。")
         }
+        .sheet(item: $presentedRelease) { release in
+            AppUpdatePromptSheet(
+                release: release,
+                currentVersion: app.updateChecker.currentVersion,
+                onIgnore: { app.updateChecker.ignoreVersion(release.version) }
+            )
+        }
     }
 
     @ViewBuilder
     private var updateStatusView: some View {
-        switch updater.state {
+        switch app.updateChecker.state {
         case .idle:
             EmptyView()
         case .checking:
@@ -256,8 +268,8 @@ struct AboutSection: View {
             Text("已是最新")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-        case .available(let latest, let url):
-            Button("v\(latest)") { openURL(url) }
+        case .available(let release):
+            Button("发现 v\(release.version)") { presentedRelease = release }
                 .font(.footnote.weight(.semibold))
                 .buttonStyle(.borderedProminent)
                 .controlSize(.mini)

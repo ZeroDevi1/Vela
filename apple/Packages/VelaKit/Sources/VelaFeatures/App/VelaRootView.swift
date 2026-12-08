@@ -23,6 +23,7 @@ public struct VelaRootView: View {
 
     public var body: some View {
         @Bindable var app = app
+        @Bindable var updateChecker = app.updateChecker
         Group {
             if app.servers.servers.isEmpty {
                 OnboardingView()
@@ -49,6 +50,16 @@ public struct VelaRootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { app.lineRouter.appDidBecomeActive() }
+        }
+        .task {
+            await app.updateChecker.checkOnLaunchIfNeeded()
+        }
+        .sheet(item: $updateChecker.launchPromptRelease) { release in
+            AppUpdatePromptSheet(
+                release: release,
+                currentVersion: app.updateChecker.currentVersion,
+                onIgnore: { app.updateChecker.ignoreVersion(release.version) }
+            )
         }
         .onChange(of: app.servers.activeServer) { _, _ in app.reconcileMusicSession() }
         .onChange(of: app.isActiveServerAccessible) { _, _ in app.reconcileMusicSession() }

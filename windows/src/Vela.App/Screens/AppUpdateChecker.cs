@@ -21,14 +21,14 @@ public abstract record AppUpdateState
 public sealed class AppUpdateChecker
 {
     private const string TagPrefix = "windows-v";
-    private static readonly Uri Endpoint = new("https://api.github.com/repos/ZeroDevi1/Vela/releases?per_page=15");
+    private static readonly Uri Endpoint = new("https://api.github.com/repos/ZeroDevi1/Vela/releases?per_page=100");
     private static readonly HttpClient Http = CreateHttpClient();
 
     public AppUpdateState State { get; private set; } = new AppUpdateState.Idle();
     public event Action? StateChanged;
 
     public static string CurrentVersion =>
-        typeof(AppUpdateChecker).Assembly.GetName().Version?.ToString(3) ?? "1.3.46";
+        typeof(AppUpdateChecker).Assembly.GetName().Version?.ToString(3) ?? "1.3.47";
 
     public async Task CheckAsync(CancellationToken cancellationToken = default)
     {
@@ -45,13 +45,13 @@ public sealed class AppUpdateChecker
             }
             var data = await response.Content.ReadAsByteArrayAsync(cancellationToken);
             var releases = JsonSerializer.Deserialize<List<GitHubRelease>>(data) ?? [];
-            var latest = releases.FirstOrDefault(r => !r.Draft && !r.Prerelease && r.TagName.StartsWith(TagPrefix, StringComparison.OrdinalIgnoreCase));
-            if (latest is null || !Uri.TryCreate(latest.HtmlUrl, UriKind.Absolute, out var releaseUrl))
+            var selected = SelectLatestWindowsRelease(releases);
+            if (selected is null)
             {
                 SetState(new AppUpdateState.UpToDate(current));
                 return;
             }
-            var remote = latest.TagName[TagPrefix.Length..];
+            var (latest, remote, releaseUrl) = selected.Value;
             if (IsNewer(remote, current))
             {
                 // 优先选择 Setup.exe 安装程序，其次任意 .exe，最后回退 .msi。
@@ -130,23 +130,56 @@ public sealed class AppUpdateChecker
         }
     }
 
-    public static bool IsNewer(string remote, string local)
+    public static bool IsNewer(string remote, string local) => CompareVersions(remote, local) > 0;
+
+    public static int CompareVersions(string left, string right)
     {
-        var lhs = ParseParts(remote);
-        var rhs = ParseParts(local);
+        var lhs = ParseParts(left);
+        var rhs = ParseParts(right);
         var count = Math.Max(lhs.Length, rhs.Length);
         for (var i = 0; i < count; i++)
         {
             var a = i < lhs.Length ? lhs[i] : 0;
             var b = i < rhs.Length ? rhs[i] : 0;
-            if (a != b) return a > b;
+            if (a != b) return a.CompareTo(b);
         }
-        return false;
+        return 0;
+    }
+
+    private static (GitHubRelease Release, string Version, Uri ReleaseUrl)? SelectLatestWindowsRelease(IReadOnlyList<GitHubRelease> releases)
+    {
+        (GitHubRelease Release, string Version, Uri ReleaseUrl)? best = null;
+        foreach (var release in releases)
+        {
+            if (release.Draft || release.Prerelease) continue;
+            var tag = release.TagName.Trim();
+            if (!tag.StartsWith(TagPrefix, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!Uri.TryCreate(release.HtmlUrl, UriKind.Absolute, out var releaseUrl)) continue;
+            if (release.Assets is { Count: > 0 } assets && !assets.Any(IsWindowsAsset)) continue;
+
+            var version = tag[TagPrefix.Length..].Trim();
+            if (string.IsNullOrWhiteSpace(version)) continue;
+
+            if (best is null || CompareVersions(version, best.Value.Version) > 0)
+            {
+                best = (release, version, releaseUrl);
+            }
+        }
+        return best;
+    }
+
+    private static bool IsWindowsAsset(GitHubAsset asset)
+    {
+        var name = asset.Name;
+        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            || name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase)
+            || (name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                && name.Contains("win", StringComparison.OrdinalIgnoreCase));
     }
 
     private static int[] ParseParts(string version)
     {
-        var core = version.Trim().Split('-')[0];
+        var core = version.Trim().TrimStart('v', 'V').Split('-', '+')[0];
         return [.. core.Split('.', StringSplitOptions.RemoveEmptyEntries).Select(p => int.TryParse(p, out var n) ? n : 0)];
     }
 
