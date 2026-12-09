@@ -125,7 +125,7 @@ struct DownloadButton: View {
     let item: MediaItem
     /// 详情页当前选中的媒体源，用于估算大小与列出音轨。
     var source: MediaSourceInfo?
-    /// macOS 详情页沉浸头图内使用与其余图标按钮一致的 36pt 玻璃圆钮样式。
+    /// macOS 详情页沉浸头图内使用与其余图标按钮一致的 42pt 玻璃圆钮样式。
     var heroCircleStyle = false
     @Environment(AppModel.self) private var app
     @State private var showsOptions = false
@@ -136,12 +136,11 @@ struct DownloadButton: View {
             if heroCircleStyle {
                 Button { showsOptions = true } label: {
                     Image(systemName: symbol(records))
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(records.contains(where: { $0.state == .completed }) ? VelaTheme.accentLight : .white)
+                        .font(.title3)
+                        .foregroundStyle(records.contains(where: { $0.state == .completed }) ? VelaTheme.accentLight : Color.primary)
                         .contentTransition(.symbolEffect(.replace))
-                        .frame(width: 36, height: 36)
-                        .background(Color.white.opacity(0.14), in: .circle)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                        .frame(width: 42, height: 42)
+                        .glassEffect(.regular.interactive(), in: .circle)
                 }
                 .buttonStyle(.velaPress)
                 .help("下载")

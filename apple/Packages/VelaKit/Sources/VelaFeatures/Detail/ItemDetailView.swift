@@ -208,17 +208,11 @@ struct ItemDetailView: View {
         .padding(.bottom, VelaTheme.Spacing.xxl)
     }
 
-    /// 头图右侧：播放按钮、图标操作（下载、已看、收藏、更多）、评分。
+    /// 头图右侧：播放按钮、图标操作（下载、已看、收藏、更多）、评分（iPad 与 macOS 统一 42pt 玻璃圆钮风格）。
     private var wideActionColumn: some View {
-        #if os(macOS)
-        let columnSpacing: CGFloat = VelaTheme.Spacing.m
-        let iconSpacing: CGFloat = VelaTheme.Spacing.s
-        let moreSize: CGFloat = 36
-        #else
         let columnSpacing: CGFloat = VelaTheme.Spacing.l
         let iconSpacing: CGFloat = VelaTheme.Spacing.m
         let moreSize: CGFloat = 42
-        #endif
         return VStack(alignment: .leading, spacing: columnSpacing) {
             if let target = playTarget {
                 Button { play(target) } label: {
@@ -262,11 +256,10 @@ struct ItemDetailView: View {
                 #if os(macOS)
                 Menu { moreMenuItems } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .font(.title3)
+                        .foregroundStyle(.primary)
                         .frame(width: moreSize, height: moreSize)
-                        .background(Color.white.opacity(0.14), in: .circle)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                        .glassEffect(.regular.interactive(), in: .circle)
                 }
                 .menuIndicator(.hidden)
                 .buttonStyle(.velaPress)
@@ -299,29 +292,15 @@ struct ItemDetailView: View {
         bounceTrigger: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        #if os(macOS)
-        let size: CGFloat = 36
-        #else
         let size: CGFloat = 42
-        #endif
         return Button(action: action) {
             Image(systemName: systemImage)
-                #if os(macOS)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(tint)
-                .contentTransition(.symbolEffect(.replace))
-                .symbolEffect(.bounce, value: bounceTrigger)
-                .frame(width: size, height: size)
-                .background(Color.white.opacity(0.14), in: .circle)
-                .overlay(Circle().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-                #else
                 .font(.title3)
                 .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
                 .symbolEffect(.bounce, value: bounceTrigger)
                 .frame(width: size, height: size)
                 .glassEffect(.regular.interactive(), in: .circle)
-                #endif
         }
         .buttonStyle(.velaPress)
         #if os(macOS)

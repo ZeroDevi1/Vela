@@ -70,7 +70,7 @@ struct WideDetailHero<Actions: View>: View {
             .overlay(alignment: .bottom) {
                 HStack(alignment: .bottom, spacing: 36) {
                     macInfoColumn.frame(maxWidth: .infinity, alignment: .leading)
-                    actions.frame(width: layout == .expanded ? 360 : 310)
+                    actions.frame(width: layout == .expanded ? 390 : 340)
                 }
                 .velaPageMargin()
                 .padding(.bottom, VelaTheme.Spacing.xl)
@@ -245,7 +245,7 @@ struct WideDetailHero<Actions: View>: View {
 }
 
 /// 宽屏头图右侧的主播放按钮：
-/// - macOS：46pt 桌面比例纯白高对比主按钮 + 底边内嵌细进度条，任何续播进度下文字都不被进度线腰斩；
+/// - macOS：与 iPad 对齐的 60pt 全高双层进度填充按钮（已播部分品牌蓝渐变，未播部分通透玻璃底，居中播放图标与文案）；
 /// - iPad：延续深色白底差值 / 浅色品牌蓝双色裁切风格。
 struct WidePlayButtonLabel: View {
     let title: String
@@ -266,55 +266,39 @@ struct WidePlayButtonLabel: View {
 
     #if os(macOS)
     private var macBody: some View {
-        let clampedProgress = progress.map { min(max($0, 0), 1) }
-        return ZStack(alignment: .bottom) {
-            HStack(spacing: 10) {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 15, weight: .bold))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 14, weight: .semibold))
-                        .lineLimit(1)
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.caption.monospacedDigit())
-                            .opacity(0.68)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-                if let clampedProgress {
-                    Text("\(Int((clampedProgress * 100).rounded()))%")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
-                        .opacity(0.55)
-                }
-            }
-            .foregroundStyle(Color.black.opacity(0.92))
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity)
-            .frame(height: 46)
-            .background(Color.white.opacity(hovering ? 1.0 : 0.94))
+        let fraction = min(max(progress ?? 1, 0), 1)
+        let accentGradient = LinearGradient(
+            colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        return ZStack {
+            labelContent
+                .foregroundStyle(.white.opacity(0.92))
+                .frame(maxWidth: .infinity)
+                .frame(height: 60)
+                .background(Color.white.opacity(hovering ? 0.24 : 0.18))
 
-            if let clampedProgress {
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(Color.black.opacity(0.10))
+            labelContent
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 60)
+                .background { accentGradient.opacity(hovering ? 1.0 : 0.94) }
+                .mask {
+                    GeometryReader { proxy in
                         Rectangle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: max(8, proxy.size.width * clampedProgress))
+                            .frame(width: proxy.size.width * fraction)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(height: 3.5)
-            }
         }
-        .clipShape(.rect(cornerRadius: 12, style: .continuous))
-        .contentShape(.rect(cornerRadius: 12, style: .continuous))
+        .clipShape(.rect(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(hovering ? 0.34 : 0.22), lineWidth: 0.75)
+        )
+        .shadow(color: VelaTheme.accentDeep.opacity(0.28), radius: 14, y: 5)
+        .contentShape(.rect(cornerRadius: 18, style: .continuous))
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.14), value: hovering)
         .accessibilityElement(children: .combine)
@@ -847,22 +831,6 @@ struct WideSourceSection: View {
                     }
                 }
                 Spacer(minLength: 0)
-                #if os(macOS)
-                if let source = model.selectedSource {
-                    HStack(spacing: VelaTheme.Spacing.s) {
-                        if !source.audioStreams.isEmpty {
-                            trackMenu(icon: "music.note") {
-                                TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex, offValue: -1, offTitle: "静音")
-                            }
-                        }
-                        if !source.subtitleStreams.isEmpty {
-                            trackMenu(icon: "captions.bubble") {
-                                TrackSelectionMenu(title: "字幕", streams: source.subtitleStreams, selection: $model.selectedSubtitleIndex, offValue: -1)
-                            }
-                        }
-                    }
-                }
-                #endif
                 lineMenu
             }
             .velaPageMargin()
@@ -881,9 +849,13 @@ struct WideSourceSection: View {
             }
             .velaHideHorizontalScrollIndicators()
 
-            #if !os(macOS)
-            if let source = model.selectedSource {
-                HStack(spacing: VelaTheme.Spacing.xl) {
+            if let source = model.selectedSource, !source.audioStreams.isEmpty || !source.subtitleStreams.isEmpty {
+                #if os(macOS)
+                let trackSpacing: CGFloat = VelaTheme.Spacing.m
+                #else
+                let trackSpacing: CGFloat = VelaTheme.Spacing.xl
+                #endif
+                HStack(spacing: trackSpacing) {
                     if !source.audioStreams.isEmpty {
                         trackMenu(icon: "music.note") {
                             TrackSelectionMenu(title: "音轨", streams: source.audioStreams, selection: $model.selectedAudioIndex, offValue: -1, offTitle: "静音")
@@ -897,7 +869,6 @@ struct WideSourceSection: View {
                 }
                 .velaPageMargin()
             }
-            #endif
         }
     }
 
@@ -911,12 +882,6 @@ struct WideSourceSection: View {
                 .font(.subheadline)
                 #endif
         }
-        #if os(macOS)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.05), in: .capsule)
-        .overlay(Capsule().strokeBorder(.primary.opacity(0.10), lineWidth: 0.6))
-        #else
         .padding(.horizontal, VelaTheme.Spacing.m)
         .padding(.vertical, 8)
         .background(Color.primary.opacity(0.065), in: .rect(cornerRadius: 12, style: .continuous))
@@ -924,7 +889,6 @@ struct WideSourceSection: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(.primary.opacity(0.10), lineWidth: 0.6)
         )
-        #endif
     }
 
     /// 「线路」：当前条目所在服务器有多条线路时可手动切换（与首页顶栏的线路菜单相同）。
