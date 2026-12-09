@@ -19,16 +19,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -38,6 +37,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -69,28 +69,33 @@ import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.FormatSize
-import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PanoramaPhotosphere
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material.icons.outlined.PanoramaPhotosphere
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Forward30
+import androidx.compose.material.icons.rounded.Forward5
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Replay30
+import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Button
@@ -125,23 +130,23 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import com.vela.player.preferences.PlayerBehaviorPreferences
-import com.vela.player.preferences.PlayerButtons
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -150,11 +155,14 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.vela.player.core.ChapterMarker
 import com.vela.player.core.PlayerConstants.PROGRESS_BAR_HIT_HEIGHT_DP
+import com.vela.player.preferences.PlayerBehaviorPreferences
+import com.vela.player.preferences.PlayerButtons
 import com.vela.shared.R
 import com.vela.shared.ui.theme.velaMotion
 import kotlinx.coroutines.delay
@@ -168,25 +176,16 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private val ScrubPreviewWidth = 184.dp
+private val ScrubPreviewWidth = 188.dp
 
-/**
- * 中央控制区尺寸。手势层的 ±秒提示与独立加载圈按同一组尺寸定位，
- * 保证控制层显隐前后各元素的中心点重合。
- */
-internal val TransportPlayButtonSize = 76.dp
-internal val TransportSeekButtonSize = 56.dp
+/** 独立缓冲圈的暗场容器尺寸，供 [PlayerScreenSections] 与居中加载提示共用。 */
+internal val TransportPlayButtonSize = 68.dp
+internal val TransportSeekButtonSize = 52.dp
 
-/** 中央三键之间的间距；横屏更宽松。 */
-internal fun transportSpacing(landscape: Boolean): Dp = if (landscape) 48.dp else 28.dp
+/** 手势双击 ±秒提示相对画面中心的水平距离。 */
+internal fun transportSeekCenterOffset(landscape: Boolean): Dp = if (landscape) 136.dp else 96.dp
 
-/** 前进/后退键中心相对屏幕中心的水平距离。 */
-internal fun transportSeekCenterOffset(landscape: Boolean): Dp =
-    TransportPlayButtonSize / 2 + transportSpacing(landscape) + TransportSeekButtonSize / 2
-
-private enum class TransportCenterState { Playing, Paused, Buffering }
-
-/** 播放器统一的缓冲加载圈；独立加载层与播放键内复用，保证尺寸一致。 */
+/** 播放器统一的缓冲加载圈。 */
 @Composable
 internal fun BufferingSpinner() {
     CircularProgressIndicator(
@@ -194,17 +193,25 @@ internal fun BufferingSpinner() {
         trackColor = Color.White.copy(alpha = 0.2f),
         strokeWidth = 3.dp,
         strokeCap = StrokeCap.Round,
-        modifier = Modifier.size(40.dp)
+        modifier = Modifier.size(36.dp)
     )
 }
 
 /** 播放器浮层统一使用白色系前景；视频画面颜色不可控，不能依赖主题的 onSurface。 */
 private val OverlayContent = Color.White
 private val OverlayContentMuted = Color.White.copy(alpha = 0.72f)
-private val OverlayContentDisabled = Color.White.copy(alpha = 0.32f)
+private val OverlayContentDisabled = Color.White.copy(alpha = 0.34f)
 
-/** 圆形按钮的半透明底，保证亮场景下图标仍有对比度。 */
-private val OverlayButtonFill = Color.Black.copy(alpha = 0.36f)
+/** MD3 Expressive 暗场影院胶囊容器：深蓝黑低透底衬 + 细腻描边，兼顾 4K 零模糊开销与亮场对比度。 */
+private val OverlayCapsuleFill = Color(0xFF0A0D16).copy(alpha = 0.62f)
+private val OverlayCapsuleStroke = Color.White.copy(alpha = 0.14f)
+
+/** 裸文字与传输图标的柔和阴影，确保亮色画面下保持清晰可读。 */
+private val OverlayTextShadow = Shadow(
+    color = Color.Black.copy(alpha = 0.52f),
+    offset = Offset(0f, 1.5f),
+    blurRadius = 4f
+)
 
 /** 倍速菜单提供的固定档位；ViewModel 会再夹到 0.25–4x。 */
 private val PlaybackSpeedPresets = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
@@ -220,31 +227,17 @@ private val TabularNumbers = TextStyle(fontFeatureSettings = "tnum")
 private enum class MoreMenuPage { Main, SleepTimer }
 
 /**
- * 视频播放控制层。
+ * 视频播放控制层（Vela 极简影院布局 × Android MD3 Expressive）：
  *
- * 结构（横竖屏共用，只调整尺寸与安全区）：
- * - 顶部：返回、横屏剧集 Logo；右侧 解码方式 / 画中画 / 媒体信息 / 画面比例 / 旋转 / 章节 / 更多；下方电量、时间、网速。
- * - 左侧：截图（仅 MPV）、锁定；右侧：倍速 +/-；中央：快退、播放暂停、快进。
- * - 底部：上下集 + 标题（点开元数据面板）、跳过片段；时间 + 波浪进度条；画质 / 选集 / 音轨 / 字幕。
+ * - 顶部：左侧返回圆钮 +（横屏）剧集 Logo；右侧轻透暗场胶囊收拢解码、画中画、媒体信息、画面比例、旋屏、章节与更多；
+ *   横屏旁随极轻单行「时间 · 电量 · 网速」弱提示，竖屏仅在顶栏下方弱显单行时间电量。
+ * - 画面中央：常规播放零遮挡，让影片本身成为唯一焦点；起播 / 缓冲由独立中央加载层呈现。
+ * - 底部三层（Vela 全端统一识别特征）：
+ *   1. Vela 标题块（弱化剧名 + 粗体单集 + HDR 微胶囊 + 右箭头）| 辅助胶囊（倍速、截图、锁屏）
+ *   2. 左侧当前时间 — MD3 Expressive 波浪 × Vela 品牌蓝渐变章节分段进度条（含片头片尾标记点与预览卡）— 右侧总时长 / 剩余时长
+ *   3. 左侧裸传输控制（上一集 / 快退 / 播放暂停 / 快进 / 下一集）| 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
  *
- * 动效：[visibilityScope] 非空时，顶栏、底栏、两侧和中央按各自方向滑入/缩放，与外层淡入叠加；
- * 为空时（预览）不做分区动画。
- *
- * 进度通过 [positionMs] / [bufferedMs] 以函数形式传入，只在时间文字和进度条绘制时读取，
- * 进度刷新不会让整个控制层重组。
- *
- * 所有回调都在用户交互时触发；调用方负责重置自动隐藏计时。锁定时只保留解锁按钮。
- * 拖动进度或菜单打开期间通过 [onAutoHideHoldChange] 报告 true，调用方应暂停自动隐藏；
- * 控制层离开组合时会补发 false，避免计时被永久挂起。
- *
- * @param hardwareDecodingLabel 解码方式简写（HW+/HW/SW）；null 时隐藏该入口
- * @param onScreenshot 截图回调；null 时隐藏截图按钮
- * @param onSwitchPlayerEngine 切换播放引擎；null 时菜单不显示该项
- * @param sleepTimerDeadline 定时关闭截止时刻（elapsedRealtime 毫秒）；null 表示未开启
- * @param onSetSleepTimer 设置定时关闭，参数为分钟数，null 表示取消
- * @param onShowPlaylist 打开播放列表（多 CD 分段等）；null 时“选集”按钮打开元数据面板里的剧集列表
- * @param animateProgressWave 进度条波浪是否随播放流动；超高像素或 VR 片源传 false，
- *   避免控制层每帧重绘与视频渲染争抢 GPU（波形仍保留，只是静止）
+ * 拖动进度时仅保留进度条与预览卡，其余控件平滑淡出；锁定时仅在底部居中呈现解锁胶囊。
  */
 @Composable
 fun ControlsOverlay(
@@ -265,6 +258,7 @@ fun ControlsOverlay(
     seriesName: String? = null,
     logoUrl: String? = null,
     chapterMarkers: List<ChapterMarker> = emptyList(),
+    segmentMarkersMs: List<Long> = emptyList(),
     isHdrEnabled: Boolean = false,
     hdrFormat: String = "",
     onShowMediaInfo: () -> Unit = {},
@@ -323,7 +317,9 @@ fun ControlsOverlay(
     onShowVrProjection: () -> Unit = {},
     animateProgressWave: Boolean = true
 ) {
-    val landscape = LocalConfiguration.current.orientation != Configuration.ORIENTATION_PORTRAIT
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.orientation != Configuration.ORIENTATION_PORTRAIT
+    val compactWidth = configuration.screenWidthDp < 520
     val motion = MaterialTheme.velaMotion
     var scrubProgress by remember { mutableStateOf<Float?>(null) }
     val isScrubbing by remember { derivedStateOf { scrubProgress != null } }
@@ -335,61 +331,46 @@ fun ControlsOverlay(
     DisposableEffect(Unit) {
         onDispose { currentOnAutoHideHoldChange(false) }
     }
-    // 拖动进度条或屏幕中间滑屏调进度时淡出其余控件，让预览帧和时间成为唯一焦点；只在 graphicsLayer 中读取，不触发重组。
+
+    // 拖动进度条或屏幕横滑调进度时淡出其余控件，让预览帧和时间轴成为唯一焦点；只在 graphicsLayer 读取，不触发重组。
     val secondaryChromeAlpha = animateFloatAsState(
         targetValue = if (isScrubbing || externalScrubbing) 0f else 1f,
         animationSpec = motion.defaultEffectsSpec(),
         label = "secondaryChromeAlpha"
     )
-    val edgeInset = if (landscape) 24.dp else 12.dp
-    val sideInsets = if (landscape) {
-        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
-    } else {
-        WindowInsets(0, 0, 0, 0)
-    }
+    val edgeInset = if (landscape) 20.dp else 14.dp
     val accent = overlayAccentColor()
-    // 「自定义播放器按钮」设置（与 iOS 相同的可隐藏按钮）；进入播放器时读取一次。
+    val accentDeep = overlayAccentDeepColor(accent)
     val overlayContext = LocalContext.current
     val buttons = remember { PlayerBehaviorPreferences(overlayContext).buttons }
     val hapticScrubBar = remember { PlayerBehaviorPreferences(overlayContext).hapticScrubBar }
     val hapticFeedback = LocalHapticFeedback.current
-    // 竖屏两侧按钮收小，窄屏上也不会碰到中央三键。
-    val sideButtonSize = if (landscape) 52.dp else 44.dp
 
     val topEnter = slideInVertically(motion.defaultSpatialSpec()) { -it / 2 }
     val topExit = slideOutVertically(motion.fastEffectsSpec()) { -it / 3 }
     val bottomEnter = slideInVertically(motion.defaultSpatialSpec()) { it / 2 }
     val bottomExit = slideOutVertically(motion.fastEffectsSpec()) { it / 3 }
-    val startEnter = slideInHorizontally(motion.defaultSpatialSpec()) { -it }
-    val startExit = slideOutHorizontally(motion.fastEffectsSpec()) { -it / 2 }
-    val endEnter = slideInHorizontally(motion.defaultSpatialSpec()) { it }
-    val endExit = slideOutHorizontally(motion.fastEffectsSpec()) { it / 2 }
 
     Box(modifier = modifier.fillMaxSize()) {
         if (isLocked) {
-            OverlayCircleButton(
+            LockedUnlockPill(
                 onClick = onToggleLock,
-                size = 52.dp,
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .windowInsetsPadding(sideInsets)
-                    .padding(start = edgeInset)
-                    .enterExit(visibilityScope, startEnter, startExit)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = stringResource(R.string.player_unlock),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                    .padding(bottom = if (landscape) 20.dp else 28.dp)
+                    .enterExit(visibilityScope, bottomEnter, bottomExit)
+            )
             return@Box
         }
 
-        OverlayScrim(top = true, height = if (landscape) 150.dp else 200.dp)
-        OverlayScrim(top = false, height = if (landscape) 200.dp else 300.dp)
+        // 轻柔上下渐变遮罩：仅托底顶部与底部控件区，保持中央画面纯净通透。
+        OverlayScrim(top = true, height = if (landscape) 116.dp else 140.dp)
+        OverlayScrim(top = false, height = if (landscape) 184.dp else 224.dp)
 
         OverlayTopSection(
             landscape = landscape,
+            compactWidth = compactWidth,
             edgeInset = edgeInset,
             logoUrl = logoUrl,
             hasChapters = chapterMarkers.isNotEmpty() && buttons.chapters,
@@ -432,71 +413,7 @@ fun ControlsOverlay(
             aspectZoomed = aspectZoomed,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = if (landscape) 96.dp else 120.dp)
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .windowInsetsPadding(sideInsets)
-                .padding(start = edgeInset)
-                .enterExit(visibilityScope, startEnter, startExit)
-                .graphicsLayer { alpha = secondaryChromeAlpha.value },
-            verticalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            if (onScreenshot != null && buttons.screenshot) {
-                OverlayCircleButton(onClick = onScreenshot, size = sideButtonSize) {
-                    Icon(
-                        imageVector = Icons.Outlined.PhotoCamera,
-                        contentDescription = stringResource(R.string.player_screenshot),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-            OverlayCircleButton(onClick = onToggleLock, size = sideButtonSize) {
-                Icon(
-                    imageVector = Icons.Rounded.LockOpen,
-                    contentDescription = stringResource(R.string.player_lock),
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-
-        if (buttons.speed) PlaybackSpeedControl(
-            speed = playbackSpeed,
-            buttonSize = if (landscape) 48.dp else 40.dp,
-            menuOpen = speedMenuOpen,
-            onMenuOpenChange = { speedMenuOpen = it },
-            onSetPlaybackSpeed = onSetPlaybackSpeed,
-            onUserInteraction = onUserInteraction,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .windowInsetsPadding(sideInsets)
-                .padding(end = edgeInset)
-                .enterExit(visibilityScope, endEnter, endExit)
-                .graphicsLayer { alpha = secondaryChromeAlpha.value }
-        )
-
-        OverlayTransportControls(
-            isPlaying = isPlaying,
-            isBuffering = isBuffering,
-            seekBackwardSeconds = seekBackwardSeconds,
-            seekForwardSeconds = seekForwardSeconds,
-            spacing = transportSpacing(landscape),
-            showSeek = buttons.seek,
-            showPlayPause = buttons.playPause,
-            onSeekBackward = onSeekBackward,
-            onPlayPause = onPlayPause,
-            onPlayPauseLongPress = onPlayPauseLongPress,
-            onSeekForward = onSeekForward,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .enterExit(
-                    visibilityScope,
-                    scaleIn(motion.defaultSpatialSpec(), initialScale = 0.8f),
-                    scaleOut(motion.fastEffectsSpec(), targetScale = 0.9f)
-                )
-                .graphicsLayer { alpha = secondaryChromeAlpha.value }
+                .padding(top = if (landscape) 72.dp else 92.dp)
         )
 
         OverlayBottomSection(
@@ -507,29 +424,44 @@ fun ControlsOverlay(
             duration = duration,
             scrubProgress = { scrubProgress },
             chapterMarkers = chapterMarkers,
+            segmentMarkersMs = segmentMarkersMs,
             scrubPreviewFrame = scrubPreviewFrame,
             scrubPreviewSupported = scrubPreviewSupported,
             scrubPreviewLoading = scrubPreviewLoading,
             landscape = landscape,
+            compactWidth = compactWidth,
             edgeInset = edgeInset,
             accent = accent,
-            isPlaying = isPlaying && !isBuffering && animateProgressWave,
+            accentDeep = accentDeep,
+            isPlaying = isPlaying,
+            animateWave = isPlaying && !isBuffering && animateProgressWave,
+            buttons = buttons,
             showPlaybackSettingsButton = showPlaybackSettingsButton,
             canPlayPreviousEpisode = canPlayPreviousEpisode && buttons.switchMedia,
             canPlayNextEpisode = canPlayNextEpisode && buttons.switchMedia,
+            seekBackwardSeconds = seekBackwardSeconds,
+            seekForwardSeconds = seekForwardSeconds,
+            playbackSpeed = playbackSpeed,
+            speedMenuOpen = speedMenuOpen,
+            onSpeedMenuOpenChange = { speedMenuOpen = it },
+            onSetPlaybackSpeed = onSetPlaybackSpeed,
+            onScreenshot = onScreenshot,
+            onToggleLock = onToggleLock,
             skipActionLabel = skipActionLabel,
             headline = episodeHeadline(seasonEpisodeLabel) ?: title,
-            // 横屏有 Logo 时剧名已经显示在顶部，不再重复。
             supportingText = seriesName?.takeIf {
-                it.isNotBlank() && !seasonEpisodeLabel.isNullOrBlank() && (!landscape || logoUrl.isNullOrBlank())
+                it.isNotBlank() && !seasonEpisodeLabel.isNullOrBlank()
             },
             hdrLabel = if (isHdrEnabled) osdHdrLabel(hdrFormat) else "",
             secondaryChromeAlpha = { secondaryChromeAlpha.value },
             onTitleClick = onTitleClick,
             onShowPlaylist = onShowPlaylist,
+            onPlayPause = onPlayPause,
+            onPlayPauseLongPress = onPlayPauseLongPress,
+            onSeekBackward = onSeekBackward,
+            onSeekForward = onSeekForward,
             onSeek = onSeek,
             onScrubProgressChange = { progress ->
-                // 「拖动进度条」震动：开始拖动时轻震一次（与 iOS 设置对应）。
                 if (scrubProgress == null && progress != null && hapticScrubBar) {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
@@ -574,15 +506,33 @@ internal fun overlayAccentColor(): Color {
     return if (scheme.primary.luminance() >= 0.35f) scheme.primary else scheme.inversePrimary
 }
 
+/**
+ * Vela 品牌蓝渐变起色：与 [overlayAccentColor] 协同派生，保留 MD3 Dynamic Color 适配的同时呈现品牌深→亮过渡。
+ */
+@Composable
+private fun overlayAccentDeepColor(accent: Color): Color {
+    val deepBase = MaterialTheme.colorScheme.primaryContainer
+    val tinted = lerp(deepBase, accent, 0.38f)
+    return if (tinted.luminance() < 0.08f) lerp(Color(0xFF1565C0), accent, 0.35f) else tinted
+}
+
 @Composable
 private fun BoxScope.OverlayScrim(top: Boolean, height: Dp) {
     val brush = remember(top) {
-        val stops = listOf(
-            Color.Black.copy(alpha = 0.66f),
-            Color.Black.copy(alpha = 0.3f),
-            Color.Transparent
-        )
-        Brush.verticalGradient(if (top) stops else stops.reversed())
+        val stops = if (top) {
+            arrayOf(
+                0f to Color.Black.copy(alpha = 0.62f),
+                0.52f to Color.Black.copy(alpha = 0.24f),
+                1f to Color.Transparent
+            )
+        } else {
+            arrayOf(
+                0f to Color.Transparent,
+                0.38f to Color.Black.copy(alpha = 0.28f),
+                1f to Color.Black.copy(alpha = 0.74f)
+            )
+        }
+        Brush.verticalGradient(colorStops = stops)
     }
     Box(
         modifier = Modifier
@@ -593,9 +543,199 @@ private fun BoxScope.OverlayScrim(top: Boolean, height: Dp) {
     )
 }
 
+/** Vela × MD3 Expressive 暗场胶囊容器：用于顶栏、底栏辅助组与底栏媒体组。 */
+@Composable
+private fun OverlayControlCapsule(
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 4.dp,
+    spacing: Dp = 2.dp,
+    content: @Composable RowScope.() -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = OverlayCapsuleFill,
+        contentColor = OverlayContent,
+        border = BorderStroke(0.75.dp, OverlayCapsuleStroke),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = horizontalPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            content = content
+        )
+    }
+}
+
+/** 胶囊内部按钮：保留 MD3 Expressive 按压弹性形变与水波纹，不额外叠底色块。 */
+@Composable
+private fun CapsuleActionButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    hitWidth: Dp = 38.dp,
+    hitHeight: Dp = 38.dp,
+    enabled: Boolean = true,
+    isActive: Boolean = false,
+    accent: Color = overlayAccentColor(),
+    content: @Composable () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val motion = MaterialTheme.velaMotion
+    val scale = animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "capsuleItemScale"
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 10.dp else hitHeight / 2,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "capsuleItemCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = when {
+            !enabled -> OverlayContentDisabled
+            isActive -> accent
+            else -> OverlayContent
+        },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(width = hitWidth, height = hitHeight)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            content()
+        }
+    }
+}
+
+/** 裸传输按钮（无底框纯白图标，配 MD3 弹性按压反馈与阴影保对比度）。 */
+@Composable
+private fun BareTransportButton(
+    onClick: () -> Unit,
+    hitSize: Dp,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val motion = MaterialTheme.velaMotion
+    val scale = animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "bareTransportScale"
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 12.dp else hitSize / 2,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "bareTransportCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+    val contentColor = if (enabled) OverlayContent else OverlayContentDisabled
+    val baseModifier = modifier
+        .size(hitSize)
+        .graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        }
+
+    if (onLongClick != null) {
+        Surface(
+            shape = shape,
+            color = Color.Transparent,
+            contentColor = contentColor,
+            modifier = baseModifier
+                .clip(shape)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    enabled = enabled,
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+        ) {
+            Box(contentAlignment = Alignment.Center) { content() }
+        }
+        return
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = shape,
+        color = Color.Transparent,
+        contentColor = contentColor,
+        interactionSource = interactionSource,
+        modifier = baseModifier
+    ) {
+        Box(contentAlignment = Alignment.Center) { content() }
+    }
+}
+
+/** 锁屏状态底部居中解锁胶囊。 */
+@Composable
+private fun LockedUnlockPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val motion = MaterialTheme.velaMotion
+    val scale = animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "unlockScale"
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) 14.dp else 22.dp,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "unlockCorner"
+    )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(cornerRadius),
+        color = OverlayCapsuleFill,
+        contentColor = OverlayContent,
+        border = BorderStroke(0.75.dp, OverlayCapsuleStroke),
+        interactionSource = interactionSource,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale.value
+            scaleY = scale.value
+        }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = stringResource(R.string.player_unlock),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
 @Composable
 private fun OverlayTopSection(
     landscape: Boolean,
+    compactWidth: Boolean,
     edgeInset: Dp,
     logoUrl: String?,
     hasChapters: Boolean,
@@ -630,11 +770,10 @@ private fun OverlayTopSection(
     onUserInteraction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // 竖屏一行放不下全部按钮时，媒体信息只留在“更多”菜单里。
-    val compactWidth = LocalConfiguration.current.screenWidthDp < 400
-    val buttonSize = if (landscape) 48.dp else 40.dp
-    val iconSize = if (landscape) 24.dp else 22.dp
-    val buttonSpacing = if (landscape) 10.dp else 4.dp
+    val itemSize = if (compactWidth) 36.dp else 40.dp
+    val iconSize = if (compactWidth) 19.dp else 20.dp
+    val showExpandedTopButtons = landscape || !compactWidth
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -652,122 +791,153 @@ private fun OverlayTopSection(
                 indication = null,
                 onClick = onUserInteraction
             )
-            .padding(start = edgeInset, end = edgeInset, top = if (landscape) 12.dp else 8.dp)
+            .padding(start = edgeInset, end = edgeInset, top = if (landscape) 12.dp else 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(buttonSpacing)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            OverlayCircleButton(onClick = onBackClick, size = buttonSize) {
+            OverlayCircleButton(onClick = onBackClick, size = itemSize) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = stringResource(R.string.cd_back_button),
                     modifier = Modifier.size(iconSize)
                 )
             }
-            if (landscape && !logoUrl.isNullOrBlank()) {
+            if (landscape && !compactWidth && !logoUrl.isNullOrBlank()) {
                 MediaLogo(
                     url = logoUrl,
-                    modifier = Modifier.padding(start = 6.dp)
+                    modifier = Modifier.padding(start = 2.dp)
                 )
             }
             Spacer(Modifier.weight(1f))
-            if (hardwareDecodingLabel != null) {
-                DecoderChip(label = hardwareDecodingLabel, onClick = onToggleHardwareDecoding)
+
+            if (landscape) {
+                PlayerStatusHint(showTransferRate = true)
             }
-            if (buttons.pictureInPicture) OverlayCircleButton(onClick = onEnterPip, size = buttonSize) {
-                Icon(
-                    imageVector = Icons.Outlined.PictureInPictureAlt,
-                    contentDescription = stringResource(R.string.player_pip),
-                    modifier = Modifier.size(iconSize)
-                )
-            }
-            if (landscape || !compactWidth) {
-                OverlayCircleButton(onClick = onShowMediaInfo, size = buttonSize) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = stringResource(R.string.player_media_info),
-                        modifier = Modifier.size(iconSize)
+
+            OverlayControlCapsule(
+                horizontalPadding = if (compactWidth) 3.dp else 4.dp,
+                spacing = if (compactWidth) 0.dp else 2.dp
+            ) {
+                if (hardwareDecodingLabel != null) {
+                    DecoderCapsuleChip(
+                        label = hardwareDecodingLabel,
+                        hitHeight = itemSize,
+                        onClick = onToggleHardwareDecoding
                     )
                 }
-            }
-            if (buttons.zoom) OverlayCircleButton(onClick = onCycleAspectRatio, size = buttonSize) {
-                Icon(
-                    imageVector = if (aspectZoomed) Icons.Outlined.FitScreen else Icons.Outlined.CropFree,
-                    contentDescription = stringResource(R.string.player_aspect_ratio),
-                    modifier = Modifier.size(iconSize)
-                )
-            }
-            if (buttons.rotate) OverlayCircleButton(onClick = onToggleOrientation, size = buttonSize) {
-                Icon(
-                    imageVector = Icons.Outlined.ScreenRotation,
-                    contentDescription = stringResource(R.string.player_cd_toggle_orientation),
-                    modifier = Modifier.size(iconSize)
-                )
-            }
-            if (hasChapters) {
-                OverlayCircleButton(onClick = onShowChapters, size = buttonSize) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.MenuBook,
-                        contentDescription = stringResource(R.string.player_chapters),
-                        modifier = Modifier.size(iconSize)
+                if (buttons.pictureInPicture) {
+                    CapsuleActionButton(onClick = onEnterPip, hitWidth = itemSize, hitHeight = itemSize) {
+                        Icon(
+                            imageVector = Icons.Outlined.PictureInPictureAlt,
+                            contentDescription = stringResource(R.string.player_pip),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+                if (showExpandedTopButtons) {
+                    CapsuleActionButton(onClick = onShowMediaInfo, hitWidth = itemSize, hitHeight = itemSize) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = stringResource(R.string.player_media_info),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+                if (showExpandedTopButtons && buttons.zoom) {
+                    CapsuleActionButton(onClick = onCycleAspectRatio, hitWidth = itemSize, hitHeight = itemSize) {
+                        Icon(
+                            imageVector = if (aspectZoomed) Icons.Outlined.FitScreen else Icons.Outlined.CropFree,
+                            contentDescription = stringResource(R.string.player_aspect_ratio),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+                if (buttons.rotate) {
+                    CapsuleActionButton(onClick = onToggleOrientation, hitWidth = itemSize, hitHeight = itemSize) {
+                        Icon(
+                            imageVector = Icons.Outlined.ScreenRotation,
+                            contentDescription = stringResource(R.string.player_cd_toggle_orientation),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+                if (showExpandedTopButtons && hasChapters) {
+                    CapsuleActionButton(onClick = onShowChapters, hitWidth = itemSize, hitHeight = itemSize) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                            contentDescription = stringResource(R.string.player_chapters),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                }
+                Box {
+                    CapsuleActionButton(
+                        onClick = {
+                            onUserInteraction()
+                            onShowMoreChange(true)
+                        },
+                        hitWidth = itemSize,
+                        hitHeight = itemSize
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = stringResource(R.string.player_more),
+                            modifier = Modifier.size(iconSize)
+                        )
+                    }
+                    OverlayMoreMenu(
+                        expanded = showMore,
+                        onDismissRequest = { onShowMoreChange(false) },
+                        hasChapters = hasChapters && !showExpandedTopButtons,
+                        showAspectCycle = buttons.zoom && !showExpandedTopButtons,
+                        aspectZoomed = aspectZoomed,
+                        mpvEngineActive = mpvEngineActive,
+                        sleepTimerDeadline = sleepTimerDeadline,
+                        vrDetected = vrDetected,
+                        vrFlatEnabled = vrFlatEnabled,
+                        vrGyroscopeEnabled = vrGyroscopeEnabled,
+                        onSwitchPlayerEngine = onSwitchPlayerEngine,
+                        videoRotationDegrees = videoRotationDegrees,
+                        onRotateVideo = onRotateVideo,
+                        onSetSleepTimer = onSetSleepTimer,
+                        onShowMediaInfo = onShowMediaInfo,
+                        onShowChapters = onShowChapters,
+                        onCycleAspectRatio = onCycleAspectRatio,
+                        onAdjustVideoSize = onAdjustVideoSize,
+                        onAddLocalSubtitle = onAddLocalSubtitle,
+                        onShowSubtitleStyle = onShowSubtitleStyle,
+                        onShowSubtitleDelay = onShowSubtitleDelay,
+                        onToggleVrFlat = onToggleVrFlat,
+                        onToggleVrGyroscope = onToggleVrGyroscope,
+                        onShowVrProjection = onShowVrProjection
                     )
                 }
-            }
-            Box {
-                OverlayCircleButton(
-                    onClick = {
-                        onUserInteraction()
-                        onShowMoreChange(true)
-                    },
-                    size = buttonSize
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = stringResource(R.string.player_more),
-                        modifier = Modifier.size(iconSize)
-                    )
-                }
-                OverlayMoreMenu(
-                    expanded = showMore,
-                    onDismissRequest = { onShowMoreChange(false) },
-                    mpvEngineActive = mpvEngineActive,
-                    sleepTimerDeadline = sleepTimerDeadline,
-                    vrDetected = vrDetected,
-                    vrFlatEnabled = vrFlatEnabled,
-                    vrGyroscopeEnabled = vrGyroscopeEnabled,
-                    onSwitchPlayerEngine = onSwitchPlayerEngine,
-                    videoRotationDegrees = videoRotationDegrees,
-                    onRotateVideo = onRotateVideo,
-                    onSetSleepTimer = onSetSleepTimer,
-                    onShowMediaInfo = onShowMediaInfo,
-                    onAdjustVideoSize = onAdjustVideoSize,
-                    onAddLocalSubtitle = onAddLocalSubtitle,
-                    onShowSubtitleStyle = onShowSubtitleStyle,
-                    onShowSubtitleDelay = onShowSubtitleDelay,
-                    onToggleVrFlat = onToggleVrFlat,
-                    onToggleVrGyroscope = onToggleVrGyroscope,
-                    onShowVrProjection = onShowVrProjection
-                )
             }
         }
-        PlayerStatusBar(
-            modifier = Modifier
-                .align(Alignment.End)
-                .padding(top = 10.dp, end = 4.dp)
-        )
+
+        // 竖屏沉浸隐藏系统栏时，在顶栏右下方极其克制地弱显单行时间与电量。
+        if (!landscape) {
+            PlayerStatusHint(
+                showTransferRate = false,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .padding(top = 6.dp, end = 6.dp)
+            )
+        }
     }
 }
 
-/** 横屏左上角的剧集 Logo；按显示尺寸解码，避免大图占用内存。 */
+/** 横屏左上角的剧集 Logo；精巧尺寸与顶栏圆钮协调对齐。 */
 @Composable
 private fun MediaLogo(url: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val request = remember(context, url) {
         ImageRequest.Builder(context)
             .data(url)
-            .size(coil3.size.Size(480, 144))
+            .size(coil3.size.Size(420, 120))
             .build()
     }
     AsyncImage(
@@ -776,98 +946,118 @@ private fun MediaLogo(url: String, modifier: Modifier = Modifier) {
         contentScale = ContentScale.Fit,
         alignment = Alignment.CenterStart,
         modifier = modifier
-            .height(64.dp)
-            .widthIn(max = 240.dp)
+            .height(36.dp)
+            .widthIn(max = 176.dp)
     )
 }
 
-/** 解码方式开关：点按在硬解与软解之间切换，文字即当前状态。 */
+/** 解码方式胶囊徽标：点按在硬解与软解之间切换，风格与底部 HQ 徽标统一。 */
 @Composable
-private fun DecoderChip(label: String, onClick: () -> Unit) {
-    Text(
-        text = label,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Medium,
-        color = OverlayContent,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .heightIn(min = 40.dp)
-            .wrapContentSize(Alignment.Center)
-            .padding(horizontal = 8.dp)
+private fun DecoderCapsuleChip(
+    label: String,
+    hitHeight: Dp,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val motion = MaterialTheme.velaMotion
+    val scale = animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "decoderChipScale"
     )
+    Box(
+        modifier = Modifier
+            .height(hitHeight)
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
+            .padding(horizontal = 7.dp)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.merge(TabularNumbers),
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.5.sp,
+            letterSpacing = 0.2.sp,
+            color = OverlayContent.copy(alpha = 0.92f),
+            maxLines = 1,
+            modifier = Modifier
+                .border(1.dp, OverlayContent.copy(alpha = 0.72f), RoundedCornerShape(5.dp))
+                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+        )
+    }
 }
 
 /**
- * 系统栏隐藏后补回的状态信息：电量、时间、实时网速。
- * 网速取设备总下行流量（TrafficStats），包含其他应用的流量，只作参考。每秒刷新一次，只重组这一行。
+ * 极轻单行状态弱提示（时间 · 电量 · 可选网速）：无色块、无底框，与 Vela 影院顶栏保持克制呼吸感。
  */
 @Composable
-private fun PlayerStatusBar(modifier: Modifier = Modifier) {
+private fun PlayerStatusHint(
+    showTransferRate: Boolean,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val timeFormat = remember(context) { DateFormat.getTimeFormat(context) }
     var battery by remember { mutableIntStateOf(readBatteryPercent(context)) }
     var charging by remember { mutableStateOf(isBatteryCharging(context)) }
     var clock by remember { mutableStateOf(timeFormat.format(Date())) }
     var speedLabel by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+
+    LaunchedEffect(showTransferRate) {
         var lastRx = TrafficStats.getTotalRxBytes()
         var lastTime = SystemClock.elapsedRealtime()
         while (true) {
-            delay(1_000)
-            val now = SystemClock.elapsedRealtime()
-            val rx = TrafficStats.getTotalRxBytes()
-            speedLabel = if (rx >= 0L && lastRx >= 0L) {
-                formatTransferRate((rx - lastRx).coerceAtLeast(0L) * 1000.0 / (now - lastTime).coerceAtLeast(1L))
+            delay(if (showTransferRate) 2_000L else 15_000L)
+            if (showTransferRate) {
+                val now = SystemClock.elapsedRealtime()
+                val rx = TrafficStats.getTotalRxBytes()
+                speedLabel = if (rx >= 0L && lastRx >= 0L) {
+                    val rate = (rx - lastRx).coerceAtLeast(0L) * 1000.0 / (now - lastTime).coerceAtLeast(1L)
+                    if (rate >= 1024.0) formatTransferRate(rate) else null
+                } else {
+                    null
+                }
+                lastRx = rx
+                lastTime = now
             } else {
-                null
+                speedLabel = null
             }
-            lastRx = rx
-            lastTime = now
             clock = timeFormat.format(Date())
             battery = readBatteryPercent(context)
             charging = isBatteryCharging(context)
         }
     }
-    val statusStyle = MaterialTheme.typography.labelLarge.merge(TabularNumbers)
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (battery >= 0) {
-            BatteryBadge(percent = battery, charging = charging)
-        }
-        Text(text = clock, style = statusStyle, color = OverlayContent)
-        speedLabel?.let { Text(text = it, style = statusStyle, color = OverlayContent) }
-    }
-}
 
-@Composable
-private fun BatteryBadge(percent: Int, charging: Boolean) {
-    val color = when {
-        charging || percent > 20 -> Color(0xFF34C759)
-        else -> Color(0xFFFF453A)
+    val parts = buildList {
+        add(clock)
+        if (battery >= 0) {
+            add(if (charging) "$battery%⚡" else "$battery%")
+        }
+        if (showTransferRate && !speedLabel.isNullOrBlank()) {
+            add(speedLabel!!)
+        }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = percent.toString(),
-            style = MaterialTheme.typography.labelSmall.merge(TabularNumbers),
-            fontWeight = FontWeight.Bold,
-            color = Color.Black,
-            modifier = Modifier
-                .background(color, RoundedCornerShape(4.dp))
-                .padding(horizontal = 5.dp, vertical = 1.dp)
-        )
-        // 电池正极的小凸起
-        Box(
-            modifier = Modifier
-                .padding(start = 1.dp)
-                .size(width = 2.dp, height = 6.dp)
-                .background(color, RoundedCornerShape(topEnd = 1.dp, bottomEnd = 1.dp))
-        )
-    }
+
+    Text(
+        text = parts.joinToString(" · "),
+        style = MaterialTheme.typography.labelSmall.merge(TabularNumbers).copy(
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            shadow = OverlayTextShadow
+        ),
+        color = if (battery in 0..15 && !charging) Color(0xFFFF8A80) else OverlayContentMuted,
+        maxLines = 1,
+        modifier = modifier
+    )
 }
 
 private fun readBatteryPercent(context: Context): Int {
@@ -899,14 +1089,18 @@ private fun AspectRatioHint(aspectZoomed: Boolean, modifier: Modifier = Modifier
         exit = fadeOut(motion.defaultEffectsSpec()),
         modifier = modifier
     ) {
-        Text(
-            text = stringResource(if (aspectZoomed) R.string.player_aspect_zoom else R.string.player_aspect_fit),
-            style = MaterialTheme.typography.labelLarge,
-            color = OverlayContent,
-            modifier = Modifier
-                .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50))
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        Surface(
+            shape = CircleShape,
+            color = OverlayCapsuleFill,
+            contentColor = OverlayContent,
+            border = BorderStroke(0.75.dp, OverlayCapsuleStroke)
+        ) {
+            Text(
+                text = stringResource(if (aspectZoomed) R.string.player_aspect_zoom else R.string.player_aspect_fit),
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
     }
 }
 
@@ -914,6 +1108,9 @@ private fun AspectRatioHint(aspectZoomed: Boolean, modifier: Modifier = Modifier
 private fun OverlayMoreMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
+    hasChapters: Boolean,
+    showAspectCycle: Boolean,
+    aspectZoomed: Boolean,
     mpvEngineActive: Boolean,
     sleepTimerDeadline: Long?,
     vrDetected: Boolean,
@@ -924,6 +1121,8 @@ private fun OverlayMoreMenu(
     onRotateVideo: (() -> Unit)?,
     onSetSleepTimer: (Int?) -> Unit,
     onShowMediaInfo: () -> Unit,
+    onShowChapters: () -> Unit,
+    onCycleAspectRatio: () -> Unit,
     onAdjustVideoSize: () -> Unit,
     onAddLocalSubtitle: () -> Unit,
     onShowSubtitleStyle: () -> Unit,
@@ -969,13 +1168,29 @@ private fun OverlayMoreMenu(
                     icon = Icons.Outlined.Info,
                     onClick = { dismissThen(onShowMediaInfo) }
                 )
+                if (hasChapters) {
+                    OverlayMenuItem(
+                        text = stringResource(R.string.player_chapters),
+                        icon = Icons.AutoMirrored.Outlined.MenuBook,
+                        onClick = { dismissThen(onShowChapters) }
+                    )
+                }
+                if (showAspectCycle) {
+                    OverlayMenuItem(
+                        text = stringResource(R.string.player_aspect_ratio),
+                        icon = if (aspectZoomed) Icons.Outlined.FitScreen else Icons.Outlined.CropFree,
+                        trailingText = stringResource(
+                            if (aspectZoomed) R.string.player_aspect_zoom else R.string.player_aspect_fit
+                        ),
+                        onClick = { dismissThen(onCycleAspectRatio) }
+                    )
+                }
                 OverlayMenuItem(
                     text = stringResource(R.string.player_adjust_video_size),
                     icon = Icons.Outlined.AspectRatio,
                     onClick = { dismissThen(onAdjustVideoSize) }
                 )
                 if (onRotateVideo != null) {
-                    // 每次顺时针 90°；菜单保持打开，可连续点按，右侧显示当前角度。
                     OverlayMenuItem(
                         text = stringResource(R.string.player_rotate_video),
                         icon = Icons.Outlined.Rotate90DegreesCw,
@@ -1009,7 +1224,6 @@ private fun OverlayMoreMenu(
                         modifier = Modifier.padding(vertical = 4.dp),
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
-                    // 开关项点击后保持菜单打开，勾选状态即时反馈切换结果。
                     OverlayMenuItem(
                         text = stringResource(R.string.player_vr_chip_enable),
                         icon = Icons.Outlined.ViewInAr,
@@ -1071,42 +1285,51 @@ private fun OverlayMoreMenu(
 }
 
 /**
- * 标题块：主标题 + 剧名/HDR 信息，末尾的箭头提示可点开元数据面板。
- * 点击区域向左外扩，与进度条起点对齐的同时保持 48dp 触控高度。
+ * Vela 标志性底部标题块：弱化剧名 + 粗体单集 / 片名 + HDR 微型胶囊 + 右箭头，点按直达元数据面板。
  */
 @Composable
 private fun OverlayTitle(
     headline: String,
     supportingText: String?,
     hdrLabel: String,
+    compact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = 2.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.Bottom
     ) {
-        Column(modifier = Modifier.weight(1f, fill = false)) {
+        Column(
+            modifier = Modifier.weight(1f, fill = false),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             if (!supportingText.isNullOrBlank()) {
                 Text(
                     text = supportingText,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = OverlayContentMuted,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        shadow = OverlayTextShadow
+                    ),
+                    color = OverlayContent.copy(alpha = 0.68f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = headline,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = (if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium).copy(
+                        fontWeight = FontWeight.SemiBold,
+                        shadow = OverlayTextShadow
+                    ),
                     color = OverlayContent,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1115,176 +1338,127 @@ private fun OverlayTitle(
                 if (hdrLabel.isNotBlank()) {
                     HdrBadge(label = hdrLabel)
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = OverlayContent.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
-        Icon(
-            imageVector = Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = OverlayContentMuted,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }
 
 @Composable
 private fun HdrBadge(label: String) {
+    val isDolby = label.equals("DV", ignoreCase = true) || label.contains("Dolby", ignoreCase = true)
+    val displayLabel = if (isDolby) "Dolby Vision" else label
+    val textColor = if (isDolby) Color(0xFFFFDB8F) else OverlayContent.copy(alpha = 0.92f)
+    val fillColor = if (isDolby) Color(0xFFFF9800).copy(alpha = 0.22f) else Color.White.copy(alpha = 0.14f)
+    val strokeColor = if (isDolby) Color(0xFFFF9800).copy(alpha = 0.44f) else Color.White.copy(alpha = 0.26f)
     Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        fontWeight = FontWeight.Bold,
-        color = OverlayContent,
+        text = displayLabel,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.2.sp
+        ),
+        color = textColor,
         maxLines = 1,
         modifier = Modifier
-            .border(1.dp, OverlayContentMuted, RoundedCornerShape(4.dp))
-            .padding(horizontal = 4.dp)
+            .background(fillColor, CircleShape)
+            .border(0.75.dp, strokeColor, CircleShape)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
     )
 }
 
+/** 底栏辅助胶囊内的倍速按钮：自定义倍速时以主题强调色高亮，点按展开预设与 ±0.25× 微调。 */
 @Composable
-private fun OverlayTransportControls(
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    seekBackwardSeconds: Int,
-    seekForwardSeconds: Int,
-    spacing: Dp,
-    onSeekBackward: () -> Unit,
-    onPlayPause: () -> Unit,
-    onSeekForward: () -> Unit,
-    showSeek: Boolean = true,
-    showPlayPause: Boolean = true,
-    modifier: Modifier = Modifier,
-    onPlayPauseLongPress: (() -> Unit)? = null
-) {
-    val motion = MaterialTheme.velaMotion
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(spacing)
-    ) {
-        if (showSeek) OverlayCircleButton(onClick = onSeekBackward, size = TransportSeekButtonSize) {
-            Icon(
-                imageVector = Icons.Rounded.FastRewind,
-                contentDescription = stringResource(R.string.player_cd_seek_backward, seekBackwardSeconds),
-                modifier = Modifier.size(32.dp)
-            )
-        }
-        if (showPlayPause) OverlayCircleButton(
-            onClick = onPlayPause,
-            size = TransportPlayButtonSize,
-            restingCornerRadius = if (isPlaying && !isBuffering) 24.dp else TransportPlayButtonSize / 2,
-            onLongClick = onPlayPauseLongPress
-        ) {
-            // 缓冲时加载圈直接占据播放键的位置，与控制层隐藏时的独立加载圈同心同尺寸。
-            val centerState = when {
-                isBuffering -> TransportCenterState.Buffering
-                isPlaying -> TransportCenterState.Playing
-                else -> TransportCenterState.Paused
-            }
-            AnimatedContent(
-                targetState = centerState,
-                transitionSpec = {
-                    (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.6f))
-                        .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(targetScale = 0.6f))
-                },
-                contentAlignment = Alignment.Center,
-                label = "playPauseIcon"
-            ) { state ->
-                when (state) {
-                    TransportCenterState.Buffering -> BufferingSpinner()
-                    TransportCenterState.Playing, TransportCenterState.Paused -> {
-                        val playing = state == TransportCenterState.Playing
-                        Icon(
-                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
-                            modifier = Modifier.size(44.dp)
-                        )
-                    }
-                }
-            }
-        }
-        if (showSeek) OverlayCircleButton(onClick = onSeekForward, size = TransportSeekButtonSize) {
-            Icon(
-                imageVector = Icons.Rounded.FastForward,
-                contentDescription = stringResource(R.string.player_cd_seek_forward, seekForwardSeconds),
-                modifier = Modifier.size(32.dp)
-            )
-        }
-    }
-}
-
-/** 右侧倍速控制：上下 ±0.25x 微调，中间点按展开预设档位。 */
-@Composable
-private fun PlaybackSpeedControl(
+private fun SpeedCapsuleButton(
     speed: Float,
-    buttonSize: Dp,
+    hitHeight: Dp,
     menuOpen: Boolean,
+    accent: Color,
     onMenuOpenChange: (Boolean) -> Unit,
     onSetPlaybackSpeed: (Float) -> Unit,
-    onUserInteraction: () -> Unit,
-    modifier: Modifier = Modifier
+    onUserInteraction: () -> Unit
 ) {
-    val isDefault = abs(speed - 1f) < 0.01f
-    Column(
-        modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        OverlayCircleButton(
-            onClick = { onSetPlaybackSpeed(steppedSpeed(speed, PlaybackSpeedStep)) },
-            size = buttonSize,
-            enabled = speed < PlaybackSpeedMax - 0.001f
+    val isCustom = abs(speed - 1f) > 0.01f
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val motion = MaterialTheme.velaMotion
+    val scale = animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "speedChipScale"
+    )
+    Box {
+        Box(
+            modifier = Modifier
+                .height(hitHeight)
+                .widthIn(min = hitHeight)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current
+                ) {
+                    onUserInteraction()
+                    onMenuOpenChange(true)
+                }
+                .padding(horizontal = 8.dp)
+                .graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                },
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = stringResource(R.string.player_speed_increase),
-                modifier = Modifier.size(24.dp)
-            )
-        }
-        Box {
             Text(
                 text = formatPlaybackSpeed(speed),
-                style = MaterialTheme.typography.titleSmall.merge(TabularNumbers),
-                fontWeight = if (isDefault) FontWeight.Medium else FontWeight.Bold,
-                color = OverlayContent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable {
-                        onUserInteraction()
-                        onMenuOpenChange(true)
-                    }
-                    .heightIn(min = 40.dp)
-                    .widthIn(min = 40.dp)
-                    .wrapContentSize(Alignment.Center)
+                style = MaterialTheme.typography.labelMedium.merge(TabularNumbers),
+                fontWeight = if (isCustom) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (isCustom) accent else OverlayContent.copy(alpha = 0.92f),
+                maxLines = 1
             )
-            OverlayMenu(expanded = menuOpen, onDismissRequest = { onMenuOpenChange(false) }) {
-                Text(
-                    text = stringResource(R.string.player_playback_speed),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-                PlaybackSpeedPresets.forEach { preset ->
-                    OverlayMenuItem(
-                        text = formatPlaybackSpeed(preset),
-                        icon = null,
-                        checked = abs(speed - preset) < 0.01f,
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onSetPlaybackSpeed(preset)
-                        }
-                    )
-                }
-            }
         }
-        OverlayCircleButton(
-            onClick = { onSetPlaybackSpeed(steppedSpeed(speed, -PlaybackSpeedStep)) },
-            size = buttonSize,
-            enabled = speed > PlaybackSpeedMin + 0.001f
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Remove,
-                contentDescription = stringResource(R.string.player_speed_decrease),
-                modifier = Modifier.size(24.dp)
+        OverlayMenu(expanded = menuOpen, onDismissRequest = { onMenuOpenChange(false) }) {
+            Text(
+                text = stringResource(R.string.player_playback_speed),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            PlaybackSpeedPresets.forEach { preset ->
+                OverlayMenuItem(
+                    text = formatPlaybackSpeed(preset),
+                    icon = null,
+                    checked = abs(speed - preset) < 0.01f,
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onSetPlaybackSpeed(preset)
+                    }
+                )
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant
+            )
+            OverlayMenuItem(
+                text = "${stringResource(R.string.player_speed_increase)} (+0.25×)",
+                icon = Icons.Rounded.Add,
+                onClick = {
+                    if (speed < PlaybackSpeedMax - 0.001f) {
+                        onSetPlaybackSpeed(steppedSpeed(speed, PlaybackSpeedStep))
+                    }
+                }
+            )
+            OverlayMenuItem(
+                text = "${stringResource(R.string.player_speed_decrease)} (-0.25×)",
+                icon = Icons.Rounded.Remove,
+                onClick = {
+                    if (speed > PlaybackSpeedMin + 0.001f) {
+                        onSetPlaybackSpeed(steppedSpeed(speed, -PlaybackSpeedStep))
+                    }
+                }
             )
         }
     }
@@ -1303,16 +1477,29 @@ private fun OverlayBottomSection(
     duration: Long,
     scrubProgress: () -> Float?,
     chapterMarkers: List<ChapterMarker>,
+    segmentMarkersMs: List<Long>,
     scrubPreviewFrame: Bitmap?,
     scrubPreviewSupported: Boolean,
     scrubPreviewLoading: Boolean,
     landscape: Boolean,
+    compactWidth: Boolean,
     edgeInset: Dp,
     accent: Color,
+    accentDeep: Color,
     isPlaying: Boolean,
+    animateWave: Boolean,
+    buttons: PlayerButtons,
     showPlaybackSettingsButton: Boolean,
     canPlayPreviousEpisode: Boolean,
     canPlayNextEpisode: Boolean,
+    seekBackwardSeconds: Int,
+    seekForwardSeconds: Int,
+    playbackSpeed: Float,
+    speedMenuOpen: Boolean,
+    onSpeedMenuOpenChange: (Boolean) -> Unit,
+    onSetPlaybackSpeed: (Float) -> Unit,
+    onScreenshot: (() -> Unit)?,
+    onToggleLock: () -> Unit,
     skipActionLabel: String?,
     headline: String,
     supportingText: String?,
@@ -1320,6 +1507,10 @@ private fun OverlayBottomSection(
     secondaryChromeAlpha: () -> Float,
     onTitleClick: () -> Unit,
     onShowPlaylist: (() -> Unit)?,
+    onPlayPause: () -> Unit,
+    onPlayPauseLongPress: (() -> Unit)?,
+    onSeekBackward: () -> Unit,
+    onSeekForward: () -> Unit,
     onSeek: (Float) -> Unit,
     onScrubProgressChange: (Float?) -> Unit,
     onScrubPreviewProgressChange: (Float?) -> Unit,
@@ -1333,12 +1524,21 @@ private fun OverlayBottomSection(
     modifier: Modifier = Modifier
 ) {
     val hasEpisodeNavigation = canPlayPreviousEpisode || canPlayNextEpisode
+    val showSeekButtons = buttons.seek && (!compactWidth || !hasEpisodeNavigation)
+    val utilitySize = if (compactWidth) 34.dp else 36.dp
+    val mediaHitSize = if (compactWidth) 36.dp else 40.dp
+    val mediaIconSize = if (compactWidth) 19.dp else 20.dp
+    val transportHitSize = if (compactWidth) 38.dp else 42.dp
+
     val progressProvider: () -> Float = {
         if (duration > 0L) (positionMs().toFloat() / duration).coerceIn(0f, 1f) else 0f
     }
     val bufferedProvider: () -> Float = {
         if (duration > 0L) (bufferedMs().toFloat() / duration).coerceIn(0f, 1f) else 0f
     }
+
+    val timeContext = LocalContext.current
+    var showRemaining by rememberSaveable { mutableStateOf(PlayerBehaviorPreferences(timeContext).showRemainingTime) }
 
     Column(
         modifier = modifier
@@ -1357,73 +1557,103 @@ private fun OverlayBottomSection(
                 indication = null,
                 onClick = onUserInteraction
             )
-            .padding(start = edgeInset, end = edgeInset, bottom = if (landscape) 12.dp else 16.dp)
+            .padding(start = edgeInset, end = edgeInset, bottom = if (landscape) 12.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 6.dp)
     ) {
+        // 跳过片头胶囊独立贴在第一行右上方，保证标题行比例与 Vela 布局一致。
+        if (!skipActionLabel.isNullOrBlank()) {
+            Button(
+                onClick = onSkipAction,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = OverlayContent,
+                    contentColor = Color(0xFF0A0D16)
+                ),
+                contentPadding = PaddingValues(start = 14.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .height(34.dp)
+                    .graphicsLayer { alpha = secondaryChromeAlpha() }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = skipActionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 第一行：Vela 标题块（剧名 + 单集 + HDR）| 辅助胶囊（倍速、截图、锁屏）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { alpha = secondaryChromeAlpha() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (hasEpisodeNavigation) {
-                OverlayCircleButton(
-                    onClick = onPlayPreviousEpisode,
-                    size = 48.dp,
-                    enabled = canPlayPreviousEpisode
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = stringResource(R.string.player_previous_episode),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                OverlayCircleButton(
-                    onClick = onPlayNextEpisode,
-                    size = 48.dp,
-                    enabled = canPlayNextEpisode
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = stringResource(R.string.player_next_episode),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
             OverlayTitle(
                 headline = headline,
                 supportingText = supportingText,
                 hdrLabel = hdrLabel,
+                compact = compactWidth,
                 onClick = onTitleClick,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = if (hasEpisodeNavigation) 4.dp else 0.dp)
-                    .offset(x = if (hasEpisodeNavigation) 0.dp else (-8).dp)
+                modifier = Modifier.weight(1f)
             )
-            if (!skipActionLabel.isNullOrBlank()) {
-                Button(
-                    onClick = onSkipAction,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OverlayContent,
-                        contentColor = Color.Black
-                    ),
-                    contentPadding = PaddingValues(start = 16.dp, end = 20.dp)
+            OverlayControlCapsule(
+                horizontalPadding = 3.dp,
+                spacing = 0.dp
+            ) {
+                if (buttons.speed) {
+                    SpeedCapsuleButton(
+                        speed = playbackSpeed,
+                        hitHeight = utilitySize,
+                        menuOpen = speedMenuOpen,
+                        accent = accent,
+                        onMenuOpenChange = onSpeedMenuOpenChange,
+                        onSetPlaybackSpeed = onSetPlaybackSpeed,
+                        onUserInteraction = onUserInteraction
+                    )
+                }
+                if (onScreenshot != null && buttons.screenshot) {
+                    CapsuleActionButton(
+                        onClick = onScreenshot,
+                        hitWidth = utilitySize,
+                        hitHeight = utilitySize
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoCamera,
+                            contentDescription = stringResource(R.string.player_screenshot),
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+                CapsuleActionButton(
+                    onClick = onToggleLock,
+                    hitWidth = utilitySize,
+                    hitHeight = utilitySize
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = null,
-                        modifier = Modifier.size(ButtonDefaults.IconSize)
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = stringResource(R.string.player_lock),
+                        modifier = Modifier.size(17.dp)
                     )
-                    Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                    Text(text = skipActionLabel, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            PlaybackTimeLabel(
+        // 第二行：左侧当前时间 — Vela × MD3 Expressive 波浪章节分段进度条 — 右侧总时长 / 剩余时长
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            PlaybackCurrentTimeLabel(
                 positionMs = positionMs,
                 duration = duration,
                 scrubProgress = scrubProgress
@@ -1435,138 +1665,297 @@ private fun OverlayBottomSection(
                 pendingSeekTargetMs = pendingSeekTargetMs,
                 duration = duration,
                 chapterMarkers = chapterMarkers,
+                segmentMarkersMs = segmentMarkersMs,
                 previewFrame = scrubPreviewFrame,
                 expectThumbnail = scrubPreviewSupported,
                 previewLoading = scrubPreviewLoading,
                 accent = accent,
-                animateWave = isPlaying,
+                accentDeep = accentDeep,
+                animateWave = animateWave,
                 onSeek = onSeek,
                 onScrubProgressChange = onScrubProgressChange,
                 onScrubPreviewProgressChange = onScrubPreviewProgressChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 12.dp, end = if (landscape) 16.dp else 4.dp)
+                modifier = Modifier.weight(1f)
             )
-            if (landscape) {
-                BottomActions(
-                    showPlaybackSettingsButton = showPlaybackSettingsButton,
-                    showEpisodes = hasEpisodeNavigation || onShowPlaylist != null,
-                    onShowPlaybackSettings = onShowPlaybackSettings,
-                    onShowEpisodes = onShowPlaylist ?: onTitleClick,
-                    onShowAudioTrackSelection = onShowAudioTrackSelection,
-                    onShowSubtitleTrackSelection = onShowSubtitleTrackSelection,
-                    modifier = Modifier.graphicsLayer { alpha = secondaryChromeAlpha() }
-                )
-            }
+            PlaybackDurationLabel(
+                positionMs = positionMs,
+                duration = duration,
+                scrubProgress = scrubProgress,
+                showRemaining = showRemaining,
+                onToggleMode = {
+                    showRemaining = !showRemaining
+                    onUserInteraction()
+                }
+            )
         }
 
-        if (!landscape) {
-            BottomActions(
+        // 第三行：左侧裸传输控制 | 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = secondaryChromeAlpha() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 2.dp)
+            ) {
+                if (hasEpisodeNavigation) {
+                    BareTransportButton(
+                        onClick = onPlayPreviousEpisode,
+                        hitSize = transportHitSize,
+                        enabled = canPlayPreviousEpisode
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = stringResource(R.string.player_previous_episode),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                if (showSeekButtons) {
+                    BareTransportButton(
+                        onClick = onSeekBackward,
+                        hitSize = transportHitSize
+                    ) {
+                        Icon(
+                            imageVector = seekBackwardIcon(seekBackwardSeconds),
+                            contentDescription = stringResource(R.string.player_cd_seek_backward, seekBackwardSeconds),
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+                }
+                if (buttons.playPause) {
+                    BottomPlayPauseButton(
+                        isPlaying = isPlaying,
+                        hitSize = transportHitSize + 2.dp,
+                        onPlayPause = onPlayPause,
+                        onLongPress = onPlayPauseLongPress
+                    )
+                }
+                if (showSeekButtons) {
+                    BareTransportButton(
+                        onClick = onSeekForward,
+                        hitSize = transportHitSize
+                    ) {
+                        Icon(
+                            imageVector = seekForwardIcon(seekForwardSeconds),
+                            contentDescription = stringResource(R.string.player_cd_seek_forward, seekForwardSeconds),
+                            modifier = Modifier.size(23.dp)
+                        )
+                    }
+                }
+                if (hasEpisodeNavigation) {
+                    BareTransportButton(
+                        onClick = onPlayNextEpisode,
+                        hitSize = transportHitSize,
+                        enabled = canPlayNextEpisode
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.player_next_episode),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.weight(1f))
+
+            BottomMediaCapsule(
                 showPlaybackSettingsButton = showPlaybackSettingsButton,
                 showEpisodes = hasEpisodeNavigation || onShowPlaylist != null,
+                hitSize = mediaHitSize,
+                iconSize = mediaIconSize,
+                compact = compactWidth,
                 onShowPlaybackSettings = onShowPlaybackSettings,
                 onShowEpisodes = onShowPlaylist ?: onTitleClick,
                 onShowAudioTrackSelection = onShowAudioTrackSelection,
-                onShowSubtitleTrackSelection = onShowSubtitleTrackSelection,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 8.dp)
-                    .graphicsLayer { alpha = secondaryChromeAlpha() }
+                onShowSubtitleTrackSelection = onShowSubtitleTrackSelection
+            )
+        }
+    }
+}
+
+/** 底栏主播放 / 暂停键：裸纯白图标配 MD3 Expressive 缩放切换动画，支持长按退出播放器。 */
+@Composable
+private fun BottomPlayPauseButton(
+    isPlaying: Boolean,
+    hitSize: Dp,
+    onPlayPause: () -> Unit,
+    onLongPress: (() -> Unit)?
+) {
+    val motion = MaterialTheme.velaMotion
+    BareTransportButton(
+        onClick = onPlayPause,
+        hitSize = hitSize,
+        onLongClick = onLongPress
+    ) {
+        AnimatedContent(
+            targetState = isPlaying,
+            transitionSpec = {
+                (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.72f))
+                    .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(targetScale = 0.72f))
+            },
+            contentAlignment = Alignment.Center,
+            label = "bottomPlayPause"
+        ) { playing ->
+            Icon(
+                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
+                modifier = Modifier.size(30.dp)
             )
         }
     }
 }
 
 @Composable
-private fun BottomActions(
+private fun BottomMediaCapsule(
     showPlaybackSettingsButton: Boolean,
     showEpisodes: Boolean,
+    hitSize: Dp,
+    iconSize: Dp,
+    compact: Boolean,
     onShowPlaybackSettings: () -> Unit,
     onShowEpisodes: () -> Unit,
     onShowAudioTrackSelection: () -> Unit,
     onShowSubtitleTrackSelection: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    OverlayControlCapsule(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalPadding = if (compact) 3.dp else 4.dp,
+        spacing = if (compact) 0.dp else 2.dp
     ) {
         if (showPlaybackSettingsButton) {
-            OverlayCircleButton(onClick = onShowPlaybackSettings, size = 48.dp) {
-                Icon(
-                    imageVector = Icons.Outlined.HighQuality,
-                    contentDescription = stringResource(R.string.player_settings_streaming_quality),
-                    modifier = Modifier.size(24.dp)
+            CapsuleActionButton(
+                onClick = onShowPlaybackSettings,
+                hitWidth = hitSize,
+                hitHeight = hitSize
+            ) {
+                Text(
+                    text = "HQ",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.2.sp
+                    ),
+                    color = OverlayContent.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .border(1.2.dp, OverlayContent.copy(alpha = 0.84f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.5.dp, vertical = 1.5.dp)
                 )
             }
         }
         if (showEpisodes) {
-            OverlayCircleButton(onClick = onShowEpisodes, size = 48.dp) {
+            CapsuleActionButton(
+                onClick = onShowEpisodes,
+                hitWidth = hitSize,
+                hitHeight = hitSize
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
                     contentDescription = stringResource(R.string.player_episodes),
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(iconSize + 2.dp)
                 )
             }
         }
-        OverlayCircleButton(onClick = onShowAudioTrackSelection, size = 48.dp) {
+        CapsuleActionButton(
+            onClick = onShowAudioTrackSelection,
+            hitWidth = hitSize,
+            hitHeight = hitSize
+        ) {
             Icon(
-                imageVector = Icons.Outlined.MusicNote,
+                imageVector = Icons.Rounded.GraphicEq,
                 contentDescription = stringResource(R.string.player_dialog_audio_title),
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
-        OverlayCircleButton(onClick = onShowSubtitleTrackSelection, size = 48.dp) {
+        CapsuleActionButton(
+            onClick = onShowSubtitleTrackSelection,
+            hitWidth = hitSize,
+            hitHeight = hitSize
+        ) {
             Icon(
                 imageVector = Icons.Outlined.Subtitles,
                 contentDescription = stringResource(R.string.player_dialog_subtitles_title),
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(iconSize)
             )
         }
     }
 }
 
-/**
- * “当前 / 总时长”。点按在总时长与剩余时长之间切换。
- * 进度只在这里读取，刷新时只重组这一段文字。
- */
+private fun seekBackwardIcon(seconds: Int): ImageVector = when (seconds) {
+    5 -> Icons.Rounded.Replay5
+    10 -> Icons.Rounded.Replay10
+    30 -> Icons.Rounded.Replay30
+    else -> Icons.Rounded.FastRewind
+}
+
+private fun seekForwardIcon(seconds: Int): ImageVector = when (seconds) {
+    5 -> Icons.Rounded.Forward5
+    10 -> Icons.Rounded.Forward10
+    30 -> Icons.Rounded.Forward30
+    else -> Icons.Rounded.FastForward
+}
+
+/** 进度条左侧当前时间（独立子组合，刷新时只重组这一段文字）。 */
 @Composable
-private fun PlaybackTimeLabel(
+private fun PlaybackCurrentTimeLabel(
     positionMs: () -> Long,
     duration: Long,
     scrubProgress: () -> Float?
 ) {
-    // 初始按「进度条时间模式」设置，点击时间可临时切换。
-    val timeContext = LocalContext.current
-    var showRemaining by rememberSaveable { mutableStateOf(PlayerBehaviorPreferences(timeContext).showRemainingTime) }
     val displayedPosition = scrubProgress()
         ?.takeIf { duration > 0L }
         ?.let { (duration * it).toLong() }
         ?: positionMs()
-    val total = if (showRemaining && duration > 0L) {
-        "-" + formatTime((duration - displayedPosition).coerceAtLeast(0L))
-    } else {
-        formatTime(duration.coerceAtLeast(0L))
+    Text(
+        text = formatTime(displayedPosition.coerceAtLeast(0L)),
+        style = MaterialTheme.typography.labelMedium.merge(TabularNumbers).copy(
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            shadow = OverlayTextShadow
+        ),
+        color = OverlayContent.copy(alpha = 0.92f),
+        maxLines = 1
+    )
+}
+
+/** 进度条右侧总时长 / 剩余时长：点按在两种显示间切换。 */
+@Composable
+private fun PlaybackDurationLabel(
+    positionMs: () -> Long,
+    duration: Long,
+    scrubProgress: () -> Float?,
+    showRemaining: Boolean,
+    onToggleMode: () -> Unit
+) {
+    val displayedPosition = scrubProgress()
+        ?.takeIf { duration > 0L }
+        ?.let { (duration * it).toLong() }
+        ?: positionMs()
+    val label = when {
+        duration <= 0L -> "--:--"
+        showRemaining -> "-" + formatTime((duration - displayedPosition).coerceAtLeast(0L))
+        else -> formatTime(duration)
     }
-    Row(
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium.merge(TabularNumbers).copy(
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            shadow = OverlayTextShadow
+        ),
+        color = OverlayContent.copy(alpha = 0.74f),
+        maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { showRemaining = !showRemaining }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = formatTime(displayedPosition),
-            style = MaterialTheme.typography.labelLarge.merge(TabularNumbers),
-            color = OverlayContent
-        )
-        Text(
-            text = " / $total",
-            style = MaterialTheme.typography.labelLarge.merge(TabularNumbers),
-            color = OverlayContentMuted
-        )
-    }
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(onClick = onToggleMode)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+    )
 }
 
 @Composable
@@ -1633,8 +2022,8 @@ private fun OverlayMenuItem(
 }
 
 /**
- * 圆形按钮：半透明底保证对比度。按下时圆形收成圆角方形并轻微缩小（M3 Expressive 的形变反馈），
- * 两者都用 spatial spring 驱动。
+ * 圆形暗场按钮（返回按钮等）：采用 MD3 Expressive 按压形变（圆形收成圆角方形并轻缩放），
+ * 与胶囊容器共享同一暗场表面与细描边。
  */
 @Composable
 private fun OverlayCircleButton(
@@ -1643,7 +2032,6 @@ private fun OverlayCircleButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     restingCornerRadius: Dp = size / 2,
-    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -1660,42 +2048,20 @@ private fun OverlayCircleButton(
         label = "overlayButtonCorner"
     )
     val shape = RoundedCornerShape(cornerRadius)
-    val sizedModifier = modifier
-        .size(size)
-        .graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
-        }
-    if (onLongClick != null) {
-        // 需要长按（长按播放键退出）时 Surface 的 onClick 重载不支持，改用 combinedClickable。
-        Surface(
-            shape = shape,
-            color = OverlayButtonFill,
-            contentColor = if (enabled) OverlayContent else OverlayContentDisabled,
-            modifier = sizedModifier
-                .clip(shape)
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = LocalIndication.current,
-                    enabled = enabled,
-                    onClick = onClick,
-                    onLongClick = onLongClick
-                )
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                content()
-            }
-        }
-        return
-    }
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = shape,
-        color = OverlayButtonFill,
+        color = OverlayCapsuleFill,
         contentColor = if (enabled) OverlayContent else OverlayContentDisabled,
+        border = BorderStroke(0.75.dp, OverlayCapsuleStroke),
         interactionSource = interactionSource,
-        modifier = sizedModifier
+        modifier = modifier
+            .size(size)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
     ) {
         Box(contentAlignment = Alignment.Center) {
             content()
@@ -1704,11 +2070,12 @@ private fun OverlayCircleButton(
 }
 
 /**
- * M3 Expressive 风格进度条：已播放部分是随播放流动的波浪线，暂停或拖动时平滑收成直线；
- * 未播放部分是直线，章节处断开；竖条手柄两侧留缝，拖动时轨道加粗、手柄拉长。
+ * Vela × MD3 Expressive 进度条：
+ * - 保留 Android MD3 Expressive 标志性流动波浪已播轨（暂停或拖动时平滑收直）；
+ * - 融合 Vela 品牌蓝渐变已播段、章节分段底轨、银白已缓冲区间、片头/片尾高亮圆点标记与预缓冲信标；
+ * - 拖动时轨道平滑加粗、竖向圆角手柄拉长并亮起主题微光，上方浮出缩略图预览卡。
  *
  * [progress] / [bufferedProgress] 只在绘制阶段读取，进度刷新只触发重绘、不触发重组。
- * 拖动期间只更新本地进度和预览，抬手时才回调 [onSeek]，避免主画面在拖动中反复跳转。
  */
 @Composable
 private fun WavySeekBar(
@@ -1718,10 +2085,12 @@ private fun WavySeekBar(
     pendingSeekTargetMs: () -> Long?,
     duration: Long,
     chapterMarkers: List<ChapterMarker>,
+    segmentMarkersMs: List<Long>,
     previewFrame: Bitmap?,
     expectThumbnail: Boolean,
     previewLoading: Boolean,
     accent: Color,
+    accentDeep: Color,
     animateWave: Boolean,
     onSeek: (Float) -> Unit,
     onScrubProgressChange: (Float?) -> Unit,
@@ -1731,23 +2100,22 @@ private fun WavySeekBar(
     var scrubProgress by remember { mutableFloatStateOf(0f) }
     var dragActive by remember { mutableStateOf(false) }
     var widthPx by remember { mutableIntStateOf(0) }
-    /** 按下时的播放进度，用来计算预览气泡上的偏移量。 */
     var anchorProgress by remember { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
     val motion = MaterialTheme.velaMotion
     val trackThickness = animateDpAsState(
-        targetValue = if (dragActive) 8.dp else 4.dp,
+        targetValue = if (dragActive) 6.5.dp else 4.dp,
         animationSpec = motion.fastSpatialSpec(),
         label = "seekTrackThickness"
     )
     val handleHeight = animateDpAsState(
-        targetValue = if (dragActive) 32.dp else 22.dp,
+        targetValue = if (dragActive) 24.dp else 16.dp,
         animationSpec = motion.fastSpatialSpec(),
         label = "seekHandleHeight"
     )
     val waveActive = animateWave && !dragActive
     val amplitude = animateDpAsState(
-        targetValue = if (waveActive) 3.dp else 0.dp,
+        targetValue = if (waveActive) 2.6.dp else 0.dp,
         animationSpec = motion.defaultSpatialSpec(),
         label = "seekWaveAmplitude"
     )
@@ -1767,11 +2135,22 @@ private fun WavySeekBar(
     val chapterFractions = remember(chapterMarkers, duration) {
         if (duration > 0L) chapterMarkers.map { it.positionMs.toFloat() / duration }.sorted() else emptyList()
     }
+    val segmentFractions = remember(segmentMarkersMs, duration) {
+        if (duration > 0L) {
+            segmentMarkersMs
+                .filter { it > 0L && it < duration }
+                .map { it.toFloat() / duration }
+                .distinct()
+                .sorted()
+        } else {
+            emptyList()
+        }
+    }
     val wavePath = remember { Path() }
     val previewWidthPx = with(density) { ScrubPreviewWidth.roundToPx() }
     val hasPreviewSlot = previewFrame != null || expectThumbnail
     val previewYOffsetPx = with(density) {
-        (if (hasPreviewSlot) (-164).dp else (-66).dp).roundToPx()
+        (if (hasPreviewSlot) (-168).dp else (-66).dp).roundToPx()
     }
     val renderedProgress: () -> Float = {
         if (dragActive) scrubProgress.coerceIn(0f, 1f) else progress().coerceIn(0f, 1f)
@@ -1838,11 +2217,14 @@ private fun WavySeekBar(
                 bufferedRangeFractions = rangeFractions,
                 pendingTargetProgress = targetProgress,
                 chapterFractions = chapterFractions,
+                segmentFractions = segmentFractions,
                 trackThicknessPx = trackThickness.value.toPx(),
                 handleHeightPx = handleHeight.value.toPx(),
                 amplitudePx = amplitude.value.toPx(),
                 phase = phase.floatValue,
+                dragging = dragActive,
                 accent = accent,
+                accentDeep = accentDeep,
                 path = wavePath
             )
         }
@@ -1888,37 +2270,28 @@ private fun WavySeekBar(
 private const val WavePhaseRadiansPerSecond = (2 * PI / 1.6).toFloat()
 
 private val TrackHandle = Color.White
-/** 已缓存段使用明显区分于底轨的浅银灰色，参考 Vela for iOS 的双灰层次。 */
-private val TrackBuffered = Color(0xFFC8C8CE).copy(alpha = 0.84f)
-/** 未缓存底轨使用中性深灰，在亮暗画面下均与已缓存浅灰拉开层次。 */
-private val TrackInactive = Color(0xFF5A5A60).copy(alpha = 0.50f)
+private val TrackBuffered = Color.White.copy(alpha = 0.50f)
+private val TrackInactive = Color.White.copy(alpha = 0.22f)
 
-/**
- * 绘制进度条。
- *
- * - 已播放段：振幅 [amplitudePx] 的正弦波（振幅为 0 时退化为直线），波长 28dp，圆头描边；
- * - 未播放段：按章节点切成多段直线（间隔 3dp，过密的章节点忽略），先画中性深灰底轨，再叠画所有已缓存浅灰区间；
- * - 挂起跳转预缓冲时，在目标位置绘制柔和光晕圆点提示正在准备目标段；
- * - 手柄两侧各留 4dp 空隙。
- *
- * @param path 复用的 Path，避免每帧分配
- */
 private fun DrawScope.drawWavyTrack(
     progress: Float,
     bufferedProgress: Float,
     bufferedRangeFractions: List<Pair<Float, Float>>,
     pendingTargetProgress: Float?,
     chapterFractions: List<Float>,
+    segmentFractions: List<Float>,
     trackThicknessPx: Float,
     handleHeightPx: Float,
     amplitudePx: Float,
     phase: Float,
+    dragging: Boolean,
     accent: Color,
+    accentDeep: Color,
     path: Path
 ) {
-    val handleWidth = 4.dp.toPx()
-    val handleGap = 4.dp.toPx()
-    val chapterGap = 3.dp.toPx()
+    val handleWidth = (if (dragging) 5.dp else 4.dp).toPx()
+    val handleGap = 3.5.dp.toPx()
+    val chapterGap = 4.dp.toPx()
     val minChapterSpacing = 8.dp.toPx()
     val wavelength = 28.dp.toPx()
     val start = handleWidth / 2
@@ -1930,10 +2303,16 @@ private fun DrawScope.drawWavyTrack(
     val activeEnd = handleX - handleWidth / 2 - handleGap
     val inactiveStart = handleX + handleWidth / 2 + handleGap
 
+    val playedBrush = Brush.horizontalGradient(
+        colors = listOf(accentDeep, accent),
+        startX = start,
+        endX = max(handleX, start + 1f)
+    )
+
     if (activeEnd > start) {
         if (amplitudePx < 0.25f) {
             drawLine(
-                color = accent,
+                brush = playedBrush,
                 start = Offset(start, centerY),
                 end = Offset(activeEnd, centerY),
                 strokeWidth = trackThicknessPx,
@@ -1943,7 +2322,6 @@ private fun DrawScope.drawWavyTrack(
             path.reset()
             val step = 2.dp.toPx()
             val k = 2f * PI.toFloat() / wavelength
-            // 波形从左端 0 振幅渐入，避免起点突兀的竖直落差。
             val rampLength = wavelength / 2
             var x = start
             path.moveTo(x, centerY)
@@ -1954,7 +2332,7 @@ private fun DrawScope.drawWavyTrack(
             }
             drawPath(
                 path = path,
-                color = accent,
+                brush = playedBrush,
                 style = Stroke(width = trackThicknessPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
@@ -1991,10 +2369,10 @@ private fun DrawScope.drawWavyTrack(
         }
     }
 
-    // 1. 先绘制完整未缓冲深灰底轨
+    // 1. 完整未缓冲暗轨
     drawRange(inactiveStart, end, TrackInactive)
 
-    // 2. 叠画所有已落盘/内存缓存区间（浅银灰）
+    // 2. 叠画所有已落盘/内存缓存区间
     bufferedRangeFractions.forEach { (startFraction, endFraction) ->
         val rangeStart = max(inactiveStart, start + width * startFraction)
         val rangeEnd = min(end, start + width * endFraction)
@@ -2002,27 +2380,50 @@ private fun DrawScope.drawWavyTrack(
             drawRange(rangeStart, rangeEnd, TrackBuffered)
         }
     }
-    // 3. 确保当前播放点向前的连续缓冲余量一定呈现
     val bufferedX = start + width * bufferedProgress
     if (bufferedX > inactiveStart) {
         drawRange(inactiveStart, min(end, bufferedX), TrackBuffered)
     }
 
-    // 4. 挂起跳转预缓冲的目标位置微光圆点
+    // 3. Vela 标志性片头 / 片尾区段轻标记圆点
+    if (segmentFractions.isNotEmpty() && width > 0f) {
+        val dotRadius = (if (dragging) 3.4.dp else 2.5.dp).toPx()
+        segmentFractions.forEach { fraction ->
+            val x = (start + width * fraction).coerceIn(start + dotRadius, end - dotRadius)
+            drawCircle(
+                color = Color.White.copy(alpha = 0.92f),
+                radius = dotRadius,
+                center = Offset(x, centerY)
+            )
+        }
+    }
+
+    // 4. 后台预缓冲跳转目标位置信标
     pendingTargetProgress?.let { targetFraction ->
         val targetX = start + width * targetFraction
         drawCircle(
-            color = accent.copy(alpha = 0.36f),
-            radius = trackThicknessPx * 1.45f,
+            color = accent.copy(alpha = 0.38f),
+            radius = trackThicknessPx * 1.35f,
             center = Offset(targetX, centerY)
         )
         drawCircle(
             color = Color.White,
-            radius = trackThicknessPx * 0.72f,
+            radius = trackThicknessPx * 0.68f,
             center = Offset(targetX, centerY)
         )
     }
 
+    // 5. MD3 Expressive 竖向圆角手柄 + 拖动品牌光晕
+    if (dragging) {
+        val haloWidth = handleWidth + 10.dp.toPx()
+        val haloHeight = handleHeightPx + 8.dp.toPx()
+        drawRoundRect(
+            color = accent.copy(alpha = 0.30f),
+            topLeft = Offset(handleX - haloWidth / 2, centerY - haloHeight / 2),
+            size = Size(haloWidth, haloHeight),
+            cornerRadius = CornerRadius(haloWidth / 2, haloWidth / 2)
+        )
+    }
     drawRoundRect(
         color = TrackHandle,
         topLeft = Offset(handleX - handleWidth / 2, centerY - handleHeightPx / 2),
@@ -2032,7 +2433,7 @@ private fun DrawScope.drawWavyTrack(
 }
 
 /**
- * 把服务端的 `S1:E18 - 标题` 整理成 `S1E18：标题` 这样的单行标题；不是剧集格式时返回 null。
+ * 把服务端的 `S1:E18 - 标题` 整理成 `S1E18 · 标题` 这样的单行标题；不是剧集格式时返回 null。
  */
 @Composable
 private fun episodeHeadline(seasonEpisodeLabel: String?): String? {
@@ -2045,9 +2446,6 @@ private fun episodeHeadline(seasonEpisodeLabel: String?): String? {
 
 /**
  * 把拖动偏移格式化成带符号的时间。
- *
- * @param deltaMs 相对按下位置的偏移，单位毫秒。负数表示往回拖
- * @return 例如 `+01:12` 或 `-00:05`
  */
 internal fun formatSignedOffset(deltaMs: Long): String {
     val sign = if (deltaMs < 0) "-" else "+"
@@ -2069,10 +2467,10 @@ private fun formatTime(timeMs: Long): String {
 
 private fun formatPlaybackSpeed(speed: Float): String {
     val hundredths = (speed * 100f).roundToInt()
-    return if (hundredths % 10 == 0) {
-        String.format(Locale.US, "%.1fx", speed)
-    } else {
-        String.format(Locale.US, "%.2fx", speed)
+    return when {
+        hundredths % 100 == 0 -> "${hundredths / 100}×"
+        hundredths % 10 == 0 -> String.format(Locale.US, "%.1f×", speed)
+        else -> String.format(Locale.US, "%.2f×", speed)
     }
 }
 
@@ -2082,6 +2480,7 @@ private fun osdHdrLabel(format: String): String {
         trimmedFormat.contains("dolby vision", ignoreCase = true) -> "DV"
         trimmedFormat.contains("hdr10+", ignoreCase = true) -> "HDR10+"
         trimmedFormat.contains("hdr10", ignoreCase = true) -> "HDR10"
+        trimmedFormat.contains("hlg", ignoreCase = true) -> "HLG"
         trimmedFormat.equals("hdr", ignoreCase = true) -> "HDR"
         else -> ""
     }
@@ -2097,14 +2496,15 @@ private fun osdHdrLabel(format: String): String {
 @Composable
 private fun ControlsOverlayPreviewLandscape() {
     ControlsOverlay(
-        title = "再见了，王子殿下",
-        seriesName = "网球王子",
-        seasonEpisodeLabel = "S7:E13 - 再见了，王子殿下",
+        title = "我猜到开头 却猜不到结局",
+        seriesName = "爱情公寓",
+        seasonEpisodeLabel = "S02:E01 - 我猜到开头 却猜不到结局",
         chapterMarkers = listOf(
             ChapterMarker(positionMs = 90_000L, label = "片头"),
             ChapterMarker(positionMs = 600_000L, label = "第二幕"),
             ChapterMarker(positionMs = 1_200_000L, label = "片尾")
         ),
+        segmentMarkersMs = listOf(90_000L, 180_000L, 1_200_000L),
         isPlaying = true,
         positionMs = { 1_010_000L },
         bufferedMs = { 1_100_000L },
@@ -2132,13 +2532,17 @@ private fun ControlsOverlayPreviewLandscape() {
 @Composable
 private fun ControlsOverlayPreviewPortrait() {
     ControlsOverlay(
-        title = "Inception",
+        title = "我猜到开头 却猜不到结局",
+        seriesName = "爱情公寓",
+        seasonEpisodeLabel = "S02:E01 - 我猜到开头 却猜不到结局",
         isPlaying = false,
         positionMs = { 3_600_000L },
         duration = 8_880_000L,
         onBackClick = { },
         onPlayPause = { },
         onSeek = { },
+        canPlayPreviousEpisode = true,
+        canPlayNextEpisode = true,
         playbackSpeed = 1.5f
     )
 }

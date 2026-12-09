@@ -39,6 +39,11 @@
                 <GradientStop Color="#5CFFFFFF" Offset="0" />
                 <GradientStop Color="#22FFFFFF" Offset="1" />
             </LinearGradientBrush>
+            <AcrylicBrush x:Key="VelaPlayerCapsuleSurfaceBrush"
+                          TintColor="#0C1018"
+                          TintOpacity="0.54"
+                          TintLuminosityOpacity="0.62"
+                          FallbackColor="#B00C1018" />
             <LinearGradientBrush x:Key="VelaStageCardBorderBrush" StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#40FFFFFF" Offset="0" />
                 <GradientStop Color="#12FFFFFF" Offset="1" />
@@ -77,6 +82,11 @@
                           TintLuminosityOpacity="0.55"
                           FallbackColor="#99141A28" />
             <SolidColorBrush x:Key="VelaStageGlassStrokeBrush" Color="#47FFFFFF" />
+            <AcrylicBrush x:Key="VelaPlayerCapsuleSurfaceBrush"
+                          TintColor="#0C1018"
+                          TintOpacity="0.54"
+                          TintLuminosityOpacity="0.62"
+                          FallbackColor="#B00C1018" />
             <SolidColorBrush x:Key="VelaStageCardBorderBrush" Color="#1F000000" />
             <LinearGradientBrush x:Key="VelaHeroPrimaryGradientBrush" StartPoint="0,0" EndPoint="1,1">
                 <GradientStop Color="#1565C0" Offset="0" />
@@ -104,6 +114,7 @@
             <SolidColorBrush x:Key="VelaOverlayStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VelaStageGlassBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="VelaStageGlassStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="VelaPlayerCapsuleSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="VelaStageCardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="VelaHeroPrimaryGradientBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="VelaProgressFillBrush" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -152,12 +163,20 @@
         <Setter Property="BorderThickness" Value="1.5" />
         <Setter Property="CornerRadius" Value="10" />
     </Style>
-    <!-- 压在视频上的磨砂浮层卡片（控制坞、下一集、错误）。 -->
+    <!-- 压在视频上的磨砂浮层卡片（下一集、错误、预览卡）。 -->
     <Style x:Key="VelaOverlayCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource VelaOverlaySurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="18" />
+    </Style>
+    <!-- 播放器 Fluent 2 Acrylic 轻透胶囊容器：收拢顶栏工具、辅助组与媒体组。 -->
+    <Style x:Key="VelaPlayerCapsuleStyle" TargetType="Border">
+        <Setter Property="Background" Value="{ThemeResource VelaPlayerCapsuleSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="18" />
+        <Setter Property="Padding" Value="4,2" />
     </Style>
     <!-- 延伸到标题栏下方的头图顶部遮罩。 -->
     <Style x:Key="VelaTitleBarScrimStyle" TargetType="Border">
@@ -243,6 +262,13 @@
         <Setter Property="Width" Value="38" />
         <Setter Property="Height" Value="38" />
         <Setter Property="CornerRadius" Value="19" />
+        <Setter Property="Padding" Value="0" />
+    </Style>
+    <!-- 播放器胶囊内部的紧凑图标按钮，34 DIP 圆形点击区。 -->
+    <Style x:Key="VelaPlayerCapsuleItemButtonStyle" TargetType="Button" BasedOn="{StaticResource VelaSubtleButtonStyle}">
+        <Setter Property="Width" Value="34" />
+        <Setter Property="Height" Value="34" />
+        <Setter Property="CornerRadius" Value="17" />
         <Setter Property="Padding" Value="0" />
     </Style>
     <!-- 图片 / 视频上的磨砂浮层按钮（翻页箭头、跳过片头）。 -->

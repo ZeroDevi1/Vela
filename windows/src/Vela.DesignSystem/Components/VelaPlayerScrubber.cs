@@ -9,20 +9,21 @@ namespace Vela.DesignSystem;
 
 /// <summary>
 /// Vela 影院级自绘细进度条（替代系统 Slider）：
-/// 未播放熏黑轨道 + 银白已缓冲段 + 品牌蓝渐变已播段 + 章节分段缺口 + 发光白色滑块；
+/// 未播放熏黑轨道 + 银白已缓冲段 + 品牌蓝渐变已播段 + 章节分段缺口 + 片头/片尾亮白圆点标记 + 发光白色滑块；
 /// 悬停与拖动时轨道平滑加粗（4 → 6.5 DIP）、滑块放大并亮起品牌光晕，同时向外广播悬停预览与拖动定位事件。
 /// </summary>
 public sealed partial class VelaPlayerScrubber : Grid
 {
     private const double TrackHeightNormal = 4.0;
     private const double TrackHeightActive = 6.5;
-    private const double ThumbNormal = 12.0;
-    private const double ThumbActive = 16.0;
+    private const double ThumbNormal = 11.0;
+    private const double ThumbActive = 15.0;
 
     private readonly Border _baseTrack;
     private readonly Border _bufferedTrack;
     private readonly Border _playedTrack;
     private readonly Canvas _chapterNotches = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Canvas _segmentDots = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Grid _thumbHost;
     private readonly Border _thumbHalo;
     private readonly Border _thumbCore;
@@ -32,6 +33,7 @@ public sealed partial class VelaPlayerScrubber : Grid
     private double _value;
     private double _buffered;
     private IReadOnlyList<double> _chapters = [];
+    private IReadOnlyList<double> _segmentMarkers = [];
     private bool _pointerOver;
     private bool _dragging;
 
@@ -117,12 +119,14 @@ public sealed partial class VelaPlayerScrubber : Grid
         Children.Add(_bufferedTrack);
         Children.Add(_playedTrack);
         Children.Add(_chapterNotches);
+        Children.Add(_segmentDots);
         Children.Add(_thumbHost);
 
         SizeChanged += (_, _) =>
         {
             LayoutTracks();
             RebuildChapterNotches();
+            RebuildSegmentDots();
         };
         PointerEntered += (_, _) =>
         {
@@ -202,6 +206,14 @@ public sealed partial class VelaPlayerScrubber : Grid
         RebuildChapterNotches();
     }
 
+    /// <summary>设置片头 / 片尾等区段起止点（秒），在轨道上绘制 Vela 标志性亮白圆点标记。</summary>
+    public void SetSegmentMarkers(IReadOnlyList<double> markerTimes)
+    {
+        if (_segmentMarkers.Count == markerTimes.Count && _segmentMarkers.SequenceEqual(markerTimes)) return;
+        _segmentMarkers = markerTimes;
+        RebuildSegmentDots();
+    }
+
     private double TimeAt(double x) => _maximum * Math.Clamp(x / Math.Max(ActualWidth, 1), 0, 1);
 
     private void ApplyActiveState()
@@ -218,6 +230,7 @@ public sealed partial class VelaPlayerScrubber : Grid
         _thumbCore.CornerRadius = new CornerRadius(thumbSize / 2);
         _thumbHalo.Opacity = _dragging ? 1 : _pointerOver ? 0.5 : 0;
         RebuildChapterNotches();
+        RebuildSegmentDots();
     }
 
     private void LayoutTracks()
@@ -252,6 +265,30 @@ public sealed partial class VelaPlayerScrubber : Grid
             Canvas.SetLeft(notch, width * (start / _maximum) - 1.25);
             Canvas.SetTop(notch, 0);
             _chapterNotches.Children.Add(notch);
+        }
+    }
+
+    private void RebuildSegmentDots()
+    {
+        _segmentDots.Children.Clear();
+        var width = ActualWidth;
+        if (_segmentMarkers.Count == 0 || _maximum <= 0 || width <= 24) return;
+        var dotSize = _pointerOver || _dragging ? 7.0 : 5.2;
+        _segmentDots.Height = dotSize;
+        foreach (var point in _segmentMarkers)
+        {
+            if (point <= 0.5 || point >= _maximum - 0.5) continue;
+            var x = Math.Clamp(width * (point / _maximum), dotSize / 2 + 1, width - dotSize / 2 - 1);
+            var dot = new Border
+            {
+                Width = dotSize,
+                Height = dotSize,
+                CornerRadius = new CornerRadius(dotSize / 2),
+                Background = new SolidColorBrush(Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF))
+            };
+            Canvas.SetLeft(dot, x - dotSize / 2);
+            Canvas.SetTop(dot, 0);
+            _segmentDots.Children.Add(dot);
         }
     }
 }

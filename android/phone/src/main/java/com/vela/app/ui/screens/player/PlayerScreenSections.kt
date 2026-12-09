@@ -551,6 +551,27 @@ internal fun BoxScope.PlayerOverlayHost(
             seriesName = playerState.seriesName,
             logoUrl = playerState.mediaLogoUrl,
             chapterMarkers = if (chapterMarkersEnabled) playerState.chapterMarkers else emptyList(),
+            segmentMarkersMs = remember(
+                playerState.recapStartMs,
+                playerState.recapEndMs,
+                playerState.introStartMs,
+                playerState.introEndMs,
+                playerState.creditsStartMs,
+                playerState.creditsEndMs,
+                playerState.previewStartMs,
+                playerState.previewEndMs
+            ) {
+                listOfNotNull(
+                    playerState.recapStartMs,
+                    playerState.recapEndMs,
+                    playerState.introStartMs,
+                    playerState.introEndMs,
+                    playerState.creditsStartMs,
+                    playerState.creditsEndMs,
+                    playerState.previewStartMs,
+                    playerState.previewEndMs
+                )
+            },
             isPlaying = playerState.playWhenReady,
             isBuffering = showLoadingOverlay,
             positionMs = { playbackProgress.positionMs },
@@ -828,9 +849,9 @@ internal fun BoxScope.PlayerOverlayHost(
         )
     }
 
-    // 控制层可见时加载圈显示在播放键内，这里只负责控制层隐藏时的独立加载圈。
+    // 控制层已保持画面中央零遮挡，起播或缓冲时始终在中央呈现轻量加载圈与网速。
     AnimatedVisibility(
-        visible = showLoadingOverlay && !uiState.controlsVisible,
+        visible = showLoadingOverlay && playerState.error == null,
         enter = fadeIn(controlsMotion.defaultEffectsSpec()),
         exit = fadeOut(controlsMotion.fastEffectsSpec()),
         modifier = Modifier.fillMaxSize()
@@ -847,8 +868,8 @@ internal fun BoxScope.PlayerOverlayHost(
     val prebufferProgress = seekTransitionState.prebufferingProgress
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val pillTopPadding = when {
-        uiState.controlsVisible && isLandscape -> 74.dp
-        uiState.controlsVisible -> 92.dp
+        uiState.controlsVisible && isLandscape -> 64.dp
+        uiState.controlsVisible -> 82.dp
         isLandscape -> 24.dp
         else -> 52.dp
     }

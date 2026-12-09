@@ -28,8 +28,12 @@ public static class VelaStyles
     public static Style SubtleButton => Get("VelaSubtleButtonStyle");
     /// <summary>32 DIP 图标按钮。</summary>
     public static Style IconButton => Get("VelaIconButtonStyle");
-    /// <summary>播放器控制层的 40 DIP 图标按钮。</summary>
+    /// <summary>播放器控制层的 38 DIP 圆形图标按钮。</summary>
     public static Style PlayerIconButton => Get("VelaPlayerIconButtonStyle");
+    /// <summary>播放器 Fluent 胶囊内的 34 DIP 紧凑图标按钮。</summary>
+    public static Style PlayerCapsuleItemButton => Get("VelaPlayerCapsuleItemButtonStyle");
+    /// <summary>播放器 Fluent 2 Acrylic 轻透胶囊容器。</summary>
+    public static Style PlayerCapsule => Get("VelaPlayerCapsuleStyle");
     /// <summary>图片 / 视频上的磨砂浮层按钮。</summary>
     public static Style OverlayButton => Get("VelaOverlayButtonStyle");
     /// <summary>影院展台与详情页品牌蓝胶囊主按钮。</summary>

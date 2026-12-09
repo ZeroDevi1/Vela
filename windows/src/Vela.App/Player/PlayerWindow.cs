@@ -34,17 +34,17 @@ public sealed class PlayerWindow : Window
     private const double VolumeStep = 0.05;
     /// <summary>顶行高度（DIP），与高标题栏的系统按钮同高。</summary>
     private const double TopRowHeight = 48;
-    /// <summary>控制坞默认离底边距离（DIP）：紧贴底部留出轻盈呼吸感，不再突兀悬在字幕正上方；仍支持按住空白拖动。</summary>
-    private const double ControlsBottomInset = 24;
-    /// <summary>跳过片头按钮与下一集卡片离底边的距离：位于控制块上方。</summary>
-    private const double OverlayBottomInset = ControlsBottomInset + 104;
-    /// <summary>内容区窄于此宽度（DIP）时隐藏次要按钮，置顶小窗等小窗口里控制块放得下。</summary>
+    /// <summary>底栏离底边距离（DIP）：全宽通透影院底栏贴底留出克制呼吸感。</summary>
+    private const double ControlsBottomInset = 14;
+    /// <summary>跳过片头按钮与下一集卡片离底边的距离：位于三层底栏上方。</summary>
+    private const double OverlayBottomInset = ControlsBottomInset + 132;
+    /// <summary>内容区窄于此宽度（DIP）时隐藏次要按钮，置顶小窗等小窗口里控制层保持整洁。</summary>
     private const double CompactWidth = 640;
     /// <summary>内容区窄于 <see cref="CompactWidth"/>；由尺寸变化更新，刷新时据此隐藏次要按钮。</summary>
     private bool _compactControls;
     private Button _infoButton = null!;
     /// <summary>取得系统按钮实际宽度之前，顶行右侧的留白（DIP）。经验值：三个标题按钮在 100% 缩放下约 138。</summary>
-    private const double CaptionInsetFallback = 138;
+    private const double CaptionInsetFallback = 146;
 
     private static PlayerWindow? _current;
 
@@ -61,26 +61,63 @@ public sealed class PlayerWindow : Window
     private readonly Border _subtitleBox;
     private readonly TextBlock _subtitleText;
     private readonly Grid _controls = new();
-    /// <summary>底部控制块；拖动时经 <see cref="_controlShift"/> 偏移，偏移量按比例存入偏好。</summary>
-    private Border _controlCard = null!;
-    private readonly TranslateTransform _controlShift = new();
-    /// <summary>拖动控制块时按下的位置（相对内容区）与当时的偏移；未拖动时为 null。</summary>
-    private (Windows.Foundation.Point Pointer, double X, double Y)? _controlDrag;
-    /// <summary>顶行：关闭按钮 + 拖动区。右边距随系统标题按钮的宽度更新。</summary>
-    private readonly Grid _topRow = new() { Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, ColumnSpacing = 4 };
-    /// <summary>窗口的拖动区（交给 <c>SetTitleBar</c>），里面只放不可交互的标题文字；按钮必须在它之外才能点到。</summary>
+    /// <summary>底部三层控制区（标题行 + 进度行 + 传输/媒体行），无沉重外框，压在柔和底渐变遮罩上。</summary>
+    private StackPanel _bottomSection = null!;
+    private Grid _bottomHeaderRow = null!;
+    private Border _utilityPill = null!;
+    private Border _volumeDivider = null!;
+    /// <summary>顶行：返回圆钮 + 剧集 Logo + 标题栏拖动区 + Fluent Acrylic 工具胶囊。右边距随系统标题按钮宽度更新。</summary>
+    private readonly Grid _topRow = new() { Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, ColumnSpacing = 8 };
+    /// <summary>窗口的拖动区（交给 <c>SetTitleBar</c>），保持透明让出窗口拖拽与双击最大化能力。</summary>
     private readonly Grid _dragRegion = new() { Background = new SolidColorBrush(Colors.Transparent) };
-    private readonly TextBlock _titleText = VelaStyles.SingleLine("", VelaStyles.BodyStrong);
-    private readonly TextBlock _subtitleLine = VelaStyles.SingleLine("", VelaStyles.CaptionSecondary);
-    /// <summary>自绘影院级细进度条（底轨 / 银白缓冲 / 品牌蓝渐变已播 / 章节缺口 / 发光滑块）。</summary>
+    /// <summary>底部 Vela 标题块：次要剧名 + 粗体单集/片名 + HDR/DV 动态范围微胶囊。</summary>
+    private readonly TextBlock _seriesTitleText = new()
+    {
+        FontSize = 12,
+        FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB0, 0xFF, 0xFF, 0xFF)),
+        TextWrapping = TextWrapping.NoWrap,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        Visibility = Visibility.Collapsed
+    };
+    private readonly TextBlock _headlineText = new()
+    {
+        FontSize = 15,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        Foreground = new SolidColorBrush(Colors.White),
+        TextWrapping = TextWrapping.NoWrap,
+        TextTrimming = TextTrimming.CharacterEllipsis
+    };
+    private readonly TextBlock _hdrBadgeText = new()
+    {
+        FontSize = 10,
+        FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+        CharacterSpacing = 20,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly Border _hdrBadge;
+    /// <summary>自绘影院级细进度条（底轨 / 银白缓冲 / 品牌蓝渐变已播 / 章节缺口 / 片头片尾标记点 / 发光滑块）。</summary>
     private readonly VelaPlayerScrubber _scrubber = new();
     private string? _chapterMarkersKey;
+    private string? _segmentMarkersKey;
     private Grid _buttonsRow = null!;
-    private readonly TextBlock _positionText = new() { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _durationText = new() { Style = VelaStyles.Caption, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _positionText = new()
+    {
+        FontSize = 12,
+        FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF)),
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly TextBlock _durationText = new()
+    {
+        FontSize = 12,
+        FontWeight = Microsoft.UI.Text.FontWeights.Medium,
+        Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xBD, 0xFF, 0xFF, 0xFF)),
+        VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly Button _playButton;
     private readonly ProgressRing _playSpinner = new() { Width = 18, Height = 18, IsActive = false, IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-    private readonly FontIcon _playIcon = new() { Glyph = "\uF5B0", FontSize = 16 };
+    private readonly FontIcon _playIcon = new() { Glyph = "\uF5B0", FontSize = 19 };
     private readonly Button _previousButton;
     private readonly Button _nextButton;
     private readonly Button _muteButton;
@@ -92,17 +129,28 @@ public sealed class PlayerWindow : Window
     private readonly Button _audioButton;
     private readonly Button _subtitleButton;
     private readonly Button _qualityButton;
+    private readonly Border _qualityBadgeBorder;
+    private readonly TextBlock _qualityBadgeText;
     private readonly Button _vrButton;
     private readonly Button _fullScreenButton;
     private readonly Button _engineChip;
-    private readonly TextBlock _engineChipLabel = new() { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _engineChipLabel = new() { FontSize = 11.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private readonly Microsoft.UI.Xaml.Shapes.Ellipse _engineChipDot = new() { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _pinButton;
+    private readonly Button _pipButton;
+    private readonly Button _screenshotButton;
     private readonly Button _lockButton;
     private readonly Button _unlockButton;
+    private readonly TextBlock _speedLabel = new()
+    {
+        Text = "1×",
+        FontSize = 12.5,
+        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly RemoteImage _topLogo = new("")
     {
-        Stretch = Stretch.Uniform, MaxHeight = 28, MaxWidth = 140, VerticalAlignment = VerticalAlignment.Center,
+        Stretch = Stretch.Uniform, MaxHeight = 32, MaxWidth = 176, VerticalAlignment = VerticalAlignment.Center,
         Background = new SolidColorBrush(Colors.Transparent), Visibility = Visibility.Collapsed, IsHitTestVisible = false
     };
     private Uri? _shownLogoUrl;
@@ -235,6 +283,16 @@ public sealed class PlayerWindow : Window
         var (scrubBox, scrubText) = HudPillBox(18, new Thickness(0, 64, 0, 0), VerticalAlignment.Top);
         _scrubText = scrubText;
 
+        _hdrBadge = new Border
+        {
+            CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(0.75),
+            Padding = new Thickness(6, 1.5, 6, 1.5),
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+            Child = _hdrBadgeText
+        };
+
         _playButton = new Button
         {
             Content = new Grid { Children = { _playIcon, _playSpinner } },
@@ -253,7 +311,7 @@ public sealed class PlayerWindow : Window
         });
         _volumeSlider = new Slider
         {
-            Minimum = 0, Maximum = 100, Value = _controller.Engine.Volume * 100, Width = 72,
+            Minimum = 0, Maximum = 100, Value = _controller.Engine.Volume * 100, Width = 76,
             IsThumbToolTipEnabled = false, IsTabStop = false, VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 4, 0)
         };
@@ -266,25 +324,39 @@ public sealed class PlayerWindow : Window
         };
         _seekBackLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         _seekForwardLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        _episodesButton = PopoverButton("\uE8FD", "选集", "本季剧集", BuildEpisodesPopover);
-        _chaptersButton = PopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover);
-        _partsButton = PopoverButton("\uE8F1", "分段", "影片分段", BuildPartsPopover);
-        _aspectButton = IconButton("\uE799", "画面比例", () => _controller.CycleGravity());
-        _audioButton = PopoverButton("\uE8D6", "音轨", "音轨", BuildAudioPopover);
-        _subtitleButton = PopoverButton("\uED1E", "字幕", "字幕", BuildSubtitlePopover);
-        _qualityButton = PopoverButton("\uE9E9", "串流画质", "串流画质", BuildQualityPopover);
-        _vrButton = PopoverButton("\uE809", "VR 转平面", "VR 转平面", BuildVrPopover);
-        _fullScreenButton = IconButton("\uE740", "全屏（F）", ToggleFullScreen);
+
+        _episodesButton = CapsulePopoverButton("\uE8FD", "选集", "本季剧集", BuildEpisodesPopover);
+        _chaptersButton = CapsulePopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover, FlyoutPlacementMode.Bottom);
+        _partsButton = CapsulePopoverButton("\uE8F1", "分段", "影片分段", BuildPartsPopover);
+        _aspectButton = CapsuleIconButton("\uE799", "画面比例", () => _controller.CycleGravity());
+        _audioButton = CapsulePopoverButton("\uE8D6", "音轨", "音轨", BuildAudioPopover);
+        _subtitleButton = CapsulePopoverButton("\uED1E", "字幕", "字幕", BuildSubtitlePopover);
+        _qualityBadgeText = new TextBlock
+        {
+            Text = "HQ",
+            FontSize = 10,
+            FontWeight = Microsoft.UI.Text.FontWeights.Bold,
+            CharacterSpacing = 20,
+            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF))
+        };
+        _qualityBadgeBorder = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            BorderThickness = new Thickness(1.2),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0xD6, 0xFF, 0xFF, 0xFF)),
+            Padding = new Thickness(4.5, 1.5, 4.5, 1.5),
+            Child = _qualityBadgeText
+        };
+        _qualityButton = CapsuleContentPopoverButton(_qualityBadgeBorder, "串流画质", "串流画质", BuildQualityPopover);
+        _vrButton = CapsulePopoverButton("\uE809", "VR 转平面", "VR 转平面", BuildVrPopover);
+        _fullScreenButton = CapsuleIconButton("\uE740", "全屏（F）", ToggleFullScreen);
 
         _engineChip = new Button
         {
             Style = VelaStyles.SubtleButton,
-            Height = 28,
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(10, 0, 10, 0),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)),
-            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)),
-            BorderThickness = new Thickness(1),
+            Height = 30,
+            CornerRadius = new CornerRadius(15),
+            Padding = new Thickness(9, 0, 9, 0),
             VerticalAlignment = VerticalAlignment.Center,
             IsTabStop = false,
             Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { _engineChipDot, _engineChipLabel } }
@@ -304,21 +376,34 @@ public sealed class PlayerWindow : Window
         engineFlyout.Closed += (_, _) => _controller.PinControls(false);
         _engineChip.Flyout = engineFlyout;
 
-        _pinButton = IconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop);
-        _lockButton = IconButton("\uE72E", "锁定控制层", () =>
+        _pinButton = CapsuleIconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop);
+        _pipButton = CapsuleIconButton("\uE8A7", "画中画（Ctrl+Alt+Shift+P）", TogglePictureInPicture);
+        _screenshotButton = CapsuleIconButton("\uE722", "截图（Ctrl+Shift+S）", () => _ = CaptureAsync());
+        _lockButton = CapsuleIconButton("\uE785", "锁定控制层", () =>
         {
             _controller.IsLocked = true;
-            _controller.ShowMessage("已锁定：点击左侧锁图标解除", seconds: 1.5);
+            _controller.ShowMessage("已锁定：点击底部解锁按钮恢复", seconds: 1.5);
         });
         _unlockButton = new Button
         {
             Style = VelaStyles.OverlayButton,
-            Width = 44, Height = 44, CornerRadius = new CornerRadius(22),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(20, 0, 0, 0),
+            CornerRadius = new CornerRadius(20),
+            Padding = new Thickness(16, 9, 16, 9),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 24),
             Visibility = Visibility.Collapsed,
-            Content = new FontIcon { Glyph = "\uE785", FontSize = 16 },
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 8,
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new FontIcon { Glyph = "\uE72E", FontSize = 14, VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock { Text = "点击解锁", FontSize = 12.5, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                }
+            },
             IsTabStop = false
         };
         ToolTipService.SetToolTip(_unlockButton, "解除锁定");
@@ -480,7 +565,6 @@ public sealed class PlayerWindow : Window
             if (_closing) return;
             UpdateCaptionInset();
             UpdateControlLayout(root);
-            ApplyControlOffset();
             _refreshTimer.Start();
             _playButton.Focus(FocusState.Programmatic);
         };
@@ -490,11 +574,6 @@ public sealed class PlayerWindow : Window
             if (_closing) return;
             UpdateCaptionInset();
             UpdateControlLayout(root);
-            // 控制块的默认位置要等这次布局完成才确定。
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!_closing) ApplyControlOffset();
-            });
         };
         Content = root;
         // 只有顶行的标题区域可拖动窗口；不指定时系统把顶部整条都当拖动区，顶行按钮会点不到。
@@ -624,14 +703,46 @@ public sealed class PlayerWindow : Window
         return button;
     }
 
+    private static Button CapsuleIconButton(string glyph, string tooltip, Action click, bool isTabStop = false)
+    {
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 14.5 }, Style = VelaStyles.PlayerCapsuleItemButton, IsTabStop = isTabStop };
+        ToolTipService.SetToolTip(button, tooltip);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    /// <summary>Fluent 2 Acrylic 轻透胶囊容器：收拢同组高频控件，兼顾 Windows 11 玻璃质感与 4K 渲染性能。</summary>
+    private static Border FluentCapsule(double spacing = 2, params UIElement[] items)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = spacing, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var item in items) row.Children.Add(item);
+        return new Border
+        {
+            Style = VelaStyles.PlayerCapsule,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = row
+        };
+    }
+
     /// <summary>
     /// 锚定式 Fluent Acrylic Popover 按钮：替代多层嵌套 MenuFlyout，
     /// 既符合 specs/brand-and-tokens.md §2 桌面端面板规范，也规避 SwapChainPanel 上子菜单偶发点不动的问题。
     /// </summary>
-    private Button PopoverButton(string glyph, string tooltip, string header, Func<Flyout, UIElement> build)
+    private Button CapsulePopoverButton(string glyph, string tooltip, string header, Func<Flyout, UIElement> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Top) =>
+        CapsuleContentPopoverButton(new FontIcon { Glyph = glyph, FontSize = 14.5 }, tooltip, header, build, placement);
+
+    private Button CapsuleContentPopoverButton(UIElement content, string tooltip, string header, Func<Flyout, UIElement> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Top)
     {
-        var button = IconButton(glyph, tooltip, () => { });
-        var flyout = new Flyout { Placement = FlyoutPlacementMode.Top };
+        var button = new Button
+        {
+            Content = content,
+            Style = VelaStyles.PlayerCapsuleItemButton,
+            IsTabStop = false
+        };
+        ToolTipService.SetToolTip(button, tooltip);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
+        var flyout = new Flyout { Placement = placement };
         flyout.Opening += (_, _) =>
         {
             var body = new StackPanel { Spacing = VelaTheme.SpacingS, MinWidth = 240, MaxWidth = 360, RequestedTheme = ElementTheme.Dark };
@@ -692,11 +803,11 @@ public sealed class PlayerWindow : Window
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
 
-    /// <summary>带菜单的按钮：菜单内容每次打开时重建；打开期间固定显示控制层。</summary>
-    private Button MenuButton(string glyph, string tooltip, Action<MenuFlyout> build)
+    /// <summary>带菜单的胶囊按钮：菜单内容每次打开时重建；打开期间固定显示控制层。</summary>
+    private Button CapsuleMenuButton(string glyph, string tooltip, Action<MenuFlyout> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Bottom)
     {
-        var button = IconButton(glyph, tooltip, () => { });
-        var flyout = new MenuFlyout { Placement = FlyoutPlacementMode.Top };
+        var button = CapsuleIconButton(glyph, tooltip, () => { });
+        var flyout = new MenuFlyout { Placement = placement };
         flyout.Opening += (_, _) =>
         {
             flyout.Items.Clear();
@@ -710,10 +821,10 @@ public sealed class PlayerWindow : Window
 
     private void BuildControls()
     {
-        // 全出血影院视频：去掉旧版实黑顶栏，改用上下双段柔和渐变遮罩（仅随控制层淡入淡出），画面 100% 通透。
+        // 全出血影院视频：柔和上下双段渐变遮罩托底，中央画面 100% 零遮挡通透。
         _controls.Children.Add(new Border
         {
-            Height = 96,
+            Height = 112,
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
             Background = new LinearGradientBrush
@@ -722,15 +833,15 @@ public sealed class PlayerWindow : Window
                 EndPoint = new Windows.Foundation.Point(0.5, 1),
                 GradientStops =
                 {
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xB8, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x4A, 0, 0, 0), Offset = 0.55 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x9E, 0, 0, 0), Offset = 0 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x3D, 0, 0, 0), Offset = 0.52 },
                     new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0, 0, 0), Offset = 1 }
                 }
             }
         });
         _controls.Children.Add(new Border
         {
-            Height = 160,
+            Height = 196,
             VerticalAlignment = VerticalAlignment.Bottom,
             IsHitTestVisible = false,
             Background = new LinearGradientBrush
@@ -740,13 +851,59 @@ public sealed class PlayerWindow : Window
                 GradientStops =
                 {
                     new GradientStop { Color = Windows.UI.Color.FromArgb(0x00, 0, 0, 0), Offset = 0 },
-                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x8C, 0, 0, 0), Offset = 1 }
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0x45, 0, 0, 0), Offset = 0.38 },
+                    new GradientStop { Color = Windows.UI.Color.FromArgb(0xBF, 0, 0, 0), Offset = 1 }
                 }
             }
         });
 
-        // 标题栏内容：关闭 + Logo + 拖动标题区 + 顶栏工具（内核胶囊 / 置顶 / 锁定）。右侧留出系统标题按钮的位置（见 UpdateCaptionInset）。
-        var titleInfoFlyout = new Flyout { Placement = FlyoutPlacementMode.Bottom };
+        // 顶栏：左侧 Fluent Acrylic 返回圆钮 + 剧集 Logo | 中间透明窗口拖动区 | 右侧 Fluent Acrylic 工具胶囊（紧邻系统标题按钮）。
+        var closeButton = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE72B", FontSize = 14.5 },
+            Style = VelaStyles.OverlayButton,
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(18),
+            Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsTabStop = false
+        };
+        ToolTipService.SetToolTip(closeButton, "关闭播放器（Esc）");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(closeButton, "关闭播放器（Esc）");
+        closeButton.Click += (_, _) => Close();
+
+        _infoButton = CapsulePopoverButton("\uE946", "媒体信息", "媒体信息", BuildInfoPopover, FlyoutPlacementMode.Bottom);
+        var moreButton = CapsuleMenuButton("\uE712", "更多选项", BuildMoreMenu, FlyoutPlacementMode.Bottom);
+        var topToolsPill = FluentCapsule(
+            spacing: 2,
+            _engineChip,
+            _pinButton,
+            _pipButton,
+            _infoButton,
+            _aspectButton,
+            _chaptersButton,
+            moreButton
+        );
+
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(closeButton, 0);
+        Grid.SetColumn(_topLogo, 1);
+        Grid.SetColumn(_dragRegion, 2);
+        Grid.SetColumn(topToolsPill, 3);
+        _topRow.Children.Add(closeButton);
+        _topRow.Children.Add(_topLogo);
+        _topRow.Children.Add(_dragRegion);
+        _topRow.Children.Add(topToolsPill);
+        _topRow.Margin = new Thickness(16, 8, CaptionInsetFallback, 0);
+        _controls.Children.Add(_topRow);
+        _controls.Children.Add(_vrStatusPill);
+
+        // 底栏第一行：左侧 Vela 标志性标题块（剧名 + 单集/片名 + HDR 微胶囊 + 箭头）| 右侧 Fluent Acrylic 辅助胶囊（倍速、截图、锁屏）。
+        var titleInfoFlyout = new Flyout { Placement = FlyoutPlacementMode.Top };
         titleInfoFlyout.Opening += (_, _) =>
         {
             titleInfoFlyout.Content = BuildEpisodeInfoPopover(titleInfoFlyout);
@@ -754,51 +911,55 @@ public sealed class PlayerWindow : Window
         };
         titleInfoFlyout.Closed += (_, _) => _controller.PinControls(false);
 
+        var headlineRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 7,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                _headlineText,
+                _hdrBadge,
+                new FontIcon
+                {
+                    Glyph = "\uE76C",
+                    FontSize = 11,
+                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0x9E, 0xFF, 0xFF, 0xFF)),
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            }
+        };
         var titleInfoButton = new Button
         {
             Style = VelaStyles.SubtleButton,
-            Padding = new Thickness(6, 2, 8, 2),
-            VerticalAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(4, 2, 8, 2),
+            CornerRadius = new CornerRadius(8),
+            VerticalAlignment = VerticalAlignment.Bottom,
             HorizontalAlignment = HorizontalAlignment.Left,
             IsTabStop = false,
             Flyout = titleInfoFlyout,
             Content = new StackPanel
             {
-                Orientation = Orientation.Horizontal,
-                Spacing = 10,
-                VerticalAlignment = VerticalAlignment.Center,
-                Children = { _topLogo, new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { _titleText, _subtitleLine } } }
+                Spacing = 2,
+                Children = { _seriesTitleText, headlineRow }
             }
         };
         ToolTipService.SetToolTip(titleInfoButton, "查看节目简介与详情");
 
-        var topTools = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 4,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 8, 0),
-            Children = { _engineChip, _pinButton, _lockButton }
-        };
+        _speedButton = CapsuleContentPopoverButton(_speedLabel, "播放倍速", "播放倍速", BuildSpeedPopover, FlyoutPlacementMode.Top);
+        _speedButton.Width = double.NaN;
+        _speedButton.MinWidth = 38;
+        _speedButton.Padding = new Thickness(8, 0, 8, 0);
 
-        var close = IconButton("\uE72B", "关闭播放器（Esc）", Close);
-        close.VerticalAlignment = VerticalAlignment.Center;
-        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(titleInfoButton, 1);
-        Grid.SetColumn(_dragRegion, 2);
-        Grid.SetColumn(topTools, 3);
-        _topRow.Children.Add(close);
-        _topRow.Children.Add(titleInfoButton);
-        _topRow.Children.Add(_dragRegion);
-        _topRow.Children.Add(topTools);
-        _topRow.Margin = new Thickness(4, 0, CaptionInsetFallback, 0);
-        _controls.Children.Add(_topRow);
-        _controls.Children.Add(_vrStatusPill);
+        _utilityPill = FluentCapsule(spacing: 1, _speedButton, _screenshotButton, _lockButton);
+        _bottomHeaderRow = new Grid { ColumnSpacing = 12 };
+        _bottomHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _bottomHeaderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(_utilityPill, 1);
+        _bottomHeaderRow.Children.Add(titleInfoButton);
+        _bottomHeaderRow.Children.Add(_utilityPill);
 
-        // 底部：进度行 + 按钮行。点击时长文字即可切换总时长 / 剩余时长。
+        // 底栏第二行：左侧当前时间 — 全宽 Vela 品牌蓝章节分段进度条 — 右侧总时长 / 剩余时长（点击切换）。
         void ToggleTimeMode()
         {
             _preferences.ProgressTimeMode = _preferences.ProgressTimeMode == ProgressTimeMode.Total ? ProgressTimeMode.Remaining : ProgressTimeMode.Total;
@@ -815,7 +976,7 @@ public sealed class PlayerWindow : Window
         ToolTipService.SetToolTip(durationTap, "点击切换总时长 / 剩余时长");
         durationTap.Click += (_, _) => ToggleTimeMode();
 
-        var progressRow = new Grid { ColumnSpacing = 10 };
+        var progressRow = new Grid { ColumnSpacing = 12 };
         progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         progressRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -839,14 +1000,23 @@ public sealed class PlayerWindow : Window
         _scrubber.ScrubMoved += time => _controller.UpdateScrub(time);
         _scrubber.ScrubEnded += _ => _controller.EndScrub();
 
-        // 播放/暂停主按钮加轻盈圆形玻璃高光，建立传输栏视觉重心。
-        _playButton.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+        // 底栏第三行：左侧裸纯白传输控制 + Windows 原生内联音量条 | 右侧 Fluent Acrylic 统一媒体胶囊（HQ · 选集 · 音轨 · 字幕 · 全屏）。
         VelaMotion.AttachPressSpring(_playButton);
         var seekBackButton = SeekStepButton(forward: false, _seekBackLabel, () => _controller.SkipBackward());
         var seekForwardButton = SeekStepButton(forward: true, _seekForwardLabel, () => _controller.SkipForward());
+        _volumeDivider = new Border
+        {
+            Width = 1,
+            Height = 16,
+            Margin = new Thickness(6, 0, 4, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
+        };
         var left = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 4,
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
                 _previousButton,
@@ -854,134 +1024,51 @@ public sealed class PlayerWindow : Window
                 _playButton,
                 seekForwardButton,
                 _nextButton,
+                _volumeDivider,
                 _muteButton,
                 _volumeSlider
             }
         };
-        var right = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 3, HorizontalAlignment = HorizontalAlignment.Right,
-            Children =
-            {
-                (_infoButton = PopoverButton("\uE946", "播放信息", "播放信息", BuildInfoPopover)),
-                _episodesButton,
-                _chaptersButton,
-                _partsButton,
-                _aspectButton,
-                _audioButton,
-                _subtitleButton,
-                _qualityButton,
-                _vrButton,
-                PopoverButton("\uEC4A", "倍速", "播放倍速", BuildSpeedPopover),
-                MenuButton("\uE712", "更多", BuildMoreMenu),
-                _fullScreenButton
-            }
-        };
-        // 可在设置中隐藏的按钮：按上面两组里的位置取引用。
+        var mediaPill = FluentCapsule(
+            spacing: 2,
+            _qualityButton,
+            _episodesButton,
+            _partsButton,
+            _audioButton,
+            _subtitleButton,
+            _vrButton,
+            _fullScreenButton
+        );
+        mediaPill.HorizontalAlignment = HorizontalAlignment.Right;
+
         _seekButtons = [seekBackButton, seekForwardButton];
-        _speedButton = (Button)right.Children[9];
-        _buttonsRow = new Grid { Children = { left, right } };
-        _controlCard = new Border
+        _buttonsRow = new Grid { ColumnSpacing = 12 };
+        _buttonsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _buttonsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(mediaPill, 1);
+        _buttonsRow.Children.Add(left);
+        _buttonsRow.Children.Add(mediaPill);
+
+        _bottomSection = new StackPanel
         {
-            // 真磨砂 Acrylic 悬浮控制坞：限宽并居中，轻盈贴底，仍支持按住空白拖动定位。
-            Style = VelaStyles.OverlayCard, VerticalAlignment = VerticalAlignment.Bottom, MaxWidth = 980, Margin = new Thickness(20, 0, 20, ControlsBottomInset),
-            Padding = new Thickness(18, 8, 16, 8),
-            Child = new StackPanel { Spacing = 4, Children = { progressRow, _buttonsRow } }
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(20, 0, 20, ControlsBottomInset),
+            Spacing = 4,
+            Children = { _bottomHeaderRow, progressRow, _buttonsRow }
         };
-        AttachControlDrag(_controlCard);
-        _controls.Children.Add(_controlCard);
-    }
-
-    // 控制块拖动
-
-    /// <summary>
-    /// 按住控制块的空白处拖动它；按钮与进度条照常响应、不触发拖动。松开时把偏移按内容区宽 / 高的比例存入偏好，
-    /// 下次打开播放器、窗口大小变化后保持相对位置。双击空白处恢复默认位置。
-    /// </summary>
-    private void AttachControlDrag(Border card)
-    {
-        card.RenderTransform = _controlShift;
-        card.Loaded += (_, _) => ApplyControlOffset();
-        card.PointerPressed += (_, args) =>
-        {
-            if (Content is not FrameworkElement root || IsInsideControl(args.OriginalSource, card)) return;
-            var point = args.GetCurrentPoint(root);
-            if (!point.Properties.IsLeftButtonPressed) return;
-            _controlDrag = (point.Position, _controlShift.X, _controlShift.Y);
-            card.CapturePointer(args.Pointer);
-            _controller.PinControls(true);
-            args.Handled = true;
-        };
-        card.PointerMoved += (_, args) =>
-        {
-            if (_controlDrag is not { } drag || Content is not FrameworkElement root) return;
-            var position = args.GetCurrentPoint(root).Position;
-            SetControlShift(drag.X + position.X - drag.Pointer.X, drag.Y + position.Y - drag.Pointer.Y);
-            args.Handled = true;
-        };
-        void EndDrag()
-        {
-            if (_controlDrag is null || Content is not FrameworkElement root) return;
-            _controlDrag = null;
-            card.ReleasePointerCaptures();
-            _controller.PinControls(false);
-            if (root.ActualWidth <= 0 || root.ActualHeight <= 0) return;
-            _preferences.ControlsOffsetX = _controlShift.X / root.ActualWidth;
-            _preferences.ControlsOffsetY = _controlShift.Y / root.ActualHeight;
-        }
-        card.PointerReleased += (_, _) => EndDrag();
-        card.PointerCaptureLost += (_, _) => EndDrag();
-        card.DoubleTapped += (_, args) =>
-        {
-            if (IsInsideControl(args.OriginalSource, card)) return;
-            ResetControlPosition();
-            args.Handled = true;
-        };
-    }
-
-    /// <summary>事件源是否在控制块里的按钮、进度条等可交互控件内（这些控件的按下 / 双击不算拖动或复位）。</summary>
-    private static bool IsInsideControl(object source, Border card)
-    {
-        for (var element = source as DependencyObject; element is not null && element != card; element = VisualTreeHelper.GetParent(element))
-        {
-            if (element is Control) return true;
-        }
-        return false;
-    }
-
-    /// <summary>按偏好里的比例重新放置控制块；内容区尺寸变化（窗口、全屏、DPI）后在下一次布局完成时调用。</summary>
-    private void ApplyControlOffset()
-    {
-        if (Content is not FrameworkElement root || _controlDrag is not null) return;
-        SetControlShift(_preferences.ControlsOffsetX * root.ActualWidth, _preferences.ControlsOffsetY * root.ActualHeight);
-    }
-
-    /// <summary>设置偏移并限制在内容区内（顶部让出标题栏），控制块不会被拖出窗口。</summary>
-    private void SetControlShift(double x, double y)
-    {
-        if (Content is not FrameworkElement root || _controlCard.ActualWidth <= 0) return;
-        var offset = _controlCard.ActualOffset;
-        _controlShift.X = Math.Clamp(x, -offset.X, Math.Max(-offset.X, root.ActualWidth - offset.X - _controlCard.ActualWidth));
-        _controlShift.Y = Math.Clamp(y, TopRowHeight - offset.Y, Math.Max(TopRowHeight - offset.Y, root.ActualHeight - offset.Y - _controlCard.ActualHeight));
+        _controls.Children.Add(_bottomSection);
     }
 
     /// <summary>
-    /// 按内容区尺寸调整控制块：离底边的距离取高度的 17%（上限 <see cref="ControlsBottomInset"/>），小窗里不至于压到画面中部；
-    /// 窄于 <see cref="CompactWidth"/> 时隐藏次要按钮。跳过片头按钮与下一集卡片随之上下移动。
+    /// 按内容区尺寸调整底栏与浮层间距；窄于 <see cref="CompactWidth"/> 时收起次要工具按钮，适配置顶小窗与窄窗。
     /// </summary>
     private void UpdateControlLayout(FrameworkElement root)
     {
-        var inset = Math.Min(ControlsBottomInset, root.ActualHeight * 0.17);
-        _controlCard.Margin = new Thickness(16, 0, 16, inset);
-        _skipButton.Margin = _upNextCard.Margin = new Thickness(0, 0, 24, inset + OverlayBottomInset - ControlsBottomInset);
+        var horizontal = root.ActualWidth < CompactWidth ? 14 : 20;
+        var inset = Math.Min(ControlsBottomInset, Math.Max(8, root.ActualHeight * 0.04));
+        _bottomSection.Margin = new Thickness(horizontal, 0, horizontal, inset);
+        _skipButton.Margin = _upNextCard.Margin = new Thickness(0, 0, horizontal, inset + OverlayBottomInset - ControlsBottomInset);
         _compactControls = root.ActualWidth < CompactWidth;
-    }
-
-    private void ResetControlPosition()
-    {
-        _preferences.ControlsOffsetX = 0;
-        _preferences.ControlsOffsetY = 0;
-        _controlShift.X = _controlShift.Y = 0;
     }
 
     /// <summary>系统标题按钮固定为深色主题的外观（浅色字形、透明底），高度与顶行一致。</summary>
@@ -1000,12 +1087,14 @@ public sealed class PlayerWindow : Window
         titleBar.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 64, 64, 64);
     }
 
-    /// <summary>按系统标题按钮的实际宽度更新顶行右边距。<c>RightInset</c> 为物理像素，换算为 DIP；全屏时系统按钮隐藏，值为 0。</summary>
+    /// <summary>按系统标题按钮的实际宽度更新顶行右边距。<c>RightInset</c> 为物理像素，换算为 DIP；全屏时系统按钮隐藏，右侧留 16 DIP。</summary>
     private void UpdateCaptionInset()
     {
         if (_closing) return;
         var scale = (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
-        _topRow.Margin = new Thickness(4, 0, AppWindow.TitleBar.RightInset / scale, 0);
+        var captionWidth = AppWindow.TitleBar.RightInset / scale;
+        var rightInset = captionWidth > 0 ? captionWidth + 8 : 16;
+        _topRow.Margin = new Thickness(16, 8, rightInset, 0);
     }
 
     private Border BuildUpNextCard()
@@ -1766,7 +1855,6 @@ public sealed class PlayerWindow : Window
             menu.Items.Add(brightness);
         }
         if (_controller.ZoomScale > 1) menu.Items.Add(Item("重置画面缩放", () => _controller.ResetZoom()));
-        if (_controlShift.X != 0 || _controlShift.Y != 0) menu.Items.Add(Item("重置控制栏位置", ResetControlPosition));
         if (_session.HasServerItem && _session.MpvAvailable)
         {
             var engines = new MenuFlyoutSubItem { Text = "切换内核" };
@@ -1806,10 +1894,36 @@ public sealed class PlayerWindow : Window
         }
         var status = engine.Status.Kind;
 
-        _titleText.Text = _session.Title;
-        _subtitleLine.Text = _session.Subtitle ?? "";
-        _subtitleLine.Visibility = string.IsNullOrEmpty(_session.Subtitle) ? Visibility.Collapsed : Visibility.Visible;
+        // 底部 Vela 标题块：剧集显示「弱化剧名 + 粗体单集」，电影/本地文件显示单行粗体片名。
+        var hasEpisodeSubtitle = !string.IsNullOrEmpty(_session.Subtitle);
+        _seriesTitleText.Text = hasEpisodeSubtitle ? _session.Title : "";
+        _seriesTitleText.Visibility = hasEpisodeSubtitle ? Visibility.Visible : Visibility.Collapsed;
+        _headlineText.Text = hasEpisodeSubtitle ? _session.Subtitle! : _session.Title;
         if (Title != _session.Title) Title = _session.Title;
+
+        var dynamicRange = _session.Stream is { MediaSource.VideoStream: { } video } stream
+            && (stream.Method == StreamMethod.DirectPlay || !PlaybackEngineChoice.ReencodesVideo(stream.TranscodeReasons))
+            ? MediaFormat.DynamicRangeLabel(video)
+            : null;
+        if (!string.IsNullOrEmpty(dynamicRange))
+        {
+            var isDolby = dynamicRange.Contains("Dolby", StringComparison.OrdinalIgnoreCase);
+            _hdrBadgeText.Text = isDolby ? "Dolby Vision" : dynamicRange;
+            _hdrBadgeText.Foreground = new SolidColorBrush(isDolby
+                ? Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xDB, 0x8F)
+                : Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
+            _hdrBadge.Background = new SolidColorBrush(isDolby
+                ? Windows.UI.Color.FromArgb(0x36, 0xFF, 0x98, 0x00)
+                : Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+            _hdrBadge.BorderBrush = new SolidColorBrush(isDolby
+                ? Windows.UI.Color.FromArgb(0x6E, 0xFF, 0x98, 0x00)
+                : Windows.UI.Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF));
+            _hdrBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _hdrBadge.Visibility = Visibility.Collapsed;
+        }
 
         var logoUrl = _session.LogoUrl;
         if (logoUrl != _shownLogoUrl)
@@ -1831,11 +1945,22 @@ public sealed class PlayerWindow : Window
             : Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xAF, 0x50));
 
         var pinned = AppWindow.Presenter is OverlappedPresenter ov && ov.IsAlwaysOnTop && _boundsBeforeMini is null;
-        ((FontIcon)_pinButton.Content).Glyph = pinned ? "\uE840" : "\uE718";
-        _pinButton.Background = pinned
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3))
-            : new SolidColorBrush(Colors.Transparent);
+        var pinIcon = (FontIcon)_pinButton.Content;
+        pinIcon.Glyph = pinned ? "\uE840" : "\uE718";
+        pinIcon.Foreground = new SolidColorBrush(pinned
+            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+            : Colors.White);
         _pinButton.Visibility = AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
+
+        var inPip = AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay;
+        var pipIcon = (FontIcon)_pipButton.Content;
+        pipIcon.Glyph = inPip ? "\uE944" : "\uE8A7";
+        pipIcon.Foreground = new SolidColorBrush(inPip
+            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+            : Colors.White);
+        _pipButton.Visibility = _preferences.ButtonPictureInPicture ? Visibility.Visible : Visibility.Collapsed;
+
+        _screenshotButton.Visibility = _preferences.ButtonScreenshot && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
         _lockButton.Visibility = !_compactControls ? Visibility.Visible : Visibility.Collapsed;
         _unlockButton.Visibility = _controller.IsLocked && _controller.ControlsVisible ? Visibility.Visible : Visibility.Collapsed;
 
@@ -1844,19 +1969,19 @@ public sealed class PlayerWindow : Window
         {
             _lastControlsVisible = showControls;
             VelaMotion.FadeAndSlide(_controls, showControls ? 1f : 0f, durationMs: showControls ? 200 : 260);
-            if (_controlDrag is null)
-            {
-                VelaMotion.FadeAndSlide(_controlCard, showControls ? 1f : 0f, showControls ? 8f : 0f, showControls ? 0f : 8f, showControls ? 220 : 240);
-            }
+            VelaMotion.FadeAndSlide(_bottomSection, showControls ? 1f : 0f, showControls ? 8f : 0f, showControls ? 0f : 8f, showControls ? 220 : 240);
         }
         _controls.IsHitTestVisible = showControls;
-        // 拖动进度时淡出按钮行，突出预览帧与时间轴（specs/brand-and-tokens.md §2）。
-        _buttonsRow.Opacity = _controller.ScrubTime is not null ? 0.25 : 1;
+        // 拖动进度时淡出顶栏、标题行与按钮行，让进度条与预览帧成为唯一视觉焦点（specs/brand-and-tokens.md §2）。
+        var isScrubbing = _controller.ScrubTime is not null;
+        _topRow.Opacity = _bottomHeaderRow.Opacity = _buttonsRow.Opacity = isScrubbing ? 0 : 1;
+        _topRow.IsHitTestVisible = _bottomHeaderRow.IsHitTestVisible = _buttonsRow.IsHitTestVisible = !isScrubbing;
         UpdateCursor(showControls);
         UpdateRefreshCadence();
         UpdateOsd(showControls);
         UpdateScrubPreview();
         UpdateChapterMarkers();
+        UpdateSegmentMarkers();
         // 拖动 / 缩放累积的 VR 视角变化按刷新节拍（100 ms）交给内核：每次更新都要重新加载着色器，不宜逐事件应用。
         _controller.FlushVr();
 
@@ -1878,46 +2003,44 @@ public sealed class PlayerWindow : Window
             ToolTipService.SetToolTip(_seekButtons[1], tip);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_seekButtons[1], tip);
         }
-        // 窄窗口（小窗）里只保留播放、快退快进、音量、音轨、字幕、更多与全屏。
+        // 窄窗口（小窗）里精简次要按钮，只保留播放、快退快进、静音、画质/音轨/字幕与全屏。
         _previousButton.Visibility = _nextButton.Visibility = Shown(_preferences.ButtonSwitchMedia && !_compactControls);
         _playButton.Visibility = Shown(_preferences.ButtonPlayPause);
-        _volumeSlider.Visibility = Shown(!_compactControls);
+        _volumeDivider.Visibility = _volumeSlider.Visibility = Shown(!_compactControls);
         _vrButton.Visibility = Shown(_controller.SupportsVr && !_compactControls);
         if (_speedButton is not null)
         {
-            _speedButton.Visibility = Shown(_preferences.ButtonSpeed && !_compactControls);
-            if (Math.Abs(engine.Rate - 1.0) > 0.01)
-            {
-                _speedButton.Content = new TextBlock
-                {
-                    Text = $"{engine.Rate:0.##}×",
-                    FontSize = 12,
-                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                    Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)),
-                    VerticalAlignment = VerticalAlignment.Center
-                };
-                _speedButton.Width = double.NaN;
-                _speedButton.MinWidth = 40;
-                _speedButton.Padding = new Thickness(8, 0, 8, 0);
-            }
-            else if (_speedButton.Content is not FontIcon)
-            {
-                _speedButton.Content = new FontIcon { Glyph = "\uEC4A", FontSize = 16 };
-                _speedButton.Width = 36;
-                _speedButton.MinWidth = 36;
-                _speedButton.Padding = new Thickness(0);
-            }
+            _speedButton.Visibility = Shown(_preferences.ButtonSpeed);
+            var customRate = Math.Abs(engine.Rate - 1.0) > 0.01;
+            _speedLabel.Text = $"{engine.Rate:0.##}×";
+            _speedLabel.FontWeight = customRate ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.SemiBold;
+            _speedLabel.Foreground = new SolidColorBrush(customRate
+                ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+                : Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
         }
-        _infoButton.Visibility = _qualityButton.Visibility = Shown(!_compactControls);
+        _utilityPill.Visibility = Shown(_preferences.ButtonSpeed || (_preferences.ButtonScreenshot && !_compactControls) || !_compactControls);
+
+        _infoButton.Visibility = Shown(!_compactControls);
+        _qualityButton.Visibility = Shown(!_compactControls && _session.HasServerItem);
+        var isQualityLimited = _session.Quality != QualityOption.All[0];
+        var qualityColor = isQualityLimited
+            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+            : Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF);
+        _qualityBadgeText.Foreground = new SolidColorBrush(qualityColor);
+        _qualityBadgeBorder.BorderBrush = new SolidColorBrush(isQualityLimited
+            ? qualityColor
+            : Windows.UI.Color.FromArgb(0xD6, 0xFF, 0xFF, 0xFF));
+
         _episodesButton.Visibility = Shown(!_compactControls && _session.Item is { Kind: MediaItemKind.Episode } && _session.Episodes.Count > 1);
         _chaptersButton.Visibility = Shown(!_compactControls && _preferences.ButtonChapters && _session.Item is { Chapters.Count: > 1 });
         _partsButton.Visibility = Shown(!_compactControls && _session.Parts.Count > 1);
         _aspectButton.Visibility = Shown(!_compactControls && _preferences.ButtonZoom && !_controller.VrEnabled);
         ToolTipService.SetToolTip(_aspectButton, $"画面比例：{_controller.Gravity.Title()}");
 
-        _vrButton.Background = _controller.VrEnabled
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3))
-            : new SolidColorBrush(Colors.Transparent);
+        var vrIcon = (FontIcon)_vrButton.Content;
+        vrIcon.Foreground = new SolidColorBrush(_controller.VrEnabled
+            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+            : Colors.White);
         if (_controller.VrEnabled && _controller.EffectiveVrLayout is { } activeVr)
         {
             _vrStatusText.Text = $"VR · {activeVr.DisplayName} · {_controller.VrView.OutputFov:0}°";
@@ -1928,7 +2051,7 @@ public sealed class PlayerWindow : Window
             _vrStatusPill.Visibility = Visibility.Collapsed;
         }
 
-        // 同步静音图标、音轨静音指示与内联音量条。
+        // 同步静音图标、音轨静音指示、字幕激活态与内联音量条。
         var muted = engine.IsMuted || engine.Volume <= 0.001;
         ((FontIcon)_muteButton.Content).Glyph = muted
             ? "\uE74F"
@@ -1936,8 +2059,12 @@ public sealed class PlayerWindow : Window
         var audioIcon = (FontIcon)_audioButton.Content;
         audioIcon.Glyph = muted ? "\uE74F" : "\uE8D6";
         audioIcon.Foreground = muted
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0x8A, 0x80))
+            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6))
             : new SolidColorBrush(Colors.White);
+        var subtitleActive = _session.SubtitleIndex is not null || !string.IsNullOrEmpty(_session.LocalSubtitleName);
+        ((FontIcon)_subtitleButton.Content).Foreground = new SolidColorBrush(subtitleActive
+            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
+            : Colors.White);
         var desiredVolume = engine.IsMuted ? 0 : Math.Round(engine.Volume * 100);
         if (Math.Abs(_volumeSlider.Value - desiredVolume) >= 1)
         {
@@ -1968,8 +2095,8 @@ public sealed class PlayerWindow : Window
 
         Show(_subtitleBox, _subtitleText, _controller.CurrentSubtitleText());
         _subtitleText.FontSize = 26 * _preferences.SubtitleScale;
-        // 控制坞显示时自动将应用绘制字幕和 libass 内核字幕同步向上轻抬避让，隐藏后自然贴近底部。
-        _subtitleBox.Margin = new Thickness(0, 0, 0, (showControls ? 118 : 36) + _preferences.SubtitleBottomOffset);
+        // 底栏三层控制显示时自动将应用绘制字幕和 libass 内核字幕同步向上轻抬避让，隐藏后自然贴近底部。
+        _subtitleBox.Margin = new Thickness(0, 0, 0, (showControls ? 138 : 36) + _preferences.SubtitleBottomOffset);
         if (engine is ISubtitleRendering subRenderer)
         {
             var basePercent = _preferences.SubtitleBottomOffset / 10.0;
@@ -2066,7 +2193,9 @@ public sealed class PlayerWindow : Window
         else if (_scrubber.IsLoaded && _scrubber.ActualWidth > 0)
         {
             _previewMetaText.Visibility = Visibility.Visible;
-            const double width = 240, gap = 14;
+            const double width = 240;
+            // 拖动时标题行已淡出，预览卡贴近进度条；悬停时越过标题行与辅助胶囊，避免遮挡文字。
+            var gap = _controller.ScrubTime is not null ? 14.0 : 48.0;
             // 进度条在窗口内的位置：预览框的中线对准拖动位置，并留在窗口两侧 8 DIP 以内。
             var bar = _scrubber.TransformToVisual(root).TransformBounds(new Windows.Foundation.Rect(0, 0, _scrubber.ActualWidth, _scrubber.ActualHeight));
             var fraction = _scrubber.Maximum > 0 ? Math.Clamp(scrub / _scrubber.Maximum, 0, 1) : 0;
@@ -2092,6 +2221,29 @@ public sealed class PlayerWindow : Window
         if (key == _chapterMarkersKey) return;
         _chapterMarkersKey = key;
         _scrubber.SetChapters(chapters is { Count: > 1 } ? [.. chapters.Select(c => c.Start)] : []);
+    }
+
+    /// <summary>同步片头 / 片尾区段起止点到自绘进度条的亮白标记点。</summary>
+    private void UpdateSegmentMarkers()
+    {
+        var segments = _controller.Segments;
+        var key = segments.Count == 0
+            ? ""
+            : string.Join('|', segments.Select(s => $"{s.Start:F1}:{s.End?.ToString("F1", CultureInfo.InvariantCulture) ?? ""}"));
+        if (key == _segmentMarkersKey) return;
+        _segmentMarkersKey = key;
+        if (segments.Count == 0)
+        {
+            _scrubber.SetSegmentMarkers([]);
+            return;
+        }
+        var points = new List<double>(segments.Count * 2);
+        foreach (var seg in segments)
+        {
+            if (seg.Start > 0) points.Add(seg.Start);
+            if (seg.End is { } end && end > 0) points.Add(end);
+        }
+        _scrubber.SetSegmentMarkers(points);
     }
 
     /// <summary>窗口失活且控制层隐藏时降频到 500 ms，激活或显示控制层时恢复 100 ms。</summary>
