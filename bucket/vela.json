@@ -1,0 +1,46 @@
+{
+  "version": "1.3.49",
+  "description": "Native Jellyfin, Emby, and Navidrome media client for Windows",
+  "homepage": "https://github.com/ZeroDevi1/Vela",
+  "license": {
+    "identifier": "GPL-3.0-only",
+    "url": "https://github.com/ZeroDevi1/Vela/blob/main/LICENSE"
+  },
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/ZeroDevi1/Vela/releases/download/windows-v1.3.49/Vela-1.3.49-win-x64-portable.zip",
+      "hash": "b7ee96b655324b9406f13b357322317e956e1745265563a8fdf2775ce148d08a"
+    }
+  },
+  "bin": [
+    [
+      "Vela.App.exe",
+      "vela"
+    ]
+  ],
+  "shortcuts": [
+    [
+      "Vela.App.exe",
+      "Vela"
+    ]
+  ],
+  "notes": [
+    "Vela stores user data and credentials in '%LOCALAPPDATA%\\Vela', which is preserved across updates and uninstalls.",
+    "The executable is unsigned; if Windows SmartScreen prompts on first launch, choose 'More info' -> 'Run anyway'."
+  ],
+  "checkver": {
+    "url": "https://api.github.com/repos/ZeroDevi1/Vela/releases?per_page=20",
+    "regex": "\"tag_name\":\\s*\"windows-v([\\d.]+)\""
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/ZeroDevi1/Vela/releases/download/windows-v$version/Vela-$version-win-x64-portable.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt",
+      "regex": "$sha256\\s+$basename"
+    }
+  }
+}

@@ -12,6 +12,23 @@ Android 版见同仓 [`../android/`](../android/)（基于 [JellyCine](https://g
 
 安装包见 [GitHub Releases](https://github.com/ZeroDevi1/Vela/releases)（标签前缀 `apple-v*`；历史版本见原归档仓库 [Vela-iOS Releases](https://github.com/ZeroDevi1/Vela-iOS/releases)）。iPhone 和 iPad 共用一个需自行签名的 IPA。Mac 打开通用 DMG 后，将 Vela 拖入「应用程序」。设备需运行 iOS、iPadOS 或 macOS 27 及以上版本。
 
+### macOS 通过 Homebrew 安装与更新
+
+```bash
+# 添加仓库源并下载安装
+brew tap zerodevi1/vela https://github.com/ZeroDevi1/Vela
+brew install --cask zerodevi1/vela/vela
+
+# 更新到最新版本
+brew update
+brew upgrade --cask zerodevi1/vela/vela
+
+# 卸载（追加 --zap 可同时清理应用数据）
+brew uninstall --cask vela
+```
+
+应用为 ad-hoc 签名、未公证；首次启动若被 Gatekeeper 拦截，请在「系统设置 → 隐私与安全性」允许打开，或运行 `xattr -dr com.apple.quarantine /Applications/Vela.app`。
+
 > 当前状态：应用大框架基本完成（M0–M8 代码完成，界面已与 Android 版对齐），待实机逐项验收（各项状态见路线图）。进度与排期见 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---

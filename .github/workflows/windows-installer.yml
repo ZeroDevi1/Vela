@@ -168,3 +168,78 @@ jobs:
           $extra = @()
           if ($env:VERSION -like '*-*') { $extra += '--prerelease' }
           gh release create $env:TAG @files --title "Vela Windows v$($env:VERSION)" --notes-file $notesPath @extra
+
+      - name: Checkout main for Scoop manifest update
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'windows-v') && !contains(steps.version.outputs.value, '-')
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: _scoop-repo
+          fetch-depth: 20
+          token: ${{ github.token }}
+
+      - name: Update Scoop Manifest
+        if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'windows-v') && !contains(steps.version.outputs.value, '-')
+        shell: pwsh
+        env:
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:VERSION
+          $zipPath = "artifacts/release/Vela-$version-win-x64-portable.zip"
+          if (-not (Test-Path $zipPath)) { throw "未找到便携版压缩包：$zipPath" }
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+
+          $repoDir = Join-Path $env:GITHUB_WORKSPACE "_scoop-repo"
+          $manifestPath = Join-Path $repoDir "bucket/vela.json"
+          if (-not (Test-Path $manifestPath)) { throw "未找到 Scoop 清单：$manifestPath" }
+
+          $raw = Get-Content -Raw -Encoding utf8 $manifestPath
+          $current = $raw | ConvertFrom-Json
+          if ([version]$version -lt [version]$current.version) {
+            Write-Host "目标版本 $version 低于当前 Scoop 清单版本 $($current.version)，跳过更新"
+            exit 0
+          }
+
+          $newUrl = "https://github.com/$($env:GH_REPO)/releases/download/$($env:TAG)/Vela-$version-win-x64-portable.zip"
+          $updated = [regex]::new('(?m)^(\s*"version":\s*")[^"]+(")').Replace($raw, "`${1}$version`${2}", 1)
+          $updated = [regex]::new('(?m)^(\s*"url":\s*")https://github\.com/[^"]+/releases/download/windows-v[\d.]+/Vela-[\d.]+-win-x64-portable\.zip(")').Replace($updated, "`${1}$newUrl`${2}", 1)
+          $updated = [regex]::new('(?m)^(\s*"hash":\s*")[0-9a-fA-F]{64}(")').Replace($updated, "`${1}$hash`${2}", 1)
+          $updated = $updated -replace "`r`n", "`n"
+
+          $parsed = $updated | ConvertFrom-Json
+          if ($parsed.version -ne $version -or $parsed.architecture.'64bit'.url -ne $newUrl -or $parsed.architecture.'64bit'.hash -ne $hash) {
+            throw "更新 bucket/vela.json 校验失败"
+          }
+
+          [System.IO.File]::WriteAllText($manifestPath, $updated, [System.Text.UTF8Encoding]::new($false))
+
+          Push-Location $repoDir
+          try {
+            git diff --quiet -- bucket/vela.json
+            if ($LASTEXITCODE -eq 0) {
+              Write-Host "bucket/vela.json 无需更新"
+              exit 0
+            }
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add bucket/vela.json
+            git commit -m "chore(scoop): update vela manifest to $version"
+            if ($LASTEXITCODE -ne 0) { throw "提交 bucket/vela.json 失败" }
+
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              git push origin HEAD:main
+              if ($LASTEXITCODE -eq 0) { exit 0 }
+              if ($attempt -eq 3) { throw "推送 bucket/vela.json 更新失败" }
+              Write-Host "推送失败（第 $attempt 次），尝试拉取并变基 main 后重试..."
+              git fetch origin main --depth=20
+              if ($LASTEXITCODE -ne 0) { throw "拉取 origin/main 失败" }
+              git rebase origin/main
+              if ($LASTEXITCODE -ne 0) { throw "变基 origin/main 失败" }
+            }
+          } finally {
+            Pop-Location
+          }

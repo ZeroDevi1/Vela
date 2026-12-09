@@ -157,3 +157,92 @@ jobs:
             --title "Vela Apple ${VERSION}" \
             --notes-file release-notes.md \
             "${PRERELEASE_ARGS[@]}"
+
+      - name: Checkout main for Homebrew Cask update
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          path: repo-main
+          fetch-depth: 20
+          token: ${{ github.token }}
+
+      - name: Update Homebrew Cask
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          CASK_VERSION="${TAG#apple-v}"
+          if [[ ! "$CASK_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "跳过预发布或非常规版本：$TAG"
+            exit 0
+          fi
+
+          DMG="release-assets/Vela-macOS-universal.dmg"
+          test -f "$DMG"
+          DMG_SHA256="$(sha256sum "$DMG" | awk '{print $1}')"
+
+          python3 - "repo-main/Casks/vela.rb" "$CASK_VERSION" "$DMG_SHA256" <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          cask_path = pathlib.Path(sys.argv[1])
+          new_version = sys.argv[2]
+          new_sha256 = sys.argv[3]
+          text = cask_path.read_text(encoding="utf-8")
+
+          cur_match = re.search(r'^(\s*version\s+")([^"]+)(")', text, flags=re.MULTILINE)
+          if not cur_match:
+              sys.exit("未在 Casks/vela.rb 中找到 version 字段")
+
+          def parse_ver(v: str) -> tuple[int, ...]:
+              return tuple(int(p) for p in v.split("."))
+
+          cur_version = cur_match.group(2)
+          if parse_ver(new_version) < parse_ver(cur_version):
+              print(f"目标版本 {new_version} 低于当前 Cask 版本 {cur_version}，跳过更新")
+              sys.exit(0)
+
+          updated, v_count = re.subn(
+              r'^(\s*version\s+")[^"]+(")',
+              rf'\g<1>{new_version}\g<2>',
+              text,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          updated, s_count = re.subn(
+              r'^(\s*sha256\s+")[^"]+(")',
+              rf'\g<1>{new_sha256}\g<2>',
+              updated,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          if v_count != 1 or s_count != 1:
+              sys.exit(f"更新 Casks/vela.rb 失败：version={v_count}, sha256={s_count}")
+
+          cask_path.write_text(updated, encoding="utf-8")
+          PY
+
+          cd repo-main
+          if git diff --quiet -- Casks/vela.rb; then
+            echo "Casks/vela.rb 无需更新"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/vela.rb
+          git commit -m "chore(homebrew): update vela cask to ${CASK_VERSION}"
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "推送 Casks/vela.rb 更新失败" >&2
+              exit 1
+            fi
+            echo "推送失败（第 ${attempt} 次），尝试拉取并变基 main 后重试..."
+            git fetch origin main --depth=20
+            git rebase origin/main
+          done

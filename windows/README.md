@@ -4,6 +4,25 @@ Vela 的原生 Windows 客户端，使用 **C# / .NET 10 / WinUI 3 / Windows App
 
 **当前状态（2026-12-07）：在完成 W0–W9 骨架的基础上，已按跨端统一规范（[`../specs/`](../specs/)）与 Apple 1.3.43 / Android 1.3.37 基线完成 S1–S4「既抽离又融合」对齐代码写入：Vela 品牌蓝强调色（默认）+ 可选跟随 Windows 系统强调色、首页「Vela 原创影院展台与即点即播操作坞」与氛围光晕、8 大统一分组设置与 7 个播放/媒体库子页（含媒体库 22 项配置、网络超时、图片缓存管理、GitHub Releases `windows-v*` 更新检查）、断网侧栏收拢、搜索范围切换与沉浸式随机推荐、播放器首帧竞态修复 + Fluent Acrylic Popover 面板 + 章节刻度 + 触屏手势 + 小窗贴角比例锁定、计费网络下载控制与单实例系统通知。上述 S1–S4 改动尚未在本机编译运行，且 HDR 输出、音频直通与离线下载仍待真实硬件与实机验收。**
 
+## 安装与更新
+
+可通过 [GitHub Releases](https://github.com/ZeroDevi1/Vela/releases)（标签前缀 `windows-v*`）直接下载 `.exe` / `.msi` / 便携版 `.zip`，或使用 **Scoop** 安装与更新（Windows 11 x64）：
+
+```powershell
+# 添加软件源并下载安装
+scoop bucket add vela https://github.com/ZeroDevi1/Vela
+scoop install vela/vela
+
+# 更新到最新版本
+scoop update
+scoop update vela
+
+# 卸载
+scoop uninstall vela
+```
+
+Scoop 安装会自动创建开始菜单快捷方式 `Vela` 与命令行入口 `vela`。用户数据保存在 `%LOCALAPPDATA%\Vela`，更新与卸载均保留；程序未做商业代码签名，首次启动若弹出 SmartScreen 提示，点击「更多信息 → 仍要运行」。
+
 ## 阅读入口
 
 | 文档 | 用途 |
