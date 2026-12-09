@@ -901,7 +901,7 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
                     thumbFrame.Children.Add(new Border
                     {
                         Width = 22, Height = 22, CornerRadius = new CornerRadius(11),
-                        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment.Top,
+                        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
                         Margin = new Thickness(6),
                         Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
                         Child = new FontIcon { Glyph = "", FontSize = 11, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
