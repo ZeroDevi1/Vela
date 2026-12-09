@@ -1002,13 +1002,15 @@ private struct HomePadToolbar: ToolbarContent {
                 .accessibilityLabel("分类：\(category.title)")
             }
         } else {
+            // 隐藏工具栏默认共享玻璃底托，避免与分段控件自带胶囊叠层撑厚；给足水平宽度，防止 `.fixedSize()` 把两字选项压成近圆形。
             ToolbarItem(placement: .principal) {
                 Picker("分类", selection: $category) {
                     ForEach(HomeModel.Category.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                .fixedSize()
+                .frame(width: 220)
             }
+            .sharedBackgroundVisibility(.hidden)
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
