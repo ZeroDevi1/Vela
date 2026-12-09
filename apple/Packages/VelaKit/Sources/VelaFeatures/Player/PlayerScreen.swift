@@ -117,7 +117,7 @@ public struct PlayerScreen: View {
         .animation(.snappy, value: session.screenshot != nil)
         .preferredColorScheme(.dark)
         #if os(iOS)
-        .statusBarHidden(true)
+        .statusBarHidden(!session.controller.controlsVisible)
         .persistentSystemOverlays(session.controller.controlsVisible ? .automatic : .hidden)
         #else
         .navigationTitle(session.request.title)

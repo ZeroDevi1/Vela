@@ -444,9 +444,9 @@ enum PlayerLayout {
     /// 控制层显示时，底部浮层（字幕、跳过片头、下一集）需要让出的高度。
     static func controlsBottomInset(landscape: Bool) -> CGFloat {
         #if os(macOS)
-        124
+        142
         #else
-        landscape ? 128 : 148
+        landscape ? 140 : 154
         #endif
     }
 }
