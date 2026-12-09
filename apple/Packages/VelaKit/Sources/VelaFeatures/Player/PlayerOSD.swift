@@ -141,4 +141,16 @@ enum DeviceMetrics {
         return nil
         #endif
     }
+
+    /// 设备是否正在充电或已充满。
+    @MainActor
+    static func isBatteryCharging() -> Bool {
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let state = UIDevice.current.batteryState
+        return state == .charging || state == .full
+        #else
+        return false
+        #endif
+    }
 }

@@ -87,17 +87,14 @@ public struct PlayerScreen: View {
 
             switch session.phase {
             case .preparing:
-                HStack(spacing: 10) {
-                    ProgressView().controlSize(.small).tint(.white)
-                    Text("正在准备播放")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                if !isMiniWindow {
+                    PlayerControlsView(session: session, panel: $panel, onClose: close)
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 11)
-                .glassEffect(.regular.tint(.black.opacity(0.55)), in: .capsule)
-                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-                .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                    .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
+                    .allowsHitTesting(false)
             case .failed(let message):
                 ContentUnavailableView {
                     Label("无法播放", systemImage: "exclamationmark.triangle")
@@ -120,7 +117,7 @@ public struct PlayerScreen: View {
         .animation(.snappy, value: session.screenshot != nil)
         .preferredColorScheme(.dark)
         #if os(iOS)
-        .statusBarHidden(!session.controller.controlsVisible)
+        .statusBarHidden(true)
         .persistentSystemOverlays(session.controller.controlsVisible ? .automatic : .hidden)
         #else
         .navigationTitle(session.request.title)

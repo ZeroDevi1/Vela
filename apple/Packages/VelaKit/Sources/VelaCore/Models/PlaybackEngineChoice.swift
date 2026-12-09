@@ -2,20 +2,20 @@ import Foundation
 
 /// 播放内核偏好（设置项）。
 public enum PlaybackEngineMode: String, CaseIterable, Sendable {
+    /// 始终优先使用 KSPlayer 直放原文件（默认，兼容性更好）；服务器要求转码或蓝光原盘时自动交回系统内核。
+    case ksPlayer = "ksplayer"
     /// 优先系统内核；高码率 MKV 在无系统专属画质 / 音效需求时优先原文件直放。
     /// 系统内核播放失败时自动改用 KSPlayer（见 `PlaybackEngineChoice.fallsBackToKSPlayer`）。
     case auto
     /// 始终使用系统内核（AVPlayer）。MKV 内嵌字幕也交给服务器提取，不自动切换。
     case system
-    /// 始终使用 KSPlayer 直放原文件。
-    case ksPlayer = "ksplayer"
-    // 曾短暂提供的 mpv（"libmpv"）/ VLC（"vlc"）已移除：旧存储值无法解析，读取时回到默认的「自动」。
+    // 曾短暂提供的 mpv（"libmpv"）/ VLC（"vlc"）已移除：旧存储值无法解析，读取时回到默认内核。
 
     public var title: String {
         switch self {
+        case .ksPlayer: "KSPlayer"
         case .auto: "自动"
         case .system: "AVPlayer"
-        case .ksPlayer: "KSPlayer"
         }
     }
 }

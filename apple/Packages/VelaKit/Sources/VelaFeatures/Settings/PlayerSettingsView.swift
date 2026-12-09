@@ -52,12 +52,12 @@ private extension PlaybackEngineMode {
     /// 与能力矩阵一致的简要说明；矩阵变化时同步修改。
     var summary: String {
         switch self {
+        case .ksPlayer:
+            "默认，推荐。基于 FFmpeg 直放原文件，格式与字幕兼容性更好，支持硬件解码、画中画、VR 转平面、HDR10 / HDR10+ 元数据；开启「杜比全景声」时杜比视界 P5 / P8 与杜比音频交给系统解码（全景声只输出 5.1 声道）。蓝光原盘与服务器转码流自动回退 AVPlayer。"
         case .auto:
-            "推荐。优先 AVPlayer 内核（硬件解码、最省电），MKV 等格式由服务器转封装；需要读取内嵌字幕时自动改用 KSPlayer，但杜比全景声、蓝光原盘等 AVPlayer 更合适的片源保持 AVPlayer。AVPlayer 播放失败时可选择「用 KSPlayer 内核重试」。"
+            "优先 AVPlayer 内核（硬件解码、最省电），MKV 等格式由服务器转封装；需要读取内嵌字幕时自动改用 KSPlayer，但杜比全景声、蓝光原盘等 AVPlayer 更合适的片源保持 AVPlayer。AVPlayer 播放失败时自动或手动改用 KSPlayer。"
         case .system:
             "始终使用 AVPlayer：原生 HDR / 杜比视界、空间音频、画中画、AirPlay 与 VR 转平面。不能直放的格式交给服务器处理。"
-        case .ksPlayer:
-            "基于 FFmpeg 直放原文件，同样硬件解码，支持画中画、VR 转平面、HDR10 / HDR10+ 元数据；开启「杜比全景声」时杜比视界 P5 / P8 与杜比音频交给系统解码（全景声只输出 5.1 声道）。不支持 AirPlay 视频与蓝光原盘。"
         }
     }
 }
@@ -181,7 +181,7 @@ struct VideoSettingsView: View {
                 }
                 .disabled(prefs.decodeMode == .hardware)
             } header: {
-                Text("解码（KSPlayer 备选内核）")
+                Text("解码（KSPlayer）")
             } footer: {
                 Text("硬解码：高效省电，基本不发热，能否硬解取决于你的设备及系统。\n软解码：兼容性强，解码稳定，但播放大文件容易发热且耗电量高。\n除非无法正常播放，否则不要使用软解码！AVPlayer 内核始终使用硬件解码。")
             }

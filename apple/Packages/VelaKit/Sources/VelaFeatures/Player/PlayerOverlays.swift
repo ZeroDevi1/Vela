@@ -208,7 +208,7 @@ struct PlaybackStateOverlay: View {
             seekTransitionActive: engine.isSeekTransitionActive || engine.pendingSeekPosition != nil
         )
         let shouldShowBuffering = showBufferingOverlay
-            && (!controller.controlsVisible || controller.isLocked || isMiniWindow)
+            && (!controller.isScrubbing || isMiniWindow)
         let shouldShowPrebufferPill = prebufferTarget != nil
             && !controller.controlsVisible
             && !isMiniWindow
@@ -291,40 +291,33 @@ struct PlaybackStateOverlay: View {
             ProgressView()
                 .controlSize(.regular)
                 .tint(.white)
-                .padding(10)
-                .glassEffect(.regular, in: .circle)
-                .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.6))
+                .shadow(color: .black.opacity(0.6), radius: 4)
         } else {
-            HStack(spacing: 10) {
+            VStack(spacing: 10) {
                 ProgressView()
-                    .controlSize(.small)
+                    .controlSize(.large)
                     .tint(.white)
-                Text(bufferingLabel(progress: progress))
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-                if let throughput, throughput > 8_000 {
-                    Text(Self.formatSpeed(throughput / 8))
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(VelaTheme.accentLight)
+                if let detail = bufferingDetail(throughput: throughput, progress: progress) {
+                    Text(detail)
+                        .font(.footnote.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.88))
                         .lineLimit(1)
                         .contentTransition(.numericText())
                 }
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
-            .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-            .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
+            .shadow(color: .black.opacity(0.65), radius: 4, y: 1)
         }
     }
 
-    private func bufferingLabel(progress: Int?) -> String {
+    private func bufferingDetail(throughput: Double?, progress: Int?) -> String? {
         if session.isSwitchingStream { return "切换码流" }
-        if let progress, (1..<100).contains(progress) { return "正在缓冲 \(progress)%" }
-        return "正在缓冲"
+        let speedText = throughput.flatMap { $0 > 8_000 ? Self.formatSpeed($0 / 8) : nil }
+        if let speedText, let progress, (1..<100).contains(progress) {
+            return "\(speedText) · \(progress)%"
+        }
+        if let speedText { return speedText }
+        if let progress, (1..<100).contains(progress) { return "\(progress)%" }
+        return nil
     }
 
     private static func formatSpeed(_ bytesPerSecond: Double) -> String {
@@ -449,13 +442,11 @@ struct UpNextCard: View {
 /// 播放器浮层的共享尺寸。
 enum PlayerLayout {
     /// 控制层显示时，底部浮层（字幕、跳过片头、下一集）需要让出的高度。
-    /// 竖屏：标题行 + 进度行 + 下方按钮行；横屏按钮并入进度行，只有标题行 + 进度行，
-    /// 若沿用竖屏的高度，横屏字幕会被抬到画面约 1/4 处。
     static func controlsBottomInset(landscape: Bool) -> CGFloat {
         #if os(macOS)
-        148
+        124
         #else
-        landscape ? 116 : 180
+        landscape ? 128 : 148
         #endif
     }
 }

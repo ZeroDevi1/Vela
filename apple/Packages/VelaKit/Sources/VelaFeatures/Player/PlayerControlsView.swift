@@ -5,16 +5,15 @@ import VelaCore
 import VelaDesignSystem
 import VelaPlayer
 
-/// 播放控制层。布局与 Android 版（`ControlsOverlay`）一致，保留 iOS 的 SF Symbols、原生菜单、AirPlay 与系统画中画：
+/// 播放控制层（参考 SenPlayer 极简布局）：
 ///
-/// - 顶部：返回、（横屏）剧集 Logo | 内核标签、AirPlay、画中画、媒体信息、画面比例、旋转、章节、更多
-/// - 左侧居中：截图、锁定；右侧居中：倍速（＋ / 当前值 / －）
-/// - 中央：快退、播放 / 暂停（缓冲时转圈）、快进
-/// - 底部：上一集 / 下一集、标题块（剧名 · 单集 · HDR 标记，点按看单集信息）；时间 + 按章节分段的进度条；
-///   剧集 / 音轨 / 字幕按钮（横屏在进度条右侧，竖屏居中在下方）
+/// - 顶部状态栏（iOS）：单行整合时间、网速、中间省略标题（点按查看详情）与电量，避免与系统状态栏重复。
+/// - 顶部操作栏：无圆框纯白线性图标，左（关闭、AirPlay、画面比例、旋屏）、右（画中画、章节、截图、倍速）。
+/// - 画面中央：常规播放零遮挡，仅在起播加载 / 缓冲时显示轻量标题与加载指示。
+/// - 底部区域：功能行（媒体信息 / HDR 标签 | 画质、音轨、字幕、更多）、时间与细白进度条（含片头片尾标记）、
+///   传输控制行（锁屏 | 上一集 / 播放暂停 / 下一集 | 剧集列表）。
 ///
-/// 按钮用半透明圆底而不是玻璃材质：玻璃需要对下方逐帧变化的视频实时模糊，十余个按钮叠在 4K 画面上会持续占用 GPU。
-/// 拖动进度时只保留进度行，其余控件淡出，让预览帧与时间成为唯一焦点（与 Android 版相同）。
+/// 拖动进度时淡出其余控件，让进度条与预览帧成为唯一焦点。
 struct PlayerControlsView: View {
     let session: PlayerSession
     @Binding var panel: PlayerPanel?
@@ -27,7 +26,6 @@ struct PlayerControlsView: View {
     private var buttons: PlayerButtons { controller.preferences.buttons }
 
     private static let speedPresets: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
-    /// 倍速 ＋ / － 的步长与范围，与 Android 版一致。
     private static let speedStep: Float = 0.25
     private static let speedRange: ClosedRange<Float> = 0.25...4
 
@@ -54,7 +52,7 @@ struct PlayerControlsView: View {
                         #endif
                     }
                 }
-                .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                .transition(.opacity)
             }
         }
         .animation(VelaTheme.Motion.snappy, value: visible)
@@ -70,82 +68,96 @@ struct PlayerControlsView: View {
     private static let subtitleTypes: [UTType] =
         ["srt", "ass", "ssa", "vtt"].compactMap { UTType(filenameExtension: $0) } + [.plainText]
 
-    private var hasFailed: Bool {
-        if case .failed = controller.engine.status { return true }
-        return false
+    private var isInitialLoading: Bool {
+        session.phase == .preparing || (controller.engine.status == .loading && controller.displayDuration <= 0)
+    }
+
+    private var displayTitle: String {
+        let title = controller.source?.title ?? session.request.title
+        if let subtitle = controller.source?.subtitle, !subtitle.isEmpty {
+            return "\(title) \(subtitle)"
+        }
+        return title
+    }
+
+    private var loadingTitle: String {
+        if let subtitle = controller.source?.subtitle, !subtitle.isEmpty {
+            return subtitle
+        }
+        return controller.source?.title ?? session.request.title
     }
 
     private func fullControls(landscape: Bool, compact: Bool) -> some View {
         let isGestureScrub = controller.isScrubbing && controller.scrubSource == .gesture
         let chrome: Double = controller.isScrubbing ? 0 : 1
-        let edge: CGFloat = landscape ? 20 : 12
         let showTopScrubTime = controller.isScrubbing && controller.scrubSource == .bar
             && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
-        return ZStack {
-            VStack(spacing: 0) {
-                VStack(spacing: 4) {
-                    topSection(landscape: landscape, compact: compact)
-                    #if os(iOS)
-                    PlayerTopStatusStrip(controller: controller, landscape: landscape)
-                    #endif
+        return VStack(spacing: 0) {
+            VStack(spacing: landscape ? 4 : 6) {
+                #if os(iOS)
+                PlayerUnifiedStatusBar(
+                    controller: controller,
+                    title: displayTitle,
+                    landscape: landscape,
+                    canOpenInfo: session.item != nil
+                ) {
+                    open(.episodeInfo)
                 }
-                .opacity(chrome)
-                .overlay(alignment: .top) {
-                    if showTopScrubTime {
-                        ScrubTimeIndicator(controller: controller)
-                    }
+                #endif
+                topSection(landscape: landscape, compact: compact)
+                if isInitialLoading {
+                    Text(loadingTitle)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 10)
                 }
-                Spacer(minLength: 0)
-                bottomSection(landscape: landscape, chrome: chrome)
-                    .opacity(isGestureScrub ? 0 : 1)
+            }
+            .opacity(chrome)
+            .overlay(alignment: .top) {
+                if showTopScrubTime {
+                    ScrubTimeIndicator(controller: controller)
+                        .padding(.top, 10)
+                }
             }
 
-            // 播放出错时中央显示错误与重试按钮，不再叠放传输控件与两侧按钮。
-            if !hasFailed {
-                HStack {
-                    leftColumn(landscape: landscape, compact: compact)
-                    Spacer(minLength: 0)
-                    if buttons.speed { speedControl(landscape: landscape, compact: compact) }
-                }
-                .padding(.horizontal, edge)
-                .opacity(chrome)
+            Spacer(minLength: 0)
 
-                transportControls(landscape: landscape, compact: compact)
-                    .opacity(chrome)
-            }
+            bottomSection(landscape: landscape, compact: compact, chrome: chrome)
+                .opacity(isGestureScrub ? 0 : 1)
         }
         .padding(.horizontal, landscape ? 8 : 0)
-        .background { scrims(landscape: landscape).opacity(isGestureScrub ? 0.35 : 1) }
+        .background { scrims(landscape: landscape).opacity(isGestureScrub ? 0.3 : 1) }
         .foregroundStyle(.white)
         .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
     }
 
-    /// 上下多段缓出渐变遮罩：在暗场与高亮 HDR 画面上都平滑无断层，保证白色控件清晰易读。
+    /// 轻柔上下渐变遮罩：仅托底顶部与底部控件区，保持中央画面纯净通透。
     private func scrims(landscape: Bool) -> some View {
         VStack {
             LinearGradient(
                 stops: [
-                    .init(color: .black.opacity(0.72), location: 0),
-                    .init(color: .black.opacity(0.38), location: 0.42),
-                    .init(color: .black.opacity(0.10), location: 0.78),
+                    .init(color: .black.opacity(0.64), location: 0),
+                    .init(color: .black.opacity(0.30), location: 0.48),
                     .init(color: .clear, location: 1)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: landscape ? 148 : 196)
+            .frame(height: landscape ? 116 : 144)
             Spacer()
             LinearGradient(
                 stops: [
                     .init(color: .clear, location: 0),
-                    .init(color: .black.opacity(0.12), location: 0.28),
-                    .init(color: .black.opacity(0.46), location: 0.65),
-                    .init(color: .black.opacity(0.78), location: 1)
+                    .init(color: .black.opacity(0.28), location: 0.45),
+                    .init(color: .black.opacity(0.68), location: 1)
                 ],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: landscape ? 196 : 286)
+            .frame(height: landscape ? 156 : 196)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -155,125 +167,155 @@ struct PlayerControlsView: View {
 
     private func topSection(landscape: Bool, compact: Bool = false) -> some View {
         #if os(macOS)
-        let size = Self.barButtonSize
-        let spacing: CGFloat = 8
+        let iconSize: CGFloat = 16
+        let hitSize: CGFloat = 32
+        let spacing: CGFloat = 6
         #else
-        let size: CGFloat = compact ? 38 : (landscape ? 46 : 40)
-        let spacing: CGFloat = compact ? 7 : 10
+        let iconSize: CGFloat = compact ? 19 : 20
+        let hitSize: CGFloat = compact ? 36 : 40
+        let spacing: CGFloat = compact ? 8 : 12
         #endif
         return HStack(spacing: spacing) {
-            #if !os(macOS)
-            circleButton("chevron.backward", label: "关闭播放器", size: size, action: onClose)
-                .keyboardShortcut(.cancelAction)
-            #endif
-            if landscape, !compact, let logo = session.logoURL {
-                CachedImage(url: logo, contentMode: .fit) { EmptyView() }
-                    .frame(maxWidth: 200, maxHeight: 44, alignment: .leading)
-                    #if !os(macOS)
-                    .padding(.leading, 6)
-                    #endif
-                    .accessibilityHidden(true)
-            }
-            Spacer(minLength: 6)
-            if session.canSwitchEngine {
-                engineBadge(size: size)
-            }
             #if os(macOS)
-            circleButton(
+            macTitleButton
+            Spacer(minLength: 8)
+            iconButton(
                 controller.isAlwaysOnTop ? "pin.fill" : "pin",
                 label: controller.isAlwaysOnTop ? "取消窗口置顶" : "窗口置顶",
-                size: size,
+                iconSize: iconSize,
+                hitSize: hitSize,
                 isActive: controller.isAlwaysOnTop
             ) {
                 controller.toggleAlwaysOnTop()
                 controller.touchControls()
             }
             .help(controller.isAlwaysOnTop ? "取消窗口置顶（⌥⌘T）" : "窗口置顶（⌥⌘T）")
-            #endif
             if buttons.cast {
                 AirPlayButton()
-                    .frame(width: size, height: size)
-                    .background {
-                        Circle()
-                            .fill(Self.buttonFill)
-                            .overlay(Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
-                    }
+                    .frame(width: hitSize, height: hitSize)
                     .accessibilityLabel("AirPlay")
             }
             if buttons.pictureInPicture {
-                circleButton(controller.isPictureInPictureActive ? "pip.exit" : "pip.enter", label: "画中画", size: size) {
+                iconButton(controller.isPictureInPictureActive ? "pip.exit" : "pip.enter", label: "画中画", iconSize: iconSize, hitSize: hitSize) {
                     controller.requestPictureInPictureToggle()
                 }
             }
-            // 窄屏竖屏时将次要顶栏按钮收纳到「更多」菜单，保证顶栏绝不挤压换行或被屏幕裁切。
-            if !compact {
-                circleButton("info.circle", label: "媒体信息", size: size) { open(.info) }
-                    .playerPanelPopover([.info], panel: $panel, session: session, arrowEdge: .bottom)
-                if buttons.zoom {
-                    circleButton(controller.videoGravity.symbol, label: "画面比例：\(controller.videoGravity.title)", size: size) {
-                        controller.cycleVideoGravity()
-                        controller.touchControls()
-                    }
+            iconButton("info.circle", label: "媒体信息", iconSize: iconSize, hitSize: hitSize) { open(.info) }
+                .playerPanelPopover([.info], panel: $panel, session: session, arrowEdge: .bottom)
+            if buttons.zoom {
+                iconButton(controller.videoGravity.symbol, label: "画面比例：\(controller.videoGravity.title)", iconSize: iconSize, hitSize: hitSize) {
+                    controller.cycleVideoGravity()
+                    controller.touchControls()
                 }
             }
-            #if os(iOS)
+            if buttons.chapters, session.chapters.count > 1 {
+                iconButton("book", label: "章节", iconSize: iconSize, hitSize: hitSize) { open(.chapters) }
+                    .playerPanelPopover([.chapters], panel: $panel, session: session, arrowEdge: .bottom)
+            }
+            moreMenu(iconSize: iconSize, hitSize: hitSize)
+                .playerPanelPopover([.subtitleStyle, .subtitleDelay], panel: $panel, session: session, arrowEdge: .bottom)
+            #else
+            // 左侧：关闭、AirPlay、画面比例、旋屏
+            iconButton("xmark", label: "关闭播放器", iconSize: iconSize, hitSize: hitSize, weight: .medium, action: onClose)
+                .keyboardShortcut(.cancelAction)
+            if buttons.cast {
+                AirPlayButton()
+                    .frame(width: hitSize, height: hitSize)
+                    .accessibilityLabel("AirPlay")
+            }
+            if buttons.zoom {
+                iconButton(controller.videoGravity.symbol, label: "画面比例：\(controller.videoGravity.title)", iconSize: iconSize, hitSize: hitSize) {
+                    controller.cycleVideoGravity()
+                    controller.touchControls()
+                }
+            }
             if buttons.rotate, OrientationController.isSupported {
-                circleButton("arrow.trianglehead.2.clockwise.rotate.90", label: "横竖屏切换", size: size) {
+                iconButton("arrow.trianglehead.2.clockwise.rotate.90", label: "横竖屏切换", iconSize: iconSize, hitSize: hitSize) {
                     OrientationController.toggle()
                     controller.touchControls()
                 }
             }
-            #endif
-            if !compact, buttons.chapters, session.chapters.count > 1 {
-                circleButton("book", label: "章节", size: size) { open(.chapters) }
-                    .playerPanelPopover([.chapters], panel: $panel, session: session, arrowEdge: .bottom)
+
+            Spacer(minLength: 8)
+
+            // 右侧：画中画、章节、截图、倍速
+            if buttons.pictureInPicture {
+                iconButton(controller.isPictureInPictureActive ? "pip.exit" : "pip.enter", label: "画中画", iconSize: iconSize, hitSize: hitSize) {
+                    controller.requestPictureInPictureToggle()
+                }
             }
-            moreMenu(size: size)
-                .playerPanelPopover([.subtitleStyle, .subtitleDelay], panel: $panel, session: session, arrowEdge: .bottom)
+            if buttons.chapters, session.chapters.count > 1 {
+                iconButton("book", label: "章节", iconSize: iconSize, hitSize: hitSize) { open(.chapters) }
+            }
+            if buttons.screenshot {
+                iconButton("camera", label: "截图", iconSize: iconSize, hitSize: hitSize) {
+                    session.captureScreenshot()
+                }
+            }
+            if buttons.speed {
+                speedMenu(iconSize: iconSize, hitSize: hitSize)
+            }
+            #endif
         }
         #if os(macOS)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 18)
         .padding(.top, 10)
         #else
-        .padding(.horizontal, landscape ? 16 : 14)
-        .padding(.top, landscape ? 8 : 4)
+        .padding(.horizontal, landscape ? 16 : 12)
         #endif
     }
 
-    /// 当前内核的胶囊标签（与顶栏圆形按钮同源材质与描边），固定单行尺寸防止窄屏挤压换行。
-    private func engineBadge(size: CGFloat) -> some View {
-        let current = controller.engine.kind
-        let dotColor: Color = current == .avFoundation ? VelaTheme.accentLight : VelaTheme.accentSecondary
+    /// 倍速菜单：常驻 1× 显示简洁仪表盘图标，非 1× 显示清晰倍速数值；菜单内支持预设与 ±0.25× 微调。
+    private func speedMenu(iconSize: CGFloat, hitSize: CGFloat) -> some View {
+        let rate = controller.engine.rate
+        let isCustom = abs(rate - 1) > 0.001
         return Menu {
-            engineChoices
+            Picker("播放速度", selection: Binding(
+                get: { controller.engine.rate },
+                set: {
+                    controller.engine.setRate($0)
+                    controller.touchControls()
+                }
+            )) {
+                ForEach(Self.speedPresets, id: \.self) { speed in
+                    Text(speed == 1 ? "正常" : "\(speed.formatted())×").tag(speed)
+                }
+            }
+            Divider()
+            Button("加快 (+0.25×)", systemImage: "plus") { stepSpeed(Self.speedStep) }
+                .disabled(rate >= Self.speedRange.upperBound - 0.001)
+            Button("减慢 (-0.25×)", systemImage: "minus") { stepSpeed(-Self.speedStep) }
+                .disabled(rate <= Self.speedRange.lowerBound + 0.001)
+            pinWhileOpen
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(dotColor)
-                    .frame(width: 5.5, height: 5.5)
-                Text(Self.badgeText(current))
-                    .font(.system(size: max(11, size * 0.31), weight: .bold, design: .rounded))
-                    .tracking(0.3)
-                    .lineLimit(1)
+            Group {
+                if isCustom {
+                    Text("\(rate.formatted())×")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(VelaTheme.accentLight)
+                        .lineLimit(1)
+                        .fixedSize()
+                } else {
+                    Image(systemName: "speedometer")
+                        .font(.system(size: iconSize, weight: .regular))
+                }
             }
-            .padding(.horizontal, max(9, size * 0.25))
-            .frame(height: size)
-            .fixedSize(horizontal: true, vertical: false)
-            .background {
-                Capsule()
-                    .fill(Self.buttonFill)
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
-            }
-            .contentShape(.capsule)
+            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         }
         .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .disabled(!session.canSwitchEngine)
-        .accessibilityLabel("当前\(current.title)内核，点按切换内核")
+        .buttonStyle(PlayerIconButtonStyle(hitSize: hitSize))
+        .accessibilityLabel("播放速度")
+        .accessibilityValue("\(rate.formatted())×")
     }
 
-    /// 四个内核的单选列表（当前内核打勾），选择后从当前位置用新内核重新起播。
+    /// 按步长调整并对齐到 0.05×，消除浮点累加误差。
+    private func stepSpeed(_ delta: Float) {
+        let stepped = ((controller.engine.rate + delta) * 20).rounded() / 20
+        controller.engine.setRate(min(max(stepped, Self.speedRange.lowerBound), Self.speedRange.upperBound))
+        controller.touchControls()
+    }
+
+    /// 内核单选列表（当前内核打勾），选择后从当前位置用新内核重新起播。
     @ViewBuilder
     private var engineChoices: some View {
         ForEach(PlaybackEngineKind.allCases, id: \.self) { kind in
@@ -284,17 +326,10 @@ struct PlayerControlsView: View {
         }
     }
 
-    private static func badgeText(_ kind: PlaybackEngineKind) -> String {
-        switch kind {
-        case .avFoundation: "AV"
-        case .ksPlayer: "KS"
-        }
-    }
-
-    private func moreMenu(size: CGFloat) -> some View {
+    private func moreMenu(iconSize: CGFloat, hitSize: CGFloat) -> some View {
         Menu {
             if session.canSwitchEngine {
-                Menu("切换内核", systemImage: "arrow.left.arrow.right") { engineChoices }
+                Menu("切换内核（\(controller.engine.kind.title)）", systemImage: "arrow.left.arrow.right") { engineChoices }
             }
             #if os(macOS)
             Toggle(isOn: Binding(
@@ -305,6 +340,9 @@ struct PlayerControlsView: View {
             }
             #endif
             sleepTimerMenu
+            if session.item != nil {
+                Button("影片信息", systemImage: "film") { open(.episodeInfo) }
+            }
             Button("媒体信息", systemImage: "info.circle") { open(.info) }
             if session.chapters.count > 1 {
                 Button("章节", systemImage: "book") { open(.chapters) }
@@ -326,11 +364,12 @@ struct PlayerControlsView: View {
             vrMenu
             pinWhileOpen
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: size * 0.45, weight: .semibold))
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: iconSize, weight: .regular))
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         }
         .menuIndicator(.hidden)
-        .buttonStyle(OverlayCircleButtonStyle(size: size))
+        .buttonStyle(PlayerIconButtonStyle(hitSize: hitSize))
         .accessibilityLabel("更多选项")
     }
 
@@ -392,56 +431,94 @@ struct PlayerControlsView: View {
     #if os(macOS)
     // MARK: - macOS 控制层
 
-    /// macOS：不用触屏的中央大按钮与两侧按钮列（锁屏、竖排倍速），改为常见桌面播放器的结构——
-    /// 顶栏（关闭、内核、画中画、信息、更多）+ 底部工具条（标题、进度、播放控制与各面板入口、倍速、全屏）。
-    /// 键盘操作由菜单栏「播放」菜单提供（`PlayerCommands`）。
+    private var macTitleButton: some View {
+        Button {
+            if session.item != nil { open(.episodeInfo) }
+        } label: {
+            if let logo = session.logoURL {
+                CachedImage(url: logo, contentMode: .fit) { EmptyView() }
+                    .frame(maxWidth: 180, maxHeight: 34, alignment: .leading)
+                    .accessibilityLabel(displayTitle)
+            } else {
+                HStack(spacing: 6) {
+                    Text(displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let hdr = session.dynamicRangeLabel {
+                        dynamicRangeTag(hdr)
+                    }
+                }
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(session.item == nil)
+        .playerPanelPopover([.episodeInfo], panel: $panel, session: session, arrowEdge: .bottom)
+    }
+
+    /// macOS 极简桌面控制层：与 iOS 统一的无边框线性图标与白色进度条。
     private var macControls: some View {
         let chrome: Double = controller.isScrubbing ? 0 : 1
         let showTopScrubTime = controller.isScrubbing && controller.scrubSource == .bar
             && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
         let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
+        let hitSize: CGFloat = 32
+        let iconSize: CGFloat = 16
         return VStack(spacing: 0) {
             topSection(landscape: true)
                 .opacity(chrome)
                 .overlay(alignment: .top) {
                     if showTopScrubTime {
                         ScrubTimeIndicator(controller: controller)
+                            .padding(.top, 10)
                     }
                 }
             Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 6) {
-                titleBlock.opacity(chrome)
+            VStack(spacing: 6) {
                 HStack(spacing: 10) {
-                    PlaybackTimeLabel(controller: controller)
-                    PlayerScrubber(controller: controller, chapters: session.chapters.map(\.chapter))
+                    PlaybackCurrentTimeLabel(controller: controller)
+                    PlayerScrubber(
+                        controller: controller,
+                        chapters: session.chapters.map(\.chapter),
+                        segments: controller.segments
+                    )
+                    PlaybackDurationLabel(controller: controller)
                 }
-                HStack(spacing: 8) {
+
+                HStack(spacing: 6) {
                     if hasNavigation {
-                        circleButton("backward.end.fill", label: "上一集", size: Self.barButtonSize) { session.playPreviousEpisode() }
+                        iconButton("backward.end.fill", label: "上一集", iconSize: 15, hitSize: hitSize) { session.playPreviousEpisode() }
                             .disabled(session.previousEpisode == nil)
                     }
                     if buttons.seek {
-                        circleButton(Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds), label: "快退", size: Self.barButtonSize) {
+                        iconButton(Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds), label: "快退", iconSize: iconSize, hitSize: hitSize) {
                             controller.skipBackward()
                         }
                     }
                     MacPlayPauseControl(session: session)
                     if buttons.seek {
-                        circleButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", size: Self.barButtonSize) {
+                        iconButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", iconSize: iconSize, hitSize: hitSize) {
                             controller.skipForward()
                         }
                     }
                     if hasNavigation {
-                        circleButton("forward.end.fill", label: "下一集", size: Self.barButtonSize) { controller.playNextNow() }
-                            .disabled(session.nextEpisode == nil)
+                        nextEpisodeButton(iconSize: 15, hitSize: hitSize)
                     }
-                    Spacer(minLength: 0)
+
+                    Spacer(minLength: 8)
+
                     if buttons.screenshot {
-                        circleButton("camera", label: "截图", size: Self.barButtonSize) { session.captureScreenshot() }
+                        iconButton("camera", label: "截图", iconSize: iconSize, hitSize: hitSize) { session.captureScreenshot() }
                     }
-                    bottomActions
-                    if buttons.speed { macSpeedMenu }
-                    circleButton("arrow.up.left.and.arrow.down.right", label: "全屏", size: Self.barButtonSize) {
+                    qualityButton(hitSize: hitSize)
+                    episodesOrPartsButton(iconSize: iconSize, hitSize: hitSize)
+                    audioButton(iconSize: iconSize, hitSize: hitSize)
+                    subtitleButton(iconSize: iconSize, hitSize: hitSize)
+                    if buttons.speed {
+                        speedMenu(iconSize: iconSize, hitSize: hitSize)
+                    }
+                    iconButton("arrow.up.left.and.arrow.down.right", label: "全屏", iconSize: 15, hitSize: hitSize) {
                         NSApp.keyWindow?.toggleFullScreen(nil)
                     }
                 }
@@ -454,144 +531,204 @@ struct PlayerControlsView: View {
         .foregroundStyle(.white)
         .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
     }
-
-    /// 倍速：当前倍速胶囊，非 1× 时以品牌高亮提示，与同排圆形按钮统一描边与阴影。
-    private var macSpeedMenu: some View {
-        let rate = controller.engine.rate
-        let isCustom = abs(rate - 1) > 0.001
-        return Menu {
-            Picker("播放速度", selection: Binding(
-                get: { controller.engine.rate },
-                set: { controller.engine.setRate($0) }
-            )) {
-                ForEach(Self.speedPresets, id: \.self) { speed in
-                    Text(speed == 1 ? "正常" : "\(speed.formatted())×").tag(speed)
-                }
-            }
-            pinWhileOpen
-        } label: {
-            Text("\(rate.formatted())×")
-                .font(.callout.weight(isCustom ? .bold : .semibold).monospacedDigit())
-                .foregroundStyle(isCustom ? VelaTheme.accentLight : Color.white)
-                .padding(.horizontal, 10)
-                .frame(minWidth: Self.barButtonSize, minHeight: Self.barButtonSize)
-                .background {
-                    Capsule()
-                        .fill(Self.buttonFill)
-                        .overlay(Capsule().strokeBorder(isCustom ? VelaTheme.accentLight.opacity(0.45) : Color.white.opacity(0.18), lineWidth: 0.6))
-                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
-                }
-                .contentShape(.capsule)
-        }
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("播放速度")
-        .accessibilityValue("\(rate.formatted())×")
-    }
     #endif
 
-    // MARK: - 两侧
+    // MARK: - 底部（iOS）
 
-    private func leftColumn(landscape: Bool, compact: Bool) -> some View {
-        let size: CGFloat = compact ? 40 : (landscape ? 50 : 44)
-        return VStack(spacing: compact ? 16 : 20) {
-            if buttons.screenshot {
-                circleButton("camera", label: "截图", size: size) { session.captureScreenshot() }
-            }
-            circleButton("lock.open", label: "锁定屏幕", size: size) {
-                controller.isLocked = true
-                controller.touchControls()
-            }
-        }
-    }
+    private func bottomSection(landscape: Bool, compact: Bool, chrome: Double) -> some View {
+        let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
+        let showSeekButtons = buttons.seek && (!compact || !hasNavigation)
+        let utilityIconSize: CGFloat = 20
+        let utilityHitSize: CGFloat = 36
+        let transportHitSize: CGFloat = 40
 
-    /// 右侧倍速：胶囊控制簇（上/下微调 0.25×，中间点按展开预设），呈现连贯的 iOS 悬浮控制感。
-    private func speedControl(landscape: Bool, compact: Bool) -> some View {
-        let size: CGFloat = compact ? 34 : (landscape ? 44 : 38)
-        let rate = controller.engine.rate
-        return VStack(spacing: compact ? 3 : 4) {
-            Button { stepSpeed(Self.speedStep) } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: size * 0.4, weight: .semibold))
-                    .frame(width: size, height: size)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.velaPress)
-            .disabled(rate >= Self.speedRange.upperBound - 0.001)
-            .opacity(rate >= Self.speedRange.upperBound - 0.001 ? 0.35 : 1)
-            .accessibilityLabel("加快播放")
-
-            Menu {
-                Picker("播放速度", selection: Binding(
-                    get: { controller.engine.rate },
-                    set: { controller.engine.setRate($0) }
-                )) {
-                    ForEach(Self.speedPresets, id: \.self) { speed in
-                        Text(speed == 1 ? "正常" : "\(speed.formatted())×").tag(speed)
+        return VStack(spacing: landscape ? 4 : 6) {
+            // 第一行：左侧信息 / HDR 标记，右侧画质 / 音轨 / 字幕 / 更多
+            HStack(spacing: 12) {
+                HStack(spacing: 8) {
+                    iconButton("info.circle", label: "媒体信息", iconSize: 18, hitSize: utilityHitSize) { open(.info) }
+                    if let hdr = session.dynamicRangeLabel {
+                        dynamicRangeTag(hdr)
                     }
                 }
-                pinWhileOpen
-            } label: {
-                Text("\(rate.formatted())×")
-                    .font(.footnote.weight(rate == 1 ? .semibold : .bold).monospacedDigit())
-                    .lineLimit(1)
-                    .foregroundStyle(rate == 1 ? Color.white : VelaTheme.accentLight)
-                    .padding(.horizontal, 6)
-                    .frame(minWidth: size, minHeight: compact ? 26 : 30)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .background(Capsule().fill(.white.opacity(rate == 1 ? 0.12 : 0.18)))
-                    .contentShape(.capsule)
-            }
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
-            .accessibilityLabel("播放速度")
-            .accessibilityValue("\(rate.formatted())×")
-
-            Button { stepSpeed(-Self.speedStep) } label: {
-                Image(systemName: "minus")
-                    .font(.system(size: size * 0.4, weight: .semibold))
-                    .frame(width: size, height: size)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.velaPress)
-            .disabled(rate <= Self.speedRange.lowerBound + 0.001)
-            .opacity(rate <= Self.speedRange.lowerBound + 0.001 ? 0.35 : 1)
-            .accessibilityLabel("减慢播放")
-        }
-        .padding(.vertical, 5)
-        .padding(.horizontal, 4)
-        .background(Capsule().fill(Self.buttonFill))
-        .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
-    }
-
-    /// 按步长调整并对齐到 0.05×，消除浮点累加误差。
-    private func stepSpeed(_ delta: Float) {
-        let stepped = ((controller.engine.rate + delta) * 20).rounded() / 20
-        controller.engine.setRate(min(max(stepped, Self.speedRange.lowerBound), Self.speedRange.upperBound))
-        controller.touchControls()
-    }
-
-    // MARK: - 中央
-
-    private func transportControls(landscape: Bool, compact: Bool) -> some View {
-        let skipSize: CGFloat = compact ? 48 : 56
-        let playSize: CGFloat = compact ? 64 : 74
-        return HStack(spacing: compact ? 20 : (landscape ? 48 : 28)) {
-            if buttons.seek {
-                circleButton(Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds), label: "快退", size: skipSize, iconScale: 0.5) {
-                    controller.skipBackward()
+                Spacer(minLength: 8)
+                HStack(spacing: compact ? 8 : 12) {
+                    qualityButton(hitSize: utilityHitSize)
+                    audioButton(iconSize: utilityIconSize, hitSize: utilityHitSize)
+                    subtitleButton(iconSize: utilityIconSize, hitSize: utilityHitSize)
+                    moreMenu(iconSize: utilityIconSize, hitSize: utilityHitSize)
                 }
             }
-            if buttons.playPause {
-                PlayPauseControl(session: session, size: playSize, onClose: onClose)
+            .opacity(chrome)
+
+            // 第二行：当前时间 — 细白进度条 — 总时长/剩余时长
+            HStack(spacing: 10) {
+                PlaybackCurrentTimeLabel(controller: controller)
+                PlayerScrubber(
+                    controller: controller,
+                    chapters: session.chapters.map(\.chapter),
+                    segments: controller.segments
+                )
+                PlaybackDurationLabel(controller: controller)
             }
-            if buttons.seek {
-                circleButton(Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds), label: "快进", size: skipSize, iconScale: 0.5) {
-                    controller.skipForward()
+
+            // 第三行：锁屏 | 居中传输控制 | 剧集/分段列表
+            HStack(spacing: 0) {
+                iconButton("lock.open", label: "锁定屏幕", iconSize: 20, hitSize: transportHitSize) {
+                    controller.isLocked = true
+                    controller.touchControls()
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: landscape ? 28 : 24) {
+                    if hasNavigation {
+                        let isPart = session.partPosition != nil
+                        iconButton("backward.end.fill", label: isPart ? "上一段" : "上一集", iconSize: 20, hitSize: transportHitSize) {
+                            session.playPreviousEpisode()
+                        }
+                        .disabled(session.previousEpisode == nil)
+                    }
+                    if showSeekButtons {
+                        iconButton(
+                            Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds),
+                            label: "快退",
+                            iconSize: 21,
+                            hitSize: transportHitSize
+                        ) {
+                            controller.skipBackward()
+                        }
+                    }
+                    if buttons.playPause {
+                        BottomPlayPauseControl(session: session, onClose: onClose)
+                    }
+                    if showSeekButtons {
+                        iconButton(
+                            Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds),
+                            label: "快进",
+                            iconSize: 21,
+                            hitSize: transportHitSize
+                        ) {
+                            controller.skipForward()
+                        }
+                    }
+                    if hasNavigation {
+                        nextEpisodeButton(iconSize: 20, hitSize: transportHitSize)
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                if hasEpisodesOrParts {
+                    episodesOrPartsButton(iconSize: 20, hitSize: transportHitSize)
+                } else {
+                    Color.clear.frame(width: transportHitSize, height: transportHitSize)
                 }
             }
+            .opacity(chrome)
         }
+        .padding(.horizontal, landscape ? 16 : 14)
+        .padding(.bottom, landscape ? 8 : 10)
+    }
+
+    private var hasEpisodesOrParts: Bool {
+        !session.seasonEpisodes.isEmpty || (session.partPosition != nil && !session.parts.isEmpty)
+    }
+
+    private func nextEpisodeButton(iconSize: CGFloat, hitSize: CGFloat) -> some View {
+        let isPart = session.partPosition != nil
+        return iconButton("forward.end.fill", label: isPart ? "下一段" : "下一集", iconSize: iconSize, hitSize: hitSize) {
+            controller.playNextNow()
+        }
+        .disabled(session.nextEpisode == nil)
+        .overlay(alignment: .topTrailing) {
+            if session.isNextPreloaded {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.yellow)
+                    .offset(x: -2, y: 2)
+                    .accessibilityLabel("已预加载")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func qualityButton(hitSize: CGFloat) -> some View {
+        if session.item != nil {
+            let isQualityLimited = session.maxBitrateOverride != nil
+            Button { open(.quality) } label: {
+                Text("HQ")
+                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .tracking(0.2)
+                    .foregroundStyle(isQualityLimited ? VelaTheme.accentLight : Color.white.opacity(0.92))
+                    .padding(.horizontal, 4.5)
+                    .padding(.vertical, 2)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(isQualityLimited ? VelaTheme.accentLight : Color.white.opacity(0.82), lineWidth: 1.25)
+                    )
+                    .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+            }
+            .buttonStyle(PlayerIconButtonStyle(hitSize: hitSize))
+            .accessibilityLabel("串流画质")
+            .disabled(session.isSwitchingStream)
+            .playerPanelPopover([.quality], panel: $panel, session: session, arrowEdge: .top)
+        }
+    }
+
+    @ViewBuilder
+    private func audioButton(iconSize: CGFloat, hitSize: CGFloat) -> some View {
+        if !session.audioOptions.isEmpty {
+            let isMuted = controller.engine.isMuted
+            iconButton(
+                isMuted ? "speaker.slash.circle" : "waveform.circle",
+                label: isMuted ? "音轨（已静音）" : "音轨",
+                iconSize: iconSize,
+                hitSize: hitSize,
+                isActive: isMuted
+            ) { open(.audio) }
+                .disabled(session.isSwitchingStream)
+                .playerPanelPopover([.audio], panel: $panel, session: session, arrowEdge: .top)
+        }
+    }
+
+    private func subtitleButton(iconSize: CGFloat, hitSize: CGFloat) -> some View {
+        iconButton(
+            session.selectedSubtitleIndex == nil ? "captions.bubble" : "captions.bubble.fill",
+            label: "字幕",
+            iconSize: iconSize,
+            hitSize: hitSize,
+            isActive: session.selectedSubtitleIndex != nil
+        ) { open(.subtitle) }
+            .disabled(session.isSwitchingStream)
+            .playerPanelPopover([.subtitle], panel: $panel, session: session, arrowEdge: .top)
+    }
+
+    @ViewBuilder
+    private func episodesOrPartsButton(iconSize: CGFloat, hitSize: CGFloat) -> some View {
+        if !session.seasonEpisodes.isEmpty {
+            iconButton("list.bullet", label: "剧集列表", iconSize: iconSize, hitSize: hitSize) { open(.episodes) }
+                .playerPanelPopover([.episodes], panel: $panel, session: session, arrowEdge: .top)
+        } else if session.partPosition != nil, !session.parts.isEmpty {
+            iconButton("list.bullet", label: "分段列表", iconSize: iconSize, hitSize: hitSize) { open(.parts) }
+                .playerPanelPopover([.parts], panel: $panel, session: session, arrowEdge: .top)
+        }
+    }
+
+    private func dynamicRangeTag(_ hdr: String) -> some View {
+        let label = hdr.localizedCaseInsensitiveContains("Dolby") ? "DV" : hdr
+        return Text(label)
+            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+            .tracking(0.3)
+            .lineLimit(1)
+            .foregroundStyle(.white.opacity(0.76))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .strokeBorder(.white.opacity(0.32), lineWidth: 0.6)
+            )
+            .fixedSize()
     }
 
     /// SF Symbols 只提供部分秒数的快进 / 快退图标，其余用通用图标。
@@ -599,190 +736,50 @@ struct PlayerControlsView: View {
         [5, 10, 15, 30, 45, 60, 75, 90].contains(seconds) ? "\(base).\(seconds)" : base
     }
 
-    // MARK: - 底部
-
-    private func bottomSection(landscape: Bool, chrome: Double) -> some View {
-        // 剧集与多段文件（CD1 / CD2）都提供上一个 / 下一个。
-        let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
-        return VStack(spacing: 4) {
-            HStack(spacing: 8) {
-                if hasNavigation { episodeNavigation }
-                titleBlock
-                Spacer(minLength: 0)
-            }
-            .opacity(chrome)
-
-            HStack(spacing: 12) {
-                PlaybackTimeLabel(controller: controller)
-                PlayerScrubber(controller: controller, chapters: session.chapters.map(\.chapter))
-                if landscape {
-                    bottomActions.opacity(chrome)
-                }
-            }
-            if !landscape {
-                bottomActions
-                    .padding(.top, 8)
-                    .opacity(chrome)
-            }
-        }
-        .padding(.horizontal, landscape ? 16 : 14)
-        .padding(.bottom, landscape ? 8 : 12)
-    }
-
-    private var episodeNavigation: some View {
-        HStack(spacing: 8) {
-            let isPart = session.partPosition != nil
-            circleButton("backward.end.fill", label: isPart ? "上一段" : "上一集", size: Self.barButtonSize) { session.playPreviousEpisode() }
-                .disabled(session.previousEpisode == nil)
-            circleButton("forward.end.fill", label: isPart ? "下一段" : "下一集", size: Self.barButtonSize) { controller.playNextNow() }
-                .disabled(session.nextEpisode == nil)
-                // 下一集已预加载：服务器已开始准备，切换会更快。
-                .overlay(alignment: .topTrailing) {
-                    if session.isNextPreloaded {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.yellow)
-                            .accessibilityLabel("已预加载")
-                    }
-                }
-        }
-    }
-
-    /// 标题块：剧名（次要）+ 单集 / 片名 + HDR 微型胶囊 + 箭头；左缘与下方时间轴严格齐平。
-    private var titleBlock: some View {
-        let title = controller.source?.title ?? ""
-        let subtitle = controller.source?.subtitle
-        return Button { open(.episodeInfo) } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                if subtitle != nil {
-                    Text(title)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.72))
-                        .lineLimit(1)
-                }
-                HStack(spacing: 7) {
-                    Text(subtitle ?? title)
-                        .font(.headline.weight(.semibold))
-                        .lineLimit(1)
-                    if let hdr = session.dynamicRangeLabel {
-                        dynamicRangeBadge(hdr)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.68))
-                        .fixedSize()
-                }
-            }
-            .padding(.trailing, 4)
-            .frame(minHeight: 40, alignment: .leading)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("查看单集信息")
-        .playerPanelPopover([.episodeInfo], panel: $panel, session: session, arrowEdge: .top)
-    }
-
-    private func dynamicRangeBadge(_ hdr: String) -> some View {
-        let isDolby = hdr.localizedCaseInsensitiveContains("Dolby")
-        let textColor: Color = isDolby ? Color(red: 1.0, green: 0.86, blue: 0.56) : Color.white.opacity(0.92)
-        let fillColor: Color = isDolby ? Color.orange.opacity(0.22) : Color.white.opacity(0.14)
-        let strokeColor: Color = isDolby ? Color.orange.opacity(0.45) : Color.white.opacity(0.28)
-        return Text(hdr)
-            .font(.system(size: 10, weight: .bold, design: .rounded))
-            .tracking(0.3)
-            .lineLimit(1)
-            .foregroundStyle(textColor)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2.5)
-            .fixedSize()
-            .background(Capsule().fill(fillColor))
-            .overlay(Capsule().strokeBorder(strokeColor, lineWidth: 0.6))
-    }
-
-    /// 串流画质 / 剧集或分段 / 音轨 / 字幕（与 Android 版顺序一致）。
-    private var bottomActions: some View {
-        HStack(spacing: 12) {
-            // 串流画质只对服务器条目有意义（由服务器按码率上限转码）；采用 HQ 徽标与 Android 端语义一致。
-            if session.item != nil {
-                let isQualityLimited = session.maxBitrateOverride != nil
-                Button { open(.quality) } label: {
-                    Text("HQ")
-                        .font(.system(size: Self.barButtonSize * 0.27, weight: .bold, design: .rounded))
-                        .tracking(0.3)
-                        .foregroundStyle(isQualityLimited ? VelaTheme.accentLight : Color.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2.5)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .strokeBorder(isQualityLimited ? VelaTheme.accentLight : Color.white.opacity(0.9), lineWidth: 1.4)
-                        )
-                }
-                .buttonStyle(OverlayCircleButtonStyle(size: Self.barButtonSize, isActive: isQualityLimited))
-                .accessibilityLabel("串流画质")
-                .disabled(session.isSwitchingStream)
-                .playerPanelPopover([.quality], panel: $panel, session: session, arrowEdge: .top)
-            }
-            if !session.seasonEpisodes.isEmpty {
-                circleButton("list.bullet", label: "剧集列表", size: Self.barButtonSize) { open(.episodes) }
-                    .playerPanelPopover([.episodes], panel: $panel, session: session, arrowEdge: .top)
-            }
-            if session.partPosition != nil, !session.parts.isEmpty {
-                circleButton("list.bullet", label: "分段列表", size: Self.barButtonSize) { open(.parts) }
-                    .playerPanelPopover([.parts], panel: $panel, session: session, arrowEdge: .top)
-            }
-            if !session.audioOptions.isEmpty {
-                let isMuted = controller.engine.isMuted
-                circleButton(isMuted ? "speaker.slash" : "waveform", label: isMuted ? "音轨（已静音）" : "音轨", size: Self.barButtonSize) { open(.audio) }
-                    .disabled(session.isSwitchingStream)
-                    .playerPanelPopover([.audio], panel: $panel, session: session, arrowEdge: .top)
-            }
-            circleButton(
-                session.selectedSubtitleIndex == nil ? "captions.bubble" : "captions.bubble.fill",
-                label: "字幕",
-                size: Self.barButtonSize,
-                isActive: session.selectedSubtitleIndex != nil
-            ) {
-                open(.subtitle)
-            }
-            .disabled(session.isSwitchingStream)
-            .playerPanelPopover([.subtitle], panel: $panel, session: session, arrowEdge: .top)
-        }
-    }
-
     // MARK: - 通用
 
-    /// 圆形按钮底色（收轻不透明度与描边，降低对竖屏画面的视觉遮挡）。
-    static let buttonFill = Color.black.opacity(0.28)
-
-    /// 顶栏与底栏按钮的直径：iOS 按触控目标取 44pt；macOS 用鼠标操作，取接近系统工具栏控件的 32pt。
-    #if os(macOS)
-    static let barButtonSize: CGFloat = 32
-    #else
-    static let barButtonSize: CGFloat = 44
-    #endif
-
-    private func circleButton(_ symbol: String, label: String, size: CGFloat, iconScale: CGFloat = 0.45, isActive: Bool = false, action: @escaping () -> Void) -> some View {
+    private func iconButton(
+        _ symbol: String,
+        label: String,
+        iconSize: CGFloat,
+        hitSize: CGFloat,
+        weight: Font.Weight = .regular,
+        isActive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: size * iconScale, weight: .medium))
+                .font(.system(size: iconSize, weight: weight))
                 .foregroundStyle(isActive ? VelaTheme.accentLight : Color.white)
                 .contentTransition(.symbolEffect(.replace))
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         }
-        .buttonStyle(OverlayCircleButtonStyle(size: size, isActive: isActive))
+        .buttonStyle(PlayerIconButtonStyle(hitSize: hitSize))
         .accessibilityLabel(label)
     }
 
     private func lockedOverlay(landscape: Bool) -> some View {
-        HStack {
-            circleButton("lock.fill", label: "解除锁定", size: 52) {
-                controller.isLocked = false
-                controller.touchControls()
-            }
+        VStack {
             Spacer()
+            HStack {
+                Button {
+                    controller.isLocked = false
+                    controller.touchControls()
+                } label: {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(.black.opacity(0.38)))
+                }
+                .buttonStyle(.velaPress)
+                .accessibilityLabel("解除锁定")
+                Spacer()
+            }
+            .padding(.horizontal, landscape ? 24 : 14)
+            .padding(.bottom, landscape ? 10 : 12)
         }
-        .padding(.horizontal, landscape ? 28 : 12)
-        .frame(maxHeight: .infinity)
-        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// 菜单打开期间固定显示控制层（自动隐藏会连带关闭菜单）。
@@ -822,113 +819,114 @@ private extension View {
     }
 }
 
-/// 独立订阅播放 / 缓冲状态的中央按钮（iOS）：状态切换与按压动画只刷新自身，不牵动整层控制栏。
-private struct PlayPauseControl: View {
-    let session: PlayerSession
-    var size: CGFloat = 74
-    let onClose: () -> Void
-    @State private var isPressed = false
-
-    var body: some View {
-        let controller = session.controller
-        let status = controller.engine.status
-        let suppressingSeekSpinner = controller.engine.pendingSeekPosition != nil || controller.engine.isSeekTransitionActive
-        let buffering = (status == .buffering && !suppressingSeekSpinner) || status == .loading || session.isSwitchingStream
-        ZStack {
-            Circle()
-                .fill(PlayerControlsView.buttonFill)
-                .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
-            if buffering {
-                PlayerBufferingRing(size: size * 0.48)
-            } else {
-                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: size * 0.43, weight: .semibold))
-                    .offset(x: controller.isPlaying ? 0 : 2)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-        }
-        .frame(width: size, height: size)
-        .scaleEffect(isPressed ? 0.88 : 1)
-        .animation(VelaTheme.Motion.bouncy, value: isPressed)
-        .contentShape(.circle)
-        .onTapGesture { controller.togglePlayPause() }
-        .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
-            isPressed = pressing
-        }) {
-            if controller.preferences.longPressPlayPauseExits { onClose() }
-        }
-        .accessibilityElement()
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
-        .accessibilityAction { controller.togglePlayPause() }
-    }
-}
-
-#if os(macOS)
-/// 独立订阅播放 / 缓冲状态的 macOS 底栏播放按钮。
-private struct MacPlayPauseControl: View {
-    let session: PlayerSession
-
-    var body: some View {
-        let controller = session.controller
-        let status = controller.engine.status
-        let suppressingSeekSpinner = controller.engine.pendingSeekPosition != nil || controller.engine.isSeekTransitionActive
-        if (status == .buffering && !suppressingSeekSpinner) || status == .loading || session.isSwitchingStream {
-            ProgressView().controlSize(.small).tint(.white)
-                .frame(width: 40, height: 40)
-        } else {
-            Button {
-                controller.togglePlayPause()
-            } label: {
-                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 20, weight: .medium))
-                    .offset(x: controller.isPlaying ? 0 : 1)
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .buttonStyle(OverlayCircleButtonStyle(size: 40))
-            .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
-        }
-    }
-}
-#endif
-
-/// 半透明圆底按钮：按下时轻微缩小；激活态带品牌高光描边；禁用时降低不透明度。
-private struct OverlayCircleButtonStyle: ButtonStyle {
-    let size: CGFloat
-    var isActive = false
+/// 极简无边框图标按钮：常态零底框零描边，按下时轻微缩放；macOS 悬停时呈现柔和微光底衬。
+private struct PlayerIconButtonStyle: ButtonStyle {
+    let hitSize: CGFloat
 
     func makeBody(configuration: Configuration) -> some View {
-        CircleLabel(configuration: configuration, size: size, isActive: isActive)
+        IconLabel(configuration: configuration, hitSize: hitSize)
     }
 
-    private struct CircleLabel: View {
+    private struct IconLabel: View {
         let configuration: Configuration
-        let size: CGFloat
-        let isActive: Bool
+        let hitSize: CGFloat
         @Environment(\.isEnabled) private var isEnabled
+        #if os(macOS)
+        @State private var isHovered = false
+        #endif
 
         var body: some View {
             configuration.label
-                .frame(width: size, height: size)
+                .frame(minWidth: hitSize, minHeight: hitSize)
+                #if os(macOS)
                 .background {
-                    Circle()
-                        .fill(PlayerControlsView.buttonFill)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(isActive ? VelaTheme.accentLight.opacity(0.45) : Color.white.opacity(0.12), lineWidth: 0.5)
-                        )
+                    if isHovered || configuration.isPressed {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(.white.opacity(configuration.isPressed ? 0.20 : 0.12))
+                    }
                 }
-                .contentShape(.circle)
-                .opacity(isEnabled ? 1 : 0.4)
+                .onHover { isHovered = $0 }
+                #endif
+                .contentShape(.rect)
+                .opacity(isEnabled ? 1 : 0.34)
                 .scaleEffect(configuration.isPressed ? 0.88 : 1)
                 .animation(VelaTheme.Motion.bouncy, value: configuration.isPressed)
         }
     }
 }
 
-/// 「当前 / 总时长」：点按在总时长与剩余时长之间切换（「进度条时间模式」）。
-/// 独立子视图：进度每 0.25 秒变化一次，只让这段文字刷新，不牵动整个控制层。
-private struct PlaybackTimeLabel: View {
+/// 底栏居中的播放 / 暂停按钮（iOS）：无圆框纯白图标，独立订阅播放状态，支持长按退出播放器。
+private struct BottomPlayPauseControl: View {
+    let session: PlayerSession
+    let onClose: () -> Void
+    @State private var isPressed = false
+
+    var body: some View {
+        let controller = session.controller
+        Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+            .font(.system(size: 26, weight: .semibold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+            .offset(x: controller.isPlaying ? 0 : 1.5)
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: 44, height: 40)
+            .scaleEffect(isPressed ? 0.86 : 1)
+            .animation(VelaTheme.Motion.bouncy, value: isPressed)
+            .contentShape(.rect)
+            .onTapGesture { controller.togglePlayPause() }
+            .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
+                isPressed = pressing
+            }) {
+                if controller.preferences.longPressPlayPauseExits { onClose() }
+            }
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+            .accessibilityAction { controller.togglePlayPause() }
+    }
+}
+
+#if os(macOS)
+/// 独立订阅播放状态的 macOS 底栏播放按钮（无边框极简图标）。
+private struct MacPlayPauseControl: View {
+    let session: PlayerSession
+
+    var body: some View {
+        let controller = session.controller
+        Button {
+            controller.togglePlayPause()
+        } label: {
+            Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .offset(x: controller.isPlaying ? 0 : 1)
+                .contentTransition(.symbolEffect(.replace))
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+        }
+        .buttonStyle(PlayerIconButtonStyle(hitSize: 34))
+        .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+    }
+}
+#endif
+
+/// 进度条左侧当前时间（独立子视图，避免 4 Hz 刷新牵动整个控制层）。
+private struct PlaybackCurrentTimeLabel: View {
+    let controller: PlayerController
+
+    var body: some View {
+        let prebuffering = controller.engine.isPrebufferingSeek
+        let position = controller.scrubTime
+            ?? (prebuffering ? controller.engine.currentTime : (controller.engine.pendingSeekPosition ?? controller.engine.currentTime))
+        Text(PlayerTime.format(position))
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.88))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
+    }
+}
+
+/// 进度条右侧总时长 / 剩余时长：点按在总时长与剩余时长之间切换。
+private struct PlaybackDurationLabel: View {
     let controller: PlayerController
 
     var body: some View {
@@ -937,14 +935,15 @@ private struct PlaybackTimeLabel: View {
             ?? (prebuffering ? controller.engine.currentTime : (controller.engine.pendingSeekPosition ?? controller.engine.currentTime))
         let duration = controller.displayDuration
         let remaining = controller.preferences.progressTimeMode == .remaining && duration > 0
-        // 时长未知（起播中、直播）时不显示误导性的 0:00。
-        let total = duration <= 0 ? "--:--" : remaining ? "-" + PlayerTime.format(max(0, duration - position)) : PlayerTime.format(duration)
-        Text("\(PlayerTime.format(position))\(Text(" / \(total)").foregroundStyle(.white.opacity(0.72)))")
-            .font(.footnote.weight(.medium).monospacedDigit())
+        let label = duration <= 0 ? "00:00" : remaining ? "-" + PlayerTime.format(max(0, duration - position)) : PlayerTime.format(duration)
+        Text(label)
+            .font(.system(size: 12, weight: .medium).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.88))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.vertical, 6)
+            .padding(.vertical, 4)
             .contentShape(.rect)
+            .shadow(color: .black.opacity(0.5), radius: 2, y: 1)
             .onTapGesture {
                 let preferences = controller.preferences
                 preferences.progressTimeMode = preferences.progressTimeMode == .total ? .remaining : .total
@@ -955,20 +954,19 @@ private struct PlaybackTimeLabel: View {
 
 // MARK: - 进度条
 
-/// 细进度条：未播放 / 已缓冲 / 已播放三段，拖动时轨道加粗、圆形滑块放大，并在上方浮出跟随位置的预览卡。
-/// 不用系统 `Slider`：需要缓冲段，并且预览卡要按滑块的横向位置定位。
+/// 极简细白进度条：未播放 / 已缓冲 / 已播放三层 + 片头片尾空心圆点标记，拖动时轨道微粗、滑块放大并浮出预览卡。
 fileprivate struct PlayerScrubber: View {
     let controller: PlayerController
-    /// 章节列表，用于分段显示未播放轨道并在预览卡中展示当前章节名。
+    /// 章节列表，用于在预览卡中展示当前章节名。
     var chapters: [MediaChapter] = []
+    /// 片头 / 片尾区段，用于在轨道上绘制轻量标记点。
+    var segments: [PlaybackSegment] = []
 
-    private static let segmentGap: CGFloat = 5
-    /// 预览卡底边距进度条顶部的距离：越过手指与次级按钮行，避免遮挡操作区。
-    private static let previewLift: CGFloat = 34
-    private static let height: CGFloat = 32
-    /// 未缓存底轨与已缓存进度的分层色调：通透熏黑底轨 + 清澈银白缓冲段，暗场与亮场均清晰可读。
-    fileprivate static let unbufferedTrackColor = Color.white.opacity(0.22)
-    fileprivate static let bufferedTrackColor = Color.white.opacity(0.58)
+    /// 预览卡底边距进度条顶部的距离：越过手指与功能行，避免遮挡操作区。
+    private static let previewLift: CGFloat = 38
+    private static let height: CGFloat = 30
+    fileprivate static let unbufferedTrackColor = Color.white.opacity(0.24)
+    fileprivate static let bufferedTrackColor = Color.white.opacity(0.46)
 
     var body: some View {
         GeometryReader { proxy in
@@ -982,7 +980,7 @@ fileprivate struct PlayerScrubber: View {
             let bufferedRanges = controller.engine.bufferedRanges
             let targetFraction = prebufferingTarget.map { fraction($0, of: duration) }
             let isBarScrubbing = controller.isScrubbing && controller.scrubSource == .bar
-            let knobSize: CGFloat = isBarScrubbing ? 18 : 12.5
+            let knobSize: CGFloat = isBarScrubbing ? 15 : 0
 
             Canvas { context, size in
                 draw(
@@ -991,21 +989,15 @@ fileprivate struct PlayerScrubber: View {
                     duration: duration, thick: isBarScrubbing
                 )
             }
-            .frame(height: 12)
+            .frame(height: 14)
             .overlay(alignment: .leading) {
-                ZStack {
-                    if isBarScrubbing {
-                        Circle()
-                            .fill(VelaTheme.accentLight.opacity(0.32))
-                            .frame(width: knobSize + 10, height: knobSize + 10)
-                    }
+                if knobSize > 0 {
                     Circle()
                         .fill(.white)
                         .frame(width: knobSize, height: knobSize)
-                        .shadow(color: .black.opacity(0.45), radius: isBarScrubbing ? 6 : 3, y: 1.5)
+                        .shadow(color: .black.opacity(0.45), radius: 5, y: 1.5)
+                        .offset(x: min(max(0, width * progress - knobSize / 2), max(0, width - knobSize)))
                 }
-                .frame(width: knobSize, height: knobSize)
-                .offset(x: min(max(0, width * progress - knobSize / 2), max(0, width - knobSize)))
             }
             .frame(maxHeight: .infinity)
             .contentShape(.rect)
@@ -1090,86 +1082,70 @@ fileprivate struct PlayerScrubber: View {
     ) {
         let width = size.width
         let midY = size.height / 2
-        let lineWidth: CGFloat = thick ? 7 : 4.5
+        let lineWidth: CGFloat = thick ? 6 : 3.5
         let halfCap = lineWidth / 2
         let playedX = width * progress
         let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
 
-        var bounds: [CGFloat] = []
-        bounds.reserveCapacity(chapters.count + 2)
-        bounds.append(0)
-        if duration > 0 {
-            for chapter in chapters where chapter.start > 0 && chapter.start < duration {
-                bounds.append(CGFloat(chapter.start / duration) * width)
-            }
-        }
-        bounds.append(width)
-
-        var cachedSpans: [(CGFloat, CGFloat)] = []
-        if duration > 0 {
-            cachedSpans.reserveCapacity(bufferedRanges.count + 1)
-            for range in bufferedRanges {
-                let s = CGFloat(fraction(range.lowerBound, of: duration)) * width
-                let e = CGFloat(fraction(range.upperBound, of: duration)) * width
-                if e > s + 0.5 { cachedSpans.append((s, e)) }
-            }
-            let bufferedX = width * buffered
-            if bufferedX > playedX + 0.5 {
-                cachedSpans.append((playedX, bufferedX))
-            }
-        }
-
-        // 批处理合并所有章节底轨与缓存段路径：整条进度条仅需 3 次 stroke，120 Hz 拖动零卡顿。
+        // 底轨
         var trackPath = Path()
-        var cachedPath = Path()
-        for index in 0..<(bounds.count - 1) {
-            let a = bounds[index]
-            let b = bounds[index + 1]
-            let segStart = a + (a > 0 ? Self.segmentGap / 2 : halfCap)
-            let segEnd = b - (b < width ? Self.segmentGap / 2 : halfCap)
-            guard segEnd > segStart else { continue }
+        trackPath.move(to: CGPoint(x: halfCap, y: midY))
+        trackPath.addLine(to: CGPoint(x: max(halfCap, width - halfCap), y: midY))
+        context.stroke(trackPath, with: .color(Self.unbufferedTrackColor), style: style)
 
-            trackPath.move(to: CGPoint(x: segStart, y: midY))
-            trackPath.addLine(to: CGPoint(x: segEnd, y: midY))
-
-            for (spanStart, spanEnd) in cachedSpans {
-                let clippedStart = max(segStart, spanStart)
-                let clippedEnd = min(segEnd, spanEnd)
-                guard clippedEnd > clippedStart + 0.5 else { continue }
-                cachedPath.move(to: CGPoint(x: clippedStart, y: midY))
-                cachedPath.addLine(to: CGPoint(x: clippedEnd, y: midY))
+        // 已缓冲段
+        if duration > 0 {
+            var cachedPath = Path()
+            for range in bufferedRanges {
+                let s = max(halfCap, CGFloat(fraction(range.lowerBound, of: duration)) * width)
+                let e = min(width - halfCap, CGFloat(fraction(range.upperBound, of: duration)) * width)
+                if e > s + 0.5 {
+                    cachedPath.move(to: CGPoint(x: s, y: midY))
+                    cachedPath.addLine(to: CGPoint(x: e, y: midY))
+                }
+            }
+            let bufferedX = min(width - halfCap, width * buffered)
+            if bufferedX > max(halfCap, playedX) + 0.5 {
+                cachedPath.move(to: CGPoint(x: max(halfCap, playedX), y: midY))
+                cachedPath.addLine(to: CGPoint(x: bufferedX, y: midY))
+            }
+            if !cachedPath.isEmpty {
+                context.stroke(cachedPath, with: .color(Self.bufferedTrackColor), style: style)
             }
         }
 
-        context.stroke(trackPath, with: .color(Self.unbufferedTrackColor), style: style)
-        if !cachedPath.isEmpty {
-            context.stroke(cachedPath, with: .color(Self.bufferedTrackColor), style: style)
-        }
-
-        // 第三层：已播放品牌渐变高亮段。
+        // 已播放段（纯白高对比，简洁克制）
         if playedX > halfCap {
             var played = Path()
             played.move(to: CGPoint(x: halfCap, y: midY))
             played.addLine(to: CGPoint(x: min(width - halfCap, playedX), y: midY))
-            context.stroke(
-                played,
-                with: .linearGradient(
-                    Gradient(colors: [VelaTheme.accentDeep, VelaTheme.accentLight]),
-                    startPoint: CGPoint(x: 0, y: midY),
-                    endPoint: CGPoint(x: max(playedX, 1), y: midY)
-                ),
-                style: style
-            )
+            context.stroke(played, with: .color(.white.opacity(0.95)), style: style)
         }
 
-        // 后台预缓冲目标位置信标：提示目标关键帧正在预读就绪。
+        // 片头 / 片尾区段起止空心圆点标记
+        if duration > 0, !segments.isEmpty {
+            var markerPoints: [TimeInterval] = []
+            for seg in segments {
+                if seg.start > 0 && seg.start < duration { markerPoints.append(seg.start) }
+                if let end = seg.end, end > 0 && end < duration { markerPoints.append(end) }
+            }
+            let radius: CGFloat = thick ? 4.2 : 3.2
+            for point in markerPoints {
+                let x = min(max(radius + 1, CGFloat(point / duration) * width), width - radius - 1)
+                let rect = CGRect(x: x - radius, y: midY - radius, width: radius * 2, height: radius * 2)
+                context.fill(Path(ellipseIn: rect), with: .color(.black.opacity(0.85)))
+                context.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(0.9)), lineWidth: 1.4)
+            }
+        }
+
+        // 后台预缓冲目标位置信标
         if let targetFraction {
             let targetX = min(max(halfCap, width * targetFraction), width - halfCap)
-            let haloRadius: CGFloat = lineWidth * 1.05
-            let dotRadius: CGFloat = lineWidth * 0.52
+            let haloRadius: CGFloat = lineWidth * 1.15
+            let dotRadius: CGFloat = lineWidth * 0.55
             context.fill(
                 Path(ellipseIn: CGRect(x: targetX - haloRadius, y: midY - haloRadius, width: haloRadius * 2, height: haloRadius * 2)),
-                with: .color(VelaTheme.accentLight.opacity(0.42))
+                with: .color(.white.opacity(0.32))
             )
             context.fill(
                 Path(ellipseIn: CGRect(x: targetX - dotRadius, y: midY - dotRadius, width: dotRadius * 2, height: dotRadius * 2)),
@@ -1189,7 +1165,7 @@ fileprivate struct PlayerScrubber: View {
     }
 }
 
-/// 底部进度条拖动预览卡：16:9 缩略图 + 时间与偏移量 + 章节标题，采用 iOS 玻璃卡片质感。
+/// 底部进度条拖动预览卡：16:9 缩略图 + 时间与偏移量 + 章节标题。
 private struct ScrubPreviewFrame: View {
     let controller: PlayerController
     let size: CGSize
@@ -1234,10 +1210,10 @@ private struct ScrubPreviewFrame: View {
                     if abs(delta) >= 1 {
                         Text((delta >= 0 ? "+" : "-") + PlayerTime.format(abs(delta)))
                             .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(VelaTheme.accentLight)
+                            .foregroundStyle(.white.opacity(0.88))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(VelaTheme.accentLight.opacity(0.18), in: .capsule)
+                            .background(.white.opacity(0.16), in: .capsule)
                     }
                 }
                 if let chapterTitle {
@@ -1260,7 +1236,7 @@ private struct ScrubPreviewFrame: View {
 }
 
 /// 全场景进度跳转预览浮层（独立于控制层显隐）：
-/// - 屏幕中间横向滑动调节进度：在画面中上方浮出居中玻璃预览卡（小图 + 时间 + 偏移量 + 章节 + 迷你进度条）；
+/// - 屏幕中间横向滑动调节进度：在画面中上方浮出居中预览卡（小图 + 时间 + 偏移量 + 章节 + 迷你进度条）；
 /// - 快进 / 快退等离散跳转（双击、按钮、快捷键）：在画面上方浮出紧凑小图预览卡，连续点击自动累加偏移量。
 struct PlayerSeekPreviewOverlay: View {
     let controller: PlayerController
@@ -1316,10 +1292,10 @@ struct PlayerSeekPreviewOverlay: View {
                     if abs(delta) >= 1 {
                         Text((delta >= 0 ? "+" : "-") + PlayerTime.format(abs(delta)))
                             .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(VelaTheme.accentLight)
+                            .foregroundStyle(.white.opacity(0.9))
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
-                            .background(VelaTheme.accentLight.opacity(0.18), in: .capsule)
+                            .background(.white.opacity(0.16), in: .capsule)
                     }
                 }
                 if let chapter = chapterTitle(at: time) {
@@ -1360,7 +1336,7 @@ struct PlayerSeekPreviewOverlay: View {
             HStack(spacing: 6) {
                 Image(systemName: jump.delta >= 0 ? "goforward" : "gobackward")
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(VelaTheme.accentLight)
+                    .foregroundStyle(.white.opacity(0.9))
                 Text("\(deltaSeconds > 0 ? "+" : "")\(deltaSeconds) 秒")
                     .font(.subheadline.weight(.bold).monospacedDigit())
                     .foregroundStyle(.white)
@@ -1422,16 +1398,10 @@ struct PlayerSeekPreviewOverlay: View {
                 .fill(PlayerScrubber.bufferedTrackColor)
                 .frame(width: width * buffered)
             Capsule()
-                .fill(
-                    LinearGradient(
-                        colors: [VelaTheme.accentDeep, VelaTheme.accentLight],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
+                .fill(.white.opacity(0.95))
                 .frame(width: max(4, width * progress))
         }
-        .frame(width: width, height: 4)
+        .frame(width: width, height: 3.5)
     }
 
     private func chapterTitle(at time: TimeInterval) -> String? {
@@ -1510,10 +1480,10 @@ private struct ScrubTimeIndicator: View {
                     if abs(offset) >= 1 {
                         Text((offset >= 0 ? "+" : "-") + PlayerTime.format(abs(offset)))
                             .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(VelaTheme.accentLight)
+                            .foregroundStyle(.white.opacity(0.9))
                             .padding(.horizontal, 6.5)
                             .padding(.vertical, 2)
-                            .background(VelaTheme.accentLight.opacity(0.18), in: .capsule)
+                            .background(.white.opacity(0.16), in: .capsule)
                     }
                 }
                 if duration > 0 {
@@ -1523,16 +1493,10 @@ private struct ScrubTimeIndicator: View {
                             .fill(PlayerScrubber.bufferedTrackColor)
                             .frame(width: 184 * buffered)
                         Capsule()
-                            .fill(
-                                LinearGradient(
-                                    colors: [VelaTheme.accentDeep, VelaTheme.accentLight],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
+                            .fill(.white.opacity(0.95))
                             .frame(width: max(4, 184 * progress))
                     }
-                    .frame(width: 184, height: 4)
+                    .frame(width: 184, height: 3.5)
                 }
             }
             .padding(.horizontal, 16)
@@ -1549,7 +1513,7 @@ private struct ScrubTimeIndicator: View {
     }
 }
 
-/// 手势反馈：亮度、音量（带 iOS 控制中心风格动态液态进度条）、倍速、快进快退与一次性提示。
+/// 手势反馈：亮度、音量、倍速、快进快退与一次性提示。
 struct PlayerHUDView: View {
     let controller: PlayerController
 
@@ -1558,15 +1522,16 @@ struct PlayerHUDView: View {
             if let hud = controller.hud, !controller.isScrubbing, controller.jumpPreview == nil {
                 hudContent(hud)
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 11)
-                    .glassEffect(.regular.tint(.black.opacity(0.55)), in: .capsule)
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
-                    .shadow(color: .black.opacity(0.38), radius: 14, y: 5)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.56), in: .capsule)
+                    .glassEffect(.regular.tint(.black.opacity(0.45)), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
+                    .transition(.opacity.combined(with: .scale(scale: 0.92)))
                     .allowsHitTesting(false)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 76)
+                    .padding(.top, 72)
             }
         }
         .animation(VelaTheme.Motion.snappy, value: controller.hud)
@@ -1576,23 +1541,22 @@ struct PlayerHUDView: View {
     private func hudContent(_ hud: PlayerController.HUD) -> some View {
         switch hud {
         case .brightness(let value):
-            levelMeter(symbol: value < 0.3 ? "sun.min.fill" : "sun.max.fill", value: value, tint: .yellow)
+            levelMeter(symbol: value < 0.3 ? "sun.min.fill" : "sun.max.fill", value: value, tint: .white)
         case .volume(let value):
-            levelMeter(symbol: volumeSymbol(value), value: value, tint: VelaTheme.accentLight)
+            levelMeter(symbol: volumeSymbol(value), value: value, tint: .white)
         case .speed(let rate):
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: "forward.fill")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(VelaTheme.accentLight)
+                    .font(.footnote.weight(.bold))
                 Text("\(rate.formatted())× 倍速")
-                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
             }
         case .skip(let seconds):
             Label("\(seconds > 0 ? "+" : "")\(Int(seconds)) 秒", systemImage: seconds > 0 ? "goforward" : "gobackward")
-                .font(.subheadline.weight(.bold).monospacedDigit())
+                .font(.subheadline.weight(.semibold).monospacedDigit())
         case .message(let text, let symbol):
             Label(text, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.medium))
         }
     }
 
@@ -1600,28 +1564,22 @@ struct PlayerHUDView: View {
         let clamped = min(1, max(0, value))
         return HStack(spacing: 10) {
             Image(systemName: symbol)
-                .font(.body.weight(.semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(tint)
-                .frame(width: 22)
+                .frame(width: 20)
                 .contentTransition(.symbolEffect(.replace))
             Capsule()
-                .fill(.white.opacity(0.22))
-                .frame(width: 112, height: 6)
+                .fill(.white.opacity(0.24))
+                .frame(width: 108, height: 4.5)
                 .overlay(alignment: .leading) {
                     Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [tint.opacity(0.85), .white],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: max(6, 112 * clamped), height: 6)
+                        .fill(.white.opacity(0.95))
+                        .frame(width: max(5, 108 * clamped), height: 4.5)
                 }
             Text("\(Int((clamped * 100).rounded()))%")
-                .font(.caption.weight(.bold).monospacedDigit())
+                .font(.caption.weight(.semibold).monospacedDigit())
                 .contentTransition(.numericText())
-                .frame(width: 36, alignment: .trailing)
+                .frame(width: 34, alignment: .trailing)
         }
     }
 
@@ -1635,74 +1593,85 @@ struct PlayerHUDView: View {
     }
 }
 
-/// 中央细圆环缓冲指示器（对齐 Android 播放器的轻盈动效，替代过粗的系统大菊花）。
-private struct PlayerBufferingRing: View {
-    let size: CGFloat
-    @State private var spinning = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0.08, to: 0.78)
-            .stroke(
-                AngularGradient(
-                    colors: [.white.opacity(0.15), .white],
-                    center: .center
-                ),
-                style: StrokeStyle(lineWidth: 2.8, lineCap: .round)
-            )
-            .frame(width: size, height: size)
-            .rotationEffect(.degrees(spinning ? 360 : 0))
-            .onAppear {
-                withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) {
-                    spinning = true
-                }
-            }
-            .accessibilityLabel("正在缓冲")
-    }
-}
-
 #if os(iOS)
-/// 顶栏下方紧凑状态条（电量、时间、实时网速），对齐 Android 端播放控制层信息密度；仅在控制层显示时采样。
-private struct PlayerTopStatusStrip: View {
+/// 极简单行顶部状态栏（时间、网速、中间省略标题、电量），替代系统状态栏与重复的浮点状态条。
+private struct PlayerUnifiedStatusBar: View {
     let controller: PlayerController
+    let title: String
     let landscape: Bool
+    let canOpenInfo: Bool
+    let onTapTitle: () -> Void
     @State private var sampler = DeviceMetricsSampler()
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let battery = DeviceMetrics.batteryLevel()
+            let charging = DeviceMetrics.isBatteryCharging()
             let engineBps = controller.engine.networkThroughput.map { $0 / 8.0 }
             let sampledBps = sampler.networkBytesPerSecond(at: context.date)
             let speedText = (engineBps ?? sampledBps).flatMap(Self.formatByteRate)
 
             HStack(spacing: 8) {
-                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    Text(context.date.formatted(date: .omitted, time: .shortened))
+                        .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    if let speedText {
+                        Image(systemName: "wifi")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.82))
+                        Text(speedText)
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.86))
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                Button {
+                    if canOpenInfo { onTapTitle() }
+                } label: {
+                    Text(title)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .buttonStyle(.plain)
+                .disabled(!canOpenInfo)
+                .layoutPriority(-1)
+
                 if let battery {
                     let percent = Int((battery * 100).rounded())
-                    Text("\(percent)")
-                        .font(.system(size: 11, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.black.opacity(0.88))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(percent <= 20 ? Color.orange : Color(red: 0.27, green: 0.84, blue: 0.47))
-                        )
-                }
-                Text(context.date.formatted(date: .omitted, time: .shortened))
-                    .font(.caption.weight(.semibold).monospacedDigit())
-                if let speedText {
-                    Text(speedText)
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.88))
+                    HStack(spacing: 4) {
+                        Text("\(percent)%")
+                            .font(.system(size: 12, weight: .medium).monospacedDigit())
+                        Image(systemName: Self.batterySymbol(percent: percent, charging: charging))
+                            .font(.system(size: 14, weight: .regular))
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(
+                                charging ? Color(red: 0.30, green: 0.85, blue: 0.45) : (percent <= 20 ? Color.red : Color.white),
+                                Color.white.opacity(0.55)
+                            )
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .foregroundStyle(.white.opacity(0.92))
-            .shadow(color: .black.opacity(0.65), radius: 2, y: 1)
+            .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
             .padding(.horizontal, landscape ? 18 : 16)
+            .padding(.top, landscape ? 6 : 2)
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    }
+
+    private static func batterySymbol(percent: Int, charging: Bool) -> String {
+        if charging { return "battery.100percent.bolt" }
+        switch percent {
+        case 88...: return "battery.100percent"
+        case 63..<88: return "battery.75percent"
+        case 38..<63: return "battery.50percent"
+        case 13..<38: return "battery.25percent"
+        default: return "battery.0percent"
+        }
     }
 
     private static func formatByteRate(_ bytesPerSecond: Double) -> String? {
@@ -1715,7 +1684,7 @@ private struct PlayerTopStatusStrip: View {
 }
 #endif
 
-/// 系统 AirPlay 路由选择按钮。
+/// 系统 AirPlay 路由选择按钮（无背景圆框）。
 #if os(iOS)
 private struct AirPlayButton: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {

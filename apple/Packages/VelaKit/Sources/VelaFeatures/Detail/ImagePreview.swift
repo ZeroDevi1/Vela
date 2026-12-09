@@ -3,24 +3,47 @@ import VelaCore
 import VelaDesignSystem
 import VelaNetwork
 
-struct ImagePreviewPage: Identifiable {
-    let id: String
-    let previewURL: URL
-    let thumbnailURL: URL?
+public struct ImagePreviewPage: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let previewURL: URL
+    public let thumbnailURL: URL?
+
+    public init(id: String, previewURL: URL, thumbnailURL: URL?) {
+        self.id = id
+        self.previewURL = previewURL
+        self.thumbnailURL = thumbnailURL
+    }
 }
 
-struct ImagePreviewSelection: Identifiable {
-    let id = UUID()
-    let pages: [ImagePreviewPage]
-    let initialIndex: Int
+public struct ImagePreviewSelection: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    public let pages: [ImagePreviewPage]
+    public let initialIndex: Int
 
-    init(pages: [ImagePreviewPage], initialIndex: Int = 0) {
+    public init(pages: [ImagePreviewPage], initialIndex: Int = 0) {
         self.pages = pages
         self.initialIndex = initialIndex
     }
 
-    init(url: URL, thumbnailURL: URL? = nil) {
+    public init(url: URL, thumbnailURL: URL? = nil) {
         self.init(pages: [ImagePreviewPage(id: url.absoluteString, previewURL: url, thumbnailURL: thumbnailURL)])
+    }
+}
+
+/// macOS 独立原生图片预览窗口，与播放器窗口保持一致的复用模式和原生窗口栏交互。
+public struct ImagePreviewWindow: View {
+    public static let windowID = "image-preview"
+    let selection: ImagePreviewSelection
+
+    public init(selection: ImagePreviewSelection) {
+        self.selection = selection
+    }
+
+    public var body: some View {
+        ImagePreviewView(selection: selection)
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 360)
+            #endif
     }
 }
 
@@ -29,10 +52,27 @@ extension View {
         #if os(iOS)
         fullScreenCover(item: selection) { ImagePreviewView(selection: $0) }
         #else
-        sheet(item: selection) { ImagePreviewView(selection: $0).frame(minWidth: 640, minHeight: 420) }
+        modifier(MacImagePreviewModifier(selection: selection))
         #endif
     }
 }
+
+#if os(macOS)
+private struct MacImagePreviewModifier: ViewModifier {
+    @Binding var selection: ImagePreviewSelection?
+    @Environment(AppModel.self) private var app
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onChange(of: selection) { _, newValue in
+            guard let newValue else { return }
+            app.openMacImagePreview(newValue)
+            openWindow(id: ImagePreviewWindow.windowID)
+            selection = nil
+        }
+    }
+}
+#endif
 
 /// 详情页头图可点开，标题、标签和播放控件仍由上层布局处理。
 struct DetailHeroArtwork: View {
@@ -98,7 +138,11 @@ private struct ImagePreviewView: View {
                                 if active, currentPage == index { zoomingPage = index }
                                 if !active, zoomingPage == index { zoomingPage = nil }
                             },
-                            onClose: { dismiss() }
+                            onClose: {
+                                #if os(iOS)
+                                dismiss()
+                                #endif
+                            }
                         )
                         .containerRelativeFrame([.horizontal, .vertical])
                         .id(index)
@@ -110,35 +154,84 @@ private struct ImagePreviewView: View {
             .scrollTargetBehavior(.paging)
             .scrollDisabled(!canPullToDismiss)
             .velaHideHorizontalScrollIndicators()
+            #if os(iOS)
             .offset(y: pullDistance)
             .simultaneousGesture(pullToDismiss, isEnabled: canPullToDismiss)
             .overlay(alignment: .topTrailing) {
-                Button("关闭", systemImage: "xmark") { dismiss() }
-                    .labelStyle(.iconOnly)
-                    .padding(20)
-                    .keyboardShortcut(.cancelAction)
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.55), radius: 3, y: 1)
+                        .frame(width: 40, height: 40)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 10)
+                .padding(.trailing, 14)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("关闭")
             }
+            #else
+            .ignoresSafeArea()
+            // macOS 使用原生窗口红黄绿关闭按钮，保留 Esc 快捷关闭。
+            .background {
+                Button("") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+            #endif
             .overlay(alignment: .bottom) {
                 if pages.count > 1 {
-                    HStack(spacing: 24) {
-                        Button("上一张", systemImage: "chevron.left") { move(-1) }
-                            .disabled(currentPage == 0)
+                    HStack(spacing: 18) {
+                        Button {
+                            move(-1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(currentPage == 0)
+                        .opacity(currentPage == 0 ? 0.35 : 1)
+                        .keyboardShortcut(.leftArrow, modifiers: [])
+                        .accessibilityLabel("上一张")
+
                         Text("\(currentPage + 1) / \(pages.count)")
-                            .monospacedDigit()
+                            .font(.footnote.weight(.medium).monospacedDigit())
                             .accessibilityLabel("第 \(currentPage + 1) 张，共 \(pages.count) 张")
-                        Button("下一张", systemImage: "chevron.right") { move(1) }
-                            .disabled(currentPage == pages.count - 1)
+
+                        Button {
+                            move(1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(width: 28, height: 28)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(currentPage == pages.count - 1)
+                        .opacity(currentPage == pages.count - 1 ? 0.35 : 1)
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                        .accessibilityLabel("下一张")
                     }
-                    .labelStyle(.iconOnly)
-                    .padding(20)
-                    .background(.black.opacity(0.6), in: .capsule)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.56), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.5))
                     .padding(.bottom, 20)
                 }
             }
         }
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
+        #if os(iOS)
         .presentationBackground(.clear)
+        #endif
         .task(id: currentPage, priority: .utility) {
             await prefetchPreviews(around: currentPage)
         }

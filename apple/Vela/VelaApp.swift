@@ -45,6 +45,19 @@ struct VelaApp: App {
         .defaultSize(width: 1280, height: 720)
         .windowResizability(.contentMinSize)
 
+        // macOS 图片预览使用单一可复用独立窗口，复用原生窗口栏关闭与全屏，避免 sheet 弹窗黑边与自绘关闭按钮。
+        Window("图片预览", id: ImagePreviewWindow.windowID) {
+            if let presentation = app.macImagePreviewPresentation {
+                ImagePreviewWindow(selection: presentation.selection)
+                    .id(presentation.id)
+                    .environment(app)
+            }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .restorationBehavior(.disabled)
+        .defaultSize(width: 960, height: 640)
+        .windowResizability(.contentMinSize)
+
         Settings {
             // `velaPlaybackEnvironment()` 自身读取 `AppModel`，必须位于 `.environment(app)` 之内（先写），
             // 否则修饰符拿不到环境对象，打开设置窗口即崩溃（No Observable object of type AppModel）。

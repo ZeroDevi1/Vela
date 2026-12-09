@@ -105,8 +105,8 @@ final class PlayerSession {
     @ObservationIgnored private var midPlaybackStallTimestamps: [TimeInterval] = []
     /// 拖动预览独立转码会话的 PlaySessionId；切换条目或关闭时需要通知服务器结束转码。
     @ObservationIgnored private var previewPlaySessionID: String?
-    /// 预加载的下一集码流（「预加载下一集」）；切到该集时直接使用，未使用则在关闭时结束其转码会话。
-    @ObservationIgnored private var preloaded: (itemID: String, stream: ResolvedStream)?
+    /// 预加载的下一集码流（「预加载下一集」）；切到该集且内核能力档匹配时直接使用，未使用则在关闭时结束其转码会话。
+    @ObservationIgnored private var preloaded: (itemID: String, profile: DeviceProfile.Kind, stream: ResolvedStream)?
     @ObservationIgnored private var preloadTask: Task<Void, Never>?
     /// 下一集已预加载完成，界面在「下一集」按钮旁显示闪电标记。
     private(set) var isNextPreloaded = false
@@ -304,8 +304,8 @@ final class PlayerSession {
             return stream
         }
         var stream: ResolvedStream
-        // 预加载过的下一集：服务器已开始准备，直接使用（仅系统内核、默认选项、从续播点起播时）。
-        if let preloaded, preloaded.itemID == item.id, options == .init(), explicitStart == nil, profile == .avFoundation {
+        // 预加载过的下一集：服务器已开始准备，直接使用（默认选项、从续播点起播且内核能力档一致时）。
+        if let preloaded, preloaded.itemID == item.id, options == .init(), explicitStart == nil, preloaded.profile == profile {
             stream = preloaded.stream
             self.preloaded = nil
         } else {
@@ -999,7 +999,7 @@ final class PlayerSession {
         guard controller.engine.kind == .avFoundation, canSwitchEngine,
               PlaybackEngineChoice.fallsBackToKSPlayer(
                   after: failure,
-                  mode: engineOverride ?? app?.playerPreferences.engineMode ?? .auto,
+                  mode: engineOverride ?? app?.playerPreferences.engineMode ?? .ksPlayer,
                   serverDownscaled: isServerDownscaled,
                   isDiscImage: stream?.mediaSource.isDiscImage ?? false,
                   alreadyFellBack: item != nil && ksPlayerFallbackItemID == item?.id
@@ -1061,7 +1061,7 @@ final class PlayerSession {
         guard bitrate != maxBitrateOverride else { return }
         maxBitrateOverride = bitrate
         resetWeakNetworkTracking(clearDismissed: false)
-        restart(with: engineOverride ?? app?.playerPreferences.engineMode ?? .auto)
+        restart(with: engineOverride ?? app?.playerPreferences.engineMode ?? .ksPlayer)
     }
 
     /// 接受弱网画质降档建议，一键切换至更适配当前网速的转码档位。
@@ -1654,18 +1654,21 @@ final class PlayerSession {
         let resolver = app.playbackResolver
         let startTime = resumePosition(for: next)
         let versionPreference = app.libraryPreferences.preferredVersion
+        let nextMode = engineOverride ?? app.playerPreferences.engineMode
+        let nextProfile: DeviceProfile.Kind = PlaybackEngineChoice.requestedEngine(mode: nextMode, serverDownscaled: false).directPlaysOriginal
+            ? .ksPlayer : .avFoundation
         preloadTask = Task { [weak self] in
             defer { self?.preloadTask = nil }
             guard let stream = try? await resolver.resolve(
                 item: next, server: server, client: client, capabilities: capabilities,
-                versionPreference: versionPreference, startTime: startTime
+                versionPreference: versionPreference, startTime: startTime, profile: nextProfile
             ), !Task.isCancelled else { return }
             // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件取前 1 KB 预热连接与服务器文件句柄。
             var request = URLRequest(url: stream.url)
             if stream.method == .directPlay { request.setValue("bytes=0-1023", forHTTPHeaderField: "Range") }
             _ = try? await URLSession.shared.data(for: request)
             guard let self, !Task.isCancelled, self.nextEpisode?.id == next.id else { return }
-            self.preloaded = (next.id, stream)
+            self.preloaded = (next.id, nextProfile, stream)
             self.isNextPreloaded = true
         }
     }
@@ -1767,7 +1770,7 @@ final class PlayerSession {
         }
     }
 
-    /// KSPlayer 备选内核：按设置配置解码方式与软解线程。
+    /// KSPlayer 内核：按设置配置解码方式与软解线程。
     private func makeKSPlayerEngine() -> KSPlayerEngine {
         let engine = KSPlayerEngine()
         if let preferences = app?.playerPreferences {

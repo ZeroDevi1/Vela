@@ -51,6 +51,17 @@ public final class AppModel {
     public func openMacPlayer(_ request: PlaybackRequest) {
         macPlayerPresentation = MacPlayerPresentation(id: UUID(), request: request)
     }
+
+    /// macOS 单一复用图片预览窗口的当前内容与令牌；点击不同图片时原地切换并前置同一窗口。
+    public struct MacImagePreviewPresentation: Equatable, Sendable {
+        public var id: UUID
+        public var selection: ImagePreviewSelection
+    }
+    public var macImagePreviewPresentation: MacImagePreviewPresentation?
+
+    public func openMacImagePreview(_ selection: ImagePreviewSelection) {
+        macImagePreviewPresentation = MacImagePreviewPresentation(id: UUID(), selection: selection)
+    }
     #endif
     /// 画中画中的播放会话：播放页收起后由这里持有，使播放继续；从小窗恢复时交还给重新呈现的播放页。
     @ObservationIgnored var pictureInPictureSession: PlayerSession?

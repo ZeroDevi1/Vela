@@ -77,7 +77,7 @@ public final class PlayerPreferences {
 
     // MARK: - 内核与缓存
 
-    /// 播放内核：自动（系统优先）/ 系统 / KSPlayer。
+    /// 播放内核：KSPlayer（默认）/ 自动（系统优先）/ AVPlayer。
     public var engineMode: PlaybackEngineMode { didSet { save(engineMode.rawValue, "player.engineMode") } }
     /// 前向缓冲（秒），0 为自动（见 `forwardBufferDuration(bitrate:isMetered:)`）。
     /// 系统内核用作 `preferredForwardBufferDuration`，KSPlayer 用作最大缓冲时长。
@@ -208,8 +208,8 @@ public final class PlayerPreferences {
             defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) } ?? fallback
         }
 
-        // 1.x 的第二内核为 MPV，已由 KSPlayer 取代：沿用用户「使用第二内核」的选择。
-        engineMode = defaults.string(forKey: "player.engineMode") == "mpv" ? .ksPlayer : raw("player.engineMode", .auto)
+        // iOS / macOS 默认使用 KSPlayer 以获取更好的格式与字幕兼容性；1.x 的 "mpv" 同样映射到 KSPlayer。
+        engineMode = defaults.string(forKey: "player.engineMode") == "mpv" ? .ksPlayer : raw("player.engineMode", .ksPlayer)
         forwardBufferSeconds = value("player.forwardBufferSeconds", 0)
         decodeMode = raw("player.decodeMode", .hardware)
         softwareDecodeThreads = value("player.softwareDecodeThreads", 0)
