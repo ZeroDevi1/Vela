@@ -61,8 +61,14 @@ public struct VelaRootView: View {
                 onIgnore: { app.updateChecker.ignoreVersion(release.version) }
             )
         }
-        .onChange(of: app.servers.activeServer) { _, _ in app.reconcileMusicSession() }
-        .onChange(of: app.isActiveServerAccessible) { _, _ in app.reconcileMusicSession() }
+        .onChange(of: app.servers.activeServer) { _, _ in
+            app.reconcileMusicSession()
+            app.reconcilePrivateVideoSession()
+        }
+        .onChange(of: app.isActiveServerAccessible) { _, _ in
+            app.reconcileMusicSession()
+            app.reconcilePrivateVideoSession()
+        }
         // 进入多任务切换器时遮挡私密服务器内容，防止快照泄露。
         .overlay {
             if scenePhase != .active, app.servers.activeServer?.isPrivate == true {

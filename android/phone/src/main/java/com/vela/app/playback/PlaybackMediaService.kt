@@ -176,7 +176,8 @@ internal fun buildMediaNotification(
     title: String,
     subtitle: String?,
     playing: Boolean,
-    artwork: Bitmap?
+    artwork: Bitmap?,
+    isPrivate: Boolean = false
 ): Notification {
     PlaybackMediaService.ensureChannel(context)
     val builder = NotificationCompat.Builder(context, PlaybackMediaService.CHANNEL_ID)
@@ -187,7 +188,9 @@ internal fun buildMediaNotification(
         .setContentIntent(
             PlaybackMediaService.contentPendingIntent(context, session.controller.metadata?.getString(MediaMetadataCompat.METADATA_KEY_MEDIA_ID))
         )
-        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        .setVisibility(
+            if (isPrivate) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC
+        )
         .setOnlyAlertOnce(true)
         .setSilent(true)
         .setOngoing(playing)

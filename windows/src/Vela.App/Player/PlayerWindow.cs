@@ -500,9 +500,14 @@ public sealed class PlayerWindow : Window
         // 只有顶行的标题区域可拖动窗口；不指定时系统把顶部整条都当拖动区，顶行按钮会点不到。
         SetTitleBar(_dragRegion);
 
+        _model.Servers.PropertyChanged += OnPrivateSessionDependencyChanged;
+        _model.Privacy.PropertyChanged += OnPrivateSessionDependencyChanged;
+
         Closed += (_, _) =>
         {
             _closing = true;
+            _model.Servers.PropertyChanged -= OnPrivateSessionDependencyChanged;
+            _model.Privacy.PropertyChanged -= OnPrivateSessionDependencyChanged;
             AppWindow.Changed -= OnAppWindowChanged;
             if (_boundsBeforeMini is null && AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
             {
@@ -518,6 +523,19 @@ public sealed class PlayerWindow : Window
             _ = _session.CloseAsync();
         };
         _ = _session.StartAsync();
+    }
+
+    /// <summary>切换服务器或锁定私密服务器时立即关闭私密播放窗口，触发 SMTC 与播放会话彻底清理。</summary>
+    private void OnPrivateSessionDependencyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (_closing || _session.PrivateServerId is not { } privateId) return;
+        if (_model.Servers.ActiveServer?.Id != privateId || !_model.Privacy.IsUnlocked(privateId))
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_closing) Close();
+            });
+        }
     }
 
     // 界面搭建

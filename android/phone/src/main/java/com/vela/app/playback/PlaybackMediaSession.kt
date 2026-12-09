@@ -52,6 +52,8 @@ object PlaybackMediaSession {
     @Volatile
     private var lastNotificationKey: String? = null
     @Volatile
+    private var lastIsPrivate: Boolean = false
+    @Volatile
     private var foregroundServiceRunning: Boolean = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -110,7 +112,8 @@ object PlaybackMediaSession {
                 title = context.getString(com.vela.shared.R.string.playback_notification_title),
                 subtitle = null,
                 playing = false,
-                artwork = lastArtwork
+                artwork = lastArtwork,
+                isPrivate = lastIsPrivate
             )
         }
     }
@@ -125,7 +128,8 @@ object PlaybackMediaSession {
         playing: Boolean,
         artworkUrl: String?,
         canSkip: Boolean,
-        playbackSpeed: Float = 1f
+        playbackSpeed: Float = 1f,
+        isPrivate: Boolean = false
     ) {
         val app = context.applicationContext
         if (controller == null) return
@@ -134,6 +138,7 @@ object PlaybackMediaSession {
         lastMediaId = mediaId
         lastPlaying = playing
         lastPlaybackSpeed = playbackSpeed
+        lastIsPrivate = isPrivate
         if (mediaChanged) {
             active.setSessionActivity(PlaybackMediaService.contentPendingIntent(app, mediaId))
         }
@@ -171,7 +176,7 @@ object PlaybackMediaSession {
         )
         active.isActive = true
 
-        val notificationKey = "$mediaId|$title|$subtitle|$playing|$artworkIdentity"
+        val notificationKey = "$mediaId|$title|$subtitle|$playing|$artworkIdentity|$isPrivate"
         if (notificationKey != lastNotificationKey || lastNotification == null) {
             lastNotificationKey = notificationKey
             lastNotification = buildMediaNotification(
@@ -180,7 +185,8 @@ object PlaybackMediaSession {
                 title = title,
                 subtitle = subtitle,
                 playing = playing,
-                artwork = lastArtwork
+                artwork = lastArtwork,
+                isPrivate = isPrivate
             )
             if (foregroundServiceRunning) {
                 lastNotification?.let { notification ->
@@ -195,7 +201,7 @@ object PlaybackMediaSession {
         }
         if (artworkUrl != lastArtworkUrl) {
             lastArtworkUrl = artworkUrl
-            loadArtwork(app, artworkUrl, mediaId, title, subtitle, durationMs, positionMs, playing, canSkip, playbackSpeed)
+            loadArtwork(app, artworkUrl, mediaId, title, subtitle, durationMs, positionMs, playing, canSkip, playbackSpeed, isPrivate)
         }
     }
 
@@ -248,6 +254,7 @@ object PlaybackMediaSession {
         lastPlaybackSpeed = 1f
         lastMetadataKey = null
         lastNotificationKey = null
+        lastIsPrivate = false
         foregroundServiceRunning = false
         clearAndReleaseSession()
         val app = context.applicationContext
@@ -288,7 +295,8 @@ object PlaybackMediaSession {
         positionMs: Long,
         playing: Boolean,
         canSkip: Boolean,
-        playbackSpeed: Float
+        playbackSpeed: Float,
+        isPrivate: Boolean
     ) {
         artworkJob?.cancel()
         if (url.isNullOrBlank()) {
@@ -310,7 +318,8 @@ object PlaybackMediaSession {
                     playing = playing,
                     artworkUrl = url,
                     canSkip = canSkip,
-                    playbackSpeed = playbackSpeed
+                    playbackSpeed = playbackSpeed,
+                    isPrivate = isPrivate
                 )
             }
         }

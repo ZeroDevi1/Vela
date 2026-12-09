@@ -322,26 +322,12 @@ class MusicPlaybackService : MediaSessionService() {
         publish()
     }
 
-    private fun mediaItem(item: BaseItemDto, source: LibraryAudioSource): MediaItem {
-        val isPrivate = librarySession?.isPrivate == true
-        val metadata = if (isPrivate) {
-            MediaMetadata.Builder()
-                .setMediaType(if (item.type.equals("AudioBook", true)) MediaMetadata.MEDIA_TYPE_AUDIO_BOOK else MediaMetadata.MEDIA_TYPE_MUSIC)
-                .build()
-        } else {
-            MediaMetadata.Builder()
-                .setTitle(item.name)
-                .setArtist(item.artists?.joinToString(" / ") ?: item.albumArtist)
-                .setAlbumTitle(item.album)
-                .setMediaType(if (item.type.equals("AudioBook", true)) MediaMetadata.MEDIA_TYPE_AUDIO_BOOK else MediaMetadata.MEDIA_TYPE_MUSIC)
-                .build()
-        }
-        return MediaItem.Builder()
-            .setMediaId(source.playSessionId)
-            .setUri(source.url)
-            .setMediaMetadata(metadata)
-            .build()
-    }
+    private fun mediaItem(item: BaseItemDto, source: LibraryAudioSource): MediaItem = MediaItem.Builder()
+        .setMediaId(source.playSessionId).setUri(source.url)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(item.name)
+            .setArtist(item.artists?.joinToString(" / ") ?: item.albumArtist)
+            .setAlbumTitle(item.album).setMediaType(if (item.type.equals("AudioBook", true)) MediaMetadata.MEDIA_TYPE_AUDIO_BOOK else MediaMetadata.MEDIA_TYPE_MUSIC)
+            .build()).build()
 
     internal fun retryAudio(transcode: Boolean) {
         val session = librarySession ?: return

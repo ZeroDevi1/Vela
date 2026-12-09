@@ -153,6 +153,15 @@ public final class AppModel {
         }
     }
 
+    /// 切换服务器或锁定私密服务器时结束对应私密视频会话并清空系统正在播放卡片。
+    func reconcilePrivateVideoSession() {
+        guard let session = videoPlaybackOwner, let privateServerID = session.privateServerID else { return }
+        if servers.activeServer?.id != privateServerID || !privacy.isUnlocked(privateServerID) {
+            session.yieldPlayback()
+            videoPlaybackOwner = nil
+        }
+    }
+
     func removeMusicAccount(_ id: String) {
         if music.source?.id == id { music.stop() }
         music.removeHistory(id)

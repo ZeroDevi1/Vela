@@ -22,6 +22,9 @@ public final class NowPlayingCenter {
         deactivate()
         self.controller = controller
         let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
         center.nextTrackCommand.isEnabled = false
         center.previousTrackCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = true
@@ -52,6 +55,15 @@ public final class NowPlayingCenter {
     public func deactivate() {
         for (command, target) in targets { command.removeTarget(target) }
         targets.removeAll()
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = false
+        center.pauseCommand.isEnabled = false
+        center.togglePlayPauseCommand.isEnabled = false
+        center.nextTrackCommand.isEnabled = false
+        center.previousTrackCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+        center.skipForwardCommand.isEnabled = false
+        center.changePlaybackPositionCommand.isEnabled = false
         artworkTask?.cancel()
         artwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

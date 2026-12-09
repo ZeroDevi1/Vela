@@ -220,11 +220,7 @@ final class PlayerSession {
             }
             guard !closed else { return }
             phase = .ready
-            if server?.isPrivate == true {
-                nowPlaying.deactivate()
-            } else {
-                nowPlaying.activate(controller: controller)
-            }
+            nowPlaying.activate(controller: controller)
             startLoop()
             scheduleOrientation(preferences.orientationOnEnter)
         } catch {
@@ -249,6 +245,9 @@ final class PlayerSession {
         nowPlaying.deactivate()
         controller.shutdown()
     }
+
+    /// 当前视频会话所属的私密服务器 ID；非私密服务器或外部地址为 nil。
+    var privateServerID: String? { server?.isPrivate == true ? server?.id : nil }
 
     /// 播放器窗口仍可见时，新起播的会话接管音频和系统控制。
     func yieldPlayback() {
@@ -360,11 +359,7 @@ final class PlayerSession {
             selectedSubtitleIndex = nil
         }
         if !options.startMuted, options.audioStreamIndex == nil { applyPreferredAudio(for: item, stream: stream) }
-        if server.isPrivate {
-            nowPlaying.deactivate()
-        } else {
-            nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
-        }
+        nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
 
         // 片段与下一集不阻塞起播。
         Task { [weak self] in
@@ -1571,18 +1566,16 @@ final class PlayerSession {
             )
         }
 
-        if server?.isPrivate != true {
-            let signature = "\(engine.status)|\(engine.rate)|\(Int(position / 15))"
-            if signature != lastNowPlayingSignature {
-                lastNowPlayingSignature = signature
-                nowPlaying.update(
-                    title: controller.source?.title ?? request.title,
-                    subtitle: controller.source?.subtitle,
-                    duration: engine.duration,
-                    position: position,
-                    rate: controller.isPlaying ? engine.rate : 0
-                )
-            }
+        let signature = "\(engine.status)|\(engine.rate)|\(Int(position / 15))"
+        if signature != lastNowPlayingSignature {
+            lastNowPlayingSignature = signature
+            nowPlaying.update(
+                title: controller.source?.title ?? request.title,
+                subtitle: controller.source?.subtitle,
+                duration: engine.duration,
+                position: position,
+                rate: controller.isPlaying ? engine.rate : 0
+            )
         }
     }
 
@@ -1732,9 +1725,14 @@ final class PlayerSession {
         }
         if preferences.backgroundAudio {
             controller.setVideoDetached(true)
-        } else if controller.isPlaying {
-            controller.engine.pause()
-            pausedForBackground = true
+        } else {
+            if controller.isPlaying {
+                controller.engine.pause()
+                pausedForBackground = true
+            }
+            // 未开启后台音频且未进入画中画时退后台即清空系统正在播放卡片，避免控制中心与锁屏残留。
+            nowPlaying.deactivate()
+            lastNowPlayingSignature = ""
         }
     }
 
@@ -1742,6 +1740,13 @@ final class PlayerSession {
         guard let preferences = app?.playerPreferences, !closed else { return }
         controller.setVideoDetached(false)
         if app?.pictureInPictureSession !== self { PlayerBrightness.enter(preferences) }
+        if !preferences.backgroundAudio && !controller.isPictureInPictureActive {
+            nowPlaying.activate(controller: controller)
+            lastNowPlayingSignature = ""
+            if let app, let item {
+                nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
+            }
+        }
         if pausedForBackground {
             pausedForBackground = false
             if preferences.resumeOnForeground { controller.engine.play() }

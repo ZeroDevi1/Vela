@@ -462,12 +462,21 @@ fun PlayerScreen(
     val activeSessionSnapshot by authRepository.observeActiveSession().collectAsState(
         initial = authRepository.getActiveSessionSnapshot()
     )
-    val isPrivateServer = remember(activeSessionSnapshot.savedServers, activeSessionSnapshot.activeServerId) {
-        activeSessionSnapshot.savedServers.firstOrNull { it.id == activeSessionSnapshot.activeServerId }?.isPrivate == true
+    val activeSavedServer = remember(activeSessionSnapshot.savedServers, activeSessionSnapshot.activeServerId) {
+        activeSessionSnapshot.savedServers.firstOrNull { it.id == activeSessionSnapshot.activeServerId }
+    }
+    val isPrivateServer = activeSavedServer?.isPrivate == true
+    val unlockedPrivateIds by com.vela.app.ui.components.privacy.PrivateServerSession.unlockedIds.collectAsState()
+    LaunchedEffect(activeSavedServer?.id, isPrivateServer, unlockedPrivateIds) {
+        val serverId = activeSavedServer?.id
+        if (isPrivateServer && !serverId.isNullOrBlank() && serverId !in unlockedPrivateIds) {
+            com.vela.app.playback.PlaybackMediaSession.stop(context)
+            onBackPressed?.invoke()
+        }
     }
 
     SystemMediaSessionEffect(
-        enabled = !isPrivateServer,
+        isPrivate = isPrivateServer,
         mediaId = mediaId,
         title = playerState.mediaTitle,
         subtitle = playerState.seasonEpisodeLabel?.takeIf { it.isNotBlank() }
