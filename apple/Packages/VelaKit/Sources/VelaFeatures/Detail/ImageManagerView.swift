@@ -301,8 +301,7 @@ struct ImageManagerView: View {
 
     private func imageURL(for image: ItemImageInfo, maxWidth: Int) -> URL? {
         guard let url = client?.imageURL(itemID: item.id, image: image, maxWidth: maxWidth) else { return nil }
-        if image.tag?.isEmpty == false { return url }
-        // 某些 Emby 版本不返回 ImageTag；重排后原索引的缓存不能继续使用。
+        // 排序、删除或替换后服务端可能保留相同 tag 或不返回 tag；始终附带刷新版本以绕过内存与磁盘缓存。
         return url.appending(queryItems: [URLQueryItem(name: "v", value: loadedRevision.uuidString)])
     }
 
@@ -391,12 +390,17 @@ private struct RemoteImagePicker: View {
     @State private var nextIndex: Int?
     @State private var loadingMore = false
     @State private var applying: String?
+    @State private var batchMode = false
+    @State private var selectedIDs: [String] = []
+    @State private var batchProgress: (current: Int, total: Int)?
     @State private var addedIDs: Set<String> = []
     @State private var notice: String?
     @State private var error: String?
     @State private var preview: ImagePreviewSelection?
     @State private var showsURLPrompt = false
     @State private var customURL = ""
+
+    private var isMutating: Bool { applying != nil || batchProgress != nil }
 
     private static let pageSize = 24
 
@@ -454,7 +458,7 @@ private struct RemoteImagePicker: View {
         VStack(spacing: 0) {
             filters
                 .padding()
-                .disabled(applying != nil)
+                .disabled(isMutating)
             if let notice {
                 Label(notice, systemImage: "checkmark.circle")
                     .font(.footnote)
@@ -477,6 +481,9 @@ private struct RemoteImagePicker: View {
                 .padding()
             }
             .id(request.query)
+            if batchMode && request.query.type.allowsMultiple {
+                batchDownloadBar
+            }
         }
         .navigationTitle("搜索图片")
         .toolbar {
@@ -485,7 +492,7 @@ private struct RemoteImagePicker: View {
                     customURL = ""
                     showsURLPrompt = true
                 }
-                .disabled(applying != nil)
+                .disabled(isMutating)
                 .help("通过图片链接添加到当前类型")
             }
         }
@@ -516,6 +523,8 @@ private struct RemoteImagePicker: View {
                 Picker("图片类型", selection: Binding(get: { request.query.type }, set: { type in
                     guard type != request.query.type else { return }
                     providers = []
+                    batchMode = false
+                    selectedIDs = []
                     search(Query(
                         type: type,
                         allLanguages: request.query.allLanguages,
@@ -580,15 +589,38 @@ private struct RemoteImagePicker: View {
             }
         case .loaded(let list):
             let type = request.query.type
-            HStack {
+            HStack(spacing: 8) {
                 Text(summaryText(loaded: list.count, total: totalCount))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
                 if type.allowsMultiple {
-                    Text("可连续添加多张")
+                    if batchMode {
+                        Button("全选") {
+                            let candidates = list.map(\.id).filter { !addedIDs.contains($0) }
+                            let pool = candidates.isEmpty ? list.map(\.id) : candidates
+                            for id in pool where !selectedIDs.contains(id) {
+                                selectedIDs.append(id)
+                            }
+                        }
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(.borderless)
+                        .disabled(isMutating)
+                        if !selectedIDs.isEmpty {
+                            Button("清空") { selectedIDs.removeAll() }
+                                .font(.caption)
+                                .buttonStyle(.borderless)
+                                .disabled(isMutating)
+                        }
+                    }
+                    Button(batchMode ? "取消选择" : "批量选择") {
+                        batchMode.toggle()
+                        if !batchMode { selectedIDs.removeAll() }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isMutating)
                 }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: type.minimumGridWidth), spacing: 12)], spacing: 14) {
@@ -603,7 +635,7 @@ private struct RemoteImagePicker: View {
                     if loadingMore { ProgressView() } else { Text("加载更多") }
                 }
                 .buttonStyle(.bordered)
-                .disabled(loadingMore || applying != nil)
+                .disabled(loadingMore || isMutating)
             }
         case .failed(let message):
             LoadFailureView(message: message) { search(request.query) }
@@ -623,18 +655,55 @@ private struct RemoteImagePicker: View {
         let fullURL = client?.remoteImageDisplayURL(image.url) ?? URL(string: image.url)
         let thumbnail = image.thumbnailURL.flatMap { client?.remoteImageDisplayURL($0) ?? URL(string: $0) } ?? fullURL
         let isAdded = addedIDs.contains(image.id)
+        let selectionOrder = batchMode ? selectedIDs.firstIndex(of: image.id).map { $0 + 1 } : nil
+        let isSelected = selectionOrder != nil
         return VStack(spacing: 6) {
             Button {
-                if let fullURL { preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail) }
+                if batchMode && type.allowsMultiple {
+                    toggleSelection(image.id)
+                } else if let fullURL {
+                    preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail)
+                }
             } label: {
                 Color.secondary.opacity(0.12)
                     .aspectRatio(type.aspectRatio(for: item.kind), contentMode: .fit)
                     .overlay { CachedImage(url: thumbnail, contentMode: .fit) { Image(systemName: "photo").foregroundStyle(.tertiary) } }
+                    .overlay(alignment: .topLeading) {
+                        if batchMode && type.allowsMultiple {
+                            ZStack {
+                                Circle()
+                                    .fill(isSelected ? Color.accentColor : Color.black.opacity(0.45))
+                                Circle()
+                                    .strokeBorder(.white.opacity(isSelected ? 0 : 0.85), lineWidth: 1.5)
+                                if let selectionOrder {
+                                    Text("\(selectionOrder)")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(.white)
+                                }
+                            }
+                            .frame(width: 24, height: 24)
+                            .padding(6)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if isAdded {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.white, Color.accentColor)
+                                .padding(6)
+                        }
+                    }
                     .clipShape(.rect(cornerRadius: 8))
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                        }
+                    }
             }
             .buttonStyle(.plain)
             .disabled(fullURL == nil)
-            .accessibilityLabel("预览\(type.title)")
+            .accessibilityLabel(batchMode ? "选择\(type.title)" : "预览\(type.title)")
 
             VStack(spacing: 2) {
                 if let provider = image.providerName, !provider.isEmpty {
@@ -657,22 +726,73 @@ private struct RemoteImagePicker: View {
                 }
             }
 
-            Button {
-                Task { await apply(image, type: type) }
-            } label: {
-                if applying == image.id {
-                    ProgressView().controlSize(.small)
-                } else if isAdded && type.allowsMultiple {
-                    Label("已添加", systemImage: "checkmark")
-                } else {
-                    Label(type.allowsMultiple ? "添加图片" : "使用此图", systemImage: "arrow.down")
+            if batchMode && type.allowsMultiple {
+                Button {
+                    toggleSelection(image.id)
+                } label: {
+                    Label(isSelected ? "已选 #\(selectionOrder ?? 0)" : "选择", systemImage: isSelected ? "checkmark" : "plus")
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(fullURL == nil)
+            } else {
+                Button {
+                    Task { await apply(image, type: type) }
+                } label: {
+                    if applying == image.id {
+                        ProgressView().controlSize(.small)
+                    } else if isAdded && type.allowsMultiple {
+                        Label("已添加", systemImage: "checkmark")
+                    } else {
+                        Label(type.allowsMultiple ? "添加图片" : "使用此图", systemImage: "arrow.down")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(fullURL == nil)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(fullURL == nil)
         }
-        .disabled(applying != nil)
+        .disabled(isMutating)
+    }
+
+    private var batchDownloadBar: some View {
+        let list = images.value ?? []
+        let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let targets = selectedIDs.compactMap { byID[$0] }
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                if let progress = batchProgress {
+                    ProgressView().controlSize(.small)
+                    Text("正在下载 \(progress.current) / \(progress.total)…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("已选 \(targets.count) 张")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    Task { await batchApply(targets, type: request.query.type) }
+                } label: {
+                    Label("批量下载 (\(targets.count))", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(targets.isEmpty || isMutating)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+    }
+
+    private func toggleSelection(_ id: String) {
+        if let index = selectedIDs.firstIndex(of: id) {
+            selectedIDs.remove(at: index)
+        } else {
+            selectedIDs.append(id)
+        }
     }
 
     private static func metadataLine(for image: RemoteImageInfo) -> String {
@@ -756,7 +876,7 @@ private struct RemoteImagePicker: View {
     }
 
     private func apply(_ image: RemoteImageInfo, type: ManagedImageType) async {
-        guard applying == nil, type == request.query.type else { return }
+        guard !isMutating, type == request.query.type else { return }
         guard let client else {
             error = "无法连接媒体服务器。"
             return
@@ -779,8 +899,46 @@ private struct RemoteImagePicker: View {
         }
     }
 
+    private func batchApply(_ targets: [RemoteImageInfo], type: ManagedImageType) async {
+        guard !isMutating, !targets.isEmpty, type == request.query.type else { return }
+        guard let client else {
+            error = "无法连接媒体服务器。"
+            return
+        }
+        error = nil
+        notice = nil
+        batchProgress = (1, targets.count)
+        defer { batchProgress = nil }
+        var succeeded = 0
+        var failed = 0
+        var lastError: String?
+        for (index, target) in targets.enumerated() {
+            batchProgress = (index + 1, targets.count)
+            do {
+                try await client.downloadRemoteImage(itemID: item.id, type: type.rawValue, image: target)
+                succeeded += 1
+                addedIDs.insert(target.id)
+                selectedIDs.removeAll { $0 == target.id }
+            } catch {
+                failed += 1
+                lastError = error.localizedDescription
+            }
+        }
+        if succeeded > 0 {
+            onApplied()
+        }
+        if succeeded > 0 && failed == 0 {
+            notice = "已批量下载 \(succeeded) 张\(type.title)，可继续选择或返回调整顺序。"
+        } else if succeeded > 0 && failed > 0 {
+            notice = "已下载 \(succeeded) 张\(type.title)，\(failed) 张失败（仍保留选中以便重试）。"
+            if let lastError { error = "部分下载失败：\(lastError)" }
+        } else if let lastError {
+            error = "批量下载失败：\(lastError)"
+        }
+    }
+
     private func applyCustomURL(_ rawURL: String, type: ManagedImageType) async {
-        guard applying == nil, let client else { return }
+        guard !isMutating, let client else { return }
         guard let parsed = URL(string: rawURL), parsed.scheme == "http" || parsed.scheme == "https" else {
             error = "请输入有效的 http 或 https 图片链接。"
             return

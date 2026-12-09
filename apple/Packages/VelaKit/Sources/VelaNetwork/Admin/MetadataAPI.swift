@@ -398,7 +398,7 @@ extension MediaServerClient {
     public func itemImages(itemID: String) async throws -> [ItemImageInfo] {
         try await httpClient.decode(
             [ItemImageInfo].self,
-            APIRequest("/Items/\(itemID)/Images", retriesOnConnectionLost: true),
+            APIRequest("/Items/\(itemID)/Images", retriesOnConnectionLost: true, ignoresCache: true),
             baseURL: baseURL, headers: requestHeaders
         )
     }

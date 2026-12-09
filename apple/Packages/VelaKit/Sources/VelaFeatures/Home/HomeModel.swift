@@ -71,6 +71,20 @@ final class HomeModel {
         hasLoaded && failures.isEmpty && featured.isEmpty && resume.isEmpty && nextUp.isEmpty && shelves.allSatisfy(\.items.isEmpty)
     }
 
+    /// 切换服务器时立即清空上一台服务器的轮播与分区状态，避免加载期间或新服无图时残留旧服海报。
+    func reset() {
+        genreShelves = [:]
+        featured = []
+        resume = []
+        resumeTotal = 0
+        nextUp = []
+        nextUpTotal = 0
+        libraries = []
+        shelves = []
+        failures = [:]
+        hasLoaded = false
+    }
+
     func load(client: MediaServerClient, mergeVersions: Bool = true) async {
         genreShelves = [:]
         async let featuredTask = capture {

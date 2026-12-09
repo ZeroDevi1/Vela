@@ -201,14 +201,17 @@ class MediaRepository(private val context: Context) {
             baseUrl = config.serverUrl, accessToken = token, serverType = config.serverType,
             storageDir = context.filesDir, timeoutConfig = config.timeoutConfig
         )
-        val accountKey = AuthRepositoryProvider.getInstance(context).getActiveSessionSnapshot().activeServerId
+        val snapshot = AuthRepositoryProvider.getInstance(context).getActiveSessionSnapshot()
+        val accountKey = snapshot.activeServerId
             ?: AuthSessionIds.buildServerId(config.serverUrl, config.userId)
+        val isPrivate = snapshot.savedServers.firstOrNull { it.id == accountKey }?.isPrivate == true
         return LibraryMediaSession(
             accountKey = accountKey, baseUrl = config.serverUrl, userId = config.userId,
             serverType = config.serverType, accessToken = token, deviceId = NetworkModule.getClientDeviceId(), api = api,
             requestHeaders = mapOf("Authorization" to com.vela.data.model.AuthHeaderDto.fromServerType(
                 config.serverType, NetworkModule.getClientDeviceId(), DataModuleConfig.CLIENT_VERSION, token
-            ).asHeaderValue())
+            ).asHeaderValue()),
+            isPrivate = isPrivate
         )
     }
 
@@ -1068,14 +1071,28 @@ class MediaRepository(private val context: Context) {
     suspend fun getItemImages(itemId: String): Result<List<com.vela.data.model.ItemImageInfo>> =
         remoteMetadataCall("load item images") { api -> api.getItemImages(itemId) }.map { it.orEmpty() }
 
+    /**
+     * 调整同类型图片顺序；跨多位移动时按相邻位置逐步交换，确保 Jellyfin（交换语义）与 Emby（插入移动语义）结果一致。
+     */
     suspend fun updateItemImageIndex(
         itemId: String,
         imageType: String,
         imageIndex: Int,
         newIndex: Int
-    ): Result<Unit> = remoteMetadataCall("reorder images") { api ->
-        api.updateItemImageIndex(itemId, imageType, imageIndex, newIndex)
-    }.map { }
+    ): Result<Unit> {
+        if (imageIndex == newIndex) return Result.success(Unit)
+        val step = if (newIndex > imageIndex) 1 else -1
+        var current = imageIndex
+        while (current != newIndex) {
+            val next = current + step
+            val stepResult = remoteMetadataCall("reorder images") { api ->
+                api.updateItemImageIndex(itemId, imageType, current, next)
+            }.map { }
+            if (stepResult.isFailure) return stepResult
+            current = next
+        }
+        return Result.success(Unit)
+    }
 
     suspend fun deleteItemImage(itemId: String, imageType: String, imageIndex: Int?): Result<Unit> =
         remoteMetadataCall("delete image") { api -> api.deleteItemImage(itemId, imageType, imageIndex) }.map { }

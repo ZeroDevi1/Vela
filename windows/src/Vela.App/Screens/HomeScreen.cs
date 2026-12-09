@@ -17,6 +17,7 @@ internal sealed class HomeScreen : Screen
     private HomeContent? _content;
     private string? _error;
     private bool _loading;
+    private string? _loadedServerKey;
     private HomeCategory _category = HomeCategory.Home;
     /// <summary>分类 → 风格分区；切换到该分类时才加载。null 值表示加载失败，原因在 <see cref="_genreErrors"/>。</summary>
     private readonly Dictionary<HomeCategory, IReadOnlyList<GenreShelf>> _genres = [];
@@ -31,10 +32,19 @@ internal sealed class HomeScreen : Screen
     private Border? _ambientGlow;
     private Windows.UI.Color? _ambientTone;
 
+    private string? CurrentServerKey() =>
+        App.Servers.ActiveServer is { } server ? $"{server.Id}|{server.ActiveLineId}" : null;
+
     public override void Appeared()
     {
         App.Network.PropertyChanged += OnNetworkChanged;
         App.Downloads.PropertyChanged += OnDownloadsChanged;
+        App.Servers.PropertyChanged += OnServersChanged;
+        var currentKey = CurrentServerKey();
+        if (_loadedServerKey is not null && _loadedServerKey != currentKey)
+        {
+            ResetForServerChange();
+        }
         if (_content is null && !_loading && App.Network.IsOnline) _ = LoadAsync();
     }
 
@@ -42,7 +52,29 @@ internal sealed class HomeScreen : Screen
     {
         App.Network.PropertyChanged -= OnNetworkChanged;
         App.Downloads.PropertyChanged -= OnDownloadsChanged;
+        App.Servers.PropertyChanged -= OnServersChanged;
         _loadSource?.Cancel();
+    }
+
+    private void OnServersChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        var currentKey = CurrentServerKey();
+        if (_loadedServerKey == currentKey) return;
+        ResetForServerChange();
+        if (App.Network.IsOnline) _ = LoadAsync();
+    }
+
+    private void ResetForServerChange()
+    {
+        _loadSource?.Cancel();
+        _loading = false;
+        _content = null;
+        _error = null;
+        _ambientTone = null;
+        _genres.Clear();
+        _genreErrors.Clear();
+        _loadedServerKey = CurrentServerKey();
+        Refresh();
     }
 
     private void OnNetworkChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -79,13 +111,15 @@ internal sealed class HomeScreen : Screen
         }
         _loadSource?.Cancel();
         var source = _loadSource = new CancellationTokenSource();
+        var expectedKey = CurrentServerKey();
+        _loadedServerKey = expectedKey;
         _loading = true;
         _error = null;
         Refresh();
         try
         {
             var content = await HomeLoader.LoadAsync(client, source.Token, App.LibraryPreferences.MergeVersions);
-            if (source.IsCancellationRequested) return;
+            if (source.IsCancellationRequested || CurrentServerKey() != expectedKey) return;
             _content = content;
             _genres.Clear();
             _genreErrors.Clear();

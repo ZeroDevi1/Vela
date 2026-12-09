@@ -17,6 +17,7 @@ struct HomeView: View {
     @Environment(\.playMedia) private var playMedia
     @State private var model = HomeModel()
     @State private var heroAmbientTone: Color?
+    @State private var loadedServerKey: String?
     @State private var resolvingPlayItemID: String?
     #if os(iOS)
     @State private var isAddingServer = false
@@ -64,6 +65,7 @@ struct HomeView: View {
                             onPlay: { item in Task { await playFeatured(item) } },
                             onOpen: { item in history?.push(item) }
                         )
+                        .id("\(app.servers.activeServer?.id ?? "")|\(app.servers.activeServer?.baseURL.absoluteString ?? "")")
                         #if os(macOS)
                         .padding(.top, VelaTheme.Spacing.s)
                         #else
@@ -122,14 +124,23 @@ struct HomeView: View {
             .navigationDestination(for: LibraryRoute.self) { LibraryItemsView(library: $0.library, initialSort: $0.initialSort, mixedContentView: app.libraryPreferences.mixedContentView) }
             .navigationDestination(for: GenreRoute.self) { GenreItemsView(route: $0) }
             .detailDestinations()
-            .refreshableLoad { await load() }
-            .task(id: HomeLoadKey(server: app.servers.activeServer?.baseURL, mergeVersions: prefs.mergeVersions)) { await load() }
-            .task(id: TaskKey(category: category, server: app.servers.activeServer?.baseURL, mergeVersions: prefs.mergeVersions)) {
+            .refreshableLoad { await load(resetIfServerChanged: false) }
+            .task(id: HomeLoadKey(
+                serverID: app.servers.activeServer?.id,
+                server: app.servers.activeServer?.baseURL,
+                mergeVersions: prefs.mergeVersions
+            )) { await load(resetIfServerChanged: true) }
+            .task(id: TaskKey(
+                category: category,
+                serverID: app.servers.activeServer?.id,
+                server: app.servers.activeServer?.baseURL,
+                mergeVersions: prefs.mergeVersions
+            )) {
                 guard let client = app.activeClient else { return }
                 await model.loadGenres(category, client: client, mergeVersions: prefs.mergeVersions)
             }
             #if DEBUG
-            .task(id: app.servers.activeServer?.baseURL) { await openDebugLaunchItem() }
+            .task(id: app.servers.activeServer?.id) { await openDebugLaunchItem() }
             #endif
         }
     }
@@ -149,12 +160,14 @@ struct HomeView: View {
     #endif
 
     private struct HomeLoadKey: Hashable {
+        var serverID: String?
         var server: URL?
         var mergeVersions: Bool
     }
 
     private struct TaskKey: Hashable {
         var category: HomeModel.Category
+        var serverID: String?
         var server: URL?
         var mergeVersions: Bool
     }
@@ -347,7 +360,15 @@ struct HomeView: View {
         return minutes >= 60 ? "剩余 \(minutes / 60) 小时 \(minutes % 60) 分钟" : "剩余 \(minutes) 分钟"
     }
 
-    private func load() async {
+    private func load(resetIfServerChanged: Bool = false) async {
+        let currentKey = "\(app.servers.activeServer?.id ?? "")|\(app.servers.activeServer?.baseURL.absoluteString ?? "")"
+        if resetIfServerChanged && loadedServerKey != currentKey {
+            loadedServerKey = currentKey
+            model.reset()
+            heroAmbientTone = nil
+        } else if loadedServerKey == nil {
+            loadedServerKey = currentKey
+        }
         guard let client = app.activeClient else { return }
         await model.load(client: client, mergeVersions: prefs.mergeVersions)
         prefetchInitialArtwork()
@@ -597,7 +618,7 @@ private struct HomeCarousel: View {
                 PageDots(count: items.count, current: visible?.index ?? 0, adaptiveTint: true)
             }
         }
-        .task(id: currentItem?.id) {
+        .task(id: "\(currentItem?.serverID ?? "")|\(currentItem?.id ?? "")") {
             guard let item = currentItem else { return }
             let usePoster = !layout.isWide && (isPad || style == .poster)
             let url = app.imageURL(for: item, kind: usePoster ? .primary : .backdrop, maxWidth: 200)

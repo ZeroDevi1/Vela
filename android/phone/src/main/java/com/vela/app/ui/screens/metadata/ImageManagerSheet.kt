@@ -73,6 +73,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -171,6 +172,7 @@ fun ImageManagerSheet(
     var reloadKey by remember { mutableIntStateOf(0) }
     var imageRevision by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     var busy by remember { mutableStateOf(false) }
+    var batchProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var pendingDelete by remember { mutableStateOf<ItemImageInfo?>(null) }
     var pendingReorder by remember { mutableStateOf<PendingReorder?>(null) }
     var choosingUploadType by remember { mutableStateOf(false) }
@@ -233,6 +235,52 @@ fun ImageManagerSheet(
                 onSuccess = { updatedMessage },
                 onFailure = { failedTemplate.replace("%s", it.message.orEmpty()) }
             ))
+        }
+    }
+
+    fun batchDownload(
+        type: RemoteImageType,
+        targets: List<RemoteImageInfo>,
+        onItemSucceeded: (RemoteImageInfo) -> Unit
+    ) {
+        if (busy || targets.isEmpty()) return
+        busy = true
+        batchProgress = 1 to targets.size
+        scope.launch {
+            var succeeded = 0
+            var failed = 0
+            var lastError: Throwable? = null
+            try {
+                targets.forEachIndexed { index, target ->
+                    batchProgress = (index + 1) to targets.size
+                    val outcome = mediaRepository.downloadRemoteImage(itemId, type, target)
+                    if (outcome.isSuccess) {
+                        succeeded++
+                        target.url?.takeIf { it.isNotBlank() }?.let { url ->
+                            downloadedUrls = downloadedUrls + url
+                        }
+                        onItemSucceeded(target)
+                    } else {
+                        failed++
+                        lastError = outcome.exceptionOrNull()
+                    }
+                }
+                if (succeeded > 0) {
+                    UserDataRefreshSignals.notifyUserDataChanged(itemId)
+                    reloadImages()
+                    imageRevision = SystemClock.elapsedRealtime()
+                }
+            } finally {
+                batchProgress = null
+                busy = false
+            }
+            val message = when {
+                succeeded > 0 && failed == 0 -> context.getString(R.string.metadata_images_batch_done, succeeded)
+                succeeded > 0 && failed > 0 -> context.getString(R.string.metadata_images_batch_partial, succeeded, failed)
+                else -> failedTemplate.replace("%s", lastError?.message.orEmpty())
+            }
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(message)
         }
     }
 
@@ -324,6 +372,7 @@ fun ImageManagerSheet(
                         downloadedUrls = downloadedUrls,
                         mediaRepository = mediaRepository,
                         applying = busy,
+                        batchProgress = batchProgress,
                         onApply = { type, image ->
                             mutate(
                                 keepBrowseOnSuccess = type.isMultiImage,
@@ -335,6 +384,9 @@ fun ImageManagerSheet(
                             ) {
                                 mediaRepository.downloadRemoteImage(itemId, type, image)
                             }
+                        },
+                        onBatchApply = { type, targets, onItemSucceeded ->
+                            batchDownload(type, targets, onItemSucceeded)
                         }
                     )
                 }
@@ -684,7 +736,10 @@ private fun CurrentImagesPage(
             }
         }
         val backdropIndexes = backdrops.mapIndexed { idx, info -> info.imageIndex ?: idx }
-        itemsIndexed(backdrops, key = { index, image -> "bd:${image.imageIndex ?: index}:${image.path}" }) { position, image ->
+        itemsIndexed(
+            backdrops,
+            key = { index, image -> "bd:$index:${image.imageIndex}:${image.imageTag.orEmpty()}:${image.path.orEmpty()}" }
+        ) { position, image ->
             val currentIndex = backdropIndexes[position]
             val canReorder = backdrops.size > 1
             CurrentImageCard(
@@ -736,7 +791,10 @@ private fun CurrentImagesPage(
                 }
             }
             val screenshotIndexes = screenshots.mapIndexed { idx, info -> info.imageIndex ?: idx }
-            itemsIndexed(screenshots, key = { index, image -> "ss:${image.imageIndex ?: index}:${image.path}" }) { position, image ->
+            itemsIndexed(
+                screenshots,
+                key = { index, image -> "ss:$index:${image.imageIndex}:${image.imageTag.orEmpty()}:${image.path.orEmpty()}" }
+            ) { position, image ->
                 val currentIndex = screenshotIndexes[position]
                 val canReorder = screenshots.size > 1
                 CurrentImageCard(
@@ -827,8 +885,8 @@ private fun rememberManagedImageUrl(
         itemId, image.apiPath, width = width, quality = if (width > 480) 95 else 85,
         imageTag = image.imageTag, mediaRepository = mediaRepository
     ) ?: return null
-    // Emby 的图片清单可能没有 tag。排序或替换后，同一索引需要用新 URL 读取。
-    return if (!image.imageTag.isNullOrBlank()) url else remember(url, imageRevision) {
+    // 排序、删除或替换后服务端可能保留相同 tag 或不返回 tag；始终附带本地版本号以绕过 Coil 内存与磁盘缓存。
+    return remember(url, imageRevision) {
         Uri.parse(url).buildUpon().appendQueryParameter("velaImageRevision", imageRevision.toString()).build().toString()
     }
 }
@@ -973,7 +1031,9 @@ private fun RemoteImagesPage(
     downloadedUrls: Set<String>,
     mediaRepository: MediaRepository,
     applying: Boolean,
-    onApply: (RemoteImageType, RemoteImageInfo) -> Unit
+    batchProgress: Pair<Int, Int>?,
+    onApply: (RemoteImageType, RemoteImageInfo) -> Unit,
+    onBatchApply: (RemoteImageType, List<RemoteImageInfo>, (RemoteImageInfo) -> Unit) -> Unit
 ) {
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
     var imageType by remember(initialType) { mutableStateOf(initialType) }
@@ -989,6 +1049,8 @@ private fun RemoteImagesPage(
     var retry by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<RemoteImageInfo?>(null) }
     var fullscreenIndex by remember { mutableStateOf<Int?>(null) }
+    var batchMode by remember(imageType) { mutableStateOf(false) }
+    val selectedUrls = remember(imageType) { mutableStateListOf<String>() }
     val gridState = rememberLazyGridState()
 
     val providers = remember(providerInfos, resultProviders, imageType) {
@@ -1120,68 +1182,198 @@ private fun RemoteImagesPage(
         }
 
         val totalCount = result?.totalRecordCount?.takeIf { it > 0 }
-        if (totalCount != null && allImages.isNotEmpty()) {
-            Text(
-                text = stringResource(R.string.metadata_images_total_count, totalCount),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-            )
-        }
-
-        when {
-            loading && result == null -> CenteredBox { CircularProgressIndicator() }
-            error != null && result == null -> CenteredBox {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    StatusText(errorText(requireNotNull(error)))
-                    TextButton(onClick = { retry++ }) { Text(stringResource(R.string.image_action_retry)) }
-                }
-            }
-            filteredImages.isEmpty() && !hasMore -> CenteredBox { StatusText(stringResource(R.string.metadata_images_empty)) }
-            else -> LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(imageType.minCellWidth(landscape)),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
+        val showBatchControls = imageType.isMultiImage && filteredImages.isNotEmpty()
+        if ((totalCount != null && allImages.isNotEmpty()) || showBatchControls) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                itemsIndexed(
-                    items = filteredImages,
-                    key = { index, image -> "${image.providerName}:${image.url}#$index" },
-                    contentType = { _, _ -> imageType }
-                ) { index, image ->
-                    RemoteImageCell(
-                        image = image,
-                        mediaRepository = mediaRepository,
-                        aspect = imageType.gridAspect,
-                        fitContent = imageType == RemoteImageType.Logo,
-                        downloaded = image.url != null && image.url in downloadedUrls,
-                        enabled = !applying,
-                        onClick = { pending = image },
-                        onQuickDownload = { onApply(imageType, image) },
-                        onFullscreen = { fullscreenIndex = index }
+                if (totalCount != null && allImages.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.metadata_images_total_count, totalCount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
-                if (hasMore) {
-                    item(key = "loadMore", span = { GridItemSpan(maxLineSpan) }) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            error?.let { StatusText(errorText(it)) }
-                            if (loading) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                            } else {
-                                TextButton(
-                                    enabled = !applying,
-                                    onClick = {
-                                        loading = true
-                                        if (error != null) retry++ else loadIndex = nextIndex
-                                    }
-                                ) {
-                                    Text(stringResource(
-                                        if (error != null) R.string.image_action_retry else R.string.metadata_images_load_more
-                                    ))
+                if (showBatchControls) {
+                    if (batchMode) {
+                        TextButton(
+                            enabled = !applying,
+                            onClick = {
+                                val candidates = filteredImages.mapNotNull { it.url?.takeIf(String::isNotBlank) }
+                                    .filter { it !in downloadedUrls }
+                                val pool = candidates.ifEmpty { filteredImages.mapNotNull { it.url?.takeIf(String::isNotBlank) } }
+                                pool.forEach { url ->
+                                    if (url !in selectedUrls) selectedUrls.add(url)
                                 }
                             }
+                        ) {
+                            Text(stringResource(R.string.metadata_images_select_all))
+                        }
+                        if (selectedUrls.isNotEmpty()) {
+                            TextButton(
+                                enabled = !applying,
+                                onClick = { selectedUrls.clear() }
+                            ) {
+                                Text(stringResource(R.string.metadata_images_clear_selection))
+                            }
+                        }
+                    }
+                    FilterChip(
+                        selected = batchMode,
+                        enabled = !applying,
+                        onClick = {
+                            batchMode = !batchMode
+                            if (!batchMode) selectedUrls.clear()
+                        },
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (batchMode) R.string.metadata_images_batch_cancel else R.string.metadata_images_batch_select
+                                )
+                            )
+                        }
+                    )
+                }
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                loading && result == null -> CenteredBox { CircularProgressIndicator() }
+                error != null && result == null -> CenteredBox {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        StatusText(errorText(requireNotNull(error)))
+                        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.image_action_retry)) }
+                    }
+                }
+                filteredImages.isEmpty() && !hasMore -> CenteredBox { StatusText(stringResource(R.string.metadata_images_empty)) }
+                else -> LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(imageType.minCellWidth(landscape)),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = if (batchMode) 128.dp else 88.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(
+                        items = filteredImages,
+                        key = { index, image -> "${image.providerName}:${image.url}#$index" },
+                        contentType = { _, _ -> imageType }
+                    ) { index, image ->
+                        val imageUrl = image.url?.takeIf { it.isNotBlank() }
+                        val selectionOrder = if (batchMode && imageUrl != null) {
+                            selectedUrls.indexOf(imageUrl).takeIf { it >= 0 }?.plus(1)
+                        } else {
+                            null
+                        }
+                        RemoteImageCell(
+                            image = image,
+                            mediaRepository = mediaRepository,
+                            aspect = imageType.gridAspect,
+                            fitContent = imageType == RemoteImageType.Logo,
+                            downloaded = imageUrl != null && imageUrl in downloadedUrls,
+                            batchMode = batchMode,
+                            selectionOrder = selectionOrder,
+                            enabled = !applying,
+                            onClick = {
+                                if (batchMode) {
+                                    if (imageUrl != null) {
+                                        if (imageUrl in selectedUrls) selectedUrls.remove(imageUrl)
+                                        else selectedUrls.add(imageUrl)
+                                    }
+                                } else {
+                                    pending = image
+                                }
+                            },
+                            onQuickDownload = { onApply(imageType, image) },
+                            onFullscreen = { fullscreenIndex = index }
+                        )
+                    }
+                    if (hasMore) {
+                        item(key = "loadMore", span = { GridItemSpan(maxLineSpan) }) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                error?.let { StatusText(errorText(it)) }
+                                if (loading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                } else {
+                                    TextButton(
+                                        enabled = !applying,
+                                        onClick = {
+                                            loading = true
+                                            if (error != null) retry++ else loadIndex = nextIndex
+                                        }
+                                    ) {
+                                        Text(stringResource(
+                                            if (error != null) R.string.image_action_retry else R.string.metadata_images_load_more
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (batchMode && imageType.isMultiImage) {
+                val imageByUrl = remember(allImages) {
+                    allImages.mapNotNull { img -> img.url?.takeIf(String::isNotBlank)?.let { it to img } }.toMap()
+                }
+                val selectedTargets = selectedUrls.mapNotNull { imageByUrl[it] }
+                Surface(
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        if (batchProgress != null) {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = stringResource(
+                                    R.string.metadata_images_batch_downloading,
+                                    batchProgress.first,
+                                    batchProgress.second
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = stringResource(R.string.metadata_images_selected_count, selectedTargets.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Button(
+                            enabled = !applying && selectedTargets.isNotEmpty(),
+                            onClick = {
+                                onBatchApply(imageType, selectedTargets) { succeeded ->
+                                    succeeded.url?.let { selectedUrls.remove(it) }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.metadata_images_batch_download, selectedTargets.size))
                         }
                     }
                 }
@@ -1314,11 +1506,14 @@ private fun RemoteImageCell(
     aspect: Float,
     fitContent: Boolean,
     downloaded: Boolean,
+    batchMode: Boolean,
+    selectionOrder: Int?,
     enabled: Boolean,
     onClick: () -> Unit,
     onQuickDownload: () -> Unit,
     onFullscreen: () -> Unit
 ) {
+    val isSelected = selectionOrder != null
     Column {
         Box(
             modifier = Modifier
@@ -1327,8 +1522,12 @@ private fun RemoteImageCell(
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                 .border(
-                    width = if (downloaded) 2.dp else 1.dp,
-                    color = if (downloaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                    width = if (isSelected || downloaded) 2.dp else 1.dp,
+                    color = when {
+                        isSelected -> MaterialTheme.colorScheme.primary
+                        downloaded -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    },
                     shape = RoundedCornerShape(12.dp)
                 )
                 .clickable(enabled = enabled, onClick = onClick)
@@ -1342,6 +1541,36 @@ private fun RemoteImageCell(
                     .fillMaxSize()
                     .padding(if (fitContent) 8.dp else 0.dp)
             )
+            if (batchMode) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(24.dp)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            shape = CircleShape
+                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (selectionOrder != null) {
+                            Text(
+                                text = selectionOrder.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                }
+            }
             if (downloaded) {
                 Surface(
                     shape = CircleShape,
@@ -1381,20 +1610,22 @@ private fun RemoteImageCell(
                             .size(16.dp)
                     )
                 }
-                Surface(
-                    onClick = onQuickDownload,
-                    enabled = enabled,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Download,
-                        contentDescription = stringResource(R.string.metadata_images_download),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier
-                            .padding(6.dp)
-                            .size(16.dp)
-                    )
+                if (!batchMode) {
+                    Surface(
+                        onClick = onQuickDownload,
+                        enabled = enabled,
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = stringResource(R.string.metadata_images_download),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .padding(6.dp)
+                                .size(16.dp)
+                        )
+                    }
                 }
             }
         }

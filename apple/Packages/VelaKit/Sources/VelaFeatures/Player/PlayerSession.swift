@@ -220,7 +220,11 @@ final class PlayerSession {
             }
             guard !closed else { return }
             phase = .ready
-            nowPlaying.activate(controller: controller)
+            if server?.isPrivate == true {
+                nowPlaying.deactivate()
+            } else {
+                nowPlaying.activate(controller: controller)
+            }
             startLoop()
             scheduleOrientation(preferences.orientationOnEnter)
         } catch {
@@ -356,7 +360,11 @@ final class PlayerSession {
             selectedSubtitleIndex = nil
         }
         if !options.startMuted, options.audioStreamIndex == nil { applyPreferredAudio(for: item, stream: stream) }
-        nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
+        if server.isPrivate {
+            nowPlaying.deactivate()
+        } else {
+            nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
+        }
 
         // 片段与下一集不阻塞起播。
         Task { [weak self] in
@@ -1563,16 +1571,18 @@ final class PlayerSession {
             )
         }
 
-        let signature = "\(engine.status)|\(engine.rate)|\(Int(position / 15))"
-        if signature != lastNowPlayingSignature {
-            lastNowPlayingSignature = signature
-            nowPlaying.update(
-                title: controller.source?.title ?? request.title,
-                subtitle: controller.source?.subtitle,
-                duration: engine.duration,
-                position: position,
-                rate: controller.isPlaying ? engine.rate : 0
-            )
+        if server?.isPrivate != true {
+            let signature = "\(engine.status)|\(engine.rate)|\(Int(position / 15))"
+            if signature != lastNowPlayingSignature {
+                lastNowPlayingSignature = signature
+                nowPlaying.update(
+                    title: controller.source?.title ?? request.title,
+                    subtitle: controller.source?.subtitle,
+                    duration: engine.duration,
+                    position: position,
+                    rate: controller.isPlaying ? engine.rate : 0
+                )
+            }
         }
     }
 

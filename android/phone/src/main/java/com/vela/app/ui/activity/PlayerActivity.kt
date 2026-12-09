@@ -110,12 +110,22 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
      * 先暂停并上报停止，解码器释放留给 ViewModel.onCleared，在退出转场结束后进行。
      */
     override fun finish() {
-        if (!isFinishing) playerViewModel.prepareExit()
+        if (!isFinishing) {
+            playerViewModel.prepareExit()
+            com.vela.app.playback.PlaybackMediaSession.stop(this)
+        }
         super.finish()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             @Suppress("DEPRECATION")
             overridePendingTransition(R.anim.player_hold, R.anim.player_fade_out)
         }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) {
+            com.vela.app.playback.PlaybackMediaSession.stop(this)
+        }
+        super.onDestroy()
     }
 
     private fun applyEdgeToEdgeSystemBars() {

@@ -3,6 +3,7 @@ package com.vela.app.ui.screens.auth
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.vela.app.playback.PlaybackMediaSession
 import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
@@ -55,6 +56,7 @@ class ServerSwitchViewModel(application: Application) : AndroidViewModel(applica
 
             switchResult.fold(
                 onSuccess = {
+                    PlaybackMediaSession.stop(getApplication())
                     mediaRepository.clearPersistedHomeSnapshot()
                     CachedData.clearAllCache()
                     _uiState.value = ServerSwitchUiState()

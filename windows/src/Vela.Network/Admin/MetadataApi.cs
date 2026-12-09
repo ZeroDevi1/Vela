@@ -283,31 +283,53 @@ public sealed partial class MediaServerClient
         return result.Images ?? [];
     }
 
-    /// <summary>让服务器下载远程图片并设为该类型的图片（背景图为追加）。</summary>
+    /// <summary>让服务器下载远程图片并设为该类型的图片（背景图 / 剧照为追加）。</summary>
     public Task DownloadRemoteImageAsync(string itemId, string type, RemoteImageInfo image, CancellationToken cancellationToken = default)
     {
         var query = new List<QueryItem> { Q("Type", type), Q("ImageUrl", image.Url) };
         if (image.ProviderName is not null) query.Add(Q("ProviderName", image.ProviderName));
+        var body = Kind == MediaServerKind.Emby ? "{}"u8.ToArray() : null;
         return _http.DataAsync(
-            new ApiRequest($"/Items/{itemId}/RemoteImages/Download") { Method = HttpMethod.Post, Query = query, Timeout = TimeSpan.FromSeconds(60) },
+            new ApiRequest($"/Items/{itemId}/RemoteImages/Download") { Method = HttpMethod.Post, Query = query, Body = body, Timeout = TimeSpan.FromSeconds(90) },
             BaseUrl, Headers, cancellationToken);
     }
 
-    /// <param name="index">多张同类图片（背景图）中的序号；null 为该类型的唯一一张。</param>
+    /// <param name="index">多张同类图片（背景图 / 剧照）中的序号；null 为该类型的唯一一张。</param>
     public Task DeleteImageAsync(string itemId, string type, int? index, CancellationToken cancellationToken = default) =>
         SendAsync(HttpMethod.Delete, index is { } value ? $"/Items/{itemId}/Images/{type}/{value}" : $"/Items/{itemId}/Images/{type}", [], cancellationToken);
+
+    /// <summary>调整同类型图片的服务器索引。</summary>
+    public Task UpdateImageIndexAsync(string itemId, string type, int index, int newIndex, CancellationToken cancellationToken = default) =>
+        _http.DataAsync(
+            new ApiRequest($"/Items/{itemId}/Images/{type}/{index}/Index")
+            {
+                Method = HttpMethod.Post, Query = [Q("NewIndex", newIndex)]
+            },
+            BaseUrl, Headers, cancellationToken);
+
+    /// <summary>将图片从 <paramref name="fromIndex"/> 移动到 <paramref name="toIndex"/>，逐步相邻交换以兼容 Jellyfin 与 Emby。</summary>
+    public async Task MoveImageAsync(string itemId, string type, int fromIndex, int toIndex, CancellationToken cancellationToken = default)
+    {
+        if (fromIndex == toIndex) return;
+        var step = toIndex > fromIndex ? 1 : -1;
+        for (var current = fromIndex; current != toIndex; current += step)
+        {
+            await UpdateImageIndexAsync(itemId, type, current, current + step, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>管理员从服务器永久删除条目及其关联媒体文件。</summary>
     public Task DeleteItemAsync(string itemId, CancellationToken cancellationToken = default) =>
         SendAsync(HttpMethod.Delete, $"/Items/{itemId}", [], cancellationToken);
 
-    /// <summary>图片地址（带 tag 以绕过缓存）。</summary>
-    public Uri ImageUrl(string itemId, ItemImageInfo image, int maxWidth)
+    /// <summary>图片地址（带 tag 与可选刷新版本号以绕过缓存）。</summary>
+    public Uri ImageUrl(string itemId, ItemImageInfo image, int maxWidth, string? cacheBust = null)
     {
         var path = $"/Items/{itemId}/Images/{image.Type}";
-        if (image.Index is { } index && image.Type == "Backdrop") path += $"/{index}";
+        if (image.Index is { } index && (image.Type == "Backdrop" || image.Type == "Screenshot")) path += $"/{index}";
         var query = new List<QueryItem> { Q("maxWidth", maxWidth) };
         if (image.Tag is not null) query.Add(Q("tag", image.Tag));
+        if (!string.IsNullOrEmpty(cacheBust)) query.Add(Q("v", cacheBust));
         return HttpApiClient.MakeUrl(BaseUrl, path, query);
     }
 

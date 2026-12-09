@@ -33,7 +33,8 @@ class LibraryMediaSession internal constructor(
     override val requestHeaders: Map<String, String>,
     private val accessToken: String,
     private val deviceId: String,
-    private val api: MediaServerApi
+    private val api: MediaServerApi,
+    override val isPrivate: Boolean = false
 ) : BrowsableMediaSession {
     /** 当前账户会话内的文件夹封面候选；空列表表示没有可用子项，随会话释放。 */
     private val folderArtwork = ConcurrentHashMap<String, List<BaseItemDto>>()

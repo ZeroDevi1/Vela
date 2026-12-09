@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.vela.app.playback.PlaybackMediaSession
 import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepositoryProvider
@@ -261,6 +262,7 @@ internal fun ServerPrivacyGate(
                     scope.launch {
                         unlocking = true
                         try {
+                            PlaybackMediaSession.stop(context)
                             mediaRepository.clearPersistedHomeSnapshot()
                             CachedData.clearAllCache()
                             repository.switchServer(server.id).onFailure { error = it.message }

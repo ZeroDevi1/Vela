@@ -61,6 +61,7 @@ import com.vela.app.player.vr.VrLayoutParser
 import com.vela.app.player.vr.VrMotionTracker
 import com.vela.data.model.AudioTranscodeMode
 import com.vela.data.model.BaseItemDto
+import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.player.core.SkippableSegmentType
 import com.vela.player.core.findActiveSkippableSegment
@@ -457,7 +458,16 @@ fun PlayerScreen(
         viewModel.seekTo(segment.seekToMs)
     }
 
+    val authRepository = remember(context) { AuthRepositoryProvider.getInstance(context) }
+    val activeSessionSnapshot by authRepository.observeActiveSession().collectAsState(
+        initial = authRepository.getActiveSessionSnapshot()
+    )
+    val isPrivateServer = remember(activeSessionSnapshot.savedServers, activeSessionSnapshot.activeServerId) {
+        activeSessionSnapshot.savedServers.firstOrNull { it.id == activeSessionSnapshot.activeServerId }?.isPrivate == true
+    }
+
     SystemMediaSessionEffect(
+        enabled = !isPrivateServer,
         mediaId = mediaId,
         title = playerState.mediaTitle,
         subtitle = playerState.seasonEpisodeLabel?.takeIf { it.isNotBlank() }

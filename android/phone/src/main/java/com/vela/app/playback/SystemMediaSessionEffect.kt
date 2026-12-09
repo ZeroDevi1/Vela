@@ -11,6 +11,7 @@ import kotlinx.coroutines.isActive
 
 @Composable
 fun SystemMediaSessionEffect(
+    enabled: Boolean = true,
     mediaId: String?,
     title: String,
     subtitle: String?,
@@ -46,15 +47,22 @@ fun SystemMediaSessionEffect(
         }
     }
 
-    DisposableEffect(Unit) {
-        PlaybackMediaSession.attach(context, controller)
-        onDispose {
-            PlaybackMediaSession.detach(context, controller)
+    DisposableEffect(enabled) {
+        if (enabled) {
+            PlaybackMediaSession.attach(context, controller)
+            onDispose {
+                PlaybackMediaSession.detach(context, controller)
+            }
+        } else {
+            PlaybackMediaSession.stop(context)
+            onDispose {
+                PlaybackMediaSession.stop(context)
+            }
         }
     }
 
     fun publish() {
-        if (title.isBlank()) return
+        if (!enabled || title.isBlank()) return
         PlaybackMediaSession.update(
             context = context,
             mediaId = mediaId,
@@ -69,13 +77,17 @@ fun SystemMediaSessionEffect(
         )
     }
 
-    LaunchedEffect(mediaId, title, subtitle, durationMs, playing, playbackSpeed, artworkUrl, canSkip) {
-        publish()
+    LaunchedEffect(enabled, mediaId, title, subtitle, durationMs, playing, playbackSpeed, artworkUrl, canSkip) {
+        if (!enabled) {
+            PlaybackMediaSession.stop(context)
+        } else {
+            publish()
+        }
     }
 
     // 系统 MediaSession 已根据 playbackSpeed 自动推算进度，低频校准即可，避免每秒跨 Binder 刷通知与封面图。
-    LaunchedEffect(playing, mediaId, title, playbackSpeed) {
-        if (!playing || title.isBlank()) return@LaunchedEffect
+    LaunchedEffect(enabled, playing, mediaId, title, playbackSpeed) {
+        if (!enabled || !playing || title.isBlank()) return@LaunchedEffect
         while (isActive) {
             delay(15_000)
             PlaybackMediaSession.syncPosition(

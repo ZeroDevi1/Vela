@@ -22,8 +22,8 @@ public sealed partial class MainWindow : Window
     private AppTab _selectedTab = AppTab.Home;
     /// <summary>侧边栏数量请求的取消源；切换服务器或标签时取消上一次。</summary>
     private CancellationTokenSource? _countsSource;
-    /// <summary>上一次同步时的当前服务器 id，用于识别服务器切换。</summary>
-    private string? _lastServerId;
+    /// <summary>上一次同步时的当前服务器与线路标识，用于识别服务器或线路切换。</summary>
+    private string? _lastServerSessionKey;
     /// <summary>搜索标签的根页面；首次搜索时创建。标题栏搜索框的输入转交给它。</summary>
     private SearchScreen? _searchScreen;
     /// <summary>上一次为服务器按钮登记的可点区域（物理像素）；未登记时为默认值。</summary>
@@ -144,10 +144,13 @@ public sealed partial class MainWindow : Window
         PersistenceErrorText.Text = servers.PersistenceError is { } error ? $"服务器列表读取或保存失败：{error}" : "";
         PersistenceErrorText.Visibility = servers.PersistenceError is null ? Visibility.Collapsed : Visibility.Visible;
 
-        // 切换服务器后，依赖服务器内容的标签从根页面重新开始：旧服务器的页面与导航栈不带到新服务器。
-        if (_lastServerId != servers.ActiveServer?.Id)
+        // 切换服务器或线路后，依赖服务器内容的标签从根页面重新开始：旧服务器的页面、轮播与导航栈不带到新会话。
+        var serverSessionKey = servers.ActiveServer is { } activeServer
+            ? $"{activeServer.Id}|{activeServer.ActiveLineId}"
+            : null;
+        if (_lastServerSessionKey != serverSessionKey)
         {
-            _lastServerId = servers.ActiveServer?.Id;
+            _lastServerSessionKey = serverSessionKey;
             foreach (var tab in _histories.Keys.Where(tab => tab.RequiresServerAccess()).ToList())
             {
                 TabHost.Children.Remove(_histories[tab].Frame);

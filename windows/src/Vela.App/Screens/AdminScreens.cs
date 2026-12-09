@@ -568,16 +568,21 @@ internal sealed class IdentifyScreen(MediaItem item, Action onChange) : FormScre
     }
 }
 
-/// <summary>图片管理：按类型列出现有图片（可删除），并可从元数据提供方选择新的图片（背景图为追加）。</summary>
+/// <summary>图片管理：按类型列出现有图片（支持删除与多图重排），并可从元数据提供方单张或批量下载图片。</summary>
 internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : FormScreen
 {
     /// <summary>可替换的图片类型（与 macOS / Android 相同）。</summary>
-    internal static readonly (string Type, string Title)[] Types = [("Primary", "海报"), ("Backdrop", "背景"), ("Logo", "标志"), ("Thumb", "缩略图"), ("Banner", "横幅")];
+    internal static readonly (string Type, string Title)[] Types =
+        [("Primary", "海报"), ("Backdrop", "背景"), ("Screenshot", "剧照"), ("Logo", "标志"), ("Thumb", "缩略图"), ("Banner", "横幅")];
 
     private IReadOnlyList<ItemImageInfo>? _images;
     private bool _stale = true;
+    /// <summary>每次刷新递增，附带到预览 URL 以绕过缓存，保证重排/替换后立即看到新顺序。</summary>
+    private long _revision;
 
     public override string Title => "图片";
+
+    private static bool IsMultiImage(string type) => type is "Backdrop" or "Screenshot";
 
     public override void Appeared()
     {
@@ -592,6 +597,7 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
         try
         {
             _images = await client.ItemImagesAsync(item.Id);
+            _revision++;
             Error = null;
         }
         catch (ApiException error)
@@ -605,36 +611,78 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
     {
         if (_images is not { } images) return Page(Error is { } error ? Message("", "无法读取图片", error) : Loading());
         var client = App.Client(item.ServerId);
+        var showScreenshots = client?.Kind == MediaServerKind.Emby || images.Any(image => image.Type == "Screenshot");
         var groups = new List<UIElement?> { ErrorText() };
+        var cacheBust = _revision.ToString();
         foreach (var (type, title) in Types)
         {
-            var current = images.Where(image => image.Type == type).ToList();
+            if (type == "Screenshot" && !showScreenshots) continue;
+            var multi = IsMultiImage(type);
+            var current = images
+                .Where(image => image.Type == type)
+                .OrderBy(image => image.Index ?? int.MaxValue)
+                .ToList();
+            var groupIndexes = current.Select((img, idx) => img.Index ?? idx).ToList();
             var rows = new List<UIElement?>();
-            foreach (var image in current)
+            for (var position = 0; position < current.Count; position++)
             {
-                var preview = new RemoteImage("") { Source = client?.ImageUrl(item.Id, image, 300), DecodePixelWidth = 300, Width = 120, Height = 70, Stretch = Stretch.Uniform };
+                var image = current[position];
+                var currentIndex = groupIndexes[position];
+                var preview = new RemoteImage("")
+                {
+                    Source = client?.ImageUrl(item.Id, image, 300, cacheBust),
+                    DecodePixelWidth = 300, Width = 120, Height = 70, Stretch = Stretch.Uniform
+                };
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS };
+                row.Children.Add(preview);
+
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+                if (multi)
+                {
+                    var orderText = position == 0 && type == "Backdrop" ? $"第 {position + 1} 张 · 首图" : $"第 {position + 1} 张";
+                    info.Children.Add(new TextBlock { Text = orderText, Style = VelaStyles.BodyStrong });
+                }
+                if (image.Width is { } width && image.Height is { } height)
+                {
+                    info.Children.Add(new TextBlock { Text = $"{width}×{height}", Style = VelaStyles.CaptionSecondary });
+                }
+                row.Children.Add(info);
+
+                if (multi && current.Count > 1)
+                {
+                    if (position > 0)
+                    {
+                        var firstTarget = groupIndexes[0];
+                        row.Children.Add(MoveButton("", "设为首图", () => MoveAsync(client, type, currentIndex, firstTarget)));
+                        var prevTarget = groupIndexes[position - 1];
+                        row.Children.Add(MoveButton("", "上移", () => MoveAsync(client, type, currentIndex, prevTarget)));
+                    }
+                    if (position + 1 < current.Count)
+                    {
+                        var nextTarget = groupIndexes[position + 1];
+                        row.Children.Add(MoveButton("", "下移", () => MoveAsync(client, type, currentIndex, nextTarget)));
+                    }
+                }
+
                 var delete = new Button { Content = new FontIcon { Glyph = "", FontSize = 14 }, Style = VelaStyles.IconButton };
                 AutomationProperties.SetName(delete, $"删除这张{title}");
+                ToolTipService.SetToolTip(delete, "删除");
                 delete.Click += async (_, _) =>
                 {
                     if (await Confirmation.AskAsync(App, XamlRoot, "删除这张图片？", null, "删除") != ContentDialogResult.Primary) return;
                     await RunAsync(async () =>
                     {
                         if (client is null) return;
-                        await client.DeleteImageAsync(item.Id, image.Type, image.Type == "Backdrop" ? image.Index : null);
+                        await client.DeleteImageAsync(item.Id, image.Type, multi ? image.Index : null);
                         onChange();
                         _stale = true;
                         await LoadAsync();
                     });
                 };
-                var size = image.Width is { } width && image.Height is { } height ? $"{width}×{height}" : "";
-                rows.Add(new StackPanel
-                {
-                    Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM,
-                    Children = { preview, new TextBlock { Text = size, Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center }, delete }
-                });
+                row.Children.Add(delete);
+                rows.Add(row);
             }
-            var label = current.Count == 0 ? $"选择{title}" : type == "Backdrop" ? $"添加{title}" : $"更换{title}";
+            var label = current.Count == 0 ? $"选择{title}" : multi ? $"搜索 / 批量添加{title}" : $"更换{title}";
             var pick = new Button { Content = label };
             pick.Click += (_, _) =>
             {
@@ -646,9 +694,28 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
         }
         return Page([.. groups]);
     }
+
+    private Button MoveButton(string glyph, string label, Func<Task> action)
+    {
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 14 }, Style = VelaStyles.IconButton };
+        AutomationProperties.SetName(button, label);
+        ToolTipService.SetToolTip(button, label);
+        button.Click += (_, _) => _ = action();
+        return button;
+    }
+
+    private Task MoveAsync(MediaServerClient? client, string type, int fromIndex, int toIndex) =>
+        RunAsync(async () =>
+        {
+            if (client is null || fromIndex == toIndex) return;
+            await client.MoveImageAsync(item.Id, type, fromIndex, toIndex);
+            onChange();
+            _stale = true;
+            await LoadAsync();
+        });
 }
 
-/// <summary>从元数据提供方选择图片；选中后让服务器下载并设为该类型的图片，然后返回。</summary>
+/// <summary>从元数据提供方选择图片；单图类型选中即替换返回，多图类型（背景 / 剧照）支持连续添加与批量下载。</summary>
 internal sealed class RemoteImagePickerScreen(MediaItem item, string type, string title, Action onApplied) : FormScreen
 {
     private IReadOnlyList<RemoteImageInfo>? _images;
@@ -656,6 +723,14 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
     private bool _loading;
     /// <summary>正在应用的图片地址；期间不能再选。</summary>
     private string? _applying;
+    private bool _batchMode;
+    private readonly List<string> _selectedUrls = [];
+    private readonly HashSet<string> _downloadedUrls = [];
+    private (int Current, int Total)? _batchProgress;
+    private string? _notice;
+
+    private bool AllowMultiple => type is "Backdrop" or "Screenshot";
+    private bool IsMutating => _applying is not null || _batchProgress is not null;
 
     public override string Title => $"选择{title}";
 
@@ -669,7 +744,9 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
         if (App.Client(item.ServerId) is not { } client) return;
         _loading = true;
         _images = null;
+        _selectedUrls.Clear();
         Error = null;
+        _notice = null;
         Refresh();
         try
         {
@@ -685,12 +762,86 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
 
     protected override UIElement Build()
     {
-        var languages = new ToggleSwitch { Header = "显示全部语言", IsOn = _allLanguages, IsEnabled = !_loading };
+        var languages = new ToggleSwitch { Header = "显示全部语言", IsOn = _allLanguages, IsEnabled = !_loading && !IsMutating };
         languages.Toggled += (_, _) =>
         {
             _allLanguages = languages.IsOn;
             _ = LoadAsync();
         };
+
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM };
+        controls.Children.Add(languages);
+        if (AllowMultiple && _images is { Count: > 0 } loadedImages)
+        {
+            var batchToggle = new Button
+            {
+                Content = _batchMode ? "取消选择" : "批量选择",
+                IsEnabled = !IsMutating,
+                VerticalAlignment = VerticalAlignment.Bottom
+            };
+            batchToggle.Click += (_, _) =>
+            {
+                _batchMode = !_batchMode;
+                if (!_batchMode) _selectedUrls.Clear();
+                Refresh();
+            };
+            controls.Children.Add(batchToggle);
+
+            if (_batchMode)
+            {
+                var selectAll = new Button
+                {
+                    Content = "全选",
+                    IsEnabled = !IsMutating,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
+                selectAll.Click += (_, _) =>
+                {
+                    var candidates = loadedImages.Select(img => img.Url).Where(u => !_downloadedUrls.Contains(u)).ToList();
+                    var pool = candidates.Count > 0 ? candidates : loadedImages.Select(img => img.Url).ToList();
+                    foreach (var url in pool)
+                    {
+                        if (!_selectedUrls.Contains(url)) _selectedUrls.Add(url);
+                    }
+                    Refresh();
+                };
+                controls.Children.Add(selectAll);
+
+                if (_selectedUrls.Count > 0)
+                {
+                    var clearBtn = new Button
+                    {
+                        Content = "清空",
+                        IsEnabled = !IsMutating,
+                        VerticalAlignment = VerticalAlignment.Bottom
+                    };
+                    clearBtn.Click += (_, _) =>
+                    {
+                        _selectedUrls.Clear();
+                        Refresh();
+                    };
+                    controls.Children.Add(clearBtn);
+                }
+
+                var selectedCount = _selectedUrls.Count;
+                var batchDownload = new Button
+                {
+                    Content = _batchProgress is { } progress
+                        ? $"正在下载 {progress.Current} / {progress.Total}…"
+                        : $"批量下载 ({selectedCount})",
+                    Style = VelaStyles.AccentButton,
+                    IsEnabled = !IsMutating && selectedCount > 0,
+                    VerticalAlignment = VerticalAlignment.Bottom
+                };
+                batchDownload.Click += (_, _) => _ = BatchApplyAsync();
+                controls.Children.Add(batchDownload);
+            }
+        }
+
+        UIElement? noticeBar = _notice is { } notice
+            ? new InfoBar { Severity = InfoBarSeverity.Success, IsOpen = true, IsClosable = false, Message = notice }
+            : null;
+
         UIElement content;
         if (_images is not { } images) content = Error is { } error ? Message("", "加载失败", error) : Loading();
         else if (images.Count == 0) content = Message("", "没有可用的图片");
@@ -706,39 +857,162 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
                     Source = Uri.TryCreate(image.ThumbnailUrl ?? image.Url, UriKind.Absolute, out var url) ? url : null, DecodePixelWidth = (int)width * 2,
                     Width = width, Height = poster ? width * 1.5 : width * 9 / 16, CornerRadius = new CornerRadius(VelaTheme.ControlRadius)
                 };
+                var selectedIdx = _batchMode ? _selectedUrls.IndexOf(image.Url) : -1;
+                var isSelected = selectedIdx >= 0;
+                var isDownloaded = _downloadedUrls.Contains(image.Url);
+
+                var thumbFrame = new Grid { Width = width, Height = poster ? width * 1.5 : width * 9 / 16 };
+                thumbFrame.Children.Add(picture);
+                if (isSelected || isDownloaded)
+                {
+                    thumbFrame.Children.Add(new Border
+                    {
+                        BorderThickness = new Thickness(2),
+                        CornerRadius = new CornerRadius(VelaTheme.ControlRadius),
+                        BorderBrush = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
+                        IsHitTestVisible = false
+                    });
+                }
+                if (_batchMode && AllowMultiple)
+                {
+                    var badge = new Border
+                    {
+                        Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
+                        HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(6),
+                        Background = isSelected
+                            ? (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"]
+                            : new SolidColorBrush(Windows.UI.Color.FromArgb(0x99, 0x00, 0x00, 0x00)),
+                        BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.White),
+                        BorderThickness = new Thickness(isSelected ? 0 : 1.5),
+                        Child = isSelected
+                            ? new TextBlock
+                            {
+                                Text = (selectedIdx + 1).ToString(),
+                                Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+                                FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                            }
+                            : null
+                    };
+                    thumbFrame.Children.Add(badge);
+                }
+                if (isDownloaded)
+                {
+                    thumbFrame.Children.Add(new Border
+                    {
+                        Width = 22, Height = 22, CornerRadius = new CornerRadius(11),
+                        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment.Top,
+                        Margin = new Thickness(6),
+                        Background = (Brush)Application.Current.Resources["AccentFillColorDefaultBrush"],
+                        Child = new FontIcon { Glyph = "", FontSize = 11, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) }
+                    });
+                }
+
                 var caption = string.Join(" · ", ((string?[])[image.ProviderName, image.Language, image.Width is { } pixels ? $"{pixels}px" : null]).Where(part => part is not null));
                 var button = new Button
                 {
-                    Style = VelaStyles.SubtleButton, Padding = new Thickness(0), IsEnabled = _applying is null,
-                    Content = new StackPanel { Spacing = 4, Children = { picture, VelaStyles.SingleLine(caption, VelaStyles.CaptionSecondary) } }
+                    Style = VelaStyles.SubtleButton, Padding = new Thickness(0), IsEnabled = !IsMutating,
+                    Content = new StackPanel { Spacing = 4, Children = { thumbFrame, VelaStyles.SingleLine(caption, VelaStyles.CaptionSecondary) } }
                 };
-                AutomationProperties.SetName(button, $"使用这张{title}：{caption}");
-                button.Click += (_, _) => _ = ApplyAsync(image);
+                AutomationProperties.SetName(button, _batchMode ? $"选择这张{title}：{caption}" : $"使用这张{title}：{caption}");
+                button.Click += (_, _) =>
+                {
+                    if (_batchMode && AllowMultiple)
+                    {
+                        if (!_selectedUrls.Remove(image.Url)) _selectedUrls.Add(image.Url);
+                        Refresh();
+                    }
+                    else
+                    {
+                        _ = ApplyAsync(image);
+                    }
+                };
                 grid.Children.Add(button);
             }
             content = grid;
         }
-        return Page(Group(title, double.PositiveInfinity, languages, ErrorText(), _applying is null ? null : new ProgressRing { IsActive = true, Width = 20, Height = 20 }, content));
+        return Page(Group(title, double.PositiveInfinity, controls, noticeBar, ErrorText(), IsMutating ? new ProgressRing { IsActive = true, Width = 20, Height = 20 } : null, content));
     }
 
     private async Task ApplyAsync(RemoteImageInfo image)
     {
-        if (App.Client(item.ServerId) is not { } client) return;
+        if (IsMutating || App.Client(item.ServerId) is not { } client) return;
         _applying = image.Url;
         Error = null;
+        _notice = null;
         Refresh();
         try
         {
             await client.DownloadRemoteImageAsync(item.Id, type, image);
             onApplied();
-            Context.History.Back();
-            return;
+            if (AllowMultiple)
+            {
+                _downloadedUrls.Add(image.Url);
+                _notice = $"已添加一张{title}，可继续选择或返回调整顺序。";
+            }
+            else
+            {
+                Context.History.Back();
+                return;
+            }
         }
         catch (ApiException error)
         {
             Error = $"设置失败：{error.Message}";
         }
         _applying = null;
+        Refresh();
+    }
+
+    private async Task BatchApplyAsync()
+    {
+        if (IsMutating || _selectedUrls.Count == 0 || _images is null || App.Client(item.ServerId) is not { } client) return;
+        var byUrl = _images.GroupBy(img => img.Url).ToDictionary(g => g.Key, g => g.First());
+        var targets = _selectedUrls.Where(byUrl.ContainsKey).Select(url => byUrl[url]).ToList();
+        if (targets.Count == 0) return;
+
+        Error = null;
+        _notice = null;
+        _batchProgress = (1, targets.Count);
+        Refresh();
+
+        var succeeded = 0;
+        var failed = 0;
+        string? lastError = null;
+        for (var i = 0; i < targets.Count; i++)
+        {
+            _batchProgress = (i + 1, targets.Count);
+            Refresh();
+            var target = targets[i];
+            try
+            {
+                await client.DownloadRemoteImageAsync(item.Id, type, target);
+                succeeded++;
+                _downloadedUrls.Add(target.Url);
+                _selectedUrls.Remove(target.Url);
+            }
+            catch (ApiException error)
+            {
+                failed++;
+                lastError = error.Message;
+            }
+        }
+
+        _batchProgress = null;
+        if (succeeded > 0) onApplied();
+        if (succeeded > 0 && failed == 0)
+        {
+            _notice = $"已批量下载 {succeeded} 张{title}，可继续选择或返回调整顺序。";
+        }
+        else if (succeeded > 0 && failed > 0)
+        {
+            _notice = $"已下载 {succeeded} 张{title}，{failed} 张失败（仍保留选中以便重试）。";
+            if (lastError is not null) Error = $"部分下载失败：{lastError}";
+        }
+        else if (lastError is not null)
+        {
+            Error = $"批量下载失败：{lastError}";
+        }
         Refresh();
     }
 }

@@ -117,6 +117,11 @@ public sealed partial class PlayerSession : ObservableObject
         _ticker.Tick += (_, _) => CrashLog.Guard(Tick);
     }
 
+    /// <summary>当前播放条目是否来自私密服务器；私密内容不写入系统 SMTC 媒体卡片与锁屏预览。</summary>
+    public bool IsPrivate =>
+        _server?.IsPrivate == true ||
+        (_request.ServerId is { } serverId && _model.Servers.Servers.FirstOrDefault(server => server.Id == serverId)?.IsPrivate == true);
+
     /// <summary>mpv 是否可用（「切换内核」菜单据此决定是否显示 mpv）。</summary>
     public bool MpvAvailable => !_mpvUnavailable;
 

@@ -32,10 +32,17 @@ internal sealed class NowPlaying : IDisposable
         _dispatcher = dispatcher;
         _carrier.CommandManager.IsEnabled = false;
         _controls = _carrier.SystemMediaTransportControls;
-        _controls.IsEnabled = true;
-        _controls.IsPlayEnabled = true;
-        _controls.IsPauseEnabled = true;
         _controls.ButtonPressed += OnButtonPressed;
+        if (_session.IsPrivate)
+        {
+            ClearSmtc();
+        }
+        else
+        {
+            _controls.IsEnabled = true;
+            _controls.IsPlayEnabled = true;
+            _controls.IsPauseEnabled = true;
+        }
     }
 
     /// <summary>按会话当前状态同步；状态未变化时不做任何事。可高频调用。</summary>
@@ -51,6 +58,23 @@ internal sealed class NowPlaying : IDisposable
             _ => MediaPlaybackStatus.Stopped
         };
         SetDisplayActive(status == MediaPlaybackStatus.Playing);
+
+        if (_session.IsPrivate)
+        {
+            if (_published is not null || _controls.IsEnabled)
+            {
+                _published = null;
+                ClearSmtc();
+            }
+            return;
+        }
+
+        if (!_controls.IsEnabled)
+        {
+            _controls.IsEnabled = true;
+            _controls.IsPlayEnabled = true;
+            _controls.IsPauseEnabled = true;
+        }
 
         var snapshot = (_session.Title, _session.Subtitle, status, _session.PreviousItem is not null, _session.NextItem is not null);
         if (snapshot == _published) return;
@@ -101,13 +125,21 @@ internal sealed class NowPlaying : IDisposable
         else _display.RequestRelease();
     }
 
+    private void ClearSmtc()
+    {
+        _controls.DisplayUpdater.ClearAll();
+        _controls.DisplayUpdater.Update();
+        _controls.PlaybackStatus = MediaPlaybackStatus.Closed;
+        _controls.IsEnabled = false;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
         SetDisplayActive(false);
         _controls.ButtonPressed -= OnButtonPressed;
-        _controls.IsEnabled = false;
+        ClearSmtc();
         _carrier.Dispose();
     }
 }

@@ -187,19 +187,23 @@ fun FeatureTab(
     val authRepository = remember { AuthRepositoryProvider.getInstance(context) }
     val preferences = remember { Preferences(context) }
     val userFallback = stringResource(R.string.settings_unknown_user)
-    var persistedHomeSnapshot by remember {
-        mutableStateOf<PersistedHomeSnapshot?>(mediaRepository.getPersistedHomeSnapshot())
-    }
     val sessionSnapshot by authRepository.observeActiveSession().collectAsState(
-        initial = ActiveSessionSnapshot(
-            serverName = null,
-            serverUrl = null,
-            serverType = null,
-            username = null,
-            savedServers = emptyList(),
-            activeServerId = null
-        )
+        initial = authRepository.getActiveSessionSnapshot()
     )
+    val resolvedActiveServerId = activeServerId ?: sessionSnapshot.activeServerId
+    val serverSessionKey = remember(resolvedActiveServerId, sessionSnapshot.serverUrl, sessionSnapshot.username) {
+        "${resolvedActiveServerId.orEmpty()}|${sessionSnapshot.serverUrl?.trimEnd('/').orEmpty()}|${sessionSnapshot.username.orEmpty()}"
+    }
+    var persistedHomeSnapshot by remember(serverSessionKey) {
+        mutableStateOf<PersistedHomeSnapshot?>(
+            mediaRepository.getPersistedHomeSnapshot()?.takeIf { snapshot ->
+                val expectedUrl = sessionSnapshot.serverUrl?.trimEnd('/')
+                val snapshotUrl = snapshot.serverUrl?.trimEnd('/')
+                (expectedUrl == null || snapshotUrl == expectedUrl) &&
+                    (sessionSnapshot.username == null || snapshot.username == sessionSnapshot.username)
+            }
+        )
+    }
     val currentUsername = sessionSnapshot.username ?: persistedHomeSnapshot?.username
     val currentServerUrl = sessionSnapshot.serverUrl ?: persistedHomeSnapshot?.serverUrl
     val activeSavedServer = remember(sessionSnapshot.savedServers, sessionSnapshot.activeServerId) {
@@ -220,6 +224,7 @@ fun FeatureTab(
     val isPosterStyle = !isWideScreen && carouselStyle == Preferences.FEATURE_CAROUSEL_STYLE_POSTER
     var resolvingPlayItemId by remember { mutableStateOf<String?>(null) }
     val featuredRowState = remember(
+        serverSessionKey,
         selectedCategory,
         carouselHeight,
         carouselStyle,
@@ -230,9 +235,9 @@ fun FeatureTab(
         lazyListState = featuredRowState,
         snapPosition = SnapPosition.Center
     )
-    val imageCacheByItemId = remember(isPosterStyle) { mutableStateMapOf<String, FeatureCardImages>() }
-    val preloadedItemIds = remember(isPosterStyle) { mutableStateListOf<String>() }
-    var stableFeaturedItems by remember(selectedCategory, isPosterStyle) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
+    val imageCacheByItemId = remember(serverSessionKey, isPosterStyle) { mutableStateMapOf<String, FeatureCardImages>() }
+    val preloadedItemIds = remember(serverSessionKey, isPosterStyle) { mutableStateListOf<String>() }
+    var stableFeaturedItems by remember(serverSessionKey, selectedCategory, isPosterStyle) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     val metadataQualifiedFeaturedItems = remember(featuredItems, isPosterStyle) {
         derivedStateOf {
             if (isPosterStyle) {
@@ -256,26 +261,29 @@ fun FeatureTab(
     ) {
         derivedStateOf {
             val targetItems = metadataQualifiedFeaturedItems.value
-            if (targetItems.isEmpty()) return@derivedStateOf stableFeaturedItems
+            if (targetItems.isEmpty()) return@derivedStateOf emptyList()
             if (stableFeaturedItems.isEmpty()) return@derivedStateOf targetItems
 
-            val stableSize = stableFeaturedItems.size
-            buildList(stableSize) {
-                for (i in 0 until stableSize) {
-                    val target = targetItems.getOrNull(i)
-                    if (target != null && target.id.orEmpty() in preloadedItemIds && i != visibleRealIndex) {
+            val targetSize = targetItems.size
+            buildList(targetSize) {
+                for (i in 0 until targetSize) {
+                    val target = targetItems[i]
+                    val fallback = stableFeaturedItems.getOrNull(i)
+                    if (fallback == null || (target.id.orEmpty() in preloadedItemIds && i != visibleRealIndex)) {
                         add(target)
                     } else {
-                        add(stableFeaturedItems[i])
+                        add(fallback)
                     }
                 }
             }
         }
     }
 
-    LaunchedEffect(metadataQualifiedFeaturedItems.value, preloadedItemIds.size) {
+    LaunchedEffect(serverSessionKey, metadataQualifiedFeaturedItems.value, preloadedItemIds.size) {
         val targetItems = metadataQualifiedFeaturedItems.value
-        if (targetItems.isNotEmpty() && targetItems.all { it.id.orEmpty() in preloadedItemIds }) {
+        if (targetItems.isEmpty()) {
+            stableFeaturedItems = emptyList()
+        } else if (targetItems.all { it.id.orEmpty() in preloadedItemIds }) {
             stableFeaturedItems = targetItems
         }
     }
@@ -297,7 +305,7 @@ fun FeatureTab(
     val infiniteStartIndex = remember(featuredKeys) {
         if (featuredKeys.isEmpty()) 0 else (Int.MAX_VALUE / 2) - ((Int.MAX_VALUE / 2) % featuredKeys.size)
     }
-    var autoScroll by rememberSaveable(selectedCategory, carouselHeight) { mutableStateOf(false) }
+    var autoScroll by rememberSaveable(serverSessionKey, selectedCategory, carouselHeight) { mutableStateOf(false) }
     var isAutoScrolling by remember { mutableStateOf(false) }
     val autoplayTrailersEnabled by preferences.autoplayTrailersEnabled()
         .collectAsState(initial = preferences.isAutoplayTrailersEnabled())
@@ -310,6 +318,7 @@ fun FeatureTab(
     var isTrailerPlaying by remember { mutableStateOf(false) }
     var trailerPlaybackCompleted by remember { mutableStateOf(false) }
     var hasSeededCarousel by remember(
+        serverSessionKey,
         selectedCategory,
         carouselHeight,
         carouselStyle,
@@ -416,7 +425,7 @@ fun FeatureTab(
         hasSeededCarousel = true
     }
 
-    LaunchedEffect(metadataQualifiedFeaturedItems.value, isPosterStyle) {
+    LaunchedEffect(serverSessionKey, metadataQualifiedFeaturedItems.value, isPosterStyle) {
         if (metadataQualifiedFeaturedItems.value.isEmpty()) return@LaunchedEffect
 
         val imageLoader = context.imageLoader
@@ -432,6 +441,7 @@ fun FeatureTab(
                 val artTag = item.imageTagFor(imageType = artImageType, targetItemId = itemId)
                 val logoTag = item.imageTagFor(imageType = "Logo", targetItemId = itemId)
                 val versionKey = listOfNotNull(
+                    serverSessionKey,
                     artImageType,
                     artTag,
                     logoTag
@@ -478,42 +488,40 @@ fun FeatureTab(
                         )
                     }
 
-                    var artLoaded = lowArtUrl.isNullOrBlank()
                     if (!lowArtUrl.isNullOrBlank()) {
-                        val result = imageLoader.execute(
-                            ImageRequest.Builder(context)
-                                .data(lowArtUrl)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .networkCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(false)
-                                .allowHardware(true)
-                                .allowRgb565(true)
-                                .build()
-                        )
-                        artLoaded = result is SuccessResult
-                    }
-
-                    var logoLoaded = isPosterStyle || logoUrl.isNullOrBlank()
-                    if (!logoUrl.isNullOrBlank()) {
-                        val result = imageLoader.execute(
-                            ImageRequest.Builder(context)
-                                .data(logoUrl)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .networkCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(false)
-                                .allowHardware(true)
-                                .allowRgb565(true)
-                                .build()
-                        )
-                        if (!isPosterStyle) {
-                            logoLoaded = result is SuccessResult
+                        runCatching {
+                            imageLoader.execute(
+                                ImageRequest.Builder(context)
+                                    .data(lowArtUrl)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .networkCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
+                                    .allowHardware(true)
+                                    .allowRgb565(true)
+                                    .build()
+                            )
                         }
                     }
 
-                    if (artLoaded && logoLoaded) {
-                        withContext(Dispatchers.Main) {
+                    if (!logoUrl.isNullOrBlank()) {
+                        runCatching {
+                            imageLoader.execute(
+                                ImageRequest.Builder(context)
+                                    .data(logoUrl)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .networkCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
+                                    .allowHardware(true)
+                                    .allowRgb565(true)
+                                    .build()
+                            )
+                        }
+                    }
+
+                    withContext(Dispatchers.Main) {
+                        if (itemId !in preloadedItemIds) {
                             preloadedItemIds.add(itemId)
                         }
                     }

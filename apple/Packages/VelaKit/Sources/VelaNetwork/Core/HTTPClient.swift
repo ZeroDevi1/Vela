@@ -57,6 +57,8 @@ public struct APIRequest: Sendable {
     /// 复用已失效的 HTTP/1.1 Keep-Alive 连接时，`URLSession` 不会自动重试 POST 并直接抛出 `networkConnectionLost`。
     /// 开启后若请求在 5 秒内立即遇到连接断开，自动用新连接重试一次。
     public var retriesOnConnectionLost: Bool
+    /// 跳过本地 URLCache，确保高频变更接口（如图片管理列表）每次都读取服务端最新结果。
+    public var ignoresCache: Bool
 
     public init(
         _ path: String,
@@ -65,7 +67,8 @@ public struct APIRequest: Sendable {
         body: Data? = nil,
         timeout: TimeInterval = HTTPClient.defaultRequestTimeout,
         reportsTransportFailure: Bool = true,
-        retriesOnConnectionLost: Bool = false
+        retriesOnConnectionLost: Bool = false,
+        ignoresCache: Bool = false
     ) {
         self.method = method
         self.path = path
@@ -74,6 +77,7 @@ public struct APIRequest: Sendable {
         self.timeout = timeout
         self.reportsTransportFailure = reportsTransportFailure
         self.retriesOnConnectionLost = retriesOnConnectionLost
+        self.ignoresCache = ignoresCache
     }
 
     public static func post(_ path: String, json: some Encodable & Sendable, query: [URLQueryItem] = []) throws -> APIRequest {
@@ -108,6 +112,9 @@ public struct HTTPClient: Sendable {
     ) async throws -> (Data, HTTPURLResponse) {
         let url = try Self.makeURL(baseURL: baseURL, path: request.path, query: request.query)
         var urlRequest = URLRequest(url: url, timeoutInterval: request.timeout)
+        if request.ignoresCache {
+            urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
+        }
         urlRequest.httpMethod = request.method.rawValue
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body = request.body {

@@ -10,6 +10,7 @@ interface MusicMediaSession {
     val accountKey: String
     val baseUrl: String
     val requestHeaders: Map<String, String>
+    val isPrivate: Boolean get() = false
 
     fun audioSource(item: BaseItemDto, transcode: Boolean = false): LibraryAudioSource
     suspend fun lyrics(item: BaseItemDto): List<LyricLine>

@@ -59,22 +59,26 @@ object PlaybackMediaSession {
 
     fun attach(context: Context, controller: Controller) {
         this.controller = controller
-        val app = context.applicationContext
-        if (session == null) {
-            session = MediaSessionCompat(app, "VelaPlayback").apply {
-                setCallback(sessionCallback)
-                setFlags(
-                    MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
-                        MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
-                )
-                setPlaybackToLocal(AudioManager.STREAM_MUSIC)
-                setSessionActivity(
-                    PlaybackMediaService.contentPendingIntent(app, lastMediaId)
-                )
-                isActive = true
-            }
-        }
+        ensureSession(context.applicationContext)
     }
+
+    private fun ensureSession(app: Context): MediaSessionCompat {
+        session?.let { return it }
+        return MediaSessionCompat(app, "VelaPlayback").apply {
+            setCallback(sessionCallback)
+            setFlags(
+                MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS or
+                    MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+            )
+            setPlaybackToLocal(AudioManager.STREAM_MUSIC)
+            setSessionActivity(
+                PlaybackMediaService.contentPendingIntent(app, lastMediaId)
+            )
+            isActive = true
+        }.also { session = it }
+    }
+
+    fun isSessionActive(): Boolean = session != null && foregroundServiceRunning
 
     fun detach(context: Context, controller: Controller) {
         if (this.controller !== controller) return
@@ -124,7 +128,8 @@ object PlaybackMediaSession {
         playbackSpeed: Float = 1f
     ) {
         val app = context.applicationContext
-        val active = session ?: return
+        if (controller == null) return
+        val active = ensureSession(app)
         val mediaChanged = mediaId != lastMediaId
         lastMediaId = mediaId
         lastPlaying = playing
@@ -216,15 +221,20 @@ object PlaybackMediaSession {
         )
     }
 
-    /** 播放器非画中画退后台暂停时释放前台服务保活，避免阻止系统休眠导致发热耗电。 */
+    /** 播放器非画中画退后台暂停时释放前台服务与系统媒体会话，避免通知栏/控制中心残留媒体卡片或阻止休眠。 */
     fun suspendForeground(context: Context) {
+        artworkJob?.cancel()
+        artworkJob = null
+        lastNotification = null
+        lastMetadataKey = null
+        lastNotificationKey = null
+        lastPlaying = false
+        foregroundServiceRunning = false
+        clearAndReleaseSession()
         val app = context.applicationContext
-        if (foregroundServiceRunning) {
-            foregroundServiceRunning = false
-            runCatching { app.stopService(Intent(app, PlaybackMediaService::class.java)) }
-        }
         app.getSystemService(android.app.NotificationManager::class.java)
             .cancel(PlaybackMediaService.NOTIFICATION_ID)
+        runCatching { app.stopService(Intent(app, PlaybackMediaService::class.java)) }
     }
 
     fun stop(context: Context) {
@@ -239,20 +249,33 @@ object PlaybackMediaSession {
         lastMetadataKey = null
         lastNotificationKey = null
         foregroundServiceRunning = false
-        session?.let { active ->
-            active.setPlaybackState(
-                PlaybackStateCompat.Builder()
-                    .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f)
-                    .build()
-            )
-            active.isActive = false
-            active.release()
-        }
-        session = null
+        clearAndReleaseSession()
         val app = context.applicationContext
         app.getSystemService(android.app.NotificationManager::class.java)
             .cancel(PlaybackMediaService.NOTIFICATION_ID)
         runCatching { app.stopService(Intent(app, PlaybackMediaService::class.java)) }
+    }
+
+    /**
+     * 先清空元数据再以 STATE_NONE + 空动作停用并释放会话：
+     * MIUI / HyperOS 与 Android 11+ 系统媒体控制中心会把 STATE_STOPPED 保留为“可恢复媒体卡片”，
+     * 清空 metadata 并上报 STATE_NONE 才能让下拉栏媒体卡片立即消失。
+     */
+    private fun clearAndReleaseSession() {
+        session?.let { active ->
+            runCatching { active.setMetadata(null) }
+            runCatching {
+                active.setPlaybackState(
+                    PlaybackStateCompat.Builder()
+                        .setActions(0L)
+                        .setState(PlaybackStateCompat.STATE_NONE, 0L, 0f)
+                        .build()
+                )
+            }
+            runCatching { active.isActive = false }
+            runCatching { active.release() }
+        }
+        session = null
     }
 
     private fun loadArtwork(

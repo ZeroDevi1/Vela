@@ -413,6 +413,7 @@ fun Settings(
                             enabled = hasUnlockedPrivateServer,
                             onClick = {
                                 PrivateServerSession.lockAll()
+                                com.vela.app.playback.PlaybackMediaSession.stop(context)
                                 Toast.makeText(context, R.string.settings_private_servers_locked, Toast.LENGTH_SHORT).show()
                             }
                         )

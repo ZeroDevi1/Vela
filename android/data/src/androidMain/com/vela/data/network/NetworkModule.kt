@@ -447,15 +447,26 @@ object NetworkModule {
             builder.cache(Cache(networkStore, 64L * 1024L * 1024L))
         }
 
+        fun isMutableMetadataPath(path: String): Boolean =
+            path.endsWith("/Images", ignoreCase = true) ||
+                path.contains("/RemoteImages", ignoreCase = true) ||
+                path.contains("/ExternalIdInfos", ignoreCase = true) ||
+                path.contains("/Subtitles", ignoreCase = true) ||
+                path.contains("/Sessions", ignoreCase = true) ||
+                path.contains("/ScheduledTasks", ignoreCase = true)
+
         val authInterceptor = Interceptor { chain ->
             val originalRequest = chain.request()
             val authHeader = buildAuthHeader(accessToken, deviceId, serverType)
 
-            val newRequest = originalRequest.newBuilder()
+            val requestBuilder = originalRequest.newBuilder()
                 .addHeader("Authorization", authHeader)
                 .addHeader("X-Emby-Authorization", authHeader)
                 .addHeader("Content-Type", "application/json")
-                .build()
+            if (isMutableMetadataPath(originalRequest.url.encodedPath)) {
+                requestBuilder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            }
+            val newRequest = requestBuilder.build()
 
             chain.proceed(newRequest)
         }
@@ -466,13 +477,18 @@ object NetworkModule {
             val isGet = request.method.equals("GET", ignoreCase = true)
             val path = request.url.encodedPath
             val isUserScopedData = path.contains("/Users/", ignoreCase = true)
+            val isMutableMetadata = isMutableMetadataPath(path)
             val cacheControl = response.header("Cache-Control").orEmpty()
             val hasExplicitCaching =
                 cacheControl.contains("max-age", ignoreCase = true) ||
                     cacheControl.contains("no-store", ignoreCase = true) ||
                     cacheControl.contains("no-cache", ignoreCase = true)
 
-            if (isGet && response.isSuccessful && !hasExplicitCaching && !isUserScopedData) {
+            if (isMutableMetadata) {
+                response.newBuilder()
+                    .header("Cache-Control", "no-store")
+                    .build()
+            } else if (isGet && response.isSuccessful && !hasExplicitCaching && !isUserScopedData) {
                 response.newBuilder()
                     .header("Cache-Control", "public, max-age=60")
                     .build()

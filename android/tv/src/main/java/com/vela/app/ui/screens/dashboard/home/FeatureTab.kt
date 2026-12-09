@@ -157,19 +157,22 @@ fun FeatureTab(
     val profileFocusRequester = remember { FocusRequester() }
     val resolvedHeroActionFocusRequester = heroActionFocusRequester ?: remember { FocusRequester() }
     val userFallback = stringResource(R.string.settings_unknown_user)
-    var persistedHomeSnapshot by remember {
-        mutableStateOf<PersistedHomeSnapshot?>(mediaRepository.getPersistedHomeSnapshot())
-    }
     val sessionSnapshot by authRepository.observeActiveSession().collectAsState(
-        initial = ActiveSessionSnapshot(
-            serverName = null,
-            serverUrl = null,
-            serverType = null,
-            username = null,
-            savedServers = emptyList(),
-            activeServerId = null
-        )
+        initial = authRepository.getActiveSessionSnapshot()
     )
+    val serverSessionKey = remember(sessionSnapshot.activeServerId, sessionSnapshot.serverUrl, sessionSnapshot.username) {
+        "${sessionSnapshot.activeServerId.orEmpty()}|${sessionSnapshot.serverUrl?.trimEnd('/').orEmpty()}|${sessionSnapshot.username.orEmpty()}"
+    }
+    var persistedHomeSnapshot by remember(serverSessionKey) {
+        mutableStateOf<PersistedHomeSnapshot?>(
+            mediaRepository.getPersistedHomeSnapshot()?.takeIf { snapshot ->
+                val expectedUrl = sessionSnapshot.serverUrl?.trimEnd('/')
+                val snapshotUrl = snapshot.serverUrl?.trimEnd('/')
+                (expectedUrl == null || snapshotUrl == expectedUrl) &&
+                    (sessionSnapshot.username == null || snapshot.username == sessionSnapshot.username)
+            }
+        )
+    }
     val currentUsername = sessionSnapshot.username ?: persistedHomeSnapshot?.username
     val currentServerUrl = sessionSnapshot.serverUrl ?: persistedHomeSnapshot?.serverUrl
     var displayUsername by rememberSaveable(currentUsername, currentServerUrl) {
@@ -179,15 +182,15 @@ fun FeatureTab(
         mutableStateOf<String?>(persistedHomeSnapshot?.profileImageUrl)
     }
 
-    val imageCacheByItemId = remember { mutableStateMapOf<String, FeatureCardImages>() }
-    val preloadedItemIds = remember { mutableStateListOf<String>() }
-    var stableFeaturedItems by remember(selectedCategory) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
+    val imageCacheByItemId = remember(serverSessionKey) { mutableStateMapOf<String, FeatureCardImages>() }
+    val preloadedItemIds = remember(serverSessionKey) { mutableStateListOf<String>() }
+    var stableFeaturedItems by remember(serverSessionKey, selectedCategory) { mutableStateOf<List<BaseItemDto>>(emptyList()) }
     val metadataQualifiedFeaturedItems = remember(featuredItems) {
         derivedStateOf {
             featuredItems.filter(::hasFeatureHeroAssets)
         }
     }
-    val currentAssetsReady by remember(metadataQualifiedFeaturedItems.value) {
+    val currentAssetsReady by remember(metadataQualifiedFeaturedItems.value, preloadedItemIds.size) {
         derivedStateOf {
             metadataQualifiedFeaturedItems.value.isNotEmpty() &&
                 metadataQualifiedFeaturedItems.value.all { candidate ->
@@ -202,15 +205,17 @@ fun FeatureTab(
     ) {
         derivedStateOf {
             val targetItems = metadataQualifiedFeaturedItems.value
-            if (targetItems.isEmpty()) return@derivedStateOf stableFeaturedItems
+            if (targetItems.isEmpty()) return@derivedStateOf emptyList()
             if (currentAssetsReady) return@derivedStateOf targetItems
             if (stableFeaturedItems.isEmpty()) return@derivedStateOf targetItems
             stableFeaturedItems
         }
     }
 
-    LaunchedEffect(currentAssetsReady, metadataQualifiedFeaturedItems.value) {
-        if (currentAssetsReady && metadataQualifiedFeaturedItems.value.isNotEmpty()) {
+    LaunchedEffect(serverSessionKey, currentAssetsReady, metadataQualifiedFeaturedItems.value) {
+        if (metadataQualifiedFeaturedItems.value.isEmpty()) {
+            stableFeaturedItems = emptyList()
+        } else if (currentAssetsReady) {
             stableFeaturedItems = metadataQualifiedFeaturedItems.value
         }
     }
@@ -229,14 +234,14 @@ fun FeatureTab(
             metadataQualifiedFeaturedItems.value.isNotEmpty() &&
             resolvedFeaturedItems.value.isEmpty()
     }
-    var autoScroll by rememberSaveable(selectedCategory) { mutableStateOf(false) }
+    var autoScroll by rememberSaveable(serverSessionKey, selectedCategory) { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
     // TV 影院展台收敛高度，确保 1080p 首屏下方自然露出第一行内容卡片。
     val heroHeight = (configuration.screenHeightDp.dp * 0.50f).coerceIn(300.dp, 380.dp)
     val playScope = rememberCoroutineScope()
     var resolvingPlayItemId by remember { mutableStateOf<String?>(null) }
 
-    var currentHeroIndex by rememberSaveable(selectedCategory) { mutableStateOf(0) }
+    var currentHeroIndex by rememberSaveable(serverSessionKey, selectedCategory) { mutableStateOf(0) }
 
     LaunchedEffect(currentServerUrl, currentUsername) {
         persistedHomeSnapshot = mediaRepository.loadPersistedHomeSnapshot()
@@ -284,7 +289,7 @@ fun FeatureTab(
         }
     }
 
-    LaunchedEffect(metadataQualifiedFeaturedItems.value) {
+    LaunchedEffect(serverSessionKey, metadataQualifiedFeaturedItems.value) {
         if (metadataQualifiedFeaturedItems.value.isEmpty()) return@LaunchedEffect
 
         val imageLoader = context.imageLoader
@@ -292,6 +297,7 @@ fun FeatureTab(
             metadataQualifiedFeaturedItems.value.forEach { item ->
                 val itemId = item.id ?: return@forEach
                 val versionKey = listOfNotNull(
+                    serverSessionKey,
                     item.imageTagFor(imageType = "Backdrop", targetItemId = itemId),
                     item.imageTagFor(imageType = "Logo", targetItemId = itemId)
                 ).distinct().takeIf { it.isNotEmpty() }?.joinToString("|")
@@ -341,22 +347,20 @@ fun FeatureTab(
                         )
                     }
 
-                    var backdropLoaded = lowBackdropUrl.isNullOrBlank()
-                    var logoLoaded = logoUrl.isNullOrBlank()
-
                     if (!lowBackdropUrl.isNullOrBlank()) {
-                        val result = imageLoader.execute(
-                            ImageRequest.Builder(context)
-                                .data(lowBackdropUrl)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .networkCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(false)
-                                .allowHardware(true)
-                                .allowRgb565(true)
-                                .build()
-                        )
-                        backdropLoaded = result is SuccessResult
+                        runCatching {
+                            imageLoader.execute(
+                                ImageRequest.Builder(context)
+                                    .data(lowBackdropUrl)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .networkCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
+                                    .allowHardware(true)
+                                    .allowRgb565(true)
+                                    .build()
+                            )
+                        }
                     }
 
                     if (!backdropUrl.isNullOrBlank()) {
@@ -374,22 +378,23 @@ fun FeatureTab(
                     }
 
                     if (!logoUrl.isNullOrBlank()) {
-                        val result = imageLoader.execute(
-                            ImageRequest.Builder(context)
-                                .data(logoUrl)
-                                .memoryCachePolicy(CachePolicy.ENABLED)
-                                .diskCachePolicy(CachePolicy.ENABLED)
-                                .networkCachePolicy(CachePolicy.ENABLED)
-                                .crossfade(false)
-                                .allowHardware(true)
-                                .allowRgb565(true)
-                                .build()
-                        )
-                        logoLoaded = result is SuccessResult
+                        runCatching {
+                            imageLoader.execute(
+                                ImageRequest.Builder(context)
+                                    .data(logoUrl)
+                                    .memoryCachePolicy(CachePolicy.ENABLED)
+                                    .diskCachePolicy(CachePolicy.ENABLED)
+                                    .networkCachePolicy(CachePolicy.ENABLED)
+                                    .crossfade(false)
+                                    .allowHardware(true)
+                                    .allowRgb565(true)
+                                    .build()
+                            )
+                        }
                     }
 
-                    if (backdropLoaded && logoLoaded) {
-                        withContext(Dispatchers.Main) {
+                    withContext(Dispatchers.Main) {
+                        if (itemId !in preloadedItemIds) {
                             preloadedItemIds.add(itemId)
                         }
                     }

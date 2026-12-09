@@ -309,6 +309,13 @@ object ImagePreloader {
     private val preferredImageTypeCache = ConcurrentHashMap<String, String>()
     private val lastRenderedImageUrlCache = ConcurrentHashMap<String, String>()
     private val prefetchSemaphore = Semaphore(8)
+
+    fun clearAll() {
+        preloadedUrls.clear()
+        imageUrlCache.clear()
+        preferredImageTypeCache.clear()
+        lastRenderedImageUrlCache.clear()
+    }
     private const val posterWidth = LibraryImageRequest.POSTER_WIDTH
     private const val posterHeight = LibraryImageRequest.POSTER_HEIGHT
     private const val posterQuality = LibraryImageRequest.POSTER_QUALITY
@@ -1271,9 +1278,6 @@ fun Dashboard(
         }
     }
 
-    var persistedHomeSnapshot by remember {
-        mutableStateOf<PersistedHomeSnapshot?>(mediaRepository.getPersistedHomeSnapshot())
-    }
     val sessionSnapshot by authRepository.observeActiveSession().collectAsState(
         initial = authRepository.getActiveSessionSnapshot()
     )
@@ -1281,6 +1285,19 @@ fun Dashboard(
         sessionSnapshot.savedServers.firstOrNull { savedServer ->
             savedServer.id == sessionSnapshot.activeServerId
         }
+    }
+    val initialSessionKey = remember(sessionSnapshot.activeServerId, sessionSnapshot.serverUrl, sessionSnapshot.username) {
+        "${sessionSnapshot.activeServerId.orEmpty()}|${sessionSnapshot.serverUrl?.let(::trimTrailingSlash).orEmpty()}|${sessionSnapshot.username.orEmpty()}"
+    }
+    var persistedHomeSnapshot by remember(initialSessionKey) {
+        mutableStateOf<PersistedHomeSnapshot?>(
+            mediaRepository.getPersistedHomeSnapshot()?.takeIf { snapshot ->
+                val expectedUrl = sessionSnapshot.serverUrl?.let(::trimTrailingSlash)
+                val snapshotUrl = snapshot.serverUrl?.let(::trimTrailingSlash)
+                (expectedUrl == null || snapshotUrl == expectedUrl) &&
+                    (sessionSnapshot.username == null || snapshot.username == sessionSnapshot.username)
+            }
+        )
     }
     val currentUsername = sessionSnapshot.username ?: persistedHomeSnapshot?.username
     val currentServerName = activeSavedServer?.displayName()
@@ -1291,8 +1308,8 @@ fun Dashboard(
     val currentProfileImageUrl = activeSavedServer?.profileImageUrl ?: persistedHomeSnapshot?.profileImageUrl
     val isEmbyServer = currentServerType.equals("EMBY", ignoreCase = true)
     val disablePosterEnhancers = isEmbyServer && posterEnhancersEnabled
-    val dashboardSessionKey = remember(currentServerUrl, currentUsername) {
-        "${currentServerUrl?.let(::trimTrailingSlash).orEmpty()}|${currentUsername.orEmpty()}"
+    val dashboardSessionKey = remember(sessionSnapshot.activeServerId, currentServerUrl, currentUsername) {
+        "${sessionSnapshot.activeServerId.orEmpty()}|${currentServerUrl?.let(::trimTrailingSlash).orEmpty()}|${currentUsername.orEmpty()}"
     }
     val HeaderUserName = currentUsername
         ?.takeIf { it.isNotBlank() }
@@ -1351,6 +1368,8 @@ fun Dashboard(
     LaunchedEffect(dashboardSessionKey, isNetworkAvailable) {
         if (previousSessionKey != null && previousSessionKey != dashboardSessionKey) {
             Cache.clear()
+            ImagePreloader.clearAll()
+            CachedData.clearAllCache()
         }
         previousSessionKey = dashboardSessionKey
         persistedHomeSnapshot = mediaRepository.loadPersistedHomeSnapshot()
@@ -1861,7 +1880,7 @@ fun Dashboard(
                 contentPadding = PaddingValues(bottom = 112.dp)
             ) {
                 if (featureCarouselEnabled) {
-                    item(key = "feature_tab") {
+                    item(key = "feature_tab_$dashboardSessionKey") {
                         FeatureTab(
                             featuredItems = FeaturedItems,
                             isLoading = featuredQuery.isLoading && FeaturedItems.isEmpty(),

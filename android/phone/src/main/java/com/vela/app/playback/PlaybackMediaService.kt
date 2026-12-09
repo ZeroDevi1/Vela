@@ -39,12 +39,33 @@ class PlaybackMediaService : Service() {
             ACTION_PREVIOUS -> PlaybackMediaSession.dispatchPrevious()
         }
         val notification = PlaybackMediaSession.currentNotification(this)
-            ?: fallbackNotification()
+        if (notification == null || !PlaybackMediaSession.isSessionActive()) {
+            // startForegroundService 到达时若播放会话已退出，先满足系统前台服务契约再立即移除，避免残留占位通知或崩溃。
+            showForeground(fallbackNotification())
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (!showForeground(notification)) {
             stopSelf()
             return START_NOT_STICKY
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        PlaybackMediaSession.stop(this)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        super.onDestroy()
     }
 
     override fun onTimeout(timeoutMillis: Int, fgsType: Int) {
