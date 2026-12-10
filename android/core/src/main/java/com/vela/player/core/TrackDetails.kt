@@ -210,23 +210,45 @@ object TrackDetails {
         if (track.id == "off") {
             return Triple(track.label.ifBlank { "Off" }, "", "")
         }
-        val title = track.label.ifBlank {
+        val rawTitle = track.label.ifBlank {
             listOfNotNull(
                 languageLabel(track.language),
                 displayCodec(track.codec),
                 channelLabel(track.channelCount, track.channelLayout)
             ).joinToString(" ")
         }
+        val specTokens = listOfNotNull(
+            sampleRateLabel(track.sampleRate),
+            bitDepthLabel(track.bitDepth),
+            bitRateLabel(track.bitRate)
+        )
+        // `audioPrimaryLine` 会以双空格拼接采样率/位深/码率；弹窗已拆分为两行，这里还原主标题以避免上下重复。
+        val title = stripAppendedAudioExtras(rawTitle, specTokens)
         val subtitle = track.title.orEmpty().let { name ->
             if (name.isBlank() || title.contains(name, ignoreCase = true)) "" else name
         }
         val description = buildList {
-            sampleRateLabel(track.sampleRate)?.let(::add)
-            bitDepthLabel(track.bitDepth)?.let(::add)
-            bitRateLabel(track.bitRate)?.let(::add)
-            if (track.isDefault) add("默认")
+            specTokens.filterNot { title.contains(it, ignoreCase = true) }.forEach(::add)
+            if (track.isDefault && !title.contains("默认") && !title.contains("default", ignoreCase = true)) {
+                add("默认")
+            }
         }.joinToString(" · ")
         return Triple(title, subtitle, description)
+    }
+
+    private fun stripAppendedAudioExtras(rawTitle: String, specTokens: List<String>): String {
+        val separatorIdx = rawTitle.lastIndexOf("  ")
+        if (separatorIdx <= 0 || specTokens.isEmpty()) return rawTitle
+        val head = rawTitle.substring(0, separatorIdx).trim()
+        val tail = rawTitle.substring(separatorIdx + 2).trim()
+        if (head.isEmpty() || tail.isEmpty()) return rawTitle
+        var remaining = tail
+        for (token in specTokens) {
+            if (remaining.startsWith(token, ignoreCase = true)) {
+                remaining = remaining.substring(token.length).trimStart()
+            }
+        }
+        return if (remaining.isEmpty()) head else rawTitle
     }
 
     fun subtitleDialogLines(track: SubtitleTrackInfo): Triple<String, String, String> {
@@ -243,9 +265,15 @@ object TrackDetails {
             if (name.isBlank() || title.contains(name, ignoreCase = true)) "" else name
         }
         val description = buildList {
-            if (track.isDefault) add("默认")
-            if (track.isForced) add("Forced")
-            if (track.isExternal) add("External")
+            if (track.isDefault && !title.contains("默认") && !title.contains("default", ignoreCase = true)) {
+                add("默认")
+            }
+            if (track.isForced && !title.contains("forced", ignoreCase = true) && !title.contains("强制")) {
+                add("Forced")
+            }
+            if (track.isExternal && !title.contains("external", ignoreCase = true) && !title.contains("外挂")) {
+                add("External")
+            }
             track.codec?.takeIf { it.isNotBlank() && !title.contains(it, ignoreCase = true) }?.let {
                 add(it.uppercase(Locale.US))
             }

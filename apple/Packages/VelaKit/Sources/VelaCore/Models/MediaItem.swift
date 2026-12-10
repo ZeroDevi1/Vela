@@ -80,6 +80,11 @@ public struct MediaItem: Identifiable, Hashable, Sendable {
     public var video3DFormat: String?
     /// 多段文件（CD1 / CD2 …）的段数；单文件为 nil。
     public var partCount: Int?
+    /// 剧集所属剧的海报 tag（服务器 `SeriesPrimaryImageTag`）；单集优先展示剧集海报时使用。
+    public var seriesPrimaryImageTag: String? = nil
+    /// 父级条目的海报 id / tag（`ParentPrimaryImageItemId` / `ParentPrimaryImageTag`）。
+    public var parentPrimaryImageItemID: String? = nil
+    public var parentPrimaryImageTag: String? = nil
 
     public init(
         id: String,

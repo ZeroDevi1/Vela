@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.vela.app.R
 import com.vela.app.locale.AppLanguageManager
@@ -35,6 +36,7 @@ import com.vela.app.ui.screens.player.PlayerScreen
 import com.vela.app.ui.screens.player.PlayerViewModel
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.MediaRepositoryProvider
+import com.vela.shared.preferences.Preferences
 import com.vela.shared.ui.theme.VelaTheme
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,8 +72,17 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
         playbackArgs.value = PlaybackArgs.from(intent)
         pipMode.value = isInPictureInPictureMode
 
+        val preferences = Preferences(this)
+
         setContent {
-            VelaTheme {
+            val dynamicColorEnabled by preferences.DynamicColorEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isDynamicColorEnabled()
+            )
+            // 播放器固定深色影院模式，同时透传动态配色开关以跟随 Material You 壁纸色。
+            VelaTheme(
+                darkTheme = true,
+                dynamicColor = dynamicColorEnabled
+            ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = ComposeColor.Black

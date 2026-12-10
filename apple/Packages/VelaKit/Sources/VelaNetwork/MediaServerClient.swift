@@ -394,8 +394,48 @@ public struct MediaServerClient: Sendable {
             target = item.imageTags[imageKind].map { (item.id, $0) }
         }
         guard let target else { return nil }
+        return buildImageURL(
+            itemID: target.id,
+            imageKind: imageKind,
+            tag: target.tag,
+            maxWidth: maxWidth,
+            enableImageEnhancers: enableImageEnhancers
+        )
+    }
+
+    /// 剧集单集所属剧的海报地址（优先 `seriesID + seriesPrimaryImageTag`，其次父级 `parentPrimaryImageItemID + parentPrimaryImageTag`）。
+    public func seriesPrimaryImageURL(
+        for item: MediaItem,
+        maxWidth: Int,
+        enableImageEnhancers: Bool = true
+    ) -> URL? {
+        let target: (id: String, tag: String)?
+        if let seriesID = item.seriesID, let tag = item.seriesPrimaryImageTag, !tag.isEmpty {
+            target = (seriesID, tag)
+        } else if let parentID = item.parentPrimaryImageItemID, let tag = item.parentPrimaryImageTag, !tag.isEmpty {
+            target = (parentID, tag)
+        } else {
+            target = nil
+        }
+        guard let target else { return nil }
+        return buildImageURL(
+            itemID: target.id,
+            imageKind: .primary,
+            tag: target.tag,
+            maxWidth: maxWidth,
+            enableImageEnhancers: enableImageEnhancers
+        )
+    }
+
+    private func buildImageURL(
+        itemID: String,
+        imageKind: MediaItem.ImageKind,
+        tag: String,
+        maxWidth: Int,
+        enableImageEnhancers: Bool
+    ) -> URL? {
         var query: [URLQueryItem] = [
-            .init(name: "tag", value: target.tag),
+            .init(name: "tag", value: tag),
             .init(name: "maxWidth", value: String(maxWidth)),
             .init(name: "quality", value: "90")
         ]
@@ -406,7 +446,7 @@ public struct MediaServerClient: Sendable {
         }
         return try? HTTPClient.makeURL(
             baseURL: baseURL,
-            path: "/Items/\(target.id)/Images/\(imageKind.rawValue)",
+            path: "/Items/\(itemID)/Images/\(imageKind.rawValue)",
             query: query
         )
     }

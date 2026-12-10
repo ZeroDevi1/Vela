@@ -53,6 +53,9 @@ extension BaseItemDTO {
         item.tags = tags ?? []
         item.video3DFormat = video3DFormat
         item.partCount = (partCount ?? 0) > 1 ? partCount : nil
+        item.seriesPrimaryImageTag = seriesPrimaryImageTag
+        item.parentPrimaryImageItemID = parentPrimaryImageItemID
+        item.parentPrimaryImageTag = parentPrimaryImageTag
         return item
     }
 

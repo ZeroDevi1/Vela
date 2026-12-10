@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import VelaCore
 import VelaData
+import VelaDesignSystem
 import VelaNetwork
 import VelaPlayer
 #if os(iOS)
@@ -63,6 +64,8 @@ final class PlayerSession {
     @ObservationIgnored private var client: MediaServerClient?
     @ObservationIgnored private var reporter: PlaybackReporter?
     @ObservationIgnored private let nowPlaying = NowPlayingCenter()
+    @ObservationIgnored private var artworkTask: Task<Void, Never>?
+    @ObservationIgnored private var lastArtworkItemID: String?
     @ObservationIgnored private var loopTask: Task<Void, Never>?
     @ObservationIgnored private var subtitleTask: Task<Void, Never>?
     /// 自动跳过过的片段，避免用户回拖到片头后再次被强制跳过。
@@ -216,11 +219,14 @@ final class PlayerSession {
                 self.server = server
                 self.client = client
                 let item = try await client.item(id: itemID)
-                try await start(item: item, options: request.options)
+                try await start(item: item, options: request.options, loadArtwork: false)
             }
             guard !closed else { return }
             phase = .ready
             nowPlaying.activate(controller: controller)
+            if let item {
+                loadNowPlayingArtwork(for: item)
+            }
             startLoop()
             scheduleOrientation(preferences.orientationOnEnter)
         } catch {
@@ -234,6 +240,9 @@ final class PlayerSession {
         guard !closed else { return }
         closed = true
         loopTask?.cancel()
+        artworkTask?.cancel()
+        artworkTask = nil
+        lastArtworkItemID = nil
         subtitleTask?.cancel()
         preloadTask?.cancel()
         discardPreloaded()
@@ -260,7 +269,12 @@ final class PlayerSession {
 
     /// - Parameter options: 只对用户从详情页发起的第一集生效；自动连播的下一集使用默认选择。
     /// - Parameter startTime: 指定起播位置（失败重试时沿用当前位置）；nil 按续播规则计算。
-    private func start(item: MediaItem, options: PlaybackRequest.Options = .init(), startTime explicitStart: TimeInterval? = nil) async throws {
+    private func start(
+        item: MediaItem,
+        options: PlaybackRequest.Options = .init(),
+        startTime explicitStart: TimeInterval? = nil,
+        loadArtwork: Bool = true
+    ) async throws {
         guard !closed, let app, let server, let client else { return }
         self.item = item
         localSubtitleName = nil
@@ -359,7 +373,9 @@ final class PlayerSession {
             selectedSubtitleIndex = nil
         }
         if !options.startMuted, options.audioStreamIndex == nil { applyPreferredAudio(for: item, stream: stream) }
-        nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
+        if loadArtwork {
+            loadNowPlayingArtwork(for: item)
+        }
 
         // 片段与下一集不阻塞起播。
         Task { [weak self] in
@@ -1734,6 +1750,9 @@ final class PlayerSession {
                 pausedForBackground = true
             }
             // 未开启后台音频且未进入画中画时退后台即清空系统正在播放卡片，避免控制中心与锁屏残留。
+            artworkTask?.cancel()
+            artworkTask = nil
+            lastArtworkItemID = nil
             nowPlaying.deactivate()
             lastNowPlayingSignature = ""
         }
@@ -1746,8 +1765,8 @@ final class PlayerSession {
         if !preferences.backgroundAudio && !controller.isPictureInPictureActive {
             nowPlaying.activate(controller: controller)
             lastNowPlayingSignature = ""
-            if let app, let item {
-                nowPlaying.loadArtwork(from: app.imageURL(for: item, kind: .primary, maxWidth: 600))
+            if let item {
+                loadNowPlayingArtwork(for: item)
             }
         }
         if pausedForBackground {
@@ -1756,6 +1775,68 @@ final class PlayerSession {
         }
     }
     #endif
+
+    /// 加载锁屏 / 控制中心 / 灵动岛封面：
+    /// 剧集优先取所属剧集海报（缺失 `SeriesPrimaryImageTag` 时按 `seriesID` 补查一次），再回退单集封面与背景图；
+    /// 电影等条目优先取主海报，再回退背景图；复用 `ImagePipeline.shared` 缓存避免重复下载。
+    private func loadNowPlayingArtwork(for item: MediaItem) {
+        guard let app else { return }
+        artworkTask?.cancel()
+        artworkTask = nil
+
+        let seriesPosterURL = item.kind == .episode ? app.seriesPrimaryImageURL(for: item, maxWidth: 600) : nil
+        let primaryURL = app.imageURL(for: item, kind: .primary, maxWidth: 600)
+        let backdropURL = app.imageURL(for: item, kind: .backdrop, maxWidth: 600)
+        let preferredURL: URL? = if item.kind == .episode {
+            seriesPosterURL
+        } else {
+            primaryURL ?? backdropURL
+        }
+
+        // 首选封面已在内存缓存时直接同步设置，避免切换剧集或重回前台时短暂空白。
+        if let preferredURL, let cached = ImagePipeline.shared.cachedImage(for: preferredURL) {
+            lastArtworkItemID = item.id
+            nowPlaying.setArtwork(cached)
+            return
+        }
+
+        if lastArtworkItemID != item.id {
+            nowPlaying.setArtwork(nil)
+        }
+
+        let itemID = item.id
+        let needsSeriesLookup = item.kind == .episode && seriesPosterURL == nil && item.seriesID != nil
+        let seriesID = item.seriesID
+        let client = self.client
+
+        artworkTask = Task { [weak self] in
+            var candidates: [URL] = []
+            if let seriesPosterURL {
+                candidates.append(seriesPosterURL)
+            } else if needsSeriesLookup, let seriesID, let client,
+                      let series = try? await client.item(id: seriesID) {
+                guard !Task.isCancelled else { return }
+                if let fetchedSeriesPoster = self?.app?.imageURL(for: series, kind: .primary, maxWidth: 600) {
+                    candidates.append(fetchedSeriesPoster)
+                }
+            }
+            if let primaryURL { candidates.append(primaryURL) }
+            if let backdropURL { candidates.append(backdropURL) }
+
+            for url in candidates {
+                guard !Task.isCancelled else { return }
+                if let image = await ImagePipeline.shared.image(for: url) {
+                    guard !Task.isCancelled, let self, self.item?.id == itemID else { return }
+                    self.lastArtworkItemID = itemID
+                    self.nowPlaying.setArtwork(image)
+                    return
+                }
+            }
+            guard !Task.isCancelled, let self, self.item?.id == itemID else { return }
+            self.lastArtworkItemID = itemID
+            self.nowPlaying.setArtwork(nil)
+        }
+    }
 
     /// 换成指定内核（当前已是该内核时不重建）。
     private func useEngine(_ engine: PlaybackEngineChoice.Engine) {

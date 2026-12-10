@@ -215,6 +215,14 @@ public final class AppModel {
             enableImageEnhancers: libraryPreferences.enableEmbyPosterEnhancers
         )
     }
+
+    public func seriesPrimaryImageURL(for item: MediaItem, maxWidth: Int) -> URL? {
+        client(forServerID: item.serverID)?.seriesPrimaryImageURL(
+            for: item,
+            maxWidth: maxWidth,
+            enableImageEnhancers: libraryPreferences.enableEmbyPosterEnhancers
+        )
+    }
 }
 
 /// 一次播放请求。可编码，以便 macOS 用 `openWindow(value:)` 在新窗口中打开播放器。

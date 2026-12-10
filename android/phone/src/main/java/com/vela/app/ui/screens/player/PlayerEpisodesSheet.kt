@@ -103,12 +103,13 @@ internal fun PlayerEpisodesSheet(
         loading = false
     }
 
+    val colorScheme = MaterialTheme.colorScheme
     if (isPortrait) {
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Color(0xFF10131C),
-            contentColor = Color.White
+            containerColor = colorScheme.surfaceContainerLow,
+            contentColor = colorScheme.onSurface
         ) {
             EpisodesPanelContent(
                 episodes = episodes,
@@ -137,10 +138,10 @@ internal fun PlayerEpisodesSheet(
                     )
             )
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color(0xFF0E1118).copy(alpha = 0.94f),
-                contentColor = Color.White,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                shape = RoundedCornerShape(28.dp),
+                color = colorScheme.surfaceContainerLow.copy(alpha = 0.96f),
+                contentColor = colorScheme.onSurface,
+                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.30f)),
                 shadowElevation = 16.dp,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -187,6 +188,7 @@ private fun EpisodesPanelContent(
         }
     }
 
+    val colorScheme = MaterialTheme.colorScheme
     Column(modifier = modifier) {
         Row(
             modifier = Modifier
@@ -198,15 +200,15 @@ private fun EpisodesPanelContent(
                 text = stringResource(R.string.player_episodes),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
             if (showCloseButton) {
                 Surface(
                     onClick = onDismiss,
                     shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.10f),
-                    contentColor = Color.White,
+                    color = colorScheme.surfaceContainerHigh,
+                    contentColor = colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(32.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -228,8 +230,8 @@ private fun EpisodesPanelContent(
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.18f),
+                    color = colorScheme.primary,
+                    trackColor = colorScheme.surfaceContainerHighest,
                     strokeWidth = 2.5.dp,
                     modifier = Modifier.size(28.dp)
                 )
@@ -272,6 +274,7 @@ private fun EpisodeDrawerRow(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val colorScheme = MaterialTheme.colorScheme
     val accent = overlayAccentColor()
     val imageUrl = rememberImageUrl(
         itemId = episode.id,
@@ -293,9 +296,8 @@ private fun EpisodeDrawerRow(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = if (isCurrent) Color.White.copy(alpha = 0.08f) else Color.Transparent,
-        border = if (isCurrent) BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)) else null,
+        shape = RoundedCornerShape(16.dp),
+        color = if (isCurrent) colorScheme.primaryContainer else Color.Transparent,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -307,7 +309,7 @@ private fun EpisodeDrawerRow(
                     .width(108.dp)
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(Color.White.copy(alpha = 0.08f))
+                    .background(colorScheme.surfaceContainerHighest)
             ) {
                 JellyfinPosterImage(
                     imageUrl = imageUrl,
@@ -342,7 +344,7 @@ private fun EpisodeDrawerRow(
                     text = rowTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    color = Color.White.copy(alpha = if (isCurrent) 1f else 0.92f),
+                    color = if (isCurrent) colorScheme.onPrimaryContainer else colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -362,14 +364,18 @@ private fun EpisodeDrawerRow(
                         Text(
                             text = stringResource(R.string.player_part_minutes, minutes),
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.60f)
+                            color = if (isCurrent) {
+                                colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                            } else {
+                                colorScheme.onSurfaceVariant
+                            }
                         )
                     }
                     if (played && !isCurrent) {
                         Icon(
                             imageVector = Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.65f),
+                            tint = colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(14.dp)
                         )
                     }

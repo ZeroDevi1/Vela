@@ -130,21 +130,31 @@ public final class NowPlayingCenter {
     }
 
     public func setArtwork(_ image: CGImage?) {
+        artworkTask?.cancel()
+        artworkTask = nil
         artwork = image.flatMap(Self.makeArtwork)
-        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPMediaItemPropertyArtwork] = artwork
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    /// 异步加载封面；失败时保持无封面，不影响其余信息。
+    /// 异步加载封面；传入 nil 或失败时清空旧封面，避免切换条目后残留上一条目的图片。
     public func loadArtwork(from url: URL?) {
         artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
+        if var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
+            info[MPMediaItemPropertyArtwork] = nil
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        }
         guard let url else { return }
         artworkTask = Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url), !Task.isCancelled else { return }
-            guard let artwork = Self.makeArtwork(data) else { return }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  !Task.isCancelled else { return }
+            guard let artwork = Self.makeArtwork(data), !Task.isCancelled else { return }
             self?.artwork = artwork
-            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+            guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
             info[MPMediaItemPropertyArtwork] = artwork
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }

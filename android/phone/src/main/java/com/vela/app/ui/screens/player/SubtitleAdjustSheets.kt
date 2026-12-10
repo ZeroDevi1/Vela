@@ -26,11 +26,11 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -53,9 +53,7 @@ import com.vela.player.preferences.PlayerPreferences
 import com.vela.shared.R
 import kotlin.math.roundToInt
 
-private val SubtitleSheetAccent = Color(0xFF7DD3FC)
-private val SubtitlePanelColor = Color(0xE6161618)
-private val SubtitlePanelShape = RoundedCornerShape(20.dp)
+private val SubtitlePanelShape = RoundedCornerShape(24.dp)
 
 @Composable
 fun SubtitleStyleSheet(
@@ -116,10 +114,11 @@ fun SubtitleStyleSheet(
                 .width(280.dp)
         }
 
+        val colorScheme = MaterialTheme.colorScheme
         Column(
             modifier = panelModifier
                 .clip(SubtitlePanelShape)
-                .background(SubtitlePanelColor)
+                .background(colorScheme.surfaceContainerLow.copy(alpha = 0.94f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -158,7 +157,7 @@ fun SubtitleStyleSheet(
             ) {
                 Text(
                     text = stringResource(R.string.player_subtitle_ass_compatible),
-                    color = Color.White.copy(alpha = 0.86f),
+                    color = colorScheme.onSurface,
                     fontSize = 13.sp,
                     modifier = Modifier.weight(1f)
                 )
@@ -168,14 +167,7 @@ fun SubtitleStyleSheet(
                         assCompatible = enabled
                         playerPreferences.setSubtitleAssCompatible(enabled)
                         onChanged()
-                    },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = SubtitleSheetAccent,
-                        checkedBorderColor = SubtitleSheetAccent,
-                        uncheckedThumbColor = Color.White.copy(alpha = 0.7f),
-                        uncheckedTrackColor = Color.White.copy(alpha = 0.18f)
-                    )
+                    }
                 )
             }
         }
@@ -194,12 +186,14 @@ fun SubtitleDelaySheet(
         mutableFloatStateOf(playerPreferences.getSubtitleDelayMs().toFloat())
     }
 
+    val colorScheme = MaterialTheme.colorScheme
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121214),
-        scrimColor = Color.Black.copy(alpha = 0.18f),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        containerColor = colorScheme.surfaceContainerLow,
+        contentColor = colorScheme.onSurface,
+        scrimColor = Color.Black.copy(alpha = 0.24f),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
@@ -210,7 +204,7 @@ fun SubtitleDelaySheet(
         ) {
             Text(
                 text = stringResource(R.string.player_subtitle_time_offset),
-                color = Color.White,
+                color = colorScheme.onSurface,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -220,7 +214,7 @@ fun SubtitleDelaySheet(
                     R.string.player_subtitle_delay_value,
                     (delayMs / 1000f)
                 ),
-                color = Color.White.copy(alpha = 0.78f),
+                color = colorScheme.onSurfaceVariant,
                 fontSize = 14.sp
             )
             Slider(
@@ -247,7 +241,7 @@ fun SubtitleDelaySheet(
                 ) {
                     Text(
                         text = stringResource(R.string.player_subtitle_delay_reset),
-                        color = Color.White
+                        color = colorScheme.primary
                     )
                 }
             }
@@ -263,6 +257,7 @@ private fun SubtitleValueSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit
 ) {
+    val colorScheme = MaterialTheme.colorScheme
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -271,12 +266,12 @@ private fun SubtitleValueSlider(
         ) {
             Text(
                 text = label,
-                color = Color.White.copy(alpha = 0.86f),
+                color = colorScheme.onSurface,
                 fontSize = 13.sp
             )
             Text(
                 text = valueText,
-                color = Color.White,
+                color = colorScheme.onSurfaceVariant,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
             )
@@ -292,7 +287,7 @@ private fun SubtitleValueSlider(
 
 @Composable
 private fun subtitleSliderColors() = SliderDefaults.colors(
-    thumbColor = SubtitleSheetAccent,
-    activeTrackColor = SubtitleSheetAccent,
-    inactiveTrackColor = Color.White.copy(alpha = 0.18f)
+    thumbColor = MaterialTheme.colorScheme.primary,
+    activeTrackColor = MaterialTheme.colorScheme.primary,
+    inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
 )

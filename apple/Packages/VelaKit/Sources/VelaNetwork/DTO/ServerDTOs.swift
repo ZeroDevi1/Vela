@@ -97,6 +97,9 @@ struct BaseItemDTO: Decodable, Sendable {
     var officialRating: String?
     var genres: [String]?
     var imageTags: [String: String]?
+    var seriesPrimaryImageTag: String?
+    var parentPrimaryImageItemID: String?
+    var parentPrimaryImageTag: String?
     var backdropImageTags: [String]?
     var screenshotImageTags: [String]?
     var parentBackdropItemID: String?
@@ -196,6 +199,9 @@ struct BaseItemDTO: Decodable, Sendable {
         case officialRating = "OfficialRating"
         case genres = "Genres"
         case imageTags = "ImageTags"
+        case seriesPrimaryImageTag = "SeriesPrimaryImageTag"
+        case parentPrimaryImageItemID = "ParentPrimaryImageItemId"
+        case parentPrimaryImageTag = "ParentPrimaryImageTag"
         case backdropImageTags = "BackdropImageTags"
         case screenshotImageTags = "ScreenshotImageTags"
         case parentBackdropItemID = "ParentBackdropItemId"

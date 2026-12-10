@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -264,6 +265,7 @@ fun StreamingQualitySelectionDialog(
         onDismiss = onDismiss,
         trackKey = { option -> option.id },
         isTrackSelected = { option, selected -> option.id == selected?.id },
+        groupKey = { option -> option.label },
         trackDisplayInfo = { option ->
             TrackDisplayInfo(
                 title = option.label,
@@ -328,11 +330,11 @@ fun AudioTranscodingModeDialog(
 }
 
 /**
- * 播放器内所有“单选列表”面板的统一外观：MD3 Expressive Grouped List + 影院暗底 + 品牌蓝激活态。
+ * 播放器内所有“单选列表”面板的统一外观：MD3 Expressive 分段列表 + Material You 动态语义色阶。
  *
  * 横屏从右侧浮层滑入，竖屏从底部升起并带顶部拖拽把手与下滑关闭手势；
  * 保留自定义沉浸 `Dialog` 宿主以防全屏播放时系统栏闪烁。
- * 选中项以弹簧圆角形变突出为独立胶囊卡并配品牌蓝高亮与勾选徽标。
+ * 通过 tonal surface 层级与柔和圆角形变区分未选/选中态，不再叠加多余描边。
  */
 @Composable
 private fun <T> TrackSelectionDialog(
@@ -345,8 +347,10 @@ private fun <T> TrackSelectionDialog(
     trackKey: (T) -> String,
     isTrackSelected: (T, T?) -> Boolean,
     trackDisplayInfo: (T) -> TrackDisplayInfo,
+    groupKey: ((T) -> String)? = null,
     actions: List<PanelAction> = emptyList()
 ) where T : Any {
+    val colorScheme = MaterialTheme.colorScheme
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -359,7 +363,7 @@ private fun <T> TrackSelectionDialog(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.50f))
+                .background(Color.Black.copy(alpha = 0.48f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -402,9 +406,9 @@ private fun <T> TrackSelectionDialog(
                 RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
             }
             val panelBorder = if (isLandscape) {
-                BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+                BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.28f))
             } else {
-                BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f))
+                null
             }
 
             AnimatedVisibility(
@@ -418,8 +422,8 @@ private fun <T> TrackSelectionDialog(
             ) {
                 Surface(
                     shape = panelShape,
-                    color = CinemaSheetSurface,
-                    contentColor = Color.White,
+                    color = colorScheme.surfaceContainerLow,
+                    contentColor = colorScheme.onSurface,
                     border = panelBorder,
                     shadowElevation = if (isLandscape) 16.dp else 12.dp,
                     modifier = Modifier
@@ -490,7 +494,7 @@ private fun <T> TrackSelectionDialog(
                                     top = 2.dp,
                                     bottom = 20.dp
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 itemsIndexed(
                                     items = tracks,
@@ -498,13 +502,20 @@ private fun <T> TrackSelectionDialog(
                                 ) { index, track ->
                                     val displayInfo = trackDisplayInfo(track)
                                     val trackId = trackKey(track)
+                                    val currentGroup = groupKey?.invoke(track)
+                                    val prevGroup = if (index > 0) groupKey?.invoke(tracks[index - 1]) else null
+                                    val nextGroup = if (index < tracks.lastIndex) groupKey?.invoke(tracks[index + 1]) else null
+                                    val isGroupStart = index == 0 || (groupKey != null && currentGroup != prevGroup)
+                                    val isGroupEnd = index == tracks.lastIndex || (groupKey != null && currentGroup != nextGroup)
+                                    val hasGroupGapAbove = index > 0 && isGroupStart
                                     ExpressiveGroupedTrackRow(
                                         title = displayInfo.title,
                                         subtitle = displayInfo.subtitle,
                                         description = displayInfo.description,
                                         trailingBadge = displayInfo.trailingBadge,
-                                        index = index,
-                                        totalCount = tracks.size,
+                                        isGroupStart = isGroupStart,
+                                        isGroupEnd = isGroupEnd,
+                                        hasGroupGapAbove = hasGroupGapAbove,
                                         isSelected = isTrackSelected(track, currentTrack),
                                         onSelected = { onTrackSelected(trackId) }
                                     )
@@ -520,9 +531,6 @@ private fun <T> TrackSelectionDialog(
 
 private val PanelWidth = 368.dp
 private val PanelInset = 12.dp
-private val CinemaSheetSurface = Color(0xFF10131C)
-private val CinemaGroupedItemSurface = Color(0xFF181D2B)
-private val CheckBadgeInk = Color(0xFF041C2B)
 
 /** 面板顶部的快捷操作，例如字幕面板里的“添加本地字幕”。 */
 internal data class PanelAction(
@@ -536,15 +544,15 @@ private fun SheetDragHandle() {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 4.dp),
+            .padding(top = 12.dp, bottom = 4.dp),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .width(36.dp)
+                .width(32.dp)
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.28f))
+                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.40f))
         )
     }
 }
@@ -570,15 +578,15 @@ private fun PanelHeader(
     isLandscape: Boolean,
     onClose: () -> Unit
 ) {
-    val closeInteraction = remember { MutableInteractionSource() }
+    val colorScheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
                 start = 20.dp,
-                end = 16.dp,
+                end = if (isLandscape) 16.dp else 20.dp,
                 top = if (isLandscape) 16.dp else 6.dp,
-                bottom = 12.dp
+                bottom = 14.dp
             ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -591,7 +599,7 @@ private fun PanelHeader(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = Color.White,
+                color = colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -599,28 +607,31 @@ private fun PanelHeader(
                 Text(
                     text = helperText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.58f),
+                    color = colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        Surface(
-            onClick = onClose,
-            interactionSource = closeInteraction,
-            shape = CircleShape,
-            color = Color.White.copy(alpha = 0.09f),
-            contentColor = Color.White.copy(alpha = 0.86f),
-            modifier = Modifier
-                .size(32.dp)
-                .velaPressScale(closeInteraction, pressedScale = 0.90f)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.settings_close),
-                    modifier = Modifier.size(18.dp)
-                )
+        if (isLandscape) {
+            val closeInteraction = remember { MutableInteractionSource() }
+            Surface(
+                onClick = onClose,
+                interactionSource = closeInteraction,
+                shape = CircleShape,
+                color = colorScheme.surfaceContainerHigh,
+                contentColor = colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(32.dp)
+                    .velaPressScale(closeInteraction, pressedScale = 0.90f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.settings_close),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }
@@ -628,40 +639,39 @@ private fun PanelHeader(
 
 @Composable
 private fun PanelActions(actions: List<PanelAction>) {
-    val accent = overlayAccentColor()
+    val colorScheme = MaterialTheme.colorScheme
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(bottom = 10.dp)
+        modifier = Modifier.padding(bottom = 12.dp)
     ) {
         items(actions, key = { it.label }) { action ->
             val interactionSource = remember { MutableInteractionSource() }
             Surface(
                 onClick = action.onClick,
                 interactionSource = interactionSource,
-                shape = RoundedCornerShape(12.dp),
-                color = CinemaGroupedItemSurface,
-                contentColor = Color.White,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                shape = CircleShape,
+                color = colorScheme.surfaceContainerHigh,
+                contentColor = colorScheme.onSurface,
                 modifier = Modifier
                     .heightIn(min = 36.dp)
                     .velaPressScale(interactionSource, pressedScale = 0.95f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = action.icon,
                         contentDescription = null,
-                        tint = accent,
+                        tint = colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = action.label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.92f)
+                        color = colorScheme.onSurface
                     )
                 }
             }
@@ -675,28 +685,27 @@ private fun ExpressiveGroupedTrackRow(
     subtitle: String,
     description: String,
     trailingBadge: String,
-    index: Int,
-    totalCount: Int,
+    isGroupStart: Boolean,
+    isGroupEnd: Boolean,
+    hasGroupGapAbove: Boolean,
     isSelected: Boolean,
     onSelected: () -> Unit
 ) {
-    val accent = overlayAccentColor()
+    val colorScheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.velaMotion
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
-    val isFirst = index == 0
-    val isLast = index == totalCount - 1
-    // MD3 Expressive 分组列表：首尾大圆角、中间小圆角；选中时圆角弹簧舒展成独立强调卡。
+    // MD3 Expressive 分段列表：分组首尾 20dp、组内 4dp；选中项内侧圆角柔和舒展至 16dp，外侧保持 20dp 轮廓一致。
     val targetTopRadius = when {
-        isSelected -> if (pressed) 14.dp else 18.dp
-        isFirst -> if (pressed) 16.dp else 20.dp
-        else -> if (pressed) 10.dp else 6.dp
+        isGroupStart -> if (pressed) 16.dp else 20.dp
+        isSelected -> if (pressed) 12.dp else 16.dp
+        else -> if (pressed) 8.dp else 4.dp
     }
     val targetBottomRadius = when {
-        isSelected -> if (pressed) 14.dp else 18.dp
-        isLast -> if (pressed) 16.dp else 20.dp
-        else -> if (pressed) 10.dp else 6.dp
+        isGroupEnd -> if (pressed) 16.dp else 20.dp
+        isSelected -> if (pressed) 12.dp else 16.dp
+        else -> if (pressed) 8.dp else 4.dp
     }
     val topRadius by animateDpAsState(
         targetValue = targetTopRadius,
@@ -709,18 +718,9 @@ private fun ExpressiveGroupedTrackRow(
         label = "groupedRowBottomRadius"
     )
     val containerColor by animateColorAsState(
-        targetValue = if (isSelected) accent.copy(alpha = 0.16f) else CinemaGroupedItemSurface,
+        targetValue = if (isSelected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
         animationSpec = motion.defaultEffectsSpec(),
         label = "groupedRowContainer"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            accent.copy(alpha = 0.52f)
-        } else {
-            Color.White.copy(alpha = 0.05f)
-        },
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "groupedRowBorder"
     )
 
     val rowShape = RoundedCornerShape(
@@ -729,26 +729,26 @@ private fun ExpressiveGroupedTrackRow(
         bottomStart = bottomRadius,
         bottomEnd = bottomRadius
     )
-    val primaryText = if (isSelected) Color.White else Color.White.copy(alpha = 0.90f)
+    val primaryText = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurface
     val secondaryText = if (isSelected) {
-        accent.copy(alpha = 0.88f)
+        colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
     } else {
-        Color.White.copy(alpha = 0.56f)
+        colorScheme.onSurfaceVariant
     }
     val supporting = listOf(subtitle, description).filter { it.isNotBlank() }
 
     Surface(
         shape = rowShape,
         color = containerColor,
-        border = BorderStroke(if (isSelected) 1.dp else 0.5.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
+            .padding(top = if (hasGroupGapAbove) 10.dp else 0.dp)
             .velaPressScale(interactionSource, pressedScale = 0.985f)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 50.dp)
+                .heightIn(min = 52.dp)
                 .selectable(
                     selected = isSelected,
                     interactionSource = interactionSource,
@@ -756,7 +756,7 @@ private fun ExpressiveGroupedTrackRow(
                     role = Role.RadioButton,
                     onClick = onSelected
                 )
-                .padding(horizontal = 16.dp, vertical = 11.dp),
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -787,9 +787,11 @@ private fun ExpressiveGroupedTrackRow(
             if (trailingBadge.isNotBlank()) {
                 Text(
                     text = trailingBadge,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.merge(
+                        TextStyle(fontFeatureSettings = "tnum")
+                    ),
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isSelected) accent else Color.White.copy(alpha = 0.58f),
+                    color = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
             }
@@ -798,13 +800,13 @@ private fun ExpressiveGroupedTrackRow(
                     modifier = Modifier
                         .size(22.dp)
                         .clip(CircleShape)
-                        .background(accent),
+                        .background(colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Check,
                         contentDescription = null,
-                        tint = CheckBadgeInk,
+                        tint = colorScheme.onPrimary,
                         modifier = Modifier.size(14.dp)
                     )
                 }
@@ -830,7 +832,7 @@ private fun EmptyState() {
     Text(
         text = stringResource(R.string.player_dialog_no_tracks_available),
         style = MaterialTheme.typography.bodyMedium,
-        color = Color.White.copy(alpha = 0.58f),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
     )
 }

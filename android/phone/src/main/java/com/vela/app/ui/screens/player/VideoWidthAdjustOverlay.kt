@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -23,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,6 +50,7 @@ fun VideoWidthAdjustOverlay(
                 onClick = onDismiss
             )
     ) {
+        val colorScheme = MaterialTheme.colorScheme
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -60,8 +61,8 @@ fun VideoWidthAdjustOverlay(
                 )
                 .padding(horizontal = 28.dp, vertical = 18.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xE6161618))
+                .clip(RoundedCornerShape(20.dp))
+                .background(colorScheme.surfaceContainerLow.copy(alpha = 0.94f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -71,7 +72,7 @@ fun VideoWidthAdjustOverlay(
         ) {
             Text(
                 text = stringResource(R.string.player_adjust_video_size),
-                color = Color.White,
+                color = colorScheme.onSurface,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -80,7 +81,7 @@ fun VideoWidthAdjustOverlay(
                     R.string.player_video_width_value,
                     (widthFraction * 100f).roundToInt()
                 ),
-                color = Color.White.copy(alpha = 0.72f),
+                color = colorScheme.onSurfaceVariant,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
             )
@@ -89,9 +90,9 @@ fun VideoWidthAdjustOverlay(
                 onValueChange = onWidthFractionChange,
                 valueRange = MIN_VIDEO_WIDTH_FRACTION..MAX_VIDEO_WIDTH_FRACTION,
                 colors = SliderDefaults.colors(
-                    thumbColor = Color(0xFF7DD3FC),
-                    activeTrackColor = Color(0xFF7DD3FC),
-                    inactiveTrackColor = Color.White.copy(alpha = 0.18f)
+                    thumbColor = colorScheme.primary,
+                    activeTrackColor = colorScheme.primary,
+                    inactiveTrackColor = colorScheme.surfaceContainerHighest
                 )
             )
         }

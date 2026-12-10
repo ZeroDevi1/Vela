@@ -133,6 +133,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInteropFilter
@@ -194,10 +195,6 @@ internal fun BufferingSpinner() {
 private val OverlayContent = Color.White
 private val OverlayContentMuted = Color.White.copy(alpha = 0.72f)
 private val OverlayContentDisabled = Color.White.copy(alpha = 0.34f)
-
-/** Vela 跨端统一品牌蓝（与 Apple 端 `VelaTheme.accentDeep / accentLight` 完全一致）。 */
-private val VelaOverlayAccentDeep = Color(0xFF1565C0)
-private val VelaOverlayAccentLight = Color(0xFF64B5F6)
 
 /** Vela 统一轻透暗场胶囊容器：与 Apple 端 `.velaControlCapsule()` 参数对齐，兼顾 4K 零模糊开销与亮场对比度。 */
 private val OverlayCapsuleFill = Color.Black.copy(alpha = 0.36f)
@@ -344,7 +341,7 @@ fun ControlsOverlay(
     )
     val edgeInset = if (landscape) 20.dp else 14.dp
     val accent = overlayAccentColor()
-    val accentDeep = VelaOverlayAccentDeep
+    val accentDeep = lerp(MaterialTheme.colorScheme.primaryContainer, accent, 0.25f)
     val overlayContext = LocalContext.current
     val buttons = remember { PlayerBehaviorPreferences(overlayContext).buttons }
     val hapticScrubBar = remember { PlayerBehaviorPreferences(overlayContext).hapticScrubBar }
@@ -526,10 +523,10 @@ private fun Modifier.enterExit(
 }
 
 /**
- * 播放器浮层强调色：跨端统一采用 Vela 品牌亮蓝（与 Apple 端 `VelaTheme.accentLight` 一致）。
+ * 播放器浮层强调色：跟随当前主题主色（关闭动态配色时为 Vela 品牌蓝，开启时跟随 Material You）。
  */
 @Composable
-internal fun overlayAccentColor(): Color = VelaOverlayAccentLight
+internal fun overlayAccentColor(): Color = MaterialTheme.colorScheme.primary
 
 @Composable
 private fun BoxScope.OverlayScrim(top: Boolean, height: Dp) {
