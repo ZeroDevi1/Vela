@@ -71,7 +71,19 @@ final class SubtitlePictureInPictureSource: NSObject {
         onPossibleChange = nil
         pump.stop()
         pump.attach(to: nil)
-        pictureInPicture?.stopPictureInPicture()
+        pump.clearDisplayedImage()
+        if let pip = pictureInPicture {
+            #if os(iOS)
+            pip.canStartPictureInPictureAutomaticallyFromInline = false
+            #endif
+            if pip.isPictureInPictureActive {
+                pip.stopPictureInPicture()
+            }
+            pip.delegate = nil
+            pip.contentSource = nil
+        }
+        pictureInPicture = nil
+        controller = nil
     }
 
     /// 播放 / 暂停状态变化后让小窗刷新按钮状态。

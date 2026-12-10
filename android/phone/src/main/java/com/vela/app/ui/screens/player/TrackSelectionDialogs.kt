@@ -2,14 +2,21 @@ package com.vela.app.ui.screens.player
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,7 +33,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -33,22 +44,24 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -61,17 +74,19 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.vela.shared.R
-import com.vela.shared.ui.theme.velaMotion
+import com.vela.app.player.vr.VrLayout
+import com.vela.app.player.vr.VrLayoutParser
+import com.vela.app.player.vr.VrProjection
+import com.vela.app.player.vr.VrStereo
 import com.vela.data.model.AudioTranscodeMode
 import com.vela.player.core.AudioTrackInfo
 import com.vela.player.core.SubtitleTrackInfo
 import com.vela.player.core.TrackDetails
 import com.vela.player.preferences.PlayerPreferences
-import com.vela.app.player.vr.VrLayout
-import com.vela.app.player.vr.VrLayoutParser
-import com.vela.app.player.vr.VrProjection
-import com.vela.app.player.vr.VrStereo
+import com.vela.shared.R
+import com.vela.shared.ui.components.common.velaPressScale
+import com.vela.shared.ui.theme.velaMotion
+import kotlinx.coroutines.launch
 
 @Composable
 fun AudioTrackSelectionDialog(
@@ -226,9 +241,11 @@ fun StreamingQualitySelectionDialog(
     if (!isVisible) return
 
     val options = qualityOptions.map { quality ->
+        val parsed = splitStreamingQualityLabel(quality)
         StreamingQualityOption(
             id = quality,
-            label = quality,
+            label = parsed.first,
+            trailing = parsed.second,
             description = if (quality.equals(PlayerPreferences.STREAMING_QUALITY_ORIGINAL, ignoreCase = true)) {
                 stringResource(R.string.player_dialog_streaming_quality_original_summary)
             } else {
@@ -251,7 +268,8 @@ fun StreamingQualitySelectionDialog(
             TrackDisplayInfo(
                 title = option.label,
                 subtitle = option.description,
-                description = ""
+                description = "",
+                trailingBadge = option.trailing
             )
         }
     )
@@ -302,17 +320,19 @@ fun AudioTranscodingModeDialog(
             TrackDisplayInfo(
                 title = option.label,
                 subtitle = option.description,
-                description = option.channelSummary
+                description = "",
+                trailingBadge = option.channelSummary
             )
         }
     )
 }
 
 /**
- * 播放器内所有“单选列表”面板的统一外观：横屏从右侧滑入、竖屏从底部升起，视频保持可见。
+ * 播放器内所有“单选列表”面板的统一外观：MD3 Expressive Grouped List + 影院暗底 + 品牌蓝激活态。
  *
- * 选中态只用 secondaryContainer 底色 + 勾选图标表达，不再按类型区分强调色或显示序号。
- * [actions] 用于在列表上方放置与当前类型相关的快捷操作（如字幕样式），可为空。
+ * 横屏从右侧浮层滑入，竖屏从底部升起并带顶部拖拽把手与下滑关闭手势；
+ * 保留自定义沉浸 `Dialog` 宿主以防全屏播放时系统栏闪烁。
+ * 选中项以弹簧圆角形变突出为独立胶囊卡并配品牌蓝高亮与勾选徽标。
  */
 @Composable
 private fun <T> TrackSelectionDialog(
@@ -339,7 +359,7 @@ private fun <T> TrackSelectionDialog(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.48f))
+                .background(Color.Black.copy(alpha = 0.50f))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -348,7 +368,21 @@ private fun <T> TrackSelectionDialog(
         ) {
             val isLandscape = maxWidth > maxHeight
             val motion = MaterialTheme.velaMotion
+            val density = LocalDensity.current
+            val scope = rememberCoroutineScope()
+            val dismissThresholdPx = with(density) { 72.dp.toPx() }
+            val dragOffsetY = remember { Animatable(0f) }
             val visibleState = remember { MutableTransitionState(false) }.apply { targetState = true }
+            val listState = rememberLazyListState()
+            val selectedIndex = remember(tracks, currentTrack) {
+                tracks.indexOfFirst { isTrackSelected(it, currentTrack) }
+            }
+            LaunchedEffect(selectedIndex, tracks.size) {
+                if (selectedIndex > 2) {
+                    listState.scrollToItem((selectedIndex - 2).coerceAtLeast(0))
+                }
+            }
+
             val panelModifier = if (isLandscape) {
                 Modifier
                     .align(Alignment.CenterEnd)
@@ -359,12 +393,18 @@ private fun <T> TrackSelectionDialog(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .heightIn(max = maxHeight * 0.62f)
+                    .heightIn(max = maxHeight * 0.66f)
+                    .graphicsLayer { translationY = dragOffsetY.value }
             }
             val panelShape = if (isLandscape) {
                 RoundedCornerShape(28.dp)
             } else {
                 RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+            }
+            val panelBorder = if (isLandscape) {
+                BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
+            } else {
+                BorderStroke(0.5.dp, Color.White.copy(alpha = 0.10f))
             }
 
             AnimatedVisibility(
@@ -378,7 +418,10 @@ private fun <T> TrackSelectionDialog(
             ) {
                 Surface(
                     shape = panelShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    color = CinemaSheetSurface,
+                    contentColor = Color.White,
+                    border = panelBorder,
+                    shadowElevation = if (isLandscape) 16.dp else 12.dp,
                     modifier = Modifier
                         // 吞掉面板内部点击，避免穿透到背景触发关闭。
                         .clickable(
@@ -394,11 +437,45 @@ private fun <T> TrackSelectionDialog(
                             Modifier.navigationBarsPadding()
                         }
                     ) {
-                        PanelHeader(
-                            title = title,
-                            helperText = helperText,
-                            onClose = onDismiss
-                        )
+                        val headerDragModifier = if (!isLandscape) {
+                            Modifier.pointerInput(onDismiss) {
+                                detectVerticalDragGestures(
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val next = (dragOffsetY.value + dragAmount).coerceAtLeast(0f)
+                                        scope.launch { dragOffsetY.snapTo(next) }
+                                    },
+                                    onDragEnd = {
+                                        if (dragOffsetY.value >= dismissThresholdPx) {
+                                            onDismiss()
+                                        } else {
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, motion.fastSpatialSpec())
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, motion.fastSpatialSpec())
+                                        }
+                                    }
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+
+                        Column(modifier = headerDragModifier) {
+                            if (!isLandscape) {
+                                SheetDragHandle()
+                            }
+                            PanelHeader(
+                                title = title,
+                                helperText = helperText,
+                                isLandscape = isLandscape,
+                                onClose = onDismiss
+                            )
+                        }
+
                         if (actions.isNotEmpty()) {
                             PanelActions(actions = actions)
                         }
@@ -406,23 +483,28 @@ private fun <T> TrackSelectionDialog(
                             EmptyState()
                         } else {
                             LazyColumn(
+                                state = listState,
                                 contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    end = 12.dp,
-                                    bottom = 16.dp
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 2.dp,
+                                    bottom = 20.dp
                                 ),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                items(
+                                itemsIndexed(
                                     items = tracks,
-                                    key = { track -> trackKey(track) }
-                                ) { track ->
+                                    key = { _, track -> trackKey(track) }
+                                ) { index, track ->
                                     val displayInfo = trackDisplayInfo(track)
                                     val trackId = trackKey(track)
-                                    TrackRow(
+                                    ExpressiveGroupedTrackRow(
                                         title = displayInfo.title,
                                         subtitle = displayInfo.subtitle,
                                         description = displayInfo.description,
+                                        trailingBadge = displayInfo.trailingBadge,
+                                        index = index,
+                                        totalCount = tracks.size,
                                         isSelected = isTrackSelected(track, currentTrack),
                                         onSelected = { onTrackSelected(trackId) }
                                     )
@@ -436,8 +518,11 @@ private fun <T> TrackSelectionDialog(
     }
 }
 
-private val PanelWidth = 380.dp
+private val PanelWidth = 368.dp
 private val PanelInset = 12.dp
+private val CinemaSheetSurface = Color(0xFF10131C)
+private val CinemaGroupedItemSurface = Color(0xFF181D2B)
+private val CheckBadgeInk = Color(0xFF041C2B)
 
 /** 面板顶部的快捷操作，例如字幕面板里的“添加本地字幕”。 */
 internal data class PanelAction(
@@ -445,6 +530,24 @@ internal data class PanelAction(
     val icon: ImageVector,
     val onClick: () -> Unit
 )
+
+@Composable
+private fun SheetDragHandle() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp, bottom = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.28f))
+        )
+    }
+}
 
 @Composable
 private fun HideSystemBarsForDialogWindow() {
@@ -464,101 +567,19 @@ private fun HideSystemBarsForDialogWindow() {
 private fun PanelHeader(
     title: String,
     helperText: String,
+    isLandscape: Boolean,
     onClose: () -> Unit
 ) {
+    val closeInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 24.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (helperText.isNotBlank()) {
-                Text(
-                    text = helperText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        IconButton(onClick = onClose) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.settings_close),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun PanelActions(actions: List<PanelAction>) {
-    LazyRow(
-        contentPadding = PaddingValues(horizontal = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.padding(bottom = 8.dp)
-    ) {
-        items(actions, key = { it.label }) { action ->
-            AssistChip(
-                onClick = action.onClick,
-                label = { Text(action.label) },
-                leadingIcon = {
-                    Icon(
-                        imageVector = action.icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(AssistChipDefaults.IconSize)
-                    )
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun TrackRow(
-    title: String,
-    subtitle: String,
-    description: String,
-    isSelected: Boolean,
-    onSelected: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val motion = MaterialTheme.velaMotion
-    val containerColor by animateColorAsState(
-        targetValue = if (isSelected) colors.secondaryContainer else Color.Transparent,
-        animationSpec = motion.defaultEffectsSpec(),
-        label = "trackRowContainer"
-    )
-    val primaryText = if (isSelected) colors.onSecondaryContainer else colors.onSurface
-    val secondaryText = if (isSelected) {
-        colors.onSecondaryContainer.copy(alpha = 0.78f)
-    } else {
-        colors.onSurfaceVariant
-    }
-    val supporting = listOf(subtitle, description).filter { it.isNotBlank() }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(containerColor)
-            .selectable(
-                selected = isSelected,
-                role = Role.RadioButton,
-                onClick = onSelected
-            )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(
+                start = 20.dp,
+                end = 16.dp,
+                top = if (isLandscape) 16.dp else 6.dp,
+                bottom = 12.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -566,35 +587,242 @@ private fun TrackRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            if (title.isNotEmpty()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (helperText.isNotBlank()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = primaryText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            supporting.forEach { line ->
-                Text(
-                    text = line,
+                    text = helperText,
                     style = MaterialTheme.typography.bodySmall,
-                    color = secondaryText,
+                    color = Color.White.copy(alpha = 0.58f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        if (isSelected) {
-            Icon(
-                imageVector = Icons.Rounded.Check,
-                contentDescription = null,
-                tint = colors.onSecondaryContainer,
-                modifier = Modifier.size(20.dp)
-            )
+        Surface(
+            onClick = onClose,
+            interactionSource = closeInteraction,
+            shape = CircleShape,
+            color = Color.White.copy(alpha = 0.09f),
+            contentColor = Color.White.copy(alpha = 0.86f),
+            modifier = Modifier
+                .size(32.dp)
+                .velaPressScale(closeInteraction, pressedScale = 0.90f)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.settings_close),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun PanelActions(actions: List<PanelAction>) {
+    val accent = overlayAccentColor()
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(bottom = 10.dp)
+    ) {
+        items(actions, key = { it.label }) { action ->
+            val interactionSource = remember { MutableInteractionSource() }
+            Surface(
+                onClick = action.onClick,
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(12.dp),
+                color = CinemaGroupedItemSurface,
+                contentColor = Color.White,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                modifier = Modifier
+                    .heightIn(min = 36.dp)
+                    .velaPressScale(interactionSource, pressedScale = 0.95f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = action.icon,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = action.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.92f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpressiveGroupedTrackRow(
+    title: String,
+    subtitle: String,
+    description: String,
+    trailingBadge: String,
+    index: Int,
+    totalCount: Int,
+    isSelected: Boolean,
+    onSelected: () -> Unit
+) {
+    val accent = overlayAccentColor()
+    val motion = MaterialTheme.velaMotion
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+
+    val isFirst = index == 0
+    val isLast = index == totalCount - 1
+    // MD3 Expressive 分组列表：首尾大圆角、中间小圆角；选中时圆角弹簧舒展成独立强调卡。
+    val targetTopRadius = when {
+        isSelected -> if (pressed) 14.dp else 18.dp
+        isFirst -> if (pressed) 16.dp else 20.dp
+        else -> if (pressed) 10.dp else 6.dp
+    }
+    val targetBottomRadius = when {
+        isSelected -> if (pressed) 14.dp else 18.dp
+        isLast -> if (pressed) 16.dp else 20.dp
+        else -> if (pressed) 10.dp else 6.dp
+    }
+    val topRadius by animateDpAsState(
+        targetValue = targetTopRadius,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "groupedRowTopRadius"
+    )
+    val bottomRadius by animateDpAsState(
+        targetValue = targetBottomRadius,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "groupedRowBottomRadius"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) accent.copy(alpha = 0.16f) else CinemaGroupedItemSurface,
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "groupedRowContainer"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            accent.copy(alpha = 0.52f)
+        } else {
+            Color.White.copy(alpha = 0.05f)
+        },
+        animationSpec = motion.defaultEffectsSpec(),
+        label = "groupedRowBorder"
+    )
+
+    val rowShape = RoundedCornerShape(
+        topStart = topRadius,
+        topEnd = topRadius,
+        bottomStart = bottomRadius,
+        bottomEnd = bottomRadius
+    )
+    val primaryText = if (isSelected) Color.White else Color.White.copy(alpha = 0.90f)
+    val secondaryText = if (isSelected) {
+        accent.copy(alpha = 0.88f)
+    } else {
+        Color.White.copy(alpha = 0.56f)
+    }
+    val supporting = listOf(subtitle, description).filter { it.isNotBlank() }
+
+    Surface(
+        shape = rowShape,
+        color = containerColor,
+        border = BorderStroke(if (isSelected) 1.dp else 0.5.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .velaPressScale(interactionSource, pressedScale = 0.985f)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 50.dp)
+                .selectable(
+                    selected = isSelected,
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    role = Role.RadioButton,
+                    onClick = onSelected
+                )
+                .padding(horizontal = 16.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (title.isNotEmpty()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = primaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                supporting.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (trailingBadge.isNotBlank()) {
+                Text(
+                    text = trailingBadge,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isSelected) accent else Color.White.copy(alpha = 0.58f),
+                    maxLines = 1
+                )
+            }
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = CheckBadgeInk,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 将 `"4K (200 Mbps)"` 拆分为主标签 `"4K"` 与右侧码率标签 `"200 Mbps"`，提升画质列表扫读效率。
+ */
+private fun splitStreamingQualityLabel(raw: String): Pair<String, String> {
+    val trimmed = raw.trim()
+    val openIdx = trimmed.lastIndexOf('(')
+    if (openIdx <= 0 || !trimmed.endsWith(')')) return trimmed to ""
+    val head = trimmed.substring(0, openIdx).trim()
+    val tail = trimmed.substring(openIdx + 1, trimmed.length - 1).trim()
+    return if (head.isNotEmpty() && tail.isNotEmpty()) head to tail else trimmed to ""
 }
 
 @Composable
@@ -602,15 +830,16 @@ private fun EmptyState() {
     Text(
         text = stringResource(R.string.player_dialog_no_tracks_available),
         style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 24.dp, vertical = 24.dp)
+        color = Color.White.copy(alpha = 0.58f),
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
     )
 }
 
 private data class TrackDisplayInfo(
     val title: String,
     val subtitle: String,
-    val description: String = ""
+    val description: String = "",
+    val trailingBadge: String = ""
 )
 
 private data class VrProjectionOption(
@@ -621,6 +850,7 @@ private data class VrProjectionOption(
 private data class StreamingQualityOption(
     val id: String,
     val label: String,
+    val trailing: String,
     val description: String
 )
 
@@ -631,4 +861,3 @@ private data class AudioTranscodingModeOption(
     val description: String,
     val channelSummary: String
 )
-

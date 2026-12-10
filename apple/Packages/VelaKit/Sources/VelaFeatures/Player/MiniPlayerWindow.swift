@@ -36,6 +36,7 @@ final class MiniPlayerWindow {
     private var saved: Saved?
     private var observers: [NSObjectProtocol] = []
     private var snapTask: Task<Void, Never>?
+    private var fullScreenExitTask: Task<Void, Never>?
 
     var isActive: Bool { saved != nil }
 
@@ -43,9 +44,13 @@ final class MiniPlayerWindow {
     func enter(_ window: NSWindow, videoSize: CGSize) {
         guard saved == nil else { return }
         if window.styleMask.contains(.fullScreen) {
-            Task { [weak self] in
+            fullScreenExitTask?.cancel()
+            fullScreenExitTask = Task { [weak self, weak window] in
+                guard let window else { return }
                 for await _ in NotificationCenter.default.notifications(named: NSWindow.didExitFullScreenNotification, object: window) { break }
-                self?.enter(window, videoSize: videoSize)
+                guard !Task.isCancelled, let self, window.isVisible else { return }
+                self.fullScreenExitTask = nil
+                self.enter(window, videoSize: videoSize)
             }
             window.toggleFullScreen(nil)
             return
@@ -101,6 +106,8 @@ final class MiniPlayerWindow {
         observers = []
         snapTask?.cancel()
         snapTask = nil
+        fullScreenExitTask?.cancel()
+        fullScreenExitTask = nil
         saved = nil
     }
 

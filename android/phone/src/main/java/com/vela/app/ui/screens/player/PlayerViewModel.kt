@@ -723,7 +723,9 @@ class PlayerViewModel @Inject constructor(
                     uri = mediaItem.localConfiguration?.uri,
                     requestHeaders = playbackRequest?.requestHeaders.orEmpty(),
                     warmPositionMs = playerStartPositionMs ?: 0L,
-                    cacheKey = mediaItem.localConfiguration?.customCacheKey
+                    cacheKey = mediaItem.localConfiguration?.customCacheKey,
+                    container = primaryMediaSource?.container,
+                    mimeType = mediaItem.localConfiguration?.mimeType
                 )
 
                 playbackSession = PlaybackSessionContext(
@@ -2333,7 +2335,9 @@ class PlayerViewModel @Inject constructor(
         uri: Uri?,
         requestHeaders: Map<String, String>,
         warmPositionMs: Long,
-        cacheKey: String? = null
+        cacheKey: String? = null,
+        container: String? = null,
+        mimeType: String? = null
     ) {
         scrubWarmJob?.cancel()
         scrubSweepJob?.cancel()
@@ -2356,15 +2360,18 @@ class PlayerViewModel @Inject constructor(
                     PlayerUtils.createCachedDataSourceFactory(context.applicationContext, requestHeaders)
                 } else {
                     null
-                }
+                },
+                container = container,
+                mimeType = mimeType
             )
         }
         synchronized(scrubGrabberLock) {
             scrubGrabber?.reset()
             scrubPreviewSource = source
         }
-        scrubPreviewSupported = source != null && supportsKeyframeScrub(source.uri)
-        if (source != null && !lowTierDevice && supportsKeyframeScrub(source.uri) && allowsSpeculativeScrub()) {
+        val keyframeSupported = source != null && supportsSystemScrubExtractor(source)
+        scrubPreviewSupported = keyframeSupported
+        if (source != null && !lowTierDevice && keyframeSupported && allowsSpeculativeScrub()) {
             warmScrubFrames(source, warmPositionMs)
             if (!lowRam) sweepScrubFrames(source)
         }
@@ -2380,7 +2387,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun requestScrubPreview(positionMs: Long) {
         val source = scrubPreviewSource
-        if (source == null || !supportsKeyframeScrub(source.uri)) {
+        if (source == null || !supportsSystemScrubExtractor(source)) {
             scrubPreviewVersion++
             scrubPreviewFrame = null
             scrubPreviewLoading = false
@@ -2603,6 +2610,10 @@ class PlayerViewModel @Inject constructor(
             else -> false
         }
     }
+
+    /** 仅允许非 Matroska 片源进入系统 `MediaExtractor` 抽帧，规避 `libmkvextractor.so` 原生层死循环。 */
+    private fun supportsSystemScrubExtractor(source: ScrubPreviewSource): Boolean =
+        supportsKeyframeScrub(source.uri) && !isMatroskaSource(source.uri, source.container, source.mimeType)
 
     /**
      * 从片源抽取离目标最近的关键帧。
@@ -3589,5 +3600,7 @@ internal data class ScrubPreviewSource(
     val uri: Uri,
     val requestHeaders: Map<String, String>,
     val cacheKey: String? = null,
-    val dataSourceFactory: DataSource.Factory? = null
+    val dataSourceFactory: DataSource.Factory? = null,
+    val container: String? = null,
+    val mimeType: String? = null
 )

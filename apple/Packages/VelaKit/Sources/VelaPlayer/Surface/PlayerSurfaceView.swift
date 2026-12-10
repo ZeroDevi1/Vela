@@ -118,6 +118,7 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     private var lastToggleRequest: Int
     private var isStartingPictureInPicture = false
     private var isVideoDetached = false
+    private var isInvalidated = false
     private weak var controller: PlayerController?
     private weak var player: AVPlayer?
 
@@ -126,6 +127,7 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
         engineID = ObjectIdentifier(controller.engine)
         lastToggleRequest = controller.pictureInPictureToggleRequest
         super.init()
+        guard !controller.isShutDown else { return }
         switch controller.engine.surface {
         case .avPlayer(let player):
             view.player = player
@@ -151,7 +153,8 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     /// KSPlayer 的画中画控制器在起播后才创建（内容源为其 `AVSampleBufferDisplayLayer`）：起播后或首次请求时接管。
     /// 须在切后台之前接管，否则「切到后台自动画中画」对 KSPlayer 不生效。
     func adoptEnginePictureInPicture() {
-        guard nativePictureInPicture == nil, let engine = controller?.engine as? any EnginePictureInPictureProviding,
+        guard !isInvalidated, nativePictureInPicture == nil, let controller, !controller.isShutDown,
+              let engine = controller.engine as? any EnginePictureInPictureProviding,
               let pip = engine.pictureInPictureController else { return }
         pip.delegate = self
         nativePictureInPicture = pip
@@ -166,8 +169,8 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
         // 画面 960×720，只露出放大的一角）。系统修复后可用 `VELA_DEBUG_DUMP_PIP=1` 复查再恢复。
         let subtitlesActive = false
         #endif
-        guard let player, AVPictureInPictureController.isPictureInPictureSupported(),
-              let controller, activePictureInPicture == nil else { return }
+        guard !isInvalidated, let player, AVPictureInPictureController.isPictureInPictureSupported(),
+              let controller, !controller.isShutDown, activePictureInPicture == nil else { return }
         if subtitlesActive, subtitleSource == nil {
             let source = SubtitlePictureInPictureSource(player: player, controller: controller, burner: burner)
             source.pictureInPicture?.delegate = self
@@ -190,7 +193,11 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     /// 系统内核带字幕的内容源可用时用它，否则（含尚未就绪）用原生画中画。
     func updateAutomaticPictureInPicture() {
         #if os(iOS)
-        guard let controller else { return }
+        guard !isInvalidated, let controller, !controller.isShutDown else {
+            nativePictureInPicture?.canStartPictureInPictureAutomaticallyFromInline = false
+            subtitleSource?.pictureInPicture?.canStartPictureInPictureAutomaticallyFromInline = false
+            return
+        }
         let auto = controller.preferences.autoPictureInPicture && controller.isPlaying
         let useSubtitleSource = subtitleSource?.isPossible == true
         nativePictureInPicture?.canStartPictureInPictureAutomaticallyFromInline = auto && !useSubtitleSource
@@ -199,7 +206,7 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     }
 
     func handleToggle(_ request: Int) {
-        guard request != lastToggleRequest else { return }
+        guard !isInvalidated, request != lastToggleRequest else { return }
         lastToggleRequest = request
         if let controller, !controller.isPictureInPictureActive {
             #if os(macOS)
@@ -348,13 +355,29 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
         burner.setText(nil)
     }
 
-    /// 播放会话结束时释放画中画资源。
+    /// 播放会话结束时释放画中画资源：显式关闭自动画中画并解绑图层 / 内容源，防止关闭视频后退桌面误触发 PiP。
     func invalidate() {
+        guard !isInvalidated else { return }
+        isInvalidated = true
         stopSubtitleUpdates()
-        for pip in allControllers { pip.delegate = nil }
+        for pip in allControllers {
+            #if os(iOS)
+            pip.canStartPictureInPictureAutomaticallyFromInline = false
+            #endif
+            if pip.isPictureInPictureActive {
+                pip.stopPictureInPicture()
+            }
+            pip.delegate = nil
+            if pip.contentSource?.sampleBufferDisplayLayer != nil {
+                pip.contentSource = nil
+            }
+        }
         subtitleSource?.invalidate()
         subtitleSource = nil
+        view.installPictureInPictureLayer(nil)
+        view.player = nil
         nativePictureInPicture = nil
+        player = nil
         controller = nil
     }
 }
@@ -374,6 +397,7 @@ public struct PlayerSurface: PlayerPlatformViewRepresentable {
 
     @MainActor
     private func updateView(_ view: PlayerLayerView) {
+        guard !controller.isShutDown else { return }
         view.activeLayer.videoGravity = switch controller.videoGravity {
         case .fit: .resizeAspect
         case .fill: .resizeAspectFill

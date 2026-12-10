@@ -1,13 +1,17 @@
 package com.vela.app.ui.screens.player
 
+import android.content.Context
 import android.media.MediaDataSource
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.util.Locale
 
 /**
  * 让 MediaExtractor 和 MPV 的代理描述符通过 Media3 数据源读取直链。
@@ -66,6 +70,17 @@ internal class ScrubMediaDataSource(
     override fun getSize(): Long {
         if (!sizeResolved) openAt(0L)
         return totalSize
+    }
+
+    /**
+     * 探测流头部是否为 EBML/Matroska 魔数（`1A 45 DF A3`，覆盖 MKV 与 WebM）。
+     *
+     * 读取偏移 0 会直接命中或填充首块缓存，对 MP4 等后续交由 `MediaExtractor` 解析的容器不产生额外网络开销。
+     */
+    fun isMatroskaHeader(): Boolean {
+        val header = ByteArray(EBML_MAGIC.size)
+        val read = readAt(0L, header, 0, header.size)
+        return read >= EBML_MAGIC.size && header.contentEquals(EBML_MAGIC)
     }
 
     /** 开始观测所属线程上的真实文件读取位置，用于捕获容器索引对应的字节偏移。 */
@@ -274,4 +289,52 @@ internal class ScrubMediaDataSource(
         private const val RETRY_SLEEP_SLICE_MS = 100L
         private val RETRY_DELAYS_MS = longArrayOf(200L, 500L, 1_000L, 1_500L, 2_500L, 3_500L)
     }
+}
+
+private val EBML_MAGIC = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())
+
+private val MATROSKA_CONTAINERS = setOf("mkv", "matroska", "mka", "mks", "webm")
+private val MATROSKA_EXTENSIONS = setOf(".mkv", ".mka", ".mks", ".webm")
+
+/**
+ * 判断片源是否为 Matroska / WebM 容器。
+ *
+ * Android 原生 `libmkvextractor.so` 经由自定义 `MediaDataSource` 解析部分 MKV（尤其在读取中途取消）时，
+ * 可能令系统 `media.extractor` 守护进程陷入无限 `realloc` 死循环并持续发热，即使退出应用也无法终止；
+ * 因此所有系统 `MediaExtractor` 路径均需跳过 Matroska 容器。
+ */
+internal fun isMatroskaSource(
+    uri: Uri,
+    container: String? = null,
+    mimeType: String? = null
+): Boolean {
+    if (hasMatroskaContainerToken(container)) return true
+    val normalizedMime = mimeType?.lowercase(Locale.ROOT).orEmpty()
+    if (normalizedMime.contains("matroska") || normalizedMime.contains("webm")) return true
+    val pathSegment = uri.lastPathSegment?.lowercase(Locale.ROOT).orEmpty()
+    if (MATROSKA_EXTENSIONS.any { pathSegment.endsWith(it) }) return true
+    val queryContainer = uri.getQueryParameter("container") ?: uri.getQueryParameter("Container")
+    return hasMatroskaContainerToken(queryContainer)
+}
+
+/** 对本地 `file://` / `content://` 片源探测前 4 字节，兜底无扩展名的 MKV 文件。 */
+internal fun isLocalMatroskaHeader(context: Context, uri: Uri): Boolean {
+    val header = ByteArray(4)
+    val read = runCatching {
+        when (uri.scheme?.lowercase(Locale.ROOT)) {
+            "file" -> uri.path?.let { path ->
+                FileInputStream(File(path)).use { it.read(header) }
+            } ?: -1
+            "content" -> context.contentResolver.openInputStream(uri)?.use { it.read(header) } ?: -1
+            else -> -1
+        }
+    }.getOrDefault(-1)
+    return read >= header.size && header.contentEquals(EBML_MAGIC)
+}
+
+private fun hasMatroskaContainerToken(value: String?): Boolean {
+    if (value.isNullOrBlank()) return false
+    return value.lowercase(Locale.ROOT)
+        .split(',', ';', '/', ' ')
+        .any { it.trim() in MATROSKA_CONTAINERS }
 }

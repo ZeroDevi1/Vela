@@ -38,6 +38,8 @@ internal class ScrubFrameGrabber {
 
     /** 当前已打开的片源标识。换片时清空。 */
     private var sourceKey: String? = null
+    /** 当前片源明确不交由系统 MediaExtractor（如 MKV），同片源内不再反复探测。 */
+    private var unsupportedSource = false
     private var extractor: MediaExtractor? = null
     /** 直链场景下交给解复用器的数据源。本地文件时为 null。 */
     private var dataSource: MediaDataSource? = null
@@ -170,9 +172,17 @@ internal class ScrubFrameGrabber {
      */
     private fun ensureSource(source: ScrubPreviewSource): Boolean {
         val key = source.uri.toString()
-        if (key == sourceKey && extractor != null) return true
+        if (key == sourceKey) {
+            if (unsupportedSource) return false
+            if (extractor != null) return true
+        }
         closeSource()
-        val opened = MediaExtractor()
+        if (isMatroskaSource(source.uri, source.container, source.mimeType)) {
+            sourceKey = key
+            unsupportedSource = true
+            Log.i(TAG, "scrub extractor skipped: Matroska container")
+            return false
+        }
         val cached = source.dataSourceFactory
             ?.takeIf { source.uri.scheme?.lowercase(Locale.ROOT) in REMOTE_SCHEMES }
             ?.let {
@@ -183,27 +193,46 @@ internal class ScrubFrameGrabber {
                     shouldCancel = { !alive.get() || activeGeneration.get() != currentRequestGeneration }
                 )
             }
+        var opened: MediaExtractor? = null
         try {
             if (cached != null) {
-                opened.setDataSource(cached)
+                if (cached.isMatroskaHeader()) {
+                    cached.runCatching { close() }
+                    sourceKey = key
+                    unsupportedSource = true
+                    Log.i(TAG, "scrub extractor skipped: Matroska EBML header")
+                    return false
+                }
+                val created = MediaExtractor()
+                opened = created
+                created.setDataSource(cached)
             } else {
+                if (isLocalMatroskaHeader(source.context, source.uri)) {
+                    sourceKey = key
+                    unsupportedSource = true
+                    Log.i(TAG, "scrub extractor skipped: local Matroska EBML header")
+                    return false
+                }
+                val created = MediaExtractor()
+                opened = created
                 val headers = source.requestHeaders.takeIf { it.isNotEmpty() }
-                opened.setDataSource(source.context, source.uri, headers)
+                created.setDataSource(source.context, source.uri, headers)
             }
         } catch (error: Exception) {
             Log.w(TAG, "scrub extractor open failed: ${error.javaClass.simpleName}")
-            opened.release()
+            opened?.release()
             cached?.runCatching { close() }
             return false
         }
-        val track = selectVideoTrack(opened)
+        val ready = opened ?: return false
+        val track = selectVideoTrack(ready)
         if (track < 0) {
-            opened.release()
+            ready.release()
             cached?.runCatching { close() }
             return false
         }
-        opened.selectTrack(track)
-        extractor = opened
+        ready.selectTrack(track)
+        extractor = ready
         dataSource = cached
         videoTrack = track
         sourceKey = key
@@ -358,6 +387,7 @@ internal class ScrubFrameGrabber {
         dataSource = null
         videoTrack = -1
         sourceKey = null
+        unsupportedSource = false
         lastSyncUs = NO_SYNC
         lastBitmap?.takeIf { !it.isRecycled }?.recycle()
         lastBitmap = null

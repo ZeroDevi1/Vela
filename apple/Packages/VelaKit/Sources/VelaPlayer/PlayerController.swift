@@ -87,6 +87,8 @@ public final class PlayerController {
     @ObservationIgnored public var onPictureInPictureStop: ((_ restored: Bool) -> Void)?
     /// 渲染视图与画中画控制器；随会话存活，播放页收起再呈现时复用。
     @ObservationIgnored private var host: PlayerSurfaceHost?
+    /// 会话已关闭；关闭后禁止渲染视图在退场过渡期间重新创建 `PlayerSurfaceHost` 或重新开启自动画中画。
+    @ObservationIgnored public private(set) var isShutDown = false
 
     /// 片头 / 片尾区段（按起点排序）。
     public var segments: [PlaybackSegment] = []
@@ -229,6 +231,9 @@ public final class PlayerController {
         scrubSeekTask?.cancel()
         let rate = engine.rate
         let isMuted = engine.isMuted
+        host?.stopPictureInPicture()
+        host?.invalidate()
+        host = nil
         engine.stop()
         engine = newEngine
         bindSeekBridgeProvider(to: newEngine)
@@ -236,6 +241,7 @@ public final class PlayerController {
         newEngine.setMuted(isMuted)
         // 画中画绑定在旧内核的渲染图层上，随旧内核结束。
         isPictureInPictureActive = false
+        isRestoringPictureInPicture = false
         // 新内核拿不到解码画面时关闭 VR 转平面（否则只剩黑屏），可换回支持的内核再开启。
         if !newEngine.supportsVRFrames { vrEnabled = false }
     }
@@ -260,6 +266,9 @@ public final class PlayerController {
     }
 
     public func shutdown() {
+        isShutDown = true
+        isPictureInPictureActive = false
+        isRestoringPictureInPicture = false
         host?.stopPictureInPicture()
         host?.invalidate()
         host = nil

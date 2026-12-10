@@ -108,6 +108,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     /// 用户选择的内嵌字幕序号；重新加载（切换码流）后自动重新选中。
     @ObservationIgnored private var selectedSubtitleOrdinal: Int?
     @ObservationIgnored private var pictureInPictureBurner: SubtitleBurner?
+    /// 仅在确实访问过 `KSMEPlayer.pipController` 时才做清理，避免关闭阶段反向触发其懒加载创建。
+    @ObservationIgnored private var hasAccessedPictureInPictureController = false
 
     public var surface: PlaybackSurface { .view(containerView) }
 
@@ -118,7 +120,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     }
 
     /// 画中画控制器（`AVSampleBufferDisplayLayer` 内容源）；未起播或平台不支持时为 nil。
-    public var pictureInPictureController: AVPictureInPictureController? { player?.pipController }
+    public var pictureInPictureController: AVPictureInPictureController? {
+        guard let player else { return nil }
+        hasAccessedPictureInPictureController = true
+        return player.pipController
+    }
 
     override public init() {
         super.init()
@@ -178,6 +184,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         // 直通设置改变时须重建播放器，否则压缩帧会送进不能渲染它的输出。
         let audioOutputType = preferredAudioOutputType()
         if let player, type(of: player.audioOutput) != audioOutputType {
+            teardownPictureInPicture(of: player)
             player.delegate = nil
             player.shutdown()
             player.view?.removeFromSuperview()
@@ -1268,11 +1275,30 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         hasEmbeddedSubtitle = false
         mediaInfo = nil
         bufferingProgress = nil
+        teardownPictureInPicture(of: player)
         player?.shutdown()
         player?.view?.removeFromSuperview()
         player = nil
         options = nil
         status = .idle
+    }
+
+    /// 显式关闭并解绑 KSMEPlayer 持有的 `AVPictureInPictureController`：
+    /// 本引擎直接使用 `KSMEPlayer`（不经过 `KSPlayerLayer`），需主动清空 `contentSource` 与自动画中画标记。
+    private func teardownPictureInPicture(of player: KSMEPlayer?) {
+        guard hasAccessedPictureInPictureController, let pip = player?.pipController else {
+            hasAccessedPictureInPictureController = false
+            return
+        }
+        hasAccessedPictureInPictureController = false
+        #if os(iOS)
+        pip.canStartPictureInPictureAutomaticallyFromInline = false
+        #endif
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        }
+        pip.delegate = nil
+        pip.contentSource = nil
     }
 
     #if DEBUG

@@ -179,6 +179,11 @@ internal class SeekIndexLocator(
     private fun ensureOpened(): Boolean {
         if (extractor != null && dataSource != null) return true
         if (unsupported) return false
+        if (isMatroskaSource(source.uri, source.container, source.mimeType)) {
+            unsupported = true
+            Log.i(PLAYBACK_LOG_TAG, "seekIndex skipped: Matroska container")
+            return false
+        }
         val factory = source.dataSourceFactory
             ?.takeIf { source.uri.scheme?.lowercase(Locale.ROOT) in REMOTE_SCHEMES }
             ?: run {
@@ -192,22 +197,30 @@ internal class SeekIndexLocator(
             cacheKey = source.cacheKey,
             shouldCancel = { activeShouldCancel?.invoke() == true }
         )
-        val mediaExtractor = MediaExtractor()
+        var mediaExtractor: MediaExtractor? = null
         try {
-            mediaExtractor.setDataSource(mediaDataSource)
-            val videoTrack = selectVideoTrack(mediaExtractor)
+            if (mediaDataSource.isMatroskaHeader()) {
+                mediaDataSource.close()
+                unsupported = true
+                Log.i(PLAYBACK_LOG_TAG, "seekIndex skipped: Matroska EBML header")
+                return false
+            }
+            val created = MediaExtractor()
+            mediaExtractor = created
+            created.setDataSource(mediaDataSource)
+            val videoTrack = selectVideoTrack(created)
             if (videoTrack < 0) {
-                mediaExtractor.release()
+                created.release()
                 mediaDataSource.close()
                 unsupported = true
                 return false
             }
-            mediaExtractor.selectTrack(videoTrack)
-            extractor = mediaExtractor
+            created.selectTrack(videoTrack)
+            extractor = created
             dataSource = mediaDataSource
             return true
         } catch (error: Exception) {
-            runCatching { mediaExtractor.release() }
+            runCatching { mediaExtractor?.release() }
             runCatching { mediaDataSource.close() }
             // 若是用户新操作主动取消则允许后续重试，否则熔断标记为不支持索引，避免每次跳转空耗。
             if (activeShouldCancel?.invoke() != true) {

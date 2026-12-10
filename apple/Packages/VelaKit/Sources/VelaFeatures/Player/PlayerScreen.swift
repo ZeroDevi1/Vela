@@ -407,6 +407,9 @@ public struct PlayerScreen: View {
     #endif
 
     private func close() {
+        #if os(iOS)
+        if app.pictureInPictureSession === session { app.pictureInPictureSession = nil }
+        #endif
         session.close()
         dismiss()
     }
