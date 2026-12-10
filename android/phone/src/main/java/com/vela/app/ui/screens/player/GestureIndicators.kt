@@ -134,13 +134,13 @@ fun GestureIndicators(
             }
         }
 
-        // ±秒提示居中落在画面左/右三分位；控制层已清空画面中央，显隐时位置保持稳定不跳动。
+        // ±秒提示居中落在画面左/右三分位；控制层可见时轻抬避让屏幕正中主传输圆钮。
         val seekOffsetX = when (seekSide) {
             SeekSide.LEFT -> -transportSeekCenterOffset(landscape)
             SeekSide.CENTER -> 0.dp
             SeekSide.RIGHT -> transportSeekCenterOffset(landscape)
         }
-        val seekOffsetY = 0.dp
+        val seekOffsetY = if (controlsVisible) (-64).dp else 0.dp
         AnimatedVisibility(
             visible = seekPosition != null && swipeSeekPositionMs == null,
             enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.85f),

@@ -117,7 +117,7 @@ private val TvTextShadow = Shadow(
  * - 底栏三层：
  *   1. Vela 标题块（剧名 / 单集 + HDR / Spatial 微胶囊）| 预计结束时间
  *   2. 左右分置时间 — Vela 品牌蓝渐变章节分段进度条（支持方向键逐帧寻址）
- *   3. 左侧传输组（上一集 / 快退 / 播放暂停 / 快进 / 下一集）| 右侧 Vela 暗场分组胶囊（HQ · 音轨 · 字幕 · 画面比例 · 媒体信息）
+ *   3. 正下方居中传输组（上一集 / 快退 / 播放暂停 / 快进 / 下一集）| 右侧 Vela 暗场分组胶囊（HQ · 音轨 · 字幕 · 画面比例 · 媒体信息）
  */
 @Composable
 fun ControlsOverlay(
@@ -325,13 +325,12 @@ fun ControlsOverlay(
                 )
             }
 
-            // 第三行：左侧传输控制 | 右侧 Vela 暗场分组胶囊
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            // 第三行：正下方居中传输控制 | 右侧 Vela 暗场分组胶囊
+            Box(
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
+                    modifier = Modifier.align(Alignment.Center),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -382,12 +381,11 @@ fun ControlsOverlay(
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
-
                 Surface(
                     shape = CircleShape,
                     color = TvCapsuleFill,
-                    border = BorderStroke(1.dp, TvCapsuleStroke)
+                    border = BorderStroke(1.dp, TvCapsuleStroke),
+                    modifier = Modifier.align(Alignment.CenterEnd)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),

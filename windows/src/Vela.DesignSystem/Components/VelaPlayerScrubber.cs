@@ -24,6 +24,10 @@ public sealed partial class VelaPlayerScrubber : Grid
     private readonly Border _playedTrack;
     private readonly Canvas _chapterNotches = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Canvas _segmentDots = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly SolidColorBrush _notchBrush = new(Color.FromArgb(0xE6, 0x08, 0x0B, 0x12));
+    private readonly SolidColorBrush _dotBrush = new(Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
+    private readonly List<(double Start, Border Element)> _notchItems = [];
+    private readonly List<(double Time, Border Element)> _dotItems = [];
     private readonly Grid _thumbHost;
     private readonly Border _thumbHalo;
     private readonly Border _thumbCore;
@@ -32,6 +36,10 @@ public sealed partial class VelaPlayerScrubber : Grid
     private double _maximum = 1;
     private double _value;
     private double _buffered;
+    private double _lastLayoutWidth = -1;
+    private double _lastLayoutValue = -1;
+    private double _lastLayoutBuffered = -1;
+    private double _lastLayoutMax = -1;
     private IReadOnlyList<double> _chapters = [];
     private IReadOnlyList<double> _segmentMarkers = [];
     private bool _pointerOver;
@@ -125,8 +133,8 @@ public sealed partial class VelaPlayerScrubber : Grid
         SizeChanged += (_, _) =>
         {
             LayoutTracks();
-            RebuildChapterNotches();
-            RebuildSegmentDots();
+            PositionChapterNotches();
+            PositionSegmentDots();
         };
         PointerEntered += (_, _) =>
         {
@@ -193,10 +201,17 @@ public sealed partial class VelaPlayerScrubber : Grid
 
     public void Update(double value, double buffered, double maximum)
     {
-        _maximum = Math.Max(maximum, 0);
+        var nextMax = Math.Max(maximum, 0);
+        var maxChanged = Math.Abs(nextMax - _maximum) > 0.01;
+        _maximum = nextMax;
         if (!_dragging) _value = Math.Clamp(value, 0, Math.Max(_maximum, 1));
         _buffered = Math.Clamp(buffered, 0, Math.Max(_maximum, 1));
         LayoutTracks();
+        if (maxChanged)
+        {
+            PositionChapterNotches();
+            PositionSegmentDots();
+        }
     }
 
     public void SetChapters(IReadOnlyList<double> chapterStarts)
@@ -229,14 +244,26 @@ public sealed partial class VelaPlayerScrubber : Grid
         _thumbCore.Width = _thumbCore.Height = thumbSize;
         _thumbCore.CornerRadius = new CornerRadius(thumbSize / 2);
         _thumbHalo.Opacity = _dragging ? 1 : _pointerOver ? 0.5 : 0;
-        RebuildChapterNotches();
-        RebuildSegmentDots();
+        PositionChapterNotches();
+        PositionSegmentDots();
     }
 
     private void LayoutTracks()
     {
         var width = ActualWidth;
         if (width <= 0) return;
+        if (Math.Abs(width - _lastLayoutWidth) < 0.25
+            && Math.Abs(_value - _lastLayoutValue) < 0.005
+            && Math.Abs(_buffered - _lastLayoutBuffered) < 0.05
+            && Math.Abs(_maximum - _lastLayoutMax) < 0.01)
+        {
+            return;
+        }
+        _lastLayoutWidth = width;
+        _lastLayoutValue = _value;
+        _lastLayoutBuffered = _buffered;
+        _lastLayoutMax = _maximum;
+
         var denom = _maximum > 0 ? _maximum : 1;
         var playedFraction = _maximum > 0 ? Math.Clamp(_value / denom, 0, 1) : 0;
         var bufferedFraction = _maximum > 0 ? Math.Clamp(_buffered / denom, 0, 1) : 0;
@@ -250,45 +277,87 @@ public sealed partial class VelaPlayerScrubber : Grid
     private void RebuildChapterNotches()
     {
         _chapterNotches.Children.Clear();
-        var width = ActualWidth;
-        if (_chapters.Count == 0 || _maximum <= 0 || width <= 24) return;
-        var h = _pointerOver || _dragging ? TrackHeightActive : TrackHeightNormal;
+        _notchItems.Clear();
         foreach (var start in _chapters)
         {
-            if (start <= 1 || start >= _maximum - 1) continue;
+            if (start <= 1) continue;
             var notch = new Border
             {
                 Width = 2.5,
-                Height = h + 0.5,
-                Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x08, 0x0B, 0x12))
+                Height = TrackHeightNormal + 0.5,
+                Background = _notchBrush
             };
-            Canvas.SetLeft(notch, width * (start / _maximum) - 1.25);
-            Canvas.SetTop(notch, 0);
+            _notchItems.Add((start, notch));
             _chapterNotches.Children.Add(notch);
+        }
+        PositionChapterNotches();
+    }
+
+    private void PositionChapterNotches()
+    {
+        var width = ActualWidth;
+        var show = _notchItems.Count > 0 && _maximum > 0 && width > 24;
+        _chapterNotches.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+        var h = (_pointerOver || _dragging ? TrackHeightActive : TrackHeightNormal) + 0.5;
+        _chapterNotches.Height = h;
+        foreach (var (start, notch) in _notchItems)
+        {
+            if (start >= _maximum - 1)
+            {
+                notch.Visibility = Visibility.Collapsed;
+                continue;
+            }
+            notch.Visibility = Visibility.Visible;
+            if (Math.Abs(notch.Height - h) > 0.01) notch.Height = h;
+            Canvas.SetLeft(notch, width * (start / _maximum) - 1.25);
         }
     }
 
     private void RebuildSegmentDots()
     {
         _segmentDots.Children.Clear();
-        var width = ActualWidth;
-        if (_segmentMarkers.Count == 0 || _maximum <= 0 || width <= 24) return;
-        var dotSize = _pointerOver || _dragging ? 7.0 : 5.2;
-        _segmentDots.Height = dotSize;
+        _dotItems.Clear();
         foreach (var point in _segmentMarkers)
         {
-            if (point <= 0.5 || point >= _maximum - 0.5) continue;
-            var x = Math.Clamp(width * (point / _maximum), dotSize / 2 + 1, width - dotSize / 2 - 1);
+            if (point <= 0.5) continue;
             var dot = new Border
             {
-                Width = dotSize,
-                Height = dotSize,
-                CornerRadius = new CornerRadius(dotSize / 2),
-                Background = new SolidColorBrush(Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF))
+                Width = 5.2,
+                Height = 5.2,
+                CornerRadius = new CornerRadius(2.6),
+                Background = _dotBrush
             };
-            Canvas.SetLeft(dot, x - dotSize / 2);
-            Canvas.SetTop(dot, 0);
+            _dotItems.Add((point, dot));
             _segmentDots.Children.Add(dot);
+        }
+        PositionSegmentDots();
+    }
+
+    private void PositionSegmentDots()
+    {
+        var width = ActualWidth;
+        var show = _dotItems.Count > 0 && _maximum > 0 && width > 24;
+        _segmentDots.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+        var dotSize = _pointerOver || _dragging ? 7.0 : 5.2;
+        var radius = new CornerRadius(dotSize / 2);
+        _segmentDots.Height = dotSize;
+        foreach (var (point, dot) in _dotItems)
+        {
+            if (point >= _maximum - 0.5)
+            {
+                dot.Visibility = Visibility.Collapsed;
+                continue;
+            }
+            dot.Visibility = Visibility.Visible;
+            if (Math.Abs(dot.Width - dotSize) > 0.01)
+            {
+                dot.Width = dot.Height = dotSize;
+                dot.CornerRadius = radius;
+            }
+            var x = Math.Clamp(width * (point / _maximum), dotSize / 2 + 1, width - dotSize / 2 - 1);
+            Canvas.SetLeft(dot, x - dotSize / 2);
         }
     }
 }

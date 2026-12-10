@@ -224,6 +224,13 @@ internal sealed class MpvSession : IDisposable
     public bool TrySetProperty(string name, string value) =>
         _handle != 0 && Native.SetProperty(_handle, name, value) >= 0;
 
+    /// <summary>异步设置浮点属性（<c>mpv_set_property_async</c>）：立即返回，不阻塞 UI 线程（用于高频画面缩放 / 平移）。</summary>
+    public bool TrySetPropertyDoubleAsync(string name, double value)
+    {
+        if (_handle == 0 || !double.IsFinite(value)) return false;
+        return Native.SetPropertyDoubleAsync(_handle, 0, name, 5, ref value) >= 0;
+    }
+
     /// <summary>读取数值属性；属性当前不可用（媒体未加载、无视频等）或读取失败时为 null。</summary>
     public double? GetDouble(string name)
     {
@@ -317,22 +324,76 @@ internal sealed class MpvSession : IDisposable
     /// <returns>成功更新后返回；非法比例、缺少 IDXGISwapChain2 或 DXGI 失败直接抛出。</returns>
     public static void UpdateCompositionScale(SwapChainPanel panel, nint swapChain)
     {
-        if (swapChain == 0) throw new ArgumentException("交换链尚未创建。", nameof(swapChain));
         var scaleX = panel.CompositionScaleX;
         var scaleY = panel.CompositionScaleY;
         if (!float.IsFinite(scaleX) || !float.IsFinite(scaleY) || scaleX <= 0 || scaleY <= 0)
             throw new InvalidOperationException("面板合成缩放无效。");
+        SetCompositionTransform(swapChain, 1f / scaleX, 1f / scaleY);
+    }
+
+    /// <summary>
+    /// 直接设置 <c>IDXGISwapChain2</c> 的 DWM 合成缩放矩阵：零分配、零 GPU 阻塞。
+    /// 拖动缩放窗口时用于即时平滑拉伸现有缓冲区填满面板，待拖动停稳后再一次性重建原生分辨率缓冲区。
+    /// </summary>
+    public static void SetCompositionTransform(nint swapChain, float scaleX, float scaleY)
+    {
+        if (swapChain == 0) throw new ArgumentException("交换链尚未创建。", nameof(swapChain));
+        if (!float.IsFinite(scaleX) || !float.IsFinite(scaleY) || scaleX <= 0 || scaleY <= 0)
+            throw new ArgumentOutOfRangeException(nameof(scaleX), "交换链缩放系数无效。");
         var iid = new Guid("a8be2ac4-199f-4946-b331-79599fb98de7");
         Marshal.ThrowExceptionForHR(Marshal.QueryInterface(swapChain, in iid, out var swapChain2));
         try
         {
             // SDK dxgi1_3.h 的 IDXGISwapChain2 vtable 槽 34；Matrix3x2 对应六个顺序 float。
-            var inverseScale = System.Numerics.Matrix3x2.CreateScale(1 / scaleX, 1 / scaleY);
+            var matrix = System.Numerics.Matrix3x2.CreateScale(scaleX, scaleY);
             var method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(swapChain2), 34 * nint.Size);
-            Marshal.ThrowExceptionForHR(Marshal.GetDelegateForFunctionPointer<SetMatrixTransform>(method)(swapChain2, in inverseScale));
+            Marshal.ThrowExceptionForHR(Marshal.GetDelegateForFunctionPointer<SetMatrixTransform>(method)(swapChain2, in matrix));
         }
         finally { Marshal.Release(swapChain2); }
     }
+
+    /// <summary>读取当前 <c>IDXGISwapChain1</c> 缓冲区的实际物理像素宽高；纯内存读取、不争用 mpv 锁。</summary>
+    public static bool TryGetSwapChainSize(nint swapChain, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        if (swapChain == 0) return false;
+        var iid = new Guid("790a45f7-0d42-4876-983a-0a55cfe6f4aa"); // IID_IDXGISwapChain1
+        if (Marshal.QueryInterface(swapChain, in iid, out var swapChain1) < 0 || swapChain1 == 0) return false;
+        try
+        {
+            // SDK dxgi1_2.h 的 IDXGISwapChain1::GetDesc1 位于 vtable 槽 18。
+            var method = Marshal.ReadIntPtr(Marshal.ReadIntPtr(swapChain1), 18 * nint.Size);
+            if (Marshal.GetDelegateForFunctionPointer<GetSwapChainDesc1>(method)(swapChain1, out var desc) < 0) return false;
+            if (desc.Width == 0 || desc.Height == 0) return false;
+            width = (int)desc.Width;
+            height = (int)desc.Height;
+            return true;
+        }
+        finally { Marshal.Release(swapChain1); }
+    }
+
+    /// <summary>对应 <c>DXGI_SWAP_CHAIN_DESC1</c>（48 字节），用于读取交换链当前缓冲区尺寸。</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DxgiSwapChainDesc1
+    {
+        public uint Width;
+        public uint Height;
+        public uint Format;
+        public int Stereo;
+        public uint SampleCount;
+        public uint SampleQuality;
+        public uint BufferUsage;
+        public uint BufferCount;
+        public uint Scaling;
+        public uint SwapEffect;
+        public uint AlphaMode;
+        public uint Flags;
+    }
+
+    /// <summary>对应 IDXGISwapChain1::GetDesc1 的 ABI。</summary>
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetSwapChainDesc1(nint self, out DxgiSwapChainDesc1 desc);
 
     /// <summary>对应 IDXGISwapChain2::SetMatrixTransform 的 ABI，仅借用输入矩阵。</summary>
     /// <param name="self">QueryInterface 获取的交换链接口，调用期间保持有效。</param>
@@ -391,6 +452,9 @@ internal sealed class MpvSession : IDisposable
         /// <summary>运行时更新属性。</summary><param name="handle">客户端。</param><param name="name">属性名。</param><param name="value">UTF-8 值。</param><returns>mpv 状态码。</returns>
         [DllImport(Library, EntryPoint = "mpv_set_property_string", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SetProperty(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, [MarshalAs(UnmanagedType.LPUTF8Str)] string value);
+        /// <summary>异步更新浮点属性；libmpv 立即拷贝值并返回，避免阻塞 UI 线程。</summary>
+        [DllImport(Library, EntryPoint = "mpv_set_property_async", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int SetPropertyDoubleAsync(nint handle, ulong replyUserdata, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, ref double data);
         /// <summary>读取 int64 属性。</summary><param name="handle">客户端。</param><param name="name">属性名。</param><param name="format">固定为 MPV_FORMAT_INT64=4。</param><param name="value">成功时的属性值，失败时不可使用。</param><returns>mpv 状态码。</returns>
         [DllImport(Library, EntryPoint = "mpv_get_property", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int GetInt64(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, out long value);

@@ -25,6 +25,7 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
         AreTransportControlsEnabled = false, Stretch = Stretch.Uniform, RenderTransformOrigin = new Windows.Foundation.Point(0.5, 0.5),
         IsTabStop = false
     };
+    private readonly CompositeTransform _renderTransform = new();
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueTimer _timer;
     /// <summary>每次 <see cref="Load"/> 递增；异步打开与播放器事件据此丢弃属于旧媒体的结果。</summary>
@@ -49,8 +50,13 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
     {
         // 系统媒体控制由应用统一管理（两个内核行为一致），不用播放器自带的集成。
         _player.CommandManager.IsEnabled = false;
+        _element.RenderTransform = _renderTransform;
         _element.SetMediaPlayer(_player);
-        _element.SizeChanged += (_, _) => ApplyTransform();
+        // 仅在存在画面平移时随尺寸更新像素偏移，常规窗口缩放跳过冗余变换更新。
+        _element.SizeChanged += (_, _) =>
+        {
+            if (_transform.PanX != 0 || _transform.PanY != 0) ApplyTransform();
+        };
         _player.MediaFailed += (_, args) =>
         {
             var generation = _generation;
@@ -271,18 +277,21 @@ public sealed class MediaPlayerEngine : ObservableObject, IPlaybackEngine
     private void ApplyTransform()
     {
         if (_stopped) return;
-        _element.Stretch = _transform.Gravity switch
+        var stretch = _transform.Gravity switch
         {
             VideoGravity.Fill => Stretch.UniformToFill,
             VideoGravity.Stretch => Stretch.Fill,
             _ => Stretch.Uniform
         };
-        _element.RenderTransform = new CompositeTransform
-        {
-            Rotation = _transform.QuarterTurns % 4 * 90,
-            ScaleX = _transform.Zoom, ScaleY = _transform.Zoom,
-            TranslateX = _transform.PanX * _element.ActualWidth, TranslateY = _transform.PanY * _element.ActualHeight
-        };
+        if (_element.Stretch != stretch) _element.Stretch = stretch;
+        var rotation = _transform.QuarterTurns % 4 * 90;
+        if (_renderTransform.Rotation != rotation) _renderTransform.Rotation = rotation;
+        if (_renderTransform.ScaleX != _transform.Zoom) _renderTransform.ScaleX = _transform.Zoom;
+        if (_renderTransform.ScaleY != _transform.Zoom) _renderTransform.ScaleY = _transform.Zoom;
+        var tx = _transform.PanX * _element.ActualWidth;
+        var ty = _transform.PanY * _element.ActualHeight;
+        if (Math.Abs(_renderTransform.TranslateX - tx) > 0.1) _renderTransform.TranslateX = tx;
+        if (Math.Abs(_renderTransform.TranslateY - ty) > 0.1) _renderTransform.TranslateY = ty;
     }
 
     public bool SelectAudioTrack(int ordinal)

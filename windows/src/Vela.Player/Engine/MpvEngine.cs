@@ -28,6 +28,10 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(250);
     /// <summary>跳转与预缓冲期间的快轮询间隔，确保跑道蓄满后第一时间零延迟恢复。</summary>
     private static readonly TimeSpan FastPollInterval = TimeSpan.FromMilliseconds(80);
+    /// <summary>窗口连续缩放时的防抖间隔：拖动期间只靠 DWM 矩阵瞬时缩放，停稳 90 ms 后再一次性重建 D3D11 缓冲区。</summary>
+    private static readonly TimeSpan ResizeDebounceInterval = TimeSpan.FromMilliseconds(90);
+    /// <summary>提交新尺寸后复核交换链真实缓冲区尺寸的短间隔，确保 mpv VO 线程完成 ResizeBuffers 后第一时间切回 1:1 清晰矩阵。</summary>
+    private static readonly TimeSpan TransformSyncInterval = TimeSpan.FromMilliseconds(35);
     /// <summary>起播后多久仍没有视频输出才判定「有声无画」（秒，经验值：硬解回退软解通常在 1 秒内完成）。</summary>
     private const double DecodeIssueGrace = 3;
 
@@ -37,8 +41,23 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private readonly SwapChainPanel _panel = new();
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
     private readonly DispatcherQueueTimer _timer;
+    private readonly DispatcherQueueTimer _resizeTimer;
+    private readonly DispatcherQueueTimer _transformSyncTimer;
     /// <summary>当前绑定到面板的交换链（mpv 借用指针）；0 为未绑定。VO 重建后指针会变，轮询时重新绑定。</summary>
     private nint _attachedSwapChain;
+    /// <summary>最近一次已提交给 mpv 的合成缓冲区物理像素尺寸（与 MpvSession 初始 640×360 一致）。</summary>
+    private int _committedWidth = 640;
+    private int _committedHeight = 360;
+    /// <summary>是否已完成首次有效尺寸提交；首次布局直接同步提交，避免起播首帧糊在 640×360。</summary>
+    private bool _hasInitialResize;
+    /// <summary>最近一次成功应用到交换链的 DWM 矩阵缩放系数，用于去重避免冗余 COM 调用。</summary>
+    private (nint SwapChain, float ScaleX, float ScaleY) _lastAppliedTransform;
+    /// <summary>提交新尺寸后等待 mpv VO 完成缓冲区重建的剩余复核次数。</summary>
+    private int _transformSyncRetries;
+    /// <summary>最近一次应用给 mpv 的画面变换，用于按需增量下发。</summary>
+    private VideoTransform? _appliedVideoTransform;
+    /// <summary>最近一次构建 VR 着色器时的画面宽高比，尺寸微调且比例不变时不重复编译着色器。</summary>
+    private double _lastVrAspect;
     /// <summary>已发出 loadfile 且尚未收到「文件已加载」。</summary>
     private bool _loading;
     /// <summary>当前文件已加载（可读取时长、轨道）。</summary>
@@ -86,13 +105,31 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (options.SoftwareDecodeThreads > 0) _session.TrySetProperty("vd-lavc-threads", Text(options.SoftwareDecodeThreads));
         _session.TrySetProperty("sub-scale", "1");
 
-        _panel.SizeChanged += (_, _) => ResizeOutput();
+        _resizeTimer = _dispatcher.CreateTimer();
+        _resizeTimer.Interval = ResizeDebounceInterval;
+        _resizeTimer.IsRepeating = false;
+        _resizeTimer.Tick += (_, _) => CommitResize();
+
+        _transformSyncTimer = _dispatcher.CreateTimer();
+        _transformSyncTimer.Interval = TransformSyncInterval;
+        _transformSyncTimer.IsRepeating = true;
+        _transformSyncTimer.Tick += (_, _) =>
+        {
+            if (_stopped || _attachedSwapChain == 0)
+            {
+                _transformSyncTimer.Stop();
+                return;
+            }
+            var matched = ApplySwapChainTransform();
+            if (matched || --_transformSyncRetries <= 0) _transformSyncTimer.Stop();
+        };
+
+        _panel.SizeChanged += (_, _) => OnSurfaceSizeChanged();
         // 该事件可能在合成线程触发，回到 UI 线程再访问 mpv。
         _panel.CompositionScaleChanged += (_, _) => _dispatcher.TryEnqueue(() =>
         {
             if (_stopped) return;
-            ResizeOutput();
-            if (_attachedSwapChain != 0) MpvSession.UpdateCompositionScale(_panel, _attachedSwapChain);
+            OnSurfaceSizeChanged();
         });
         _timer = _dispatcher.CreateTimer();
         _timer.Interval = PollInterval;
@@ -444,15 +481,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             TryCommand("change-list", "glsl-shaders", "clr", "");
             _vrShaderPath = null;
             DeleteVrShader(previous);
-            // 画面比例由调用方随后用 SetTransform 恢复。
+            // VR 期间曾覆盖 keepaspect，清除变换缓存以确保调用方随后恢复的 SetTransform 生效。
+            _appliedVideoTransform = null;
             return;
         }
         var directory = Path.Combine(Path.GetTempPath(), "Vela");
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"vr-{Environment.ProcessId}-{_vrShaderSerial++ % 2}.glsl");
-        File.WriteAllText(path, VRShader.Build(active, view, _panel.ActualHeight > 0 ? _panel.ActualWidth / _panel.ActualHeight : 0));
+        var aspect = _panel.ActualHeight > 0 ? _panel.ActualWidth / _panel.ActualHeight : 0;
+        _lastVrAspect = aspect;
+        File.WriteAllText(path, VRShader.Build(active, view, aspect));
         // 着色器按输出尺寸生成整幅画面，源的宽高比（左右排布为 2:1）不再有意义：关闭保持比例，铺满输出区域。
         _session.TrySetProperty("keepaspect", "no");
+        _appliedVideoTransform = null;
         TryCommand("change-list", "glsl-shaders", "set", path);
         _vrShaderPath = path;
         if (previous is not null && previous != path) DeleteVrShader(previous);
@@ -471,13 +512,35 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public void SetTransform(VideoTransform transform)
     {
         if (_stopped) return;
-        _session.TrySetProperty("keepaspect", transform.Gravity == VideoGravity.Stretch ? "no" : "yes");
-        _session.TrySetProperty("panscan", transform.Gravity == VideoGravity.Fill ? "1" : "0");
-        _session.TrySetProperty("video-rotate", Text(((transform.QuarterTurns % 4) + 4) % 4 * 90));
-        // video-zoom 以 2 为底：1 表示放大一倍。
-        _session.TrySetProperty("video-zoom", Text(Math.Log2(Math.Max(transform.Zoom, 0.01))));
-        _session.TrySetProperty("video-pan-x", Text(transform.PanX));
-        _session.TrySetProperty("video-pan-y", Text(transform.PanY));
+        var prev = _appliedVideoTransform;
+        if (prev.HasValue && prev.Value.Equals(transform)) return;
+        if (!prev.HasValue || prev.Value.Gravity != transform.Gravity)
+        {
+            _session.TrySetProperty("keepaspect", transform.Gravity == VideoGravity.Stretch ? "no" : "yes");
+            _session.TrySetProperty("panscan", transform.Gravity == VideoGravity.Fill ? "1" : "0");
+        }
+        if (!prev.HasValue || prev.Value.QuarterTurns != transform.QuarterTurns)
+        {
+            _session.TrySetProperty("video-rotate", Text(((transform.QuarterTurns % 4) + 4) % 4 * 90));
+        }
+        if (!prev.HasValue || Math.Abs(prev.Value.Zoom - transform.Zoom) > 1e-4)
+        {
+            // video-zoom 以 2 为底：1 表示放大一倍；异步下发避免双指/滚轮缩放阻塞 UI 线程。
+            var logZoom = Math.Log2(Math.Max(transform.Zoom, 0.01));
+            if (!_session.TrySetPropertyDoubleAsync("video-zoom", logZoom))
+                _session.TrySetProperty("video-zoom", Text(logZoom));
+        }
+        if (!prev.HasValue || Math.Abs(prev.Value.PanX - transform.PanX) > 1e-4)
+        {
+            if (!_session.TrySetPropertyDoubleAsync("video-pan-x", transform.PanX))
+                _session.TrySetProperty("video-pan-x", Text(transform.PanX));
+        }
+        if (!prev.HasValue || Math.Abs(prev.Value.PanY - transform.PanY) > 1e-4)
+        {
+            if (!_session.TrySetPropertyDoubleAsync("video-pan-y", transform.PanY))
+                _session.TrySetProperty("video-pan-y", Text(transform.PanY));
+        }
+        _appliedVideoTransform = transform;
     }
 
     public bool SelectAudioTrack(int ordinal)
@@ -540,6 +603,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (_stopped) return;
         _stopped = true;
         _timer.Stop();
+        _resizeTimer.Stop();
+        _transformSyncTimer.Stop();
         // 须先从面板解绑，再销毁 mpv：交换链归 mpv 所有。
         if (_attachedSwapChain != 0)
         {
@@ -754,12 +819,22 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         nint current;
         try { current = _session.GetSwapChain(); }
         catch (MpvException) { return; }
-        if (current == _attachedSwapChain) return;
+        if (current == _attachedSwapChain)
+        {
+            // 定期核对交换链实际尺寸与面板尺寸，确保 VO 延迟重建缓冲区后及时恢复 1:1 清晰矩阵。
+            if (current != 0 && !_resizeTimer.IsRunning) ApplySwapChainTransform();
+            return;
+        }
         try
         {
             MpvSession.Attach(_panel, current);
             _attachedSwapChain = current;
-            if (current != 0) ResizeOutput();
+            _lastAppliedTransform = default;
+            if (current != 0)
+            {
+                if (_resizeTimer.IsRunning) ApplySwapChainTransform();
+                else CommitResize();
+            }
         }
         catch (System.Runtime.InteropServices.COMException)
         {
@@ -767,17 +842,132 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         }
     }
 
-    /// <summary>把合成尺寸设为面板的物理像素大小；面板尚未布局时跳过。</summary>
-    private void ResizeOutput()
+    /// <summary>
+    /// 面板尺寸或 DPI 变化时：立即用 DWM 矩阵无阻塞缩放现有交换链填满新窗口（消除逐像素同步 ResizeBuffers 卡顿），
+    /// 并通过 90 ms 防抖定时器合并连续拖动事件，在停稳后一次性通知 mpv 重建原生分辨率缓冲区。
+    /// </summary>
+    private void OnSurfaceSizeChanged()
     {
         if (_stopped) return;
-        var width = (int)Math.Round(_panel.ActualWidth * _panel.CompositionScaleX);
-        var height = (int)Math.Round(_panel.ActualHeight * _panel.CompositionScaleY);
-        if (width <= 0 || height <= 0) return;
-        try { _session.Resize(width, height); }
-        catch (MpvException) { /* 输出尚未就绪；下次尺寸变化或绑定交换链时会重设。 */ }
-        // VR 着色器里的宽高比来自显示区域，尺寸变了要重建。
-        if (_vr is var (layout, view)) SetVrFlatten(layout, view);
+        var panelW = _panel.ActualWidth;
+        var panelH = _panel.ActualHeight;
+        var scaleX = _panel.CompositionScaleX;
+        var scaleY = _panel.CompositionScaleY;
+        if (panelW <= 0 || panelH <= 0 || scaleX <= 0 || scaleY <= 0) return;
+
+        var targetW = Math.Max(1, (int)Math.Round(panelW * scaleX));
+        var targetH = Math.Max(1, (int)Math.Round(panelH * scaleY));
+
+        if (!_hasInitialResize)
+        {
+            CommitResize();
+            return;
+        }
+
+        if (targetW == _committedWidth && targetH == _committedHeight)
+        {
+            _resizeTimer.Stop();
+            ApplySwapChainTransform();
+            return;
+        }
+
+        ApplySwapChainTransform();
+        _resizeTimer.Stop();
+        _resizeTimer.Start();
+    }
+
+    /// <summary>把合成缓冲区尺寸提交给 mpv，并启动短间隔复核以在 VO 完成重建后立即切回 1:1 缩放矩阵。</summary>
+    private void CommitResize()
+    {
+        if (_stopped) return;
+        _resizeTimer.Stop();
+        var panelW = _panel.ActualWidth;
+        var panelH = _panel.ActualHeight;
+        var scaleX = _panel.CompositionScaleX;
+        var scaleY = _panel.CompositionScaleY;
+        if (panelW <= 0 || panelH <= 0 || scaleX <= 0 || scaleY <= 0) return;
+
+        var width = Math.Max(1, (int)Math.Round(panelW * scaleX));
+        var height = Math.Max(1, (int)Math.Round(panelH * scaleY));
+        var changed = width != _committedWidth || height != _committedHeight || !_hasInitialResize;
+        if (changed)
+        {
+            try
+            {
+                _session.Resize(width, height);
+                _committedWidth = width;
+                _committedHeight = height;
+                _hasInitialResize = true;
+            }
+            catch (MpvException)
+            {
+                // 输出尚未就绪；下次尺寸变化或绑定交换链时会重设。
+            }
+        }
+
+        var matched = ApplySwapChainTransform();
+        if (!matched && _attachedSwapChain != 0)
+        {
+            _transformSyncRetries = 10;
+            if (!_transformSyncTimer.IsRunning) _transformSyncTimer.Start();
+        }
+        else
+        {
+            _transformSyncTimer.Stop();
+        }
+
+        // VR 着色器里的宽高比来自显示区域；仅比例明显变化时才重建，避免同比例放大缩小反复重写着色器。
+        if (_vr is var (layout, view))
+        {
+            var aspect = panelW / panelH;
+            if (Math.Abs(aspect - _lastVrAspect) > 0.002) SetVrFlatten(layout, view);
+        }
+    }
+
+    /// <summary>
+    /// 按交换链当前真实缓冲区像素尺寸与面板 DIP 尺寸实时计算 DWM 合成矩阵；
+    /// 返回 true 表示交换链实际尺寸已与目标物理像素尺寸一致（可停止跟进复核）。
+    /// </summary>
+    private bool ApplySwapChainTransform()
+    {
+        if (_stopped || _attachedSwapChain == 0) return true;
+        var panelW = _panel.ActualWidth;
+        var panelH = _panel.ActualHeight;
+        var scaleX = _panel.CompositionScaleX;
+        var scaleY = _panel.CompositionScaleY;
+        if (panelW <= 0 || panelH <= 0 || !float.IsFinite(scaleX) || !float.IsFinite(scaleY) || scaleX <= 0 || scaleY <= 0)
+            return true;
+
+        var targetW = Math.Max(1, (int)Math.Round(panelW * scaleX));
+        var targetH = Math.Max(1, (int)Math.Round(panelH * scaleY));
+        var hasActual = MpvSession.TryGetSwapChainSize(_attachedSwapChain, out var bufW, out var bufH);
+        if (!hasActual)
+        {
+            bufW = _committedWidth;
+            bufH = _committedHeight;
+        }
+        var sizeMatched = bufW == targetW && bufH == targetH;
+        var matX = sizeMatched ? 1f / scaleX : (float)(panelW / Math.Max(1, bufW));
+        var matY = sizeMatched ? 1f / scaleY : (float)(panelH / Math.Max(1, bufH));
+        if (!float.IsFinite(matX) || !float.IsFinite(matY) || matX <= 0 || matY <= 0) return sizeMatched;
+
+        if (_lastAppliedTransform.SwapChain == _attachedSwapChain
+            && MathF.Abs(_lastAppliedTransform.ScaleX - matX) < 1e-4f
+            && MathF.Abs(_lastAppliedTransform.ScaleY - matY) < 1e-4f)
+        {
+            return sizeMatched;
+        }
+
+        try
+        {
+            MpvSession.SetCompositionTransform(_attachedSwapChain, matX, matY);
+            _lastAppliedTransform = (_attachedSwapChain, matX, matY);
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // 交换链正在切换或释放，下轮同步处理。
+        }
+        return sizeMatched;
     }
 
     private int CountTracks(string type, bool embeddedOnly)

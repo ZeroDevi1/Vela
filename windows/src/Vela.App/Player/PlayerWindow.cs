@@ -38,13 +38,37 @@ public sealed class PlayerWindow : Window
     private const double ControlsBottomInset = 14;
     /// <summary>跳过片头按钮与下一集卡片离底边的距离：位于三层底栏上方。</summary>
     private const double OverlayBottomInset = ControlsBottomInset + 132;
-    /// <summary>内容区窄于此宽度（DIP）时隐藏次要按钮，置顶小窗等小窗口里控制层保持整洁。</summary>
-    private const double CompactWidth = 640;
+    /// <summary>内容区窄于此宽度（DIP）时隐藏次要按钮，置顶小窗等小窗口里保证底部三段布局不互相挤压。</summary>
+    private const double CompactWidth = 680;
+    /// <summary>窗口连续缩放时的字幕重排静默期（毫秒），避免拖动窗口边角期间高频调用 libass 重绘。</summary>
+    private const double ResizeSettleMs = 180;
     /// <summary>内容区窄于 <see cref="CompactWidth"/>；由尺寸变化更新，刷新时据此隐藏次要按钮。</summary>
     private bool _compactControls;
+    private double _lastCaptionRightInset = -1;
+    private double _lastBottomHorizontal = -1;
+    private double _lastBottomInset = -1;
+    private DateTime _lastSizeChangedUtc;
+    private double _lastSubtitleFontSize = -1;
+    private double _lastSubtitleBottomMargin = -1;
+    private string? _lastHdrBadgeKey;
     private Button _infoButton = null!;
     /// <summary>取得系统按钮实际宽度之前，顶行右侧的留白（DIP）。经验值：三个标题按钮在 100% 缩放下约 138。</summary>
     private const double CaptionInsetFallback = 146;
+
+    // 播放器控制层复用的实例画刷：绑定当前窗口 UI 线程，避免 10 Hz Refresh 反复分配新 SolidColorBrush 触发合成失效。
+    private readonly SolidColorBrush _brushWhite = new(Colors.White);
+    private readonly SolidColorBrush _brushAccentLight = new(Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6));
+    private readonly SolidColorBrush _brushWhite92 = new(Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
+    private readonly SolidColorBrush _brushWhite84 = new(Windows.UI.Color.FromArgb(0xD6, 0xFF, 0xFF, 0xFF));
+    private readonly SolidColorBrush _brushSystemDot = new(Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xAF, 0x50));
+    private readonly SolidColorBrush _brushDolbyText = new(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xDB, 0x8F));
+    private readonly SolidColorBrush _brushDolbyFill = new(Windows.UI.Color.FromArgb(0x36, 0xFF, 0x98, 0x00));
+    private readonly SolidColorBrush _brushDolbyBorder = new(Windows.UI.Color.FromArgb(0x6E, 0xFF, 0x98, 0x00));
+    private readonly SolidColorBrush _brushHdrFill = new(Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+    private readonly SolidColorBrush _brushHdrBorder = new(Windows.UI.Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF));
+    private readonly SolidColorBrush _brushOsdBackground = new(Windows.UI.Color.FromArgb(115, 0, 0, 0));
+    private readonly SolidColorBrush _brushPlayCenterBg = new(Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
+    private readonly SolidColorBrush _brushPlayCenterBorder = new(Windows.UI.Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
 
     private static PlayerWindow? _current;
 
@@ -65,7 +89,6 @@ public sealed class PlayerWindow : Window
     private StackPanel _bottomSection = null!;
     private Grid _bottomHeaderRow = null!;
     private Border _utilityPill = null!;
-    private Border _volumeDivider = null!;
     /// <summary>顶行：返回圆钮 + 剧集 Logo + 标题栏拖动区 + Fluent Acrylic 工具胶囊。右边距随系统标题按钮宽度更新。</summary>
     private readonly Grid _topRow = new() { Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, ColumnSpacing = 8 };
     /// <summary>窗口的拖动区（交给 <c>SetTitleBar</c>），保持透明让出窗口拖拽与双击最大化能力。</summary>
@@ -297,6 +320,12 @@ public sealed class PlayerWindow : Window
         {
             Content = new Grid { Children = { _playIcon, _playSpinner } },
             Style = VelaStyles.PlayerIconButton,
+            Width = 42,
+            Height = 42,
+            CornerRadius = new CornerRadius(21),
+            Background = _brushPlayCenterBg,
+            BorderBrush = _brushPlayCenterBorder,
+            BorderThickness = new Thickness(1),
             IsTabStop = true
         };
         ToolTipService.SetToolTip(_playButton, "播放 / 暂停（空格）");
@@ -572,6 +601,7 @@ public sealed class PlayerWindow : Window
         root.SizeChanged += (_, _) =>
         {
             if (_closing) return;
+            _lastSizeChangedUtc = DateTime.UtcNow;
             UpdateCaptionInset();
             UpdateControlLayout(root);
         };
@@ -1000,33 +1030,31 @@ public sealed class PlayerWindow : Window
         _scrubber.ScrubMoved += time => _controller.UpdateScrub(time);
         _scrubber.ScrubEnded += _ => _controller.EndScrub();
 
-        // 底栏第三行：左侧裸纯白传输控制 + Windows 原生内联音量条 | 右侧 Fluent Acrylic 统一媒体胶囊（HQ · 选集 · 音轨 · 字幕 · 全屏）。
+        // 底栏第三行（三段对称）：左内联音量控制 | 正下方居中传输控制（主播放圆钮锚点）| 右 Fluent Acrylic 统一媒体胶囊。
         VelaMotion.AttachPressSpring(_playButton);
         var seekBackButton = SeekStepButton(forward: false, _seekBackLabel, () => _controller.SkipBackward());
         var seekForwardButton = SeekStepButton(forward: true, _seekForwardLabel, () => _controller.SkipForward());
-        _volumeDivider = new Border
-        {
-            Width = 1,
-            Height = 16,
-            Margin = new Thickness(6, 0, 4, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF))
-        };
-        var left = new StackPanel
+        var volumeGroup = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 2,
             VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Children = { _muteButton, _volumeSlider }
+        };
+        var transportCenter = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
             Children =
             {
                 _previousButton,
                 seekBackButton,
                 _playButton,
                 seekForwardButton,
-                _nextButton,
-                _volumeDivider,
-                _muteButton,
-                _volumeSlider
+                _nextButton
             }
         };
         var mediaPill = FluentCapsule(
@@ -1042,11 +1070,15 @@ public sealed class PlayerWindow : Window
         mediaPill.HorizontalAlignment = HorizontalAlignment.Right;
 
         _seekButtons = [seekBackButton, seekForwardButton];
-        _buttonsRow = new Grid { ColumnSpacing = 12 };
+        _buttonsRow = new Grid { ColumnSpacing = 10 };
         _buttonsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _buttonsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(mediaPill, 1);
-        _buttonsRow.Children.Add(left);
+        _buttonsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(volumeGroup, 0);
+        Grid.SetColumn(transportCenter, 1);
+        Grid.SetColumn(mediaPill, 2);
+        _buttonsRow.Children.Add(volumeGroup);
+        _buttonsRow.Children.Add(transportCenter);
         _buttonsRow.Children.Add(mediaPill);
 
         _bottomSection = new StackPanel
@@ -1061,13 +1093,19 @@ public sealed class PlayerWindow : Window
 
     /// <summary>
     /// 按内容区尺寸调整底栏与浮层间距；窄于 <see cref="CompactWidth"/> 时收起次要工具按钮，适配置顶小窗与窄窗。
+    /// 仅在边距实际变化时写回，避免拖动缩放窗口时在 SizeChanged 内触发冗余二级布局。
     /// </summary>
     private void UpdateControlLayout(FrameworkElement root)
     {
-        var horizontal = root.ActualWidth < CompactWidth ? 14 : 20;
-        var inset = Math.Min(ControlsBottomInset, Math.Max(8, root.ActualHeight * 0.04));
-        _bottomSection.Margin = new Thickness(horizontal, 0, horizontal, inset);
-        _skipButton.Margin = _upNextCard.Margin = new Thickness(0, 0, horizontal, inset + OverlayBottomInset - ControlsBottomInset);
+        var horizontal = root.ActualWidth < CompactWidth ? 14.0 : 20.0;
+        var inset = Math.Round(Math.Min(ControlsBottomInset, Math.Max(8.0, root.ActualHeight * 0.04)));
+        if (Math.Abs(horizontal - _lastBottomHorizontal) > 0.1 || Math.Abs(inset - _lastBottomInset) > 0.1)
+        {
+            _lastBottomHorizontal = horizontal;
+            _lastBottomInset = inset;
+            _bottomSection.Margin = new Thickness(horizontal, 0, horizontal, inset);
+            _skipButton.Margin = _upNextCard.Margin = new Thickness(0, 0, horizontal, inset + OverlayBottomInset - ControlsBottomInset);
+        }
         _compactControls = root.ActualWidth < CompactWidth;
     }
 
@@ -1093,7 +1131,9 @@ public sealed class PlayerWindow : Window
         if (_closing) return;
         var scale = (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
         var captionWidth = AppWindow.TitleBar.RightInset / scale;
-        var rightInset = captionWidth > 0 ? captionWidth + 8 : 16;
+        var rightInset = Math.Round(captionWidth > 0 ? captionWidth + 8 : 16);
+        if (Math.Abs(rightInset - _lastCaptionRightInset) < 0.5) return;
+        _lastCaptionRightInset = rightInset;
         _topRow.Margin = new Thickness(16, 8, rightInset, 0);
     }
 
@@ -1905,24 +1945,22 @@ public sealed class PlayerWindow : Window
             && (stream.Method == StreamMethod.DirectPlay || !PlaybackEngineChoice.ReencodesVideo(stream.TranscodeReasons))
             ? MediaFormat.DynamicRangeLabel(video)
             : null;
-        if (!string.IsNullOrEmpty(dynamicRange))
+        if (dynamicRange != _lastHdrBadgeKey)
         {
-            var isDolby = dynamicRange.Contains("Dolby", StringComparison.OrdinalIgnoreCase);
-            _hdrBadgeText.Text = isDolby ? "Dolby Vision" : dynamicRange;
-            _hdrBadgeText.Foreground = new SolidColorBrush(isDolby
-                ? Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xDB, 0x8F)
-                : Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
-            _hdrBadge.Background = new SolidColorBrush(isDolby
-                ? Windows.UI.Color.FromArgb(0x36, 0xFF, 0x98, 0x00)
-                : Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
-            _hdrBadge.BorderBrush = new SolidColorBrush(isDolby
-                ? Windows.UI.Color.FromArgb(0x6E, 0xFF, 0x98, 0x00)
-                : Windows.UI.Color.FromArgb(0x42, 0xFF, 0xFF, 0xFF));
-            _hdrBadge.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            _hdrBadge.Visibility = Visibility.Collapsed;
+            _lastHdrBadgeKey = dynamicRange;
+            if (!string.IsNullOrEmpty(dynamicRange))
+            {
+                var isDolby = dynamicRange.Contains("Dolby", StringComparison.OrdinalIgnoreCase);
+                _hdrBadgeText.Text = isDolby ? "Dolby Vision" : dynamicRange;
+                _hdrBadgeText.Foreground = isDolby ? _brushDolbyText : _brushWhite92;
+                _hdrBadge.Background = isDolby ? _brushDolbyFill : _brushHdrFill;
+                _hdrBadge.BorderBrush = isDolby ? _brushDolbyBorder : _brushHdrBorder;
+                _hdrBadge.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _hdrBadge.Visibility = Visibility.Collapsed;
+            }
         }
 
         var logoUrl = _session.LogoUrl;
@@ -1939,25 +1977,25 @@ public sealed class PlayerWindow : Window
 
         _engineChip.Visibility = _session.HasServerItem && _session.MpvAvailable && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
         var isMpv = engine.Kind == PlaybackEngineKind.Mpv;
-        _engineChipLabel.Text = isMpv ? "mpv" : "系统";
-        _engineChipDot.Fill = new SolidColorBrush(isMpv
-            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-            : Windows.UI.Color.FromArgb(0xFF, 0x4C, 0xAF, 0x50));
+        var engineLabel = isMpv ? "mpv" : "系统";
+        if (_engineChipLabel.Text != engineLabel) _engineChipLabel.Text = engineLabel;
+        var engineDotBrush = isMpv ? _brushAccentLight : _brushSystemDot;
+        if (!ReferenceEquals(_engineChipDot.Fill, engineDotBrush)) _engineChipDot.Fill = engineDotBrush;
 
         var pinned = AppWindow.Presenter is OverlappedPresenter ov && ov.IsAlwaysOnTop && _boundsBeforeMini is null;
         var pinIcon = (FontIcon)_pinButton.Content;
-        pinIcon.Glyph = pinned ? "\uE840" : "\uE718";
-        pinIcon.Foreground = new SolidColorBrush(pinned
-            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-            : Colors.White);
+        var pinGlyph = pinned ? "\uE840" : "\uE718";
+        if (pinIcon.Glyph != pinGlyph) pinIcon.Glyph = pinGlyph;
+        var pinBrush = pinned ? _brushAccentLight : _brushWhite;
+        if (!ReferenceEquals(pinIcon.Foreground, pinBrush)) pinIcon.Foreground = pinBrush;
         _pinButton.Visibility = AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
 
         var inPip = AppWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay;
         var pipIcon = (FontIcon)_pipButton.Content;
-        pipIcon.Glyph = inPip ? "\uE944" : "\uE8A7";
-        pipIcon.Foreground = new SolidColorBrush(inPip
-            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-            : Colors.White);
+        var pipGlyph = inPip ? "\uE944" : "\uE8A7";
+        if (pipIcon.Glyph != pipGlyph) pipIcon.Glyph = pipGlyph;
+        var pipBrush = inPip ? _brushAccentLight : _brushWhite;
+        if (!ReferenceEquals(pipIcon.Foreground, pipBrush)) pipIcon.Foreground = pipBrush;
         _pipButton.Visibility = _preferences.ButtonPictureInPicture ? Visibility.Visible : Visibility.Collapsed;
 
         _screenshotButton.Visibility = _preferences.ButtonScreenshot && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
@@ -2003,33 +2041,31 @@ public sealed class PlayerWindow : Window
             ToolTipService.SetToolTip(_seekButtons[1], tip);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_seekButtons[1], tip);
         }
-        // 窄窗口（小窗）里精简次要按钮，只保留播放、快退快进、静音、画质/音轨/字幕与全屏。
+        // 窄窗口（小窗）里精简次要按钮，只保留播放、快退快进、静音、音轨/字幕与全屏，保证正下方传输组不挤压。
         _previousButton.Visibility = _nextButton.Visibility = Shown(_preferences.ButtonSwitchMedia && !_compactControls);
         _playButton.Visibility = Shown(_preferences.ButtonPlayPause);
-        _volumeDivider.Visibility = _volumeSlider.Visibility = Shown(!_compactControls);
+        _volumeSlider.Visibility = Shown(!_compactControls);
         _vrButton.Visibility = Shown(_controller.SupportsVr && !_compactControls);
         if (_speedButton is not null)
         {
             _speedButton.Visibility = Shown(_preferences.ButtonSpeed);
             var customRate = Math.Abs(engine.Rate - 1.0) > 0.01;
-            _speedLabel.Text = $"{engine.Rate:0.##}×";
-            _speedLabel.FontWeight = customRate ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.SemiBold;
-            _speedLabel.Foreground = new SolidColorBrush(customRate
-                ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-                : Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
+            var speedText = $"{engine.Rate:0.##}×";
+            if (_speedLabel.Text != speedText) _speedLabel.Text = speedText;
+            var speedWeight = customRate ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.SemiBold;
+            if (_speedLabel.FontWeight.Weight != speedWeight.Weight) _speedLabel.FontWeight = speedWeight;
+            var speedBrush = customRate ? _brushAccentLight : _brushWhite92;
+            if (!ReferenceEquals(_speedLabel.Foreground, speedBrush)) _speedLabel.Foreground = speedBrush;
         }
         _utilityPill.Visibility = Shown(_preferences.ButtonSpeed || (_preferences.ButtonScreenshot && !_compactControls) || !_compactControls);
 
         _infoButton.Visibility = Shown(!_compactControls);
         _qualityButton.Visibility = Shown(!_compactControls && _session.HasServerItem);
         var isQualityLimited = _session.Quality != QualityOption.All[0];
-        var qualityColor = isQualityLimited
-            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-            : Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF);
-        _qualityBadgeText.Foreground = new SolidColorBrush(qualityColor);
-        _qualityBadgeBorder.BorderBrush = new SolidColorBrush(isQualityLimited
-            ? qualityColor
-            : Windows.UI.Color.FromArgb(0xD6, 0xFF, 0xFF, 0xFF));
+        var qualityTextBrush = isQualityLimited ? _brushAccentLight : _brushWhite92;
+        var qualityBorderBrush = isQualityLimited ? _brushAccentLight : _brushWhite84;
+        if (!ReferenceEquals(_qualityBadgeText.Foreground, qualityTextBrush)) _qualityBadgeText.Foreground = qualityTextBrush;
+        if (!ReferenceEquals(_qualityBadgeBorder.BorderBrush, qualityBorderBrush)) _qualityBadgeBorder.BorderBrush = qualityBorderBrush;
 
         _episodesButton.Visibility = Shown(!_compactControls && _session.Item is { Kind: MediaItemKind.Episode } && _session.Episodes.Count > 1);
         _chaptersButton.Visibility = Shown(!_compactControls && _preferences.ButtonChapters && _session.Item is { Chapters.Count: > 1 });
@@ -2038,12 +2074,12 @@ public sealed class PlayerWindow : Window
         ToolTipService.SetToolTip(_aspectButton, $"画面比例：{_controller.Gravity.Title()}");
 
         var vrIcon = (FontIcon)_vrButton.Content;
-        vrIcon.Foreground = new SolidColorBrush(_controller.VrEnabled
-            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-            : Colors.White);
+        var vrBrush = _controller.VrEnabled ? _brushAccentLight : _brushWhite;
+        if (!ReferenceEquals(vrIcon.Foreground, vrBrush)) vrIcon.Foreground = vrBrush;
         if (_controller.VrEnabled && _controller.EffectiveVrLayout is { } activeVr)
         {
-            _vrStatusText.Text = $"VR · {activeVr.DisplayName} · {_controller.VrView.OutputFov:0}°";
+            var vrLabel = $"VR · {activeVr.DisplayName} · {_controller.VrView.OutputFov:0}°";
+            if (_vrStatusText.Text != vrLabel) _vrStatusText.Text = vrLabel;
             _vrStatusPill.Visibility = Visibility.Visible;
         }
         else
@@ -2053,18 +2089,20 @@ public sealed class PlayerWindow : Window
 
         // 同步静音图标、音轨静音指示、字幕激活态与内联音量条。
         var muted = engine.IsMuted || engine.Volume <= 0.001;
-        ((FontIcon)_muteButton.Content).Glyph = muted
+        var muteGlyph = muted
             ? "\uE74F"
             : engine.Volume < 0.35 ? "\uE993" : engine.Volume < 0.7 ? "\uE994" : "\uE767";
+        var muteIcon = (FontIcon)_muteButton.Content;
+        if (muteIcon.Glyph != muteGlyph) muteIcon.Glyph = muteGlyph;
         var audioIcon = (FontIcon)_audioButton.Content;
-        audioIcon.Glyph = muted ? "\uE74F" : "\uE8D6";
-        audioIcon.Foreground = muted
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6))
-            : new SolidColorBrush(Colors.White);
+        var audioGlyph = muted ? "\uE74F" : "\uE8D6";
+        if (audioIcon.Glyph != audioGlyph) audioIcon.Glyph = audioGlyph;
+        var audioBrush = muted ? _brushAccentLight : _brushWhite;
+        if (!ReferenceEquals(audioIcon.Foreground, audioBrush)) audioIcon.Foreground = audioBrush;
         var subtitleActive = _session.SubtitleIndex is not null || !string.IsNullOrEmpty(_session.LocalSubtitleName);
-        ((FontIcon)_subtitleButton.Content).Foreground = new SolidColorBrush(subtitleActive
-            ? Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6)
-            : Colors.White);
+        var subIcon = (FontIcon)_subtitleButton.Content;
+        var subBrush = subtitleActive ? _brushAccentLight : _brushWhite;
+        if (!ReferenceEquals(subIcon.Foreground, subBrush)) subIcon.Foreground = subBrush;
         var desiredVolume = engine.IsMuted ? 0 : Math.Round(engine.Volume * 100);
         if (Math.Abs(_volumeSlider.Value - desiredVolume) >= 1)
         {
@@ -2094,10 +2132,21 @@ public sealed class PlayerWindow : Window
         _qualityButton.IsEnabled = hasStream;
 
         Show(_subtitleBox, _subtitleText, _controller.CurrentSubtitleText());
-        _subtitleText.FontSize = 26 * _preferences.SubtitleScale;
+        var targetFontSize = 26 * _preferences.SubtitleScale;
+        if (Math.Abs(_lastSubtitleFontSize - targetFontSize) > 0.05)
+        {
+            _lastSubtitleFontSize = targetFontSize;
+            _subtitleText.FontSize = targetFontSize;
+        }
         // 底栏三层控制显示时自动将应用绘制字幕和 libass 内核字幕同步向上轻抬避让，隐藏后自然贴近底部。
-        _subtitleBox.Margin = new Thickness(0, 0, 0, (showControls ? 138 : 36) + _preferences.SubtitleBottomOffset);
-        if (engine is ISubtitleRendering subRenderer)
+        var targetSubBottom = (showControls ? 138 : 36) + _preferences.SubtitleBottomOffset;
+        if (Math.Abs(_lastSubtitleBottomMargin - targetSubBottom) > 0.5)
+        {
+            _lastSubtitleBottomMargin = targetSubBottom;
+            _subtitleBox.Margin = new Thickness(0, 0, 0, targetSubBottom);
+        }
+        var activelyResizing = (DateTime.UtcNow - _lastSizeChangedUtc).TotalMilliseconds < ResizeSettleMs;
+        if (!activelyResizing && engine is ISubtitleRendering subRenderer)
         {
             var basePercent = _preferences.SubtitleBottomOffset / 10.0;
             var dockPercent = showControls && Content is FrameworkElement host && host.ActualHeight > 220
@@ -2269,7 +2318,7 @@ public sealed class PlayerWindow : Window
         _osdText.Text = string.Join('\n', _osd.Lines(_preferences, _controller.Engine, now, Clock));
         // 字号取系统字体阶梯的 Caption / Body / BodyLarge。
         _osdText.FontSize = _preferences.OsdTextSize switch { OsdTextSize.Small => 12, OsdTextSize.Large => 16, _ => 14 };
-        _osdBox.Background = _preferences.OsdTextBackground ? new SolidColorBrush(Windows.UI.Color.FromArgb(115, 0, 0, 0)) : null;
+        _osdBox.Background = _preferences.OsdTextBackground ? _brushOsdBackground : null;
         _osdBox.Margin = new Thickness(_preferences.OsdHugEdges ? 4 : 16, TopRowHeight + 8, 0, 0);
         _osdBox.Visibility = Visibility.Visible;
     }

@@ -227,15 +227,16 @@ private val TabularNumbers = TextStyle(fontFeatureSettings = "tnum")
 private enum class MoreMenuPage { Main, SleepTimer }
 
 /**
- * 视频播放控制层（Vela 极简影院布局 × Android MD3 Expressive）：
+ * 视频播放控制层（Vela 影院布局 × Android MD3 Expressive，按触屏人体工学分区）：
  *
  * - 顶部：左侧返回圆钮 +（横屏）剧集 Logo；右侧轻透暗场胶囊收拢解码、画中画、媒体信息、画面比例、旋屏、章节与更多；
  *   横屏旁随极轻单行「时间 · 电量 · 网速」弱提示，竖屏仅在顶栏下方弱显单行时间电量。
- * - 画面中央：常规播放零遮挡，让影片本身成为唯一焦点；起播 / 缓冲由独立中央加载层呈现。
- * - 底部三层（Vela 全端统一识别特征）：
- *   1. Vela 标题块（弱化剧名 + 粗体单集 + HDR 微胶囊 + 右箭头）| 辅助胶囊（倍速、截图、锁屏）
+ * - 画面中央：高触达主传输区（上一集 / 快退 / 播放暂停 / 快进 / 下一集），采用 MD3 Expressive 按压形变圆钮；
+ *   起播 / 缓冲时播放键平滑让位给居中加载圈，拖动进度时整体淡出。
+ * - 底部三层：
+ *   1. 全宽 Vela 标题块（弱化剧名 + 粗体单集 + HDR 微胶囊 + 右箭头）| 可选跳过片头胶囊
  *   2. 左侧当前时间 — MD3 Expressive 波浪 × Vela 品牌蓝渐变章节分段进度条（含片头片尾标记点与预览卡）— 右侧总时长 / 剩余时长
- *   3. 左侧裸传输控制（上一集 / 快退 / 播放暂停 / 快进 / 下一集）| 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
+ *   3. 左侧辅助胶囊（倍速 · 截图 · 锁屏）| 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
  *
  * 拖动进度时仅保留进度条与预览卡，其余控件平滑淡出；锁定时仅在底部居中呈现解锁胶囊。
  */
@@ -416,6 +417,38 @@ fun ControlsOverlay(
                 .padding(top = if (landscape) 72.dp else 92.dp)
         )
 
+        // 触屏端几何正中主传输区：单手竖屏与双手横屏拇指均易直达，拖动进度时自动淡出让位给画面与预览卡。
+        AnimatedVisibility(
+            visible = !isScrubbing && !externalScrubbing,
+            enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.92f),
+            exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.94f),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .enterExit(
+                    visibilityScope,
+                    fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.92f),
+                    fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.94f)
+                )
+        ) {
+            CenterTransportCluster(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                landscape = landscape,
+                compactWidth = compactWidth,
+                buttons = buttons,
+                canPlayPreviousEpisode = canPlayPreviousEpisode && buttons.switchMedia,
+                canPlayNextEpisode = canPlayNextEpisode && buttons.switchMedia,
+                seekBackwardSeconds = seekBackwardSeconds,
+                seekForwardSeconds = seekForwardSeconds,
+                onPlayPause = onPlayPause,
+                onPlayPauseLongPress = onPlayPauseLongPress,
+                onSeekBackward = onSeekBackward,
+                onSeekForward = onSeekForward,
+                onPlayPreviousEpisode = onPlayPreviousEpisode,
+                onPlayNextEpisode = onPlayNextEpisode
+            )
+        }
+
         OverlayBottomSection(
             positionMs = positionMs,
             bufferedMs = bufferedMs,
@@ -433,14 +466,10 @@ fun ControlsOverlay(
             edgeInset = edgeInset,
             accent = accent,
             accentDeep = accentDeep,
-            isPlaying = isPlaying,
             animateWave = isPlaying && !isBuffering && animateProgressWave,
             buttons = buttons,
             showPlaybackSettingsButton = showPlaybackSettingsButton,
-            canPlayPreviousEpisode = canPlayPreviousEpisode && buttons.switchMedia,
-            canPlayNextEpisode = canPlayNextEpisode && buttons.switchMedia,
-            seekBackwardSeconds = seekBackwardSeconds,
-            seekForwardSeconds = seekForwardSeconds,
+            hasEpisodeNavigation = (canPlayPreviousEpisode || canPlayNextEpisode) && buttons.switchMedia,
             playbackSpeed = playbackSpeed,
             speedMenuOpen = speedMenuOpen,
             onSpeedMenuOpenChange = { speedMenuOpen = it },
@@ -456,10 +485,6 @@ fun ControlsOverlay(
             secondaryChromeAlpha = { secondaryChromeAlpha.value },
             onTitleClick = onTitleClick,
             onShowPlaylist = onShowPlaylist,
-            onPlayPause = onPlayPause,
-            onPlayPauseLongPress = onPlayPauseLongPress,
-            onSeekBackward = onSeekBackward,
-            onSeekForward = onSeekForward,
             onSeek = onSeek,
             onScrubProgressChange = { progress ->
                 if (scrubProgress == null && progress != null && hapticScrubBar) {
@@ -475,8 +500,6 @@ fun ControlsOverlay(
             onShowPlaybackSettings = onShowPlaybackSettings,
             onShowAudioTrackSelection = onShowAudioTrackSelection,
             onShowSubtitleTrackSelection = onShowSubtitleTrackSelection,
-            onPlayPreviousEpisode = onPlayPreviousEpisode,
-            onPlayNextEpisode = onPlayNextEpisode,
             onSkipAction = onSkipAction,
             onUserInteraction = onUserInteraction,
             modifier = Modifier
@@ -617,68 +640,190 @@ private fun CapsuleActionButton(
     }
 }
 
-/** 裸传输按钮（无底框纯白图标，配 MD3 弹性按压反馈与阴影保对比度）。 */
+/** 屏幕正中主传输区（触屏专属）：按竖屏 / 横屏自动拉开拇指舒适间距，缓冲期间播放键让位给居中加载圈。 */
 @Composable
-private fun BareTransportButton(
-    onClick: () -> Unit,
-    hitSize: Dp,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onLongClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit
+private fun CenterTransportCluster(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    landscape: Boolean,
+    compactWidth: Boolean,
+    buttons: PlayerButtons,
+    canPlayPreviousEpisode: Boolean,
+    canPlayNextEpisode: Boolean,
+    seekBackwardSeconds: Int,
+    seekForwardSeconds: Int,
+    onPlayPause: () -> Unit,
+    onPlayPauseLongPress: (() -> Unit)?,
+    onSeekBackward: () -> Unit,
+    onSeekForward: () -> Unit,
+    onPlayPreviousEpisode: () -> Unit,
+    onPlayNextEpisode: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val motion = MaterialTheme.velaMotion
-    val scale = animateFloatAsState(
-        targetValue = if (pressed) 0.86f else 1f,
-        animationSpec = motion.fastSpatialSpec(),
-        label = "bareTransportScale"
-    )
-    val cornerRadius by animateDpAsState(
-        targetValue = if (pressed) 12.dp else hitSize / 2,
-        animationSpec = motion.fastSpatialSpec(),
-        label = "bareTransportCorner"
-    )
-    val shape = RoundedCornerShape(cornerRadius)
-    val contentColor = if (enabled) OverlayContent else OverlayContentDisabled
-    val baseModifier = modifier
-        .size(hitSize)
-        .graphicsLayer {
-            scaleX = scale.value
-            scaleY = scale.value
-        }
-
-    if (onLongClick != null) {
-        Surface(
-            shape = shape,
-            color = Color.Transparent,
-            contentColor = contentColor,
-            modifier = baseModifier
-                .clip(shape)
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = LocalIndication.current,
-                    enabled = enabled,
-                    onClick = onClick,
-                    onLongClick = onLongClick
-                )
-        ) {
-            Box(contentAlignment = Alignment.Center) { content() }
-        }
-        return
+    val hasEpisodeNavigation = canPlayPreviousEpisode || canPlayNextEpisode
+    val playSize = if (compactWidth) 62.dp else TransportPlayButtonSize
+    val seekSize = if (compactWidth) 48.dp else TransportSeekButtonSize
+    val navSize = if (compactWidth) 40.dp else 44.dp
+    val spacing = when {
+        compactWidth -> 14.dp
+        landscape -> 34.dp
+        else -> 24.dp
     }
 
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = shape,
-        color = Color.Transparent,
-        contentColor = contentColor,
-        interactionSource = interactionSource,
-        modifier = baseModifier
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(spacing)
     ) {
-        Box(contentAlignment = Alignment.Center) { content() }
+        if (hasEpisodeNavigation) {
+            OverlayCircleButton(
+                onClick = onPlayPreviousEpisode,
+                size = navSize,
+                enabled = canPlayPreviousEpisode
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = stringResource(R.string.player_previous_episode),
+                    modifier = Modifier.size(if (compactWidth) 22.dp else 24.dp)
+                )
+            }
+        }
+        if (buttons.seek) {
+            OverlayCircleButton(
+                onClick = onSeekBackward,
+                size = seekSize
+            ) {
+                Icon(
+                    imageVector = seekBackwardIcon(seekBackwardSeconds),
+                    contentDescription = stringResource(R.string.player_cd_seek_backward, seekBackwardSeconds),
+                    modifier = Modifier.size(if (compactWidth) 25.dp else 28.dp)
+                )
+            }
+        }
+        if (buttons.playPause) {
+            CenterPlayPauseButton(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                size = playSize,
+                onPlayPause = onPlayPause,
+                onLongPress = onPlayPauseLongPress
+            )
+        }
+        if (buttons.seek) {
+            OverlayCircleButton(
+                onClick = onSeekForward,
+                size = seekSize
+            ) {
+                Icon(
+                    imageVector = seekForwardIcon(seekForwardSeconds),
+                    contentDescription = stringResource(R.string.player_cd_seek_forward, seekForwardSeconds),
+                    modifier = Modifier.size(if (compactWidth) 25.dp else 28.dp)
+                )
+            }
+        }
+        if (hasEpisodeNavigation) {
+            OverlayCircleButton(
+                onClick = onPlayNextEpisode,
+                size = navSize,
+                enabled = canPlayNextEpisode
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = stringResource(R.string.player_next_episode),
+                    modifier = Modifier.size(if (compactWidth) 22.dp else 24.dp)
+                )
+            }
+        }
+    }
+}
+
+/** 屏幕正中主播放 / 暂停键：MD3 Expressive 按压形变 + 弹性切换动画；缓冲期间平滑让位给居中加载圈并保持占位，避免左右快进键跳动。 */
+@Composable
+private fun CenterPlayPauseButton(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    size: Dp,
+    onPlayPause: () -> Unit,
+    onLongPress: (() -> Unit)?
+) {
+    val motion = MaterialTheme.velaMotion
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale = animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "centerPlayScale"
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (pressed) size * 0.28f else size / 2,
+        animationSpec = motion.fastSpatialSpec(),
+        label = "centerPlayCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
+
+    Box(
+        modifier = Modifier.size(size),
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedVisibility(
+            visible = !isBuffering,
+            enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.86f),
+            exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.86f)
+        ) {
+            val baseModifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                }
+            val iconContent: @Composable () -> Unit = {
+                Box(contentAlignment = Alignment.Center) {
+                    AnimatedContent(
+                        targetState = isPlaying,
+                        transitionSpec = {
+                            (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.72f))
+                                .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(targetScale = 0.72f))
+                        },
+                        contentAlignment = Alignment.Center,
+                        label = "centerPlayPause"
+                    ) { playing ->
+                        Icon(
+                            imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
+                            modifier = Modifier.size(size * 0.54f)
+                        )
+                    }
+                }
+            }
+            if (onLongPress != null) {
+                Surface(
+                    shape = shape,
+                    color = Color(0xFF0A0D16).copy(alpha = 0.68f),
+                    contentColor = OverlayContent,
+                    border = BorderStroke(0.85.dp, Color.White.copy(alpha = 0.20f)),
+                    modifier = baseModifier
+                        .clip(shape)
+                        .combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = LocalIndication.current,
+                            onClick = onPlayPause,
+                            onLongClick = onLongPress
+                        ),
+                    content = iconContent
+                )
+            } else {
+                Surface(
+                    onClick = onPlayPause,
+                    shape = shape,
+                    color = Color(0xFF0A0D16).copy(alpha = 0.68f),
+                    contentColor = OverlayContent,
+                    border = BorderStroke(0.85.dp, Color.White.copy(alpha = 0.20f)),
+                    interactionSource = interactionSource,
+                    modifier = baseModifier,
+                    content = iconContent
+                )
+            }
+        }
     }
 }
 
@@ -1486,14 +1631,10 @@ private fun OverlayBottomSection(
     edgeInset: Dp,
     accent: Color,
     accentDeep: Color,
-    isPlaying: Boolean,
     animateWave: Boolean,
     buttons: PlayerButtons,
     showPlaybackSettingsButton: Boolean,
-    canPlayPreviousEpisode: Boolean,
-    canPlayNextEpisode: Boolean,
-    seekBackwardSeconds: Int,
-    seekForwardSeconds: Int,
+    hasEpisodeNavigation: Boolean,
     playbackSpeed: Float,
     speedMenuOpen: Boolean,
     onSpeedMenuOpenChange: (Boolean) -> Unit,
@@ -1507,28 +1648,19 @@ private fun OverlayBottomSection(
     secondaryChromeAlpha: () -> Float,
     onTitleClick: () -> Unit,
     onShowPlaylist: (() -> Unit)?,
-    onPlayPause: () -> Unit,
-    onPlayPauseLongPress: (() -> Unit)?,
-    onSeekBackward: () -> Unit,
-    onSeekForward: () -> Unit,
     onSeek: (Float) -> Unit,
     onScrubProgressChange: (Float?) -> Unit,
     onScrubPreviewProgressChange: (Float?) -> Unit,
     onShowPlaybackSettings: () -> Unit,
     onShowAudioTrackSelection: () -> Unit,
     onShowSubtitleTrackSelection: () -> Unit,
-    onPlayPreviousEpisode: () -> Unit,
-    onPlayNextEpisode: () -> Unit,
     onSkipAction: () -> Unit,
     onUserInteraction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hasEpisodeNavigation = canPlayPreviousEpisode || canPlayNextEpisode
-    val showSeekButtons = buttons.seek && (!compactWidth || !hasEpisodeNavigation)
-    val utilitySize = if (compactWidth) 34.dp else 36.dp
-    val mediaHitSize = if (compactWidth) 36.dp else 40.dp
+    val bottomPillHitSize = if (compactWidth) 36.dp else 40.dp
     val mediaIconSize = if (compactWidth) 19.dp else 20.dp
-    val transportHitSize = if (compactWidth) 38.dp else 42.dp
+    val utilityIconSize = if (compactWidth) 17.5.dp else 18.5.dp
 
     val progressProvider: () -> Float = {
         if (duration > 0L) (positionMs().toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -1560,36 +1692,7 @@ private fun OverlayBottomSection(
             .padding(start = edgeInset, end = edgeInset, bottom = if (landscape) 12.dp else 16.dp),
         verticalArrangement = Arrangement.spacedBy(if (landscape) 4.dp else 6.dp)
     ) {
-        // 跳过片头胶囊独立贴在第一行右上方，保证标题行比例与 Vela 布局一致。
-        if (!skipActionLabel.isNullOrBlank()) {
-            Button(
-                onClick = onSkipAction,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = OverlayContent,
-                    contentColor = Color(0xFF0A0D16)
-                ),
-                contentPadding = PaddingValues(start = 14.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .height(34.dp)
-                    .graphicsLayer { alpha = secondaryChromeAlpha() }
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = skipActionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-
-        // 第一行：Vela 标题块（剧名 + 单集 + HDR）| 辅助胶囊（倍速、截图、锁屏）
+        // 第一行：全宽 Vela 标题块（剧名 + 单集 + HDR）| 可选跳过片头胶囊（不常驻占位，长标题完整展示）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1605,43 +1708,27 @@ private fun OverlayBottomSection(
                 onClick = onTitleClick,
                 modifier = Modifier.weight(1f)
             )
-            OverlayControlCapsule(
-                horizontalPadding = 3.dp,
-                spacing = 0.dp
-            ) {
-                if (buttons.speed) {
-                    SpeedCapsuleButton(
-                        speed = playbackSpeed,
-                        hitHeight = utilitySize,
-                        menuOpen = speedMenuOpen,
-                        accent = accent,
-                        onMenuOpenChange = onSpeedMenuOpenChange,
-                        onSetPlaybackSpeed = onSetPlaybackSpeed,
-                        onUserInteraction = onUserInteraction
-                    )
-                }
-                if (onScreenshot != null && buttons.screenshot) {
-                    CapsuleActionButton(
-                        onClick = onScreenshot,
-                        hitWidth = utilitySize,
-                        hitHeight = utilitySize
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoCamera,
-                            contentDescription = stringResource(R.string.player_screenshot),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-                CapsuleActionButton(
-                    onClick = onToggleLock,
-                    hitWidth = utilitySize,
-                    hitHeight = utilitySize
+            if (!skipActionLabel.isNullOrBlank()) {
+                Button(
+                    onClick = onSkipAction,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OverlayContent,
+                        contentColor = Color(0xFF0A0D16)
+                    ),
+                    contentPadding = PaddingValues(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier.height(34.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.LockOpen,
-                        contentDescription = stringResource(R.string.player_lock),
-                        modifier = Modifier.size(17.dp)
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = skipActionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -1689,7 +1776,7 @@ private fun OverlayBottomSection(
             )
         }
 
-        // 第三行：左侧裸传输控制 | 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
+        // 第三行：左侧辅助胶囊（倍速 · 截图 · 锁屏）| 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1697,67 +1784,44 @@ private fun OverlayBottomSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 2.dp)
+            OverlayControlCapsule(
+                horizontalPadding = if (compactWidth) 3.dp else 4.dp,
+                spacing = if (compactWidth) 0.dp else 2.dp
             ) {
-                if (hasEpisodeNavigation) {
-                    BareTransportButton(
-                        onClick = onPlayPreviousEpisode,
-                        hitSize = transportHitSize,
-                        enabled = canPlayPreviousEpisode
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = stringResource(R.string.player_previous_episode),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
-                if (showSeekButtons) {
-                    BareTransportButton(
-                        onClick = onSeekBackward,
-                        hitSize = transportHitSize
-                    ) {
-                        Icon(
-                            imageVector = seekBackwardIcon(seekBackwardSeconds),
-                            contentDescription = stringResource(R.string.player_cd_seek_backward, seekBackwardSeconds),
-                            modifier = Modifier.size(23.dp)
-                        )
-                    }
-                }
-                if (buttons.playPause) {
-                    BottomPlayPauseButton(
-                        isPlaying = isPlaying,
-                        hitSize = transportHitSize + 2.dp,
-                        onPlayPause = onPlayPause,
-                        onLongPress = onPlayPauseLongPress
+                if (buttons.speed) {
+                    SpeedCapsuleButton(
+                        speed = playbackSpeed,
+                        hitHeight = bottomPillHitSize,
+                        menuOpen = speedMenuOpen,
+                        accent = accent,
+                        onMenuOpenChange = onSpeedMenuOpenChange,
+                        onSetPlaybackSpeed = onSetPlaybackSpeed,
+                        onUserInteraction = onUserInteraction
                     )
                 }
-                if (showSeekButtons) {
-                    BareTransportButton(
-                        onClick = onSeekForward,
-                        hitSize = transportHitSize
+                if (onScreenshot != null && buttons.screenshot) {
+                    CapsuleActionButton(
+                        onClick = onScreenshot,
+                        hitWidth = bottomPillHitSize,
+                        hitHeight = bottomPillHitSize
                     ) {
                         Icon(
-                            imageVector = seekForwardIcon(seekForwardSeconds),
-                            contentDescription = stringResource(R.string.player_cd_seek_forward, seekForwardSeconds),
-                            modifier = Modifier.size(23.dp)
+                            imageVector = Icons.Outlined.PhotoCamera,
+                            contentDescription = stringResource(R.string.player_screenshot),
+                            modifier = Modifier.size(utilityIconSize)
                         )
                     }
                 }
-                if (hasEpisodeNavigation) {
-                    BareTransportButton(
-                        onClick = onPlayNextEpisode,
-                        hitSize = transportHitSize,
-                        enabled = canPlayNextEpisode
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.player_next_episode),
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
+                CapsuleActionButton(
+                    onClick = onToggleLock,
+                    hitWidth = bottomPillHitSize,
+                    hitHeight = bottomPillHitSize
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = stringResource(R.string.player_lock),
+                        modifier = Modifier.size(utilityIconSize)
+                    )
                 }
             }
 
@@ -1766,45 +1830,13 @@ private fun OverlayBottomSection(
             BottomMediaCapsule(
                 showPlaybackSettingsButton = showPlaybackSettingsButton,
                 showEpisodes = hasEpisodeNavigation || onShowPlaylist != null,
-                hitSize = mediaHitSize,
+                hitSize = bottomPillHitSize,
                 iconSize = mediaIconSize,
                 compact = compactWidth,
                 onShowPlaybackSettings = onShowPlaybackSettings,
                 onShowEpisodes = onShowPlaylist ?: onTitleClick,
                 onShowAudioTrackSelection = onShowAudioTrackSelection,
                 onShowSubtitleTrackSelection = onShowSubtitleTrackSelection
-            )
-        }
-    }
-}
-
-/** 底栏主播放 / 暂停键：裸纯白图标配 MD3 Expressive 缩放切换动画，支持长按退出播放器。 */
-@Composable
-private fun BottomPlayPauseButton(
-    isPlaying: Boolean,
-    hitSize: Dp,
-    onPlayPause: () -> Unit,
-    onLongPress: (() -> Unit)?
-) {
-    val motion = MaterialTheme.velaMotion
-    BareTransportButton(
-        onClick = onPlayPause,
-        hitSize = hitSize,
-        onLongClick = onLongPress
-    ) {
-        AnimatedContent(
-            targetState = isPlaying,
-            transitionSpec = {
-                (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.72f))
-                    .togetherWith(fadeOut(motion.fastEffectsSpec()) + scaleOut(targetScale = 0.72f))
-            },
-            contentAlignment = Alignment.Center,
-            label = "bottomPlayPause"
-        ) { playing ->
-            Icon(
-                imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
-                modifier = Modifier.size(30.dp)
             )
         }
     }

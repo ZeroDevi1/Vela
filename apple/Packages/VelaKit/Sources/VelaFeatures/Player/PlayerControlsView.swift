@@ -5,15 +5,16 @@ import VelaCore
 import VelaDesignSystem
 import VelaPlayer
 
-/// 播放控制层（Vela 极简影院布局）：
+/// 播放控制层（Vela 影院布局，触屏与桌面端按人体工学分区）：
 ///
 /// - 顶部：左侧返回圆钮（macOS 为剧集 Logo）| 右侧单个轻透胶囊收拢投屏、画中画、比例/旋屏、章节与更多；
 ///   iOS 竖屏直接复用系统状态栏（零重复），横屏仅在顶栏留白处弱显「时间 · 电量」。
-/// - 画面中央：常规播放零遮挡，仅在起播 / 缓冲时呈现轻量加载圈与网速。
-/// - 底部三层：
-///   1. Vela 标题块（剧名 + 单集 + HDR 徽标，点按看单集信息）| 辅助胶囊（倍速、截图、锁屏）
-///   2. 当前时间 + Vela 品牌蓝章节分段渐变进度条（含片头片尾标记与拖动预览卡）+ 总时长 / 剩余时长
-///   3. 传输控制（上一集 / 快退 / 播放暂停 / 快进 / 下一集）| 统一媒体胶囊（HQ · 剧集 · 音轨 · 字幕）
+/// - 触屏端（iPhone / iPad）：
+///   - 画面正中：高触达主传输区（上一集 / 快退 / 播放暂停 / 快进 / 下一集），缓冲时自动让位给加载圈，拖动进度时平滑淡出；
+///   - 底部：全宽 Vela 标题块 → 全宽品牌蓝章节分段进度条 → 左侧辅助胶囊（倍速 · 截图 · 锁屏）与右侧媒体胶囊（HQ · 剧集 · 音轨 · 字幕）左右平衡分布。
+/// - 桌面端（macOS）：
+///   - 画面中央保持零遮挡；
+///   - 底部：全宽 Vela 标题块 → 全宽进度条 → 左辅助胶囊 · 正下方居中传输控制 · 右媒体胶囊三段对称排布。
 ///
 /// 拖动进度时仅保留进度条与预览帧，其余控件平滑淡出。
 struct PlayerControlsView: View {
@@ -73,27 +74,39 @@ struct PlayerControlsView: View {
     private func fullControls(landscape: Bool, compact: Bool) -> some View {
         let isGestureScrub = controller.isScrubbing && controller.scrubSource == .gesture
         let chrome: Double = controller.isScrubbing ? 0 : 1
+        let centerVisible = !controller.isScrubbing && controller.jumpPreview == nil
         let showTopScrubTime = controller.isScrubbing && controller.scrubSource == .bar
             && (controller.preferences.scrubPreview != .window || !controller.scrubPreview.isEnabled)
-        return VStack(spacing: 0) {
-            topSection(landscape: landscape, compact: compact)
-                .opacity(chrome)
-                .overlay(alignment: .top) {
-                    if showTopScrubTime {
-                        ScrubTimeIndicator(controller: controller)
-                            .padding(.top, 8)
+        return ZStack {
+            scrims(landscape: landscape)
+                .opacity(isGestureScrub ? 0.3 : 1)
+
+            VStack(spacing: 0) {
+                topSection(landscape: landscape, compact: compact)
+                    .opacity(chrome)
+                    .overlay(alignment: .top) {
+                        if showTopScrubTime {
+                            ScrubTimeIndicator(controller: controller)
+                                .padding(.top, 8)
+                        }
                     }
-                }
 
-            Spacer(minLength: 0)
+                Spacer(minLength: 0)
 
-            bottomSection(landscape: landscape, compact: compact, chrome: chrome)
-                .opacity(isGestureScrub ? 0 : 1)
+                bottomSection(landscape: landscape, compact: compact, chrome: chrome)
+                    .opacity(isGestureScrub ? 0 : 1)
+            }
+            .padding(.horizontal, landscape ? 8 : 0)
+
+            // 触屏端几何正中主传输区：独立居中对齐，与视频中心及缓冲指示器同轴，不随安全区偏移。
+            centerTransport(landscape: landscape, compact: compact)
+                .opacity(centerVisible ? 1 : 0)
+                .scaleEffect(centerVisible ? 1 : 0.94)
+                .allowsHitTesting(centerVisible)
         }
-        .padding(.horizontal, landscape ? 8 : 0)
-        .background { scrims(landscape: landscape).opacity(isGestureScrub ? 0.3 : 1) }
         .foregroundStyle(.white)
         .animation(VelaTheme.Motion.interactive, value: controller.isScrubbing)
+        .animation(VelaTheme.Motion.snappy, value: controller.jumpPreview != nil)
     }
 
     /// 轻柔上下渐变遮罩：仅托底顶部与底部控件区，保持中央画面纯净通透。
@@ -434,7 +447,7 @@ struct PlayerControlsView: View {
     #if os(macOS)
     // MARK: - macOS 控制层
 
-    /// macOS 控制层：顶栏 Logo + 轻胶囊，底栏保留 Vela 剧名/单集标题块、品牌蓝分段进度条、左侧传输与右侧媒体胶囊。
+    /// macOS 控制层：顶栏 Logo + 轻胶囊，底栏全宽标题块 + 品牌蓝分段进度条 + 左辅助胶囊 / 正下方居中传输控制 / 右媒体胶囊。
     private var macControls: some View {
         let chrome: Double = controller.isScrubbing ? 0 : 1
         let showTopScrubTime = controller.isScrubbing && controller.scrubSource == .bar
@@ -456,18 +469,6 @@ struct PlayerControlsView: View {
                 HStack(alignment: .bottom, spacing: 12) {
                     titleBlock(compact: false)
                     Spacer(minLength: 8)
-                    if buttons.speed || buttons.screenshot {
-                        HStack(spacing: 2) {
-                            if buttons.speed { speedMenu(hitSize: hitSize) }
-                            if buttons.screenshot {
-                                capsuleIconButton("camera", label: "截图", iconSize: iconSize, hitSize: hitSize) {
-                                    session.captureScreenshot()
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 4)
-                        .velaControlCapsule()
-                    }
                 }
                 .opacity(chrome)
 
@@ -481,8 +482,38 @@ struct PlayerControlsView: View {
                     PlaybackDurationLabel(controller: controller)
                 }
 
-                HStack(spacing: 10) {
-                    HStack(spacing: 4) {
+                // 桌面端底栏三段对称排布：传输控制几何正中，兼顾视觉锚点与最短鼠标移动路径。
+                ZStack {
+                    HStack(spacing: 10) {
+                        if buttons.speed || buttons.screenshot {
+                            HStack(spacing: 2) {
+                                if buttons.speed { speedMenu(hitSize: hitSize) }
+                                if buttons.screenshot {
+                                    capsuleIconButton("camera", label: "截图", iconSize: iconSize, hitSize: hitSize) {
+                                        session.captureScreenshot()
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                            .velaControlCapsule()
+                        }
+
+                        Spacer(minLength: 8)
+
+                        HStack(spacing: 2) {
+                            qualityButton(hitSize: hitSize)
+                            episodesOrPartsButton(iconSize: iconSize, hitSize: hitSize)
+                            audioButton(iconSize: iconSize, hitSize: hitSize)
+                            subtitleButton(iconSize: iconSize, hitSize: hitSize)
+                            capsuleIconButton("arrow.up.left.and.arrow.down.right", label: "全屏", iconSize: 14, hitSize: hitSize) {
+                                NSApp.keyWindow?.toggleFullScreen(nil)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                        .velaControlCapsule()
+                    }
+
+                    HStack(spacing: 6) {
                         if hasNavigation {
                             bareTransportButton("backward.end.fill", label: "上一集", iconSize: 15, hitSize: hitSize) {
                                 session.playPreviousEpisode()
@@ -493,18 +524,20 @@ struct PlayerControlsView: View {
                             bareTransportButton(
                                 Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds),
                                 label: "快退",
-                                iconSize: 16,
+                                iconSize: 16.5,
                                 hitSize: hitSize
                             ) {
                                 controller.skipBackward()
                             }
                         }
-                        MacPlayPauseControl(session: session)
+                        if buttons.playPause {
+                            MacPlayPauseControl(session: session)
+                        }
                         if buttons.seek {
                             bareTransportButton(
                                 Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds),
                                 label: "快进",
-                                iconSize: 16,
+                                iconSize: 16.5,
                                 hitSize: hitSize
                             ) {
                                 controller.skipForward()
@@ -514,20 +547,6 @@ struct PlayerControlsView: View {
                             nextEpisodeButton(iconSize: 15, hitSize: hitSize)
                         }
                     }
-
-                    Spacer(minLength: 8)
-
-                    HStack(spacing: 2) {
-                        qualityButton(hitSize: hitSize)
-                        episodesOrPartsButton(iconSize: iconSize, hitSize: hitSize)
-                        audioButton(iconSize: iconSize, hitSize: hitSize)
-                        subtitleButton(iconSize: iconSize, hitSize: hitSize)
-                        capsuleIconButton("arrow.up.left.and.arrow.down.right", label: "全屏", iconSize: 14, hitSize: hitSize) {
-                            NSApp.keyWindow?.toggleFullScreen(nil)
-                        }
-                    }
-                    .padding(.horizontal, 4)
-                    .velaControlCapsule()
                 }
                 .opacity(chrome)
             }
@@ -540,37 +559,113 @@ struct PlayerControlsView: View {
     }
     #endif
 
+    // MARK: - 画面中央主传输区（iOS / iPadOS）
+
+    /// 触屏端屏幕正中主传输区：大热区圆形按钮便于单手竖屏与双手横屏拇指盲点；缓冲时播放键平滑让位给居中加载圈。
+    private func centerTransport(landscape: Bool, compact: Bool) -> some View {
+        let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
+        let playSize: CGFloat = compact ? 62 : 68
+        let seekSize: CGFloat = compact ? 48 : 54
+        let navSize: CGFloat = compact ? 40 : 44
+        let spacing: CGFloat = compact ? 14 : (landscape ? 34 : 26)
+        let isPart = session.partPosition != nil
+
+        return HStack(spacing: spacing) {
+            if hasNavigation {
+                centerTransportCircleButton(
+                    "backward.end.fill",
+                    label: isPart ? "上一段" : "上一集",
+                    iconSize: compact ? 16 : 18,
+                    size: navSize
+                ) {
+                    session.playPreviousEpisode()
+                }
+                .disabled(session.previousEpisode == nil)
+            }
+            if buttons.seek {
+                centerTransportCircleButton(
+                    Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds),
+                    label: "快退",
+                    iconSize: compact ? 22 : 25,
+                    size: seekSize
+                ) {
+                    controller.skipBackward()
+                }
+            }
+            if buttons.playPause {
+                CenterPlayPauseControl(session: session, size: playSize, onClose: onClose)
+            }
+            if buttons.seek {
+                centerTransportCircleButton(
+                    Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds),
+                    label: "快进",
+                    iconSize: compact ? 22 : 25,
+                    size: seekSize
+                ) {
+                    controller.skipForward()
+                }
+            }
+            if hasNavigation {
+                centerNextEpisodeButton(iconSize: compact ? 16 : 18, size: navSize)
+            }
+        }
+    }
+
+    private func centerTransportCircleButton(
+        _ symbol: String,
+        label: String,
+        iconSize: CGFloat,
+        size: CGFloat,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.42), radius: 3, y: 1)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: size, height: size)
+                .background(Color.black.opacity(0.36), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
+        }
+        .buttonStyle(VelaCapsuleItemButtonStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func centerNextEpisodeButton(iconSize: CGFloat, size: CGFloat) -> some View {
+        let isPart = session.partPosition != nil
+        return centerTransportCircleButton(
+            "forward.end.fill",
+            label: isPart ? "下一段" : "下一集",
+            iconSize: iconSize,
+            size: size
+        ) {
+            controller.playNextNow()
+        }
+        .disabled(session.nextEpisode == nil)
+        .overlay(alignment: .topTrailing) {
+            if session.isNextPreloaded {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.yellow)
+                    .offset(x: -3, y: 3)
+                    .accessibilityLabel("已预加载")
+            }
+        }
+    }
+
     // MARK: - 底部（iOS）
 
     private func bottomSection(landscape: Bool, compact: Bool, chrome: Double) -> some View {
-        let hasNavigation = (session.item?.kind == .episode || session.partPosition != nil) && buttons.switchMedia
-        let showSeekButtons = buttons.seek && (!compact || !hasNavigation)
-        let utilitySize: CGFloat = compact ? 32 : 34
-        let mediaHitSize: CGFloat = compact ? 36 : 38
+        let pillHitSize: CGFloat = compact ? 36 : 38
         let mediaIconSize: CGFloat = compact ? 16.5 : 17.5
-        let transportHitSize: CGFloat = compact ? 36 : 40
+        let utilityIconSize: CGFloat = compact ? 15 : 16
 
         return VStack(spacing: landscape ? 6 : 8) {
-            // 第一行：Vela 标题块（剧名 + 单集 + HDR）| 辅助胶囊（倍速、截图、锁屏）
+            // 第一行：全宽 Vela 标题块（剧名 + 单集 + HDR），不被右侧工具胶囊挤压截断
             HStack(alignment: .bottom, spacing: 10) {
                 titleBlock(compact: compact)
                 Spacer(minLength: 6)
-                HStack(spacing: 0) {
-                    if buttons.speed {
-                        speedMenu(hitSize: utilitySize)
-                    }
-                    if buttons.screenshot {
-                        capsuleIconButton("camera", label: "截图", iconSize: 14.5, hitSize: utilitySize) {
-                            session.captureScreenshot()
-                        }
-                    }
-                    capsuleIconButton("lock.open", label: "锁定屏幕", iconSize: 14.5, hitSize: utilitySize) {
-                        controller.isLocked = true
-                        controller.touchControls()
-                    }
-                }
-                .padding(.horizontal, 3)
-                .velaControlCapsule()
             }
             .opacity(chrome)
 
@@ -585,51 +680,32 @@ struct PlayerControlsView: View {
                 PlaybackDurationLabel(controller: controller)
             }
 
-            // 第三行：左侧传输控制 | 右侧统一媒体胶囊（HQ · 剧集 · 音轨 · 字幕）
+            // 第三行：左侧辅助胶囊（倍速 · 截图 · 锁屏）| 右侧统一媒体胶囊（HQ · 剧集 · 音轨 · 字幕）
             HStack(spacing: 8) {
-                HStack(spacing: landscape ? 10 : 4) {
-                    if hasNavigation {
-                        let isPart = session.partPosition != nil
-                        bareTransportButton("backward.end.fill", label: isPart ? "上一段" : "上一集", iconSize: 17, hitSize: transportHitSize) {
-                            session.playPreviousEpisode()
-                        }
-                        .disabled(session.previousEpisode == nil)
+                HStack(spacing: compact ? 0 : 2) {
+                    if buttons.speed {
+                        speedMenu(hitSize: pillHitSize)
                     }
-                    if showSeekButtons {
-                        bareTransportButton(
-                            Self.seekSymbol("gobackward", controller.preferences.seekBackwardSeconds),
-                            label: "快退",
-                            iconSize: 18,
-                            hitSize: transportHitSize
-                        ) {
-                            controller.skipBackward()
+                    if buttons.screenshot {
+                        capsuleIconButton("camera", label: "截图", iconSize: utilityIconSize, hitSize: pillHitSize) {
+                            session.captureScreenshot()
                         }
                     }
-                    if buttons.playPause {
-                        BottomPlayPauseControl(session: session, onClose: onClose)
-                    }
-                    if showSeekButtons {
-                        bareTransportButton(
-                            Self.seekSymbol("goforward", controller.preferences.seekForwardSeconds),
-                            label: "快进",
-                            iconSize: 18,
-                            hitSize: transportHitSize
-                        ) {
-                            controller.skipForward()
-                        }
-                    }
-                    if hasNavigation {
-                        nextEpisodeButton(iconSize: 17, hitSize: transportHitSize)
+                    capsuleIconButton("lock.open", label: "锁定屏幕", iconSize: utilityIconSize, hitSize: pillHitSize) {
+                        controller.isLocked = true
+                        controller.touchControls()
                     }
                 }
+                .padding(.horizontal, 4)
+                .velaControlCapsule()
 
                 Spacer(minLength: 8)
 
                 HStack(spacing: compact ? 0 : 2) {
-                    qualityButton(hitSize: mediaHitSize)
-                    episodesOrPartsButton(iconSize: mediaIconSize, hitSize: mediaHitSize)
-                    audioButton(iconSize: mediaIconSize, hitSize: mediaHitSize)
-                    subtitleButton(iconSize: mediaIconSize, hitSize: mediaHitSize)
+                    qualityButton(hitSize: pillHitSize)
+                    episodesOrPartsButton(iconSize: mediaIconSize, hitSize: pillHitSize)
+                    audioButton(iconSize: mediaIconSize, hitSize: pillHitSize)
+                    subtitleButton(iconSize: mediaIconSize, hitSize: pillHitSize)
                 }
                 .padding(.horizontal, 4)
                 .velaControlCapsule()
@@ -929,39 +1005,55 @@ private struct VelaCapsuleItemButtonStyle: ButtonStyle {
     }
 }
 
-/// 底栏播放 / 暂停按钮（iOS）：突出主操作权重，支持长按退出播放器。
-private struct BottomPlayPauseControl: View {
+/// 触屏端屏幕正中主播放 / 暂停圆钮：高触达热区 + 细腻暗透底衬，起播 / 缓冲期间自动让位给居中加载圈，支持长按退出播放器。
+private struct CenterPlayPauseControl: View {
     let session: PlayerSession
+    let size: CGFloat
     let onClose: () -> Void
     @State private var isPressed = false
 
     var body: some View {
         let controller = session.controller
-        Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-            .font(.system(size: 23, weight: .bold))
-            .foregroundStyle(.white)
-            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-            .offset(x: controller.isPlaying ? 0 : 1.5)
-            .contentTransition(.symbolEffect(.replace))
-            .frame(width: 42, height: 40)
-            .scaleEffect(isPressed ? 0.86 : 1)
-            .animation(VelaTheme.Motion.bouncy, value: isPressed)
-            .contentShape(.rect)
-            .onTapGesture { controller.togglePlayPause() }
-            .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
-                isPressed = pressing
-            }) {
-                if controller.preferences.longPressPlayPauseExits { onClose() }
+        let isBuffering = session.phase != .ready
+            || session.isSwitchingStream
+            || controller.engine.status == .buffering
+            || controller.engine.status == .loading
+
+        ZStack {
+            if !isBuffering {
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: size * 0.42, weight: .bold))
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                    .offset(x: controller.isPlaying ? 0 : 2)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: size, height: size)
+                    .background(Color.black.opacity(0.46), in: .circle)
+                    .overlay(Circle().strokeBorder(.white.opacity(0.20), lineWidth: 0.6))
+                    .shadow(color: .black.opacity(0.32), radius: 12, y: 4)
+                    .scaleEffect(isPressed ? 0.88 : 1)
+                    .animation(VelaTheme.Motion.bouncy, value: isPressed)
+                    .contentShape(.circle)
+                    .onTapGesture { controller.togglePlayPause() }
+                    .onLongPressGesture(minimumDuration: 0.6, pressing: { pressing in
+                        isPressed = pressing
+                    }) {
+                        if controller.preferences.longPressPlayPauseExits { onClose() }
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                    .accessibilityElement()
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
+                    .accessibilityAction { controller.togglePlayPause() }
             }
-            .accessibilityElement()
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
-            .accessibilityAction { controller.togglePlayPause() }
+        }
+        .frame(width: size, height: size)
+        .animation(VelaTheme.Motion.snappy, value: isBuffering)
     }
 }
 
 #if os(macOS)
-/// 独立订阅播放状态的 macOS 底栏播放按钮。
+/// 独立订阅播放状态的 macOS 底栏居中播放主锚点。
 private struct MacPlayPauseControl: View {
     let session: PlayerSession
 
@@ -971,11 +1063,13 @@ private struct MacPlayPauseControl: View {
             controller.togglePlayPause()
         } label: {
             Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                .font(.system(size: 18, weight: .bold))
-                .offset(x: controller.isPlaying ? 0 : 1)
+                .font(.system(size: 17, weight: .bold))
+                .offset(x: controller.isPlaying ? 0 : 1.2)
                 .contentTransition(.symbolEffect(.replace))
                 .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                .frame(width: 34, height: 32)
+                .frame(width: 38, height: 38)
+                .background(Color.white.opacity(0.14), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.20), lineWidth: 0.5))
         }
         .buttonStyle(VelaCapsuleItemButtonStyle())
         .accessibilityLabel(controller.isPlaying ? "暂停" : "播放")
