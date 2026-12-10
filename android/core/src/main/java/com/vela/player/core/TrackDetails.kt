@@ -334,7 +334,10 @@ object TrackDetails {
         ).joinToString(" ").lowercase(Locale.US)
         return buildList {
             sampleRateLabel(stream.sampleRate)
-                ?.takeUnless { haystack.contains(it.lowercase(Locale.US)) }
+                ?.takeUnless { label ->
+                    haystack.contains(label.lowercase(Locale.US)) ||
+                        stream.sampleRate?.let { rate -> haystack.contains("$rate hz") } == true
+                }
                 ?.let(::add)
             bitDepthLabel(stream.bitDepth)
                 ?.takeUnless { haystack.contains("${stream.bitDepth}bit") || haystack.contains("${stream.bitDepth}-bit") }
@@ -394,7 +397,12 @@ object TrackDetails {
 
     private fun sampleRateLabel(sampleRate: Int?): String? {
         val rate = sampleRate?.takeIf { it > 0 } ?: return null
-        return if (rate % 1000 == 0) "${rate / 1000} kHz" else "$rate Hz"
+        if (rate < 1000) return "$rate Hz"
+        return if (rate % 1000 == 0) {
+            "${rate / 1000} kHz"
+        } else {
+            String.format(Locale.US, "%.1f kHz", rate / 1000.0)
+        }
     }
 
     private fun bitDepthLabel(bitDepth: Int?): String? {

@@ -297,7 +297,7 @@ private fun EpisodeDrawerRow(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (isCurrent) colorScheme.primaryContainer else Color.Transparent,
+        color = if (isCurrent) colorScheme.secondaryContainer else Color.Transparent,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -344,7 +344,7 @@ private fun EpisodeDrawerRow(
                     text = rowTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isCurrent) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                    color = if (isCurrent) colorScheme.onSecondaryContainer else colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -365,7 +365,7 @@ private fun EpisodeDrawerRow(
                             text = stringResource(R.string.player_part_minutes, minutes),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isCurrent) {
-                                colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                                colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
                             } else {
                                 colorScheme.onSurfaceVariant
                             }

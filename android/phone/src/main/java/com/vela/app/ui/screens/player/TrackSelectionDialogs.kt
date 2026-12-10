@@ -696,15 +696,13 @@ private fun ExpressiveGroupedTrackRow(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
 
-    // MD3 Expressive 分段列表：分组首尾 20dp、组内 4dp；选中项内侧圆角柔和舒展至 16dp，外侧保持 20dp 轮廓一致。
+    // MD3 Expressive 分段列表：分组首尾 20dp、组内接缝统一保持 4dp（无论是否选中），避免中间项选中时接缝出现错位缺口。
     val targetTopRadius = when {
         isGroupStart -> if (pressed) 16.dp else 20.dp
-        isSelected -> if (pressed) 12.dp else 16.dp
         else -> if (pressed) 8.dp else 4.dp
     }
     val targetBottomRadius = when {
         isGroupEnd -> if (pressed) 16.dp else 20.dp
-        isSelected -> if (pressed) 12.dp else 16.dp
         else -> if (pressed) 8.dp else 4.dp
     }
     val topRadius by animateDpAsState(
@@ -718,7 +716,7 @@ private fun ExpressiveGroupedTrackRow(
         label = "groupedRowBottomRadius"
     )
     val containerColor by animateColorAsState(
-        targetValue = if (isSelected) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh,
+        targetValue = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh,
         animationSpec = motion.defaultEffectsSpec(),
         label = "groupedRowContainer"
     )
@@ -729,9 +727,9 @@ private fun ExpressiveGroupedTrackRow(
         bottomStart = bottomRadius,
         bottomEnd = bottomRadius
     )
-    val primaryText = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurface
+    val primaryText = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurface
     val secondaryText = if (isSelected) {
-        colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+        colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
     } else {
         colorScheme.onSurfaceVariant
     }
@@ -791,7 +789,7 @@ private fun ExpressiveGroupedTrackRow(
                         TextStyle(fontFeatureSettings = "tnum")
                     ),
                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isSelected) colorScheme.onPrimaryContainer else colorScheme.onSurfaceVariant,
+                    color = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
             }
