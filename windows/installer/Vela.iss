@@ -2,7 +2,7 @@
 ; 默认按当前用户安装到 %LocalAppData%\Programs\Vela（免 UAC 提权），安装时也允许切换为所有用户。
 
 #ifndef AppVersion
-  #define AppVersion "1.3.55"
+  #define AppVersion "1.3.58"
 #endif
 
 #ifndef AppPublishDir
