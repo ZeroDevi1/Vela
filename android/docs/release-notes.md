@@ -4,6 +4,16 @@
 
 写法对齐已发布的 `Vela v1.0.0`：一句简介、若干要点、结尾提示选架构。不要写 commit / PR changelog。
 
+## 1.3.58
+
+优化 Android 播放器分段选单圆角衔接、选中态配色与音轨采样率格式，提升 Material You 主题下的视觉一致性，升级 Android 版本号至 `1.3.58`。
+
+- 统一播放器音频、字幕、串流画质、音频转码与 VR 排布分段选单的组内接缝圆角为对称 `4.dp`，消除选中首项、中间项或尾项时相邻行边缘出现的错位缺口
+- 将播放器选单与剧集抽屉的当前选中行底色由 `primaryContainer` 改为更柔和克制的 MD3 列表选中色 `secondaryContainer` / `onSecondaryContainer`，保留右侧 `primary` 勾选徽标
+- 音轨采样率展示与 Apple 端对齐，将 `44100 Hz` 等非整千采样率统一格式化为 `44.1 kHz`
+
+请根据设备架构选择对应 APK。
+
 ## 1.3.57
 
 统一 Android 播放器全链路 Material You 动态配色并打磨 MD3 Expressive 分段选单，修复 Apple 端剧集播放时控制中心与灵动岛不显示封面的问题，同步 Android 与 Apple 版本号至 `1.3.57`。
