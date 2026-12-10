@@ -58,9 +58,9 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AspectRatio
@@ -98,6 +98,7 @@ import androidx.compose.material.icons.rounded.Replay30
 import androidx.compose.material.icons.rounded.Replay5
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -120,7 +121,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -129,15 +129,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInteropFilter
@@ -168,13 +163,11 @@ import com.vela.shared.ui.theme.velaMotion
 import kotlinx.coroutines.delay
 import java.util.Date
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private val ScrubPreviewWidth = 188.dp
 
@@ -202,9 +195,16 @@ private val OverlayContent = Color.White
 private val OverlayContentMuted = Color.White.copy(alpha = 0.72f)
 private val OverlayContentDisabled = Color.White.copy(alpha = 0.34f)
 
-/** MD3 Expressive 暗场影院胶囊容器：深蓝黑低透底衬 + 细腻描边，兼顾 4K 零模糊开销与亮场对比度。 */
-private val OverlayCapsuleFill = Color(0xFF0A0D16).copy(alpha = 0.62f)
+/** Vela 跨端统一品牌蓝（与 Apple 端 `VelaTheme.accentDeep / accentLight` 完全一致）。 */
+private val VelaOverlayAccentDeep = Color(0xFF1565C0)
+private val VelaOverlayAccentLight = Color(0xFF64B5F6)
+
+/** Vela 统一轻透暗场胶囊容器：与 Apple 端 `.velaControlCapsule()` 参数对齐，兼顾 4K 零模糊开销与亮场对比度。 */
+private val OverlayCapsuleFill = Color.Black.copy(alpha = 0.36f)
 private val OverlayCapsuleStroke = Color.White.copy(alpha = 0.14f)
+private val CenterPlayButtonFill = Color.Black.copy(alpha = 0.46f)
+private val CenterPlayButtonStroke = Color.White.copy(alpha = 0.20f)
+private val CenterTransportStroke = Color.White.copy(alpha = 0.15f)
 
 /** 裸文字与传输图标的柔和阴影，确保亮色画面下保持清晰可读。 */
 private val OverlayTextShadow = Shadow(
@@ -229,13 +229,13 @@ private enum class MoreMenuPage { Main, SleepTimer }
 /**
  * 视频播放控制层（Vela 影院布局 × Android MD3 Expressive，按触屏人体工学分区）：
  *
- * - 顶部：左侧返回圆钮 +（横屏）剧集 Logo；右侧轻透暗场胶囊收拢解码、画中画、媒体信息、画面比例、旋屏、章节与更多；
- *   横屏旁随极轻单行「时间 · 电量 · 网速」弱提示，竖屏仅在顶栏下方弱显单行时间电量。
+ * - 顶部：左侧返回圆钮 +（横屏宽屏）剧集 Logo；右侧轻透暗场胶囊收拢解码、画中画、画面比例、旋屏、章节与更多（媒体信息统一收在更多菜单内）；
+ *   胶囊左侧单行弱显「时间 · 电量」（横屏宽屏附网速）。
  * - 画面中央：高触达主传输区（上一集 / 快退 / 播放暂停 / 快进 / 下一集），采用 MD3 Expressive 按压形变圆钮；
  *   起播 / 缓冲时播放键平滑让位给居中加载圈，拖动进度时整体淡出。
  * - 底部三层：
  *   1. 全宽 Vela 标题块（弱化剧名 + 粗体单集 + HDR 微胶囊 + 右箭头）| 可选跳过片头胶囊
- *   2. 左侧当前时间 — MD3 Expressive 波浪 × Vela 品牌蓝渐变章节分段进度条（含片头片尾标记点与预览卡）— 右侧总时长 / 剩余时长
+ *   2. 左侧当前时间 — Vela 品牌蓝渐变章节分段直线进度条（含片头片尾标记点、圆形滑块与预览卡）— 右侧总时长 / 剩余时长
  *   3. 左侧辅助胶囊（倍速 · 截图 · 锁屏）| 右侧统一媒体胶囊（HQ · 选集 · 音轨 · 字幕）
  *
  * 拖动进度时仅保留进度条与预览卡，其余控件平滑淡出；锁定时仅在底部居中呈现解锁胶囊。
@@ -266,6 +266,9 @@ fun ControlsOverlay(
     isLocked: Boolean = false,
     onToggleLock: () -> Unit = {},
     showPlaybackSettingsButton: Boolean = true,
+    isQualityLimited: Boolean = false,
+    isAudioMuted: Boolean = false,
+    isSubtitleActive: Boolean = false,
     onShowPlaybackSettings: () -> Unit = {},
     onShowAudioTrackSelection: () -> Unit = {},
     onShowSubtitleTrackSelection: () -> Unit = {},
@@ -275,6 +278,7 @@ fun ControlsOverlay(
     onToggleOrientation: () -> Unit = {},
     onTitleClick: () -> Unit = {},
     onShowPlaylist: (() -> Unit)? = null,
+    onShowEpisodes: (() -> Unit)? = null,
     onSeekBackward: () -> Unit = {},
     onSeekForward: () -> Unit = {},
     seekBackwardSeconds: Int = 10,
@@ -315,8 +319,7 @@ fun ControlsOverlay(
     vrGyroscopeEnabled: Boolean = false,
     /** null：设备没有陀螺仪，不显示「重力感应」开关。 */
     onToggleVrGyroscope: (() -> Unit)? = null,
-    onShowVrProjection: () -> Unit = {},
-    animateProgressWave: Boolean = true
+    onShowVrProjection: () -> Unit = {}
 ) {
     val configuration = LocalConfiguration.current
     val landscape = configuration.orientation != Configuration.ORIENTATION_PORTRAIT
@@ -341,7 +344,7 @@ fun ControlsOverlay(
     )
     val edgeInset = if (landscape) 20.dp else 14.dp
     val accent = overlayAccentColor()
-    val accentDeep = overlayAccentDeepColor(accent)
+    val accentDeep = VelaOverlayAccentDeep
     val overlayContext = LocalContext.current
     val buttons = remember { PlayerBehaviorPreferences(overlayContext).buttons }
     val hapticScrubBar = remember { PlayerBehaviorPreferences(overlayContext).hapticScrubBar }
@@ -365,9 +368,9 @@ fun ControlsOverlay(
             return@Box
         }
 
-        // 轻柔上下渐变遮罩：仅托底顶部与底部控件区，保持中央画面纯净通透。
-        OverlayScrim(top = true, height = if (landscape) 116.dp else 140.dp)
-        OverlayScrim(top = false, height = if (landscape) 184.dp else 224.dp)
+        // 轻柔上下渐变遮罩：与 Apple 端 `scrims()` 停点及高度对齐，保持中央画面纯净通透。
+        OverlayScrim(top = true, height = if (landscape) 108.dp else 132.dp)
+        OverlayScrim(top = false, height = if (landscape) 176.dp else 216.dp)
 
         OverlayTopSection(
             landscape = landscape,
@@ -466,10 +469,11 @@ fun ControlsOverlay(
             edgeInset = edgeInset,
             accent = accent,
             accentDeep = accentDeep,
-            animateWave = isPlaying && !isBuffering && animateProgressWave,
             buttons = buttons,
             showPlaybackSettingsButton = showPlaybackSettingsButton,
-            hasEpisodeNavigation = (canPlayPreviousEpisode || canPlayNextEpisode) && buttons.switchMedia,
+            isQualityLimited = isQualityLimited,
+            isAudioMuted = isAudioMuted,
+            isSubtitleActive = isSubtitleActive,
             playbackSpeed = playbackSpeed,
             speedMenuOpen = speedMenuOpen,
             onSpeedMenuOpenChange = { speedMenuOpen = it },
@@ -485,6 +489,7 @@ fun ControlsOverlay(
             secondaryChromeAlpha = { secondaryChromeAlpha.value },
             onTitleClick = onTitleClick,
             onShowPlaylist = onShowPlaylist,
+            onShowEpisodes = onShowEpisodes,
             onSeek = onSeek,
             onScrubProgressChange = { progress ->
                 if (scrubProgress == null && progress != null && hapticScrubBar) {
@@ -521,38 +526,25 @@ private fun Modifier.enterExit(
 }
 
 /**
- * 进度条等强调色。浮层永远压在深色 scrim 上，浅色主题的 primary 偏深、对比度不足，此时改用 inversePrimary。
+ * 播放器浮层强调色：跨端统一采用 Vela 品牌亮蓝（与 Apple 端 `VelaTheme.accentLight` 一致）。
  */
 @Composable
-internal fun overlayAccentColor(): Color {
-    val scheme = MaterialTheme.colorScheme
-    return if (scheme.primary.luminance() >= 0.35f) scheme.primary else scheme.inversePrimary
-}
-
-/**
- * Vela 品牌蓝渐变起色：与 [overlayAccentColor] 协同派生，保留 MD3 Dynamic Color 适配的同时呈现品牌深→亮过渡。
- */
-@Composable
-private fun overlayAccentDeepColor(accent: Color): Color {
-    val deepBase = MaterialTheme.colorScheme.primaryContainer
-    val tinted = lerp(deepBase, accent, 0.38f)
-    return if (tinted.luminance() < 0.08f) lerp(Color(0xFF1565C0), accent, 0.35f) else tinted
-}
+internal fun overlayAccentColor(): Color = VelaOverlayAccentLight
 
 @Composable
 private fun BoxScope.OverlayScrim(top: Boolean, height: Dp) {
     val brush = remember(top) {
         val stops = if (top) {
             arrayOf(
-                0f to Color.Black.copy(alpha = 0.62f),
-                0.52f to Color.Black.copy(alpha = 0.24f),
+                0f to Color.Black.copy(alpha = 0.60f),
+                0.50f to Color.Black.copy(alpha = 0.24f),
                 1f to Color.Transparent
             )
         } else {
             arrayOf(
                 0f to Color.Transparent,
-                0.38f to Color.Black.copy(alpha = 0.28f),
-                1f to Color.Black.copy(alpha = 0.74f)
+                0.40f to Color.Black.copy(alpha = 0.26f),
+                1f to Color.Black.copy(alpha = 0.72f)
             )
         }
         Brush.verticalGradient(colorStops = stops)
@@ -578,7 +570,7 @@ private fun OverlayControlCapsule(
         shape = CircleShape,
         color = OverlayCapsuleFill,
         contentColor = OverlayContent,
-        border = BorderStroke(0.75.dp, OverlayCapsuleStroke),
+        border = BorderStroke(0.5.dp, OverlayCapsuleStroke),
         modifier = modifier
     ) {
         Row(
@@ -790,7 +782,9 @@ private fun CenterPlayPauseButton(
                         Icon(
                             imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(if (playing) R.string.pause else R.string.play),
-                            modifier = Modifier.size(size * 0.54f)
+                            modifier = Modifier
+                                .size(size * 0.54f)
+                                .offset(x = if (playing) 0.dp else 2.dp)
                         )
                     }
                 }
@@ -798,9 +792,9 @@ private fun CenterPlayPauseButton(
             if (onLongPress != null) {
                 Surface(
                     shape = shape,
-                    color = Color(0xFF0A0D16).copy(alpha = 0.68f),
+                    color = CenterPlayButtonFill,
                     contentColor = OverlayContent,
-                    border = BorderStroke(0.85.dp, Color.White.copy(alpha = 0.20f)),
+                    border = BorderStroke(0.6.dp, CenterPlayButtonStroke),
                     modifier = baseModifier
                         .clip(shape)
                         .combinedClickable(
@@ -815,9 +809,9 @@ private fun CenterPlayPauseButton(
                 Surface(
                     onClick = onPlayPause,
                     shape = shape,
-                    color = Color(0xFF0A0D16).copy(alpha = 0.68f),
+                    color = CenterPlayButtonFill,
                     contentColor = OverlayContent,
-                    border = BorderStroke(0.85.dp, Color.White.copy(alpha = 0.20f)),
+                    border = BorderStroke(0.6.dp, CenterPlayButtonStroke),
                     interactionSource = interactionSource,
                     modifier = baseModifier,
                     content = iconContent
@@ -851,7 +845,7 @@ private fun LockedUnlockPill(
         shape = RoundedCornerShape(cornerRadius),
         color = OverlayCapsuleFill,
         contentColor = OverlayContent,
-        border = BorderStroke(0.75.dp, OverlayCapsuleStroke),
+        border = BorderStroke(0.5.dp, OverlayCapsuleStroke),
         interactionSource = interactionSource,
         modifier = modifier.graphicsLayer {
             scaleX = scale.value
@@ -917,7 +911,8 @@ private fun OverlayTopSection(
 ) {
     val itemSize = if (compactWidth) 36.dp else 40.dp
     val iconSize = if (compactWidth) 19.dp else 20.dp
-    val showExpandedTopButtons = landscape || !compactWidth
+    // 与 Apple 端保持一致：仅在宽屏（横屏手机 / 平板，≥520dp）展开画面比例与章节，媒体信息统一收在「更多」菜单中。
+    val showExpandedTopButtons = !compactWidth
 
     Column(
         modifier = modifier
@@ -945,9 +940,9 @@ private fun OverlayTopSection(
         ) {
             OverlayCircleButton(onClick = onBackClick, size = itemSize) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                     contentDescription = stringResource(R.string.cd_back_button),
-                    modifier = Modifier.size(iconSize)
+                    modifier = Modifier.size(if (compactWidth) 23.dp else 25.dp)
                 )
             }
             if (landscape && !compactWidth && !logoUrl.isNullOrBlank()) {
@@ -958,9 +953,8 @@ private fun OverlayTopSection(
             }
             Spacer(Modifier.weight(1f))
 
-            if (landscape) {
-                PlayerStatusHint(showTransferRate = true)
-            }
+            // Android 播放页横竖屏均沉浸隐藏系统状态栏，统一在顶栏右侧胶囊旁单行弱显时间与电量（横屏附网速）。
+            PlayerStatusHint(showTransferRate = landscape && !compactWidth)
 
             OverlayControlCapsule(
                 horizontalPadding = if (compactWidth) 3.dp else 4.dp,
@@ -978,15 +972,6 @@ private fun OverlayTopSection(
                         Icon(
                             imageVector = Icons.Outlined.PictureInPictureAlt,
                             contentDescription = stringResource(R.string.player_pip),
-                            modifier = Modifier.size(iconSize)
-                        )
-                    }
-                }
-                if (showExpandedTopButtons) {
-                    CapsuleActionButton(onClick = onShowMediaInfo, hitWidth = itemSize, hitHeight = itemSize) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
-                            contentDescription = stringResource(R.string.player_media_info),
                             modifier = Modifier.size(iconSize)
                         )
                     }
@@ -1061,16 +1046,6 @@ private fun OverlayTopSection(
                     )
                 }
             }
-        }
-
-        // 竖屏沉浸隐藏系统栏时，在顶栏右下方极其克制地弱显单行时间与电量。
-        if (!landscape) {
-            PlayerStatusHint(
-                showTransferRate = false,
-                modifier = Modifier
-                    .align(Alignment.End)
-                    .padding(top = 6.dp, end = 6.dp)
-            )
         }
     }
 }
@@ -1201,6 +1176,7 @@ private fun PlayerStatusHint(
         ),
         color = if (battery in 0..15 && !charging) Color(0xFFFF8A80) else OverlayContentMuted,
         maxLines = 1,
+        softWrap = false,
         modifier = modifier
     )
 }
@@ -1238,7 +1214,7 @@ private fun AspectRatioHint(aspectZoomed: Boolean, modifier: Modifier = Modifier
             shape = CircleShape,
             color = OverlayCapsuleFill,
             contentColor = OverlayContent,
-            border = BorderStroke(0.75.dp, OverlayCapsuleStroke)
+            border = BorderStroke(0.5.dp, OverlayCapsuleStroke)
         ) {
             Text(
                 text = stringResource(if (aspectZoomed) R.string.player_aspect_zoom else R.string.player_aspect_fit),
@@ -1631,10 +1607,11 @@ private fun OverlayBottomSection(
     edgeInset: Dp,
     accent: Color,
     accentDeep: Color,
-    animateWave: Boolean,
     buttons: PlayerButtons,
     showPlaybackSettingsButton: Boolean,
-    hasEpisodeNavigation: Boolean,
+    isQualityLimited: Boolean,
+    isAudioMuted: Boolean,
+    isSubtitleActive: Boolean,
     playbackSpeed: Float,
     speedMenuOpen: Boolean,
     onSpeedMenuOpenChange: (Boolean) -> Unit,
@@ -1648,6 +1625,7 @@ private fun OverlayBottomSection(
     secondaryChromeAlpha: () -> Float,
     onTitleClick: () -> Unit,
     onShowPlaylist: (() -> Unit)?,
+    onShowEpisodes: (() -> Unit)?,
     onSeek: (Float) -> Unit,
     onScrubProgressChange: (Float?) -> Unit,
     onScrubPreviewProgressChange: (Float?) -> Unit,
@@ -1713,28 +1691,31 @@ private fun OverlayBottomSection(
                     onClick = onSkipAction,
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = OverlayContent,
-                        contentColor = Color(0xFF0A0D16)
+                        containerColor = Color.Black.copy(alpha = 0.56f),
+                        contentColor = OverlayContent
                     ),
-                    contentPadding = PaddingValues(start = 12.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
-                    modifier = Modifier.height(34.dp)
+                    border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.22f)),
+                    contentPadding = PaddingValues(start = 13.dp, end = 15.dp, top = 6.dp, bottom = 6.dp),
+                    modifier = Modifier.height(36.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = null,
+                        tint = accent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(5.dp))
                     Text(
                         text = skipActionLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = OverlayContent
                     )
                 }
             }
         }
 
-        // 第二行：左侧当前时间 — Vela × MD3 Expressive 波浪章节分段进度条 — 右侧总时长 / 剩余时长
+        // 第二行：左侧当前时间 — Vela 品牌蓝章节分段直线进度条（圆形滑块）— 右侧总时长 / 剩余时长
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1745,7 +1726,7 @@ private fun OverlayBottomSection(
                 duration = duration,
                 scrubProgress = scrubProgress
             )
-            WavySeekBar(
+            PlayerScrubber(
                 progress = progressProvider,
                 bufferedProgress = bufferedProvider,
                 bufferedRanges = bufferedRanges,
@@ -1758,7 +1739,6 @@ private fun OverlayBottomSection(
                 previewLoading = scrubPreviewLoading,
                 accent = accent,
                 accentDeep = accentDeep,
-                animateWave = animateWave,
                 onSeek = onSeek,
                 onScrubProgressChange = onScrubProgressChange,
                 onScrubPreviewProgressChange = onScrubPreviewProgressChange,
@@ -1827,14 +1807,19 @@ private fun OverlayBottomSection(
 
             Spacer(Modifier.weight(1f))
 
+            val episodesAction = onShowPlaylist ?: onShowEpisodes
             BottomMediaCapsule(
                 showPlaybackSettingsButton = showPlaybackSettingsButton,
-                showEpisodes = hasEpisodeNavigation || onShowPlaylist != null,
+                isQualityLimited = isQualityLimited,
+                isAudioMuted = isAudioMuted,
+                isSubtitleActive = isSubtitleActive,
+                showEpisodes = episodesAction != null,
                 hitSize = bottomPillHitSize,
                 iconSize = mediaIconSize,
                 compact = compactWidth,
+                accent = accent,
                 onShowPlaybackSettings = onShowPlaybackSettings,
-                onShowEpisodes = onShowPlaylist ?: onTitleClick,
+                onShowEpisodes = episodesAction ?: {},
                 onShowAudioTrackSelection = onShowAudioTrackSelection,
                 onShowSubtitleTrackSelection = onShowSubtitleTrackSelection
             )
@@ -1845,10 +1830,14 @@ private fun OverlayBottomSection(
 @Composable
 private fun BottomMediaCapsule(
     showPlaybackSettingsButton: Boolean,
+    isQualityLimited: Boolean,
+    isAudioMuted: Boolean,
+    isSubtitleActive: Boolean,
     showEpisodes: Boolean,
     hitSize: Dp,
     iconSize: Dp,
     compact: Boolean,
+    accent: Color,
     onShowPlaybackSettings: () -> Unit,
     onShowEpisodes: () -> Unit,
     onShowAudioTrackSelection: () -> Unit,
@@ -1861,6 +1850,8 @@ private fun BottomMediaCapsule(
         spacing = if (compact) 0.dp else 2.dp
     ) {
         if (showPlaybackSettingsButton) {
+            val hqTint = if (isQualityLimited) accent else OverlayContent.copy(alpha = 0.92f)
+            val hqBorder = if (isQualityLimited) accent else OverlayContent.copy(alpha = 0.84f)
             CapsuleActionButton(
                 onClick = onShowPlaybackSettings,
                 hitWidth = hitSize,
@@ -1873,10 +1864,10 @@ private fun BottomMediaCapsule(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.2.sp
                     ),
-                    color = OverlayContent.copy(alpha = 0.92f),
+                    color = hqTint,
                     maxLines = 1,
                     modifier = Modifier
-                        .border(1.2.dp, OverlayContent.copy(alpha = 0.84f), RoundedCornerShape(4.dp))
+                        .border(1.2.dp, hqBorder, RoundedCornerShape(4.dp))
                         .padding(horizontal = 4.5.dp, vertical = 1.5.dp)
                 )
             }
@@ -1888,19 +1879,21 @@ private fun BottomMediaCapsule(
                 hitHeight = hitSize
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                    imageVector = Icons.AutoMirrored.Rounded.FormatListBulleted,
                     contentDescription = stringResource(R.string.player_episodes),
-                    modifier = Modifier.size(iconSize + 2.dp)
+                    modifier = Modifier.size(iconSize)
                 )
             }
         }
         CapsuleActionButton(
             onClick = onShowAudioTrackSelection,
             hitWidth = hitSize,
-            hitHeight = hitSize
+            hitHeight = hitSize,
+            isActive = isAudioMuted,
+            accent = accent
         ) {
             Icon(
-                imageVector = Icons.Rounded.GraphicEq,
+                imageVector = if (isAudioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.Rounded.GraphicEq,
                 contentDescription = stringResource(R.string.player_dialog_audio_title),
                 modifier = Modifier.size(iconSize)
             )
@@ -1908,10 +1901,12 @@ private fun BottomMediaCapsule(
         CapsuleActionButton(
             onClick = onShowSubtitleTrackSelection,
             hitWidth = hitSize,
-            hitHeight = hitSize
+            hitHeight = hitSize,
+            isActive = isSubtitleActive,
+            accent = accent
         ) {
             Icon(
-                imageVector = Icons.Outlined.Subtitles,
+                imageVector = if (isSubtitleActive) Icons.Rounded.Subtitles else Icons.Outlined.Subtitles,
                 contentDescription = stringResource(R.string.player_dialog_subtitles_title),
                 modifier = Modifier.size(iconSize)
             )
@@ -2086,7 +2081,7 @@ private fun OverlayCircleButton(
         shape = shape,
         color = OverlayCapsuleFill,
         contentColor = if (enabled) OverlayContent else OverlayContentDisabled,
-        border = BorderStroke(0.75.dp, OverlayCapsuleStroke),
+        border = BorderStroke(0.5.dp, CenterTransportStroke),
         interactionSource = interactionSource,
         modifier = modifier
             .size(size)
@@ -2102,15 +2097,14 @@ private fun OverlayCircleButton(
 }
 
 /**
- * Vela × MD3 Expressive 进度条：
- * - 保留 Android MD3 Expressive 标志性流动波浪已播轨（暂停或拖动时平滑收直）；
- * - 融合 Vela 品牌蓝渐变已播段、章节分段底轨、银白已缓冲区间、片头/片尾高亮圆点标记与预缓冲信标；
- * - 拖动时轨道平滑加粗、竖向圆角手柄拉长并亮起主题微光，上方浮出缩略图预览卡。
+ * Vela 跨端统一进度条（与 Apple 端 `PlayerScrubber` 视觉完全一致）：
+ * - 章节分段直线底轨 + 银白已缓冲区间 + Vela 品牌蓝渐变已播段 + 片头/片尾高亮圆点标记 + 预缓冲信标；
+ * - 白色圆形滑块（常态 10dp，拖动时放大至 16dp 并亮起品牌蓝光晕，同时轨道平滑加粗并浮出缩略图预览卡）。
  *
- * [progress] / [bufferedProgress] 只在绘制阶段读取，进度刷新只触发重绘、不触发重组。
+ * [progress] / [bufferedProgress] 只在绘制阶段读取，进度刷新只触发重绘、不触发重组，无常驻逐帧动画开销。
  */
 @Composable
-private fun WavySeekBar(
+private fun PlayerScrubber(
     progress: () -> Float,
     bufferedProgress: () -> Float,
     bufferedRanges: () -> List<LongRange>,
@@ -2123,7 +2117,6 @@ private fun WavySeekBar(
     previewLoading: Boolean,
     accent: Color,
     accentDeep: Color,
-    animateWave: Boolean,
     onSeek: (Float) -> Unit,
     onScrubProgressChange: (Float?) -> Unit,
     onScrubPreviewProgressChange: (Float?) -> Unit,
@@ -2140,30 +2133,11 @@ private fun WavySeekBar(
         animationSpec = motion.fastSpatialSpec(),
         label = "seekTrackThickness"
     )
-    val handleHeight = animateDpAsState(
-        targetValue = if (dragActive) 24.dp else 16.dp,
+    val knobSize = animateDpAsState(
+        targetValue = if (dragActive) 16.dp else 10.dp,
         animationSpec = motion.fastSpatialSpec(),
-        label = "seekHandleHeight"
+        label = "seekKnobSize"
     )
-    val waveActive = animateWave && !dragActive
-    val amplitude = animateDpAsState(
-        targetValue = if (waveActive) 2.6.dp else 0.dp,
-        animationSpec = motion.defaultSpatialSpec(),
-        label = "seekWaveAmplitude"
-    )
-    // 相位只在绘制阶段读取：波浪流动只重绘进度条，不重组任何 composable。
-    val phase = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(waveActive) {
-        if (!waveActive) return@LaunchedEffect
-        var lastFrame = withFrameNanos { it }
-        while (true) {
-            withFrameNanos { now ->
-                val deltaSeconds = (now - lastFrame) / 1_000_000_000f
-                lastFrame = now
-                phase.floatValue = (phase.floatValue + deltaSeconds * WavePhaseRadiansPerSecond) % (2f * PI.toFloat())
-            }
-        }
-    }
     val chapterFractions = remember(chapterMarkers, duration) {
         if (duration > 0L) chapterMarkers.map { it.positionMs.toFloat() / duration }.sorted() else emptyList()
     }
@@ -2178,7 +2152,6 @@ private fun WavySeekBar(
             emptyList()
         }
     }
-    val wavePath = remember { Path() }
     val previewWidthPx = with(density) { ScrubPreviewWidth.roundToPx() }
     val hasPreviewSlot = previewFrame != null || expectThumbnail
     val previewYOffsetPx = with(density) {
@@ -2243,7 +2216,7 @@ private fun WavySeekBar(
             } else {
                 emptyList()
             }
-            drawWavyTrack(
+            drawScrubberTrack(
                 progress = renderedProgress(),
                 bufferedProgress = bufferedProgress(),
                 bufferedRangeFractions = rangeFractions,
@@ -2251,13 +2224,10 @@ private fun WavySeekBar(
                 chapterFractions = chapterFractions,
                 segmentFractions = segmentFractions,
                 trackThicknessPx = trackThickness.value.toPx(),
-                handleHeightPx = handleHeight.value.toPx(),
-                amplitudePx = amplitude.value.toPx(),
-                phase = phase.floatValue,
+                knobDiameterPx = knobSize.value.toPx(),
                 dragging = dragActive,
                 accent = accent,
-                accentDeep = accentDeep,
-                path = wavePath
+                accentDeep = accentDeep
             )
         }
 
@@ -2298,14 +2268,11 @@ private fun WavySeekBar(
     }
 }
 
-/** 波浪流动速度：每秒推进的相位（弧度），约 1.6 秒流过一个波长。 */
-private const val WavePhaseRadiansPerSecond = (2 * PI / 1.6).toFloat()
-
 private val TrackHandle = Color.White
 private val TrackBuffered = Color.White.copy(alpha = 0.50f)
 private val TrackInactive = Color.White.copy(alpha = 0.22f)
 
-private fun DrawScope.drawWavyTrack(
+private fun DrawScope.drawScrubberTrack(
     progress: Float,
     bufferedProgress: Float,
     bufferedRangeFractions: List<Pair<Float, Float>>,
@@ -2313,62 +2280,19 @@ private fun DrawScope.drawWavyTrack(
     chapterFractions: List<Float>,
     segmentFractions: List<Float>,
     trackThicknessPx: Float,
-    handleHeightPx: Float,
-    amplitudePx: Float,
-    phase: Float,
+    knobDiameterPx: Float,
     dragging: Boolean,
     accent: Color,
-    accentDeep: Color,
-    path: Path
+    accentDeep: Color
 ) {
-    val handleWidth = (if (dragging) 5.dp else 4.dp).toPx()
-    val handleGap = 3.5.dp.toPx()
-    val chapterGap = 4.dp.toPx()
+    val halfCap = trackThicknessPx / 2f
+    val chapterGap = 4.5.dp.toPx()
     val minChapterSpacing = 8.dp.toPx()
-    val wavelength = 28.dp.toPx()
-    val start = handleWidth / 2
-    val end = size.width - handleWidth / 2
+    val start = halfCap
+    val end = (size.width - halfCap).coerceAtLeast(start)
     val width = (end - start).coerceAtLeast(0f)
-    val centerY = size.height / 2
-
-    val handleX = start + width * progress
-    val activeEnd = handleX - handleWidth / 2 - handleGap
-    val inactiveStart = handleX + handleWidth / 2 + handleGap
-
-    val playedBrush = Brush.horizontalGradient(
-        colors = listOf(accentDeep, accent),
-        startX = start,
-        endX = max(handleX, start + 1f)
-    )
-
-    if (activeEnd > start) {
-        if (amplitudePx < 0.25f) {
-            drawLine(
-                brush = playedBrush,
-                start = Offset(start, centerY),
-                end = Offset(activeEnd, centerY),
-                strokeWidth = trackThicknessPx,
-                cap = StrokeCap.Round
-            )
-        } else {
-            path.reset()
-            val step = 2.dp.toPx()
-            val k = 2f * PI.toFloat() / wavelength
-            val rampLength = wavelength / 2
-            var x = start
-            path.moveTo(x, centerY)
-            while (x < activeEnd) {
-                x = min(x + step, activeEnd)
-                val ramp = ((x - start) / rampLength).coerceIn(0f, 1f)
-                path.lineTo(x, centerY + amplitudePx * ramp * sin(k * (x - start) - phase))
-            }
-            drawPath(
-                path = path,
-                brush = playedBrush,
-                style = Stroke(width = trackThicknessPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
-    }
+    val centerY = size.height / 2f
+    val playedX = start + width * progress
 
     val segments = buildList {
         var segmentStart = start
@@ -2377,8 +2301,8 @@ private fun DrawScope.drawWavyTrack(
             if (fraction <= 0f || fraction >= 1f) return@forEach
             val x = start + width * fraction
             if (x - lastCut < minChapterSpacing || x - segmentStart < minChapterSpacing) return@forEach
-            add(segmentStart to x - chapterGap / 2)
-            segmentStart = x + chapterGap / 2
+            add(segmentStart to x - chapterGap / 2f)
+            segmentStart = x + chapterGap / 2f
             lastCut = x
         }
         add(segmentStart to end)
@@ -2391,35 +2315,51 @@ private fun DrawScope.drawWavyTrack(
             val right = min(segEnd, to)
             val length = right - left
             if (length < 0.5f) return@forEach
-            val radius = min(trackThicknessPx, length) / 2
+            val radius = min(trackThicknessPx, length) / 2f
             drawRoundRect(
                 color = color,
-                topLeft = Offset(left, centerY - trackThicknessPx / 2),
+                topLeft = Offset(left, centerY - trackThicknessPx / 2f),
                 size = Size(length, trackThicknessPx),
                 cornerRadius = CornerRadius(radius, radius)
             )
         }
     }
 
-    // 1. 完整未缓冲暗轨
-    drawRange(inactiveStart, end, TrackInactive)
+    // 1. 完整章节分段未缓冲暗轨
+    drawRange(start, end, TrackInactive)
 
     // 2. 叠画所有已落盘/内存缓存区间
     bufferedRangeFractions.forEach { (startFraction, endFraction) ->
-        val rangeStart = max(inactiveStart, start + width * startFraction)
+        val rangeStart = start + width * startFraction
         val rangeEnd = min(end, start + width * endFraction)
         if (rangeEnd > rangeStart) {
             drawRange(rangeStart, rangeEnd, TrackBuffered)
         }
     }
     val bufferedX = start + width * bufferedProgress
-    if (bufferedX > inactiveStart) {
-        drawRange(inactiveStart, min(end, bufferedX), TrackBuffered)
+    if (bufferedX > playedX + 0.5f) {
+        drawRange(playedX, min(end, bufferedX), TrackBuffered)
     }
 
-    // 3. Vela 标志性片头 / 片尾区段轻标记圆点
+    // 3. Vela 品牌蓝渐变已播放直线段
+    if (playedX > start) {
+        val playedBrush = Brush.horizontalGradient(
+            colors = listOf(accentDeep, accent),
+            startX = start,
+            endX = max(playedX, start + 1f)
+        )
+        drawLine(
+            brush = playedBrush,
+            start = Offset(start, centerY),
+            end = Offset(min(end, playedX), centerY),
+            strokeWidth = trackThicknessPx,
+            cap = StrokeCap.Round
+        )
+    }
+
+    // 4. 片头 / 片尾区段高亮小白点标记
     if (segmentFractions.isNotEmpty() && width > 0f) {
-        val dotRadius = (if (dragging) 3.4.dp else 2.5.dp).toPx()
+        val dotRadius = (if (dragging) 3.5.dp else 2.6.dp).toPx()
         segmentFractions.forEach { fraction ->
             val x = (start + width * fraction).coerceIn(start + dotRadius, end - dotRadius)
             drawCircle(
@@ -2430,50 +2370,63 @@ private fun DrawScope.drawWavyTrack(
         }
     }
 
-    // 4. 后台预缓冲跳转目标位置信标
+    // 5. 后台预缓冲跳转目标位置信标
     pendingTargetProgress?.let { targetFraction ->
-        val targetX = start + width * targetFraction
+        val targetX = (start + width * targetFraction).coerceIn(start, end)
         drawCircle(
-            color = accent.copy(alpha = 0.38f),
-            radius = trackThicknessPx * 1.35f,
+            color = accent.copy(alpha = 0.42f),
+            radius = trackThicknessPx * 1.05f,
             center = Offset(targetX, centerY)
         )
         drawCircle(
             color = Color.White,
-            radius = trackThicknessPx * 0.68f,
+            radius = trackThicknessPx * 0.52f,
             center = Offset(targetX, centerY)
         )
     }
 
-    // 5. MD3 Expressive 竖向圆角手柄 + 拖动品牌光晕
+    // 6. Vela 统一白色圆形滑块 + 拖动品牌蓝光晕（与 Apple 端 PlayerScrubber 一致）
+    val knobRadius = knobDiameterPx / 2f
+    val knobCenterX = playedX.coerceIn(knobRadius, (size.width - knobRadius).coerceAtLeast(knobRadius))
     if (dragging) {
-        val haloWidth = handleWidth + 10.dp.toPx()
-        val haloHeight = handleHeightPx + 8.dp.toPx()
-        drawRoundRect(
-            color = accent.copy(alpha = 0.30f),
-            topLeft = Offset(handleX - haloWidth / 2, centerY - haloHeight / 2),
-            size = Size(haloWidth, haloHeight),
-            cornerRadius = CornerRadius(haloWidth / 2, haloWidth / 2)
+        drawCircle(
+            color = accent.copy(alpha = 0.34f),
+            radius = knobRadius + 5.dp.toPx(),
+            center = Offset(knobCenterX, centerY)
         )
     }
-    drawRoundRect(
+    drawCircle(
+        color = Color.Black.copy(alpha = 0.36f),
+        radius = knobRadius + 0.75.dp.toPx(),
+        center = Offset(knobCenterX, centerY + 1.dp.toPx())
+    )
+    drawCircle(
         color = TrackHandle,
-        topLeft = Offset(handleX - handleWidth / 2, centerY - handleHeightPx / 2),
-        size = Size(handleWidth, handleHeightPx),
-        cornerRadius = CornerRadius(handleWidth / 2, handleWidth / 2)
+        radius = knobRadius,
+        center = Offset(knobCenterX, centerY)
     )
 }
 
+private val EpisodeCodeRegex = Regex("^S(\\d+):?E(\\d+)$", RegexOption.IGNORE_CASE)
+
 /**
- * 把服务端的 `S1:E18 - 标题` 整理成 `S1E18 · 标题` 这样的单行标题；不是剧集格式时返回 null。
+ * 把服务端的 `S2:E11 - 标题` 规范为与 Apple 端一致的 `S02E11 · 标题`；不是剧集格式时返回 null。
  */
-@Composable
 private fun episodeHeadline(seasonEpisodeLabel: String?): String? {
     val label = seasonEpisodeLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val separator = label.indexOf(" - ")
-    val code = (if (separator >= 0) label.substring(0, separator) else label).replace(":E", "E")
+    val rawCode = (if (separator >= 0) label.substring(0, separator) else label).trim()
+    val code = EpisodeCodeRegex.matchEntire(rawCode)?.let { match ->
+        val season = match.groupValues[1].toIntOrNull()
+        val episode = match.groupValues[2].toIntOrNull()
+        if (season != null && episode != null) {
+            String.format(Locale.US, "S%02dE%02d", season, episode)
+        } else {
+            rawCode.replace(":E", "E")
+        }
+    } ?: rawCode.replace(":E", "E")
     val name = if (separator >= 0) label.substring(separator + 3).trim() else ""
-    return if (name.isEmpty()) code else stringResource(R.string.player_episode_headline, code, name)
+    return if (name.isEmpty()) code else "$code · $name"
 }
 
 /**

@@ -45,6 +45,7 @@ internal class PlaybackSegmentPrefetcher(
     private val playerBufferAheadMs: () -> Long = { Long.MAX_VALUE },
     private val isPlayerPaused: () -> Boolean = { false },
     private val isAppInBackground: () -> Boolean = { false },
+    private val isThermallyThrottled: () -> Boolean = { false },
     private val playbackSpeed: () -> Float = { 1f }
 ) {
     private class PrioritySeekRequest(
@@ -303,6 +304,12 @@ internal class PlaybackSegmentPrefetcher(
 
             // 应用退至后台时彻底挂起预取，避免后台持续占用 Wi-Fi、CPU 与闪存写盘导致发热耗电。
             if (isAppInBackground()) {
+                sleepOrWake(BACKGROUND_POLL_MS)
+                continue
+            }
+
+            // 设备热节流且主播放器前向缓冲尚安全时，暂停投机性后台写盘预取（仍即时响应主动跳转预缓冲）。
+            if (isThermallyThrottled() && playerBufferAheadMs() >= THERMAL_SAFE_BUFFER_MS) {
                 sleepOrWake(BACKGROUND_POLL_MS)
                 continue
             }
@@ -644,6 +651,7 @@ internal class PlaybackSegmentPrefetcher(
         private const val HIGH_BITRATE_THRESHOLD_BPS = 40_000_000
         private const val MAIN_PLAYER_SAFE_BUFFER_DEFAULT_MS = 12_000L
         private const val MAIN_PLAYER_SAFE_BUFFER_HIGH_BITRATE_MS = 20_000L
+        private const val THERMAL_SAFE_BUFFER_MS = 12_000L
         private const val END_OF_FILE_MARGIN_MS = 3_000L
         private const val MIN_WIFI_HORIZON_BYTES = 384L * MEBIBYTE
         private const val DEFAULT_ESTIMATED_HORIZON_BYTES = 768L * MEBIBYTE

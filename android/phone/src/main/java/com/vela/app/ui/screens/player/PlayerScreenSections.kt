@@ -77,6 +77,7 @@ import com.vela.player.core.PlayerConstants.NEXT_EPISODE_PROGRESS_UPDATE_DELAY
 import com.vela.player.core.PlayerState
 import com.vela.player.core.SkippableSegmentAction
 import com.vela.player.core.SkippableSegmentType
+import com.vela.player.core.TrackDetails
 import com.vela.player.preferences.PlayerBehaviorPreferences
 import com.vela.player.preferences.PlayerPreferences
 import com.vela.app.playback.PlaybackMediaSession
@@ -441,6 +442,7 @@ internal fun BoxScope.PlayerOverlayHost(
     uiState: PlayerUiState,
     playerState: PlayerState,
     hasPlaybackSettings: Boolean,
+    isQualityLimited: Boolean = false,
     chapterMarkersEnabled: Boolean,
     seekBackwardSeconds: Int,
     seekForwardSeconds: Int,
@@ -470,6 +472,7 @@ internal fun BoxScope.PlayerOverlayHost(
     vrGyroscopeEnabled: Boolean = false,
     onToggleVrGyroscope: (() -> Unit)? = null,
     onShowPlaylist: (() -> Unit)? = null,
+    onShowEpisodes: (() -> Unit)? = null,
     onSeekFeedback: (String, SeekSide) -> Unit = { _, _ -> },
     onPositionChanged: (Long) -> Unit = {},
     playbackProgress: PlaybackProgressState,
@@ -622,6 +625,11 @@ internal fun BoxScope.PlayerOverlayHost(
                 viewModel.toggleLock()
             },
             showPlaybackSettingsButton = hasPlaybackSettings,
+            isQualityLimited = isQualityLimited,
+            isAudioMuted = playerState.currentAudioTrack?.let(TrackDetails::isMutedAudio) == true,
+            isSubtitleActive = playerState.currentSubtitleTrack?.let {
+                it.id != "off" && it.streamIndex != -1
+            } == true,
             onShowPlaybackSettings = {
                 resetAutoHideTimer()
                 if (playerState.isVideoTranscodingAllowed) {
@@ -656,6 +664,7 @@ internal fun BoxScope.PlayerOverlayHost(
                 onTitleClick()
             },
             onShowPlaylist = onShowPlaylist,
+            onShowEpisodes = onShowEpisodes,
             onSeekBackward = {
                 resetAutoHideTimer()
                 viewModel.seekBackward()
@@ -758,7 +767,6 @@ internal fun BoxScope.PlayerOverlayHost(
                 resetAutoHideTimer()
                 onShowVrProjection()
             },
-            animateProgressWave = !playerState.vrFlatEnabled && !viewModel.isHeavySource(),
             onUserInteraction = resetAutoHideTimer,
             skipActionLabel = when (activeSkippableSegment?.type) {
                 SkippableSegmentType.RECAP -> stringResource(R.string.player_skip_recap)

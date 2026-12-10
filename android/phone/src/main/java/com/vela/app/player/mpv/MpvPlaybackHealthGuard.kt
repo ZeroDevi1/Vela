@@ -30,7 +30,8 @@ internal class MpvPlaybackHealthGuard(
         val hwdecCurrent: String?,
         val fastRenderActive: Boolean,
         val canSoftwareFallback: Boolean,
-        val playbackSpeed: Double = 1.0
+        val playbackSpeed: Double = 1.0,
+        val thermalThrottled: Boolean = false
     )
 
     private var warmupUntilMs = 0L
@@ -75,7 +76,8 @@ internal class MpvPlaybackHealthGuard(
         nowMs: Long,
         hwdecCurrent: String?,
         canSoftwareFallback: Boolean,
-        cacheAheadMs: Long = 0L
+        cacheAheadMs: Long = 0L,
+        thermalThrottled: Boolean = false
     ): Action {
         if (softwareFallbackTriggered || !canSoftwareFallback) return Action.None
         if (!isMediaCodecActive(hwdecCurrent)) return Action.None
@@ -93,7 +95,9 @@ internal class MpvPlaybackHealthGuard(
             }
         }
 
+        // 热节流期间的音画脱节多由 SoC 降频引起，切 6 线程 CPU 软解只会加剧发热与卡顿，禁止此时自动回退软解。
         if (
+            !thermalThrottled &&
             prefix == "cplayer" &&
             cacheAheadMs >= MIN_SAFE_BUFFER_MS &&
             text.contains("Audio/Video desynchronisation", ignoreCase = true)
@@ -157,15 +161,20 @@ internal class MpvPlaybackHealthGuard(
 
         val lightweightRenderActive = sample.fastRenderActive || renderDegraded
         val isHighSpeed = sample.playbackSpeed > HIGH_SPEED_GUARD_THRESHOLD
-        if (!isHighSpeed && lightweightRenderActive && deltaVo >= SUSTAINED_VO_DROP_THRESHOLD) {
+        // 零拷贝硬解且解码器本身未掉帧（deltaDec == 0）时，VO 丢帧属渲染/刷新率/温控瓶颈，
+        // 切 CPU 软解既不能修 VO 瓶颈还会显著抬高发热，不再仅凭 VO 掉帧回退软解。
+        val isZeroCopyHealthyDecoder =
+            sample.hwdecCurrent == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC && deltaDec == 0L
+        if (!isHighSpeed && !isZeroCopyHealthyDecoder && lightweightRenderActive && deltaVo >= SUSTAINED_VO_DROP_THRESHOLD) {
             sustainedVoDropWindows++
         } else {
             sustainedVoDropWindows = 0
         }
 
-        // 高倍速下屏幕上屏帧率与倍速后的视频帧率常无法整除，VO 丢帧属正常行为，禁止因倍速将硬解永久降级为 6 线程 CPU 软解。
+        // 高倍速或设备热节流期间禁止把低功耗硬解降级为 6 线程 CPU 软解，避免触发“越热越软解 → 越卡越热”的恶性循环。
         if (
             !isHighSpeed &&
+            !sample.thermalThrottled &&
             sample.canSoftwareFallback &&
             !softwareFallbackTriggered &&
             isMediaCodecActive(sample.hwdecCurrent) &&

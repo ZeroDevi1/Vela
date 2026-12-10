@@ -1,5 +1,8 @@
 import AVKit
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 import UniformTypeIdentifiers
 import VelaCore
 import VelaDesignSystem
@@ -228,8 +231,9 @@ struct PlayerControlsView: View {
 
             Spacer(minLength: 8)
 
-            // 横屏系统状态栏隐藏时仅呈现极轻的时间与电量弱提示，竖屏完全交给系统原生状态栏。
-            if landscape {
+            // 仅 iPhone 横屏（系统状态栏自动隐藏）时呈现极轻的时间与电量弱提示；
+            // iPhone 竖屏与 iPad 横竖屏均已显示系统原生状态栏，避免重复。
+            if landscape, UIDevice.current.userInterfaceIdiom == .phone {
                 LandscapeStatusHint()
             }
 

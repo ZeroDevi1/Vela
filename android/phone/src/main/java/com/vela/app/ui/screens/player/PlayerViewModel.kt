@@ -36,6 +36,7 @@ import com.vela.app.player.mpv.MPVPlayer
 import com.vela.app.player.mpv.MpvDeviceTier
 import com.vela.app.player.mpv.MpvRenderLoad
 import com.vela.app.player.mpv.MpvPlayerController
+import com.vela.app.player.mpv.MpvThermalMonitor
 import com.vela.app.player.mpv.MpvWarmPool
 import com.vela.app.player.vr.VrFlattenFilter
 import com.vela.app.player.vr.VrLayout
@@ -203,6 +204,9 @@ class PlayerViewModel @Inject constructor(
     private var serverDownscaleMediaId: String? = null
     private var cachePolicyJob: Job? = null
     private var segmentPrefetcher: PlaybackSegmentPrefetcher? = null
+    private var thermalMonitor: MpvThermalMonitor? = null
+    var isThermallyThrottled by mutableStateOf(false)
+        private set
     @Volatile
     private var mpvReadFrontierBytes: Long = 0L
     @Volatile
@@ -398,6 +402,7 @@ class PlayerViewModel @Inject constructor(
                 )
 
                 playerContext = context
+                ensureThermalMonitor(context)
                 hasHandledPlaybackCompletion = false
                 remotePlaybackRequestKey = null
                 requestedMediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() }
@@ -1047,6 +1052,7 @@ class PlayerViewModel @Inject constructor(
                 )
 
                 playerContext = context
+                ensureThermalMonitor(context)
                 activePlayerEngine = PlayerPreferences.PLAYER_ENGINE_EXO
                 hasHandledPlaybackCompletion = false
                 hasRenderedFirstFrame = false
@@ -2059,8 +2065,23 @@ class PlayerViewModel @Inject constructor(
             },
             isPlayerPaused = { !_playerState.value.playWhenReady },
             isAppInBackground = { isHostInBackground },
+            isThermallyThrottled = { isThermallyThrottled || mpvPlayer?.isThermallyThrottled == true },
             playbackSpeed = { playbackSpeed }
         ).also { it.start() }
+    }
+
+    private fun ensureThermalMonitor(context: Context) {
+        if (thermalMonitor != null) return
+        val monitor = MpvThermalMonitor(context.applicationContext) { level ->
+            val throttled = level != MpvThermalMonitor.ThermalLevel.NORMAL
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                isThermallyThrottled = throttled
+            }
+            segmentPrefetcher?.notifyStateChanged()
+        }
+        monitor.start()
+        thermalMonitor = monitor
+        isThermallyThrottled = monitor.isThrottled
     }
 
     private fun stopSegmentPrefetcher() {
@@ -2401,6 +2422,7 @@ class PlayerViewModel @Inject constructor(
             }
             delay(SCRUB_FRAME_WARM_DELAY_MS)
             if (scrubPreviewSource !== source || scrubPreviewQueued || _playerState.value.isLoading ||
+                isThermallyThrottled || mpvPlayer?.isRenderDegraded == true ||
                 !allowsSpeculativeScrub()
             ) return@launch
             if (cachedScrubFrame(positionMs, exact = true) != null) return@launch
@@ -2451,6 +2473,7 @@ class PlayerViewModel @Inject constructor(
                     isHostInBackground || !_playerState.value.playWhenReady ||
                     scrubPreviewQueued || seekTransitionYieldingSweep ||
                     _playerState.value.isLoading || playbackSpeed > 1f ||
+                    isThermallyThrottled || mpvPlayer?.isRenderDegraded == true ||
                     isMainBufferLowForSweep(remote)
                 ) {
                     delay(SCRUB_SWEEP_POLL_MS)
@@ -2631,6 +2654,9 @@ class PlayerViewModel @Inject constructor(
         isHostInBackground = true
         initializationJob?.cancel()
         stopSegmentPrefetcher()
+        thermalMonitor?.stop()
+        thermalMonitor = null
+        isThermallyThrottled = false
         cancelNextEpisodePrefetch()
         scrubWarmJob?.cancel()
         scrubWarmJob = null
@@ -2649,6 +2675,9 @@ class PlayerViewModel @Inject constructor(
         initializationJob = null
         ActivePlayback.setActive(false)
         stopSegmentPrefetcher()
+        thermalMonitor?.stop()
+        thermalMonitor = null
+        isThermallyThrottled = false
         mpvReadFrontierBytes = 0L
         latestExoBufferAheadMs = 0L
         weakNetworkStallLevel = 0
@@ -3492,8 +3521,8 @@ private const val SCRUB_PREVIEW_WIDTH_PX = 480
 private const val SCRUB_SWEEP_POLL_MS = 400L
 /** 起播稳定后再等一会儿开始预生成，让首段缓冲先占满带宽。单位毫秒。 */
 private const val SCRUB_SWEEP_START_DELAY_MS = 1_500L
-/** 预生成相邻两帧之间的让出间隔，单位毫秒。 */
-private const val SCRUB_SWEEP_GAP_MS = 40L
+/** 预生成相邻两帧之间的让出间隔，单位毫秒；适当放宽间隔以降低持续解码发热与带宽抢占。 */
+private const val SCRUB_SWEEP_GAP_MS = 180L
 /** 连续失败这么多次就放弃预生成，避免对不支持的片源反复尝试。 */
 private const val SCRUB_SWEEP_MAX_FAILURES = 4
 /** 跳转距离超过该值且目标未缓存时，启用后台预缓冲后再跳转。 */

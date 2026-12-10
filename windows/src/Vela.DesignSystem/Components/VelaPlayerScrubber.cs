@@ -8,25 +8,28 @@ using Windows.UI;
 namespace Vela.DesignSystem;
 
 /// <summary>
-/// Vela 影院级自绘细进度条（替代系统 Slider）：
-/// 未播放熏黑轨道 + 银白已缓冲段 + 品牌蓝渐变已播段 + 章节分段缺口 + 片头/片尾亮白圆点标记 + 发光白色滑块；
-/// 悬停与拖动时轨道平滑加粗（4 → 6.5 DIP）、滑块放大并亮起品牌光晕，同时向外广播悬停预览与拖动定位事件。
+/// Vela 跨端统一影院进度条（与 Apple / Android `PlayerScrubber` 视觉完全一致）：
+/// 章节真分段暗轨（22% 白）+ 银白已缓冲段（50% 白）+ 品牌蓝渐变已播段（#1565C0 → #64B5F6）+
+/// 片头/片尾亮白圆点标记 + 圆形白色滑块（常态 10 DIP，悬停/拖动 16 DIP 并亮起 34% 品牌蓝光晕）。
 /// </summary>
 public sealed partial class VelaPlayerScrubber : Grid
 {
     private const double TrackHeightNormal = 4.0;
     private const double TrackHeightActive = 6.5;
-    private const double ThumbNormal = 11.0;
-    private const double ThumbActive = 15.0;
+    private const double ThumbNormal = 10.0;
+    private const double ThumbActive = 16.0;
+    private const double ChapterGap = 4.5;
+    private const double MinChapterSpacing = 8.0;
 
-    private readonly Border _baseTrack;
-    private readonly Border _bufferedTrack;
-    private readonly Border _playedTrack;
-    private readonly Canvas _chapterNotches = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Canvas _segmentDots = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
-    private readonly SolidColorBrush _notchBrush = new(Color.FromArgb(0xE6, 0x08, 0x0B, 0x12));
+    private readonly SolidColorBrush _unbufferedBrush = new(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
+    private readonly SolidColorBrush _bufferedBrush = new(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF));
     private readonly SolidColorBrush _dotBrush = new(Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
-    private readonly List<(double Start, Border Element)> _notchItems = [];
+    private readonly Canvas _unbufferedLayer = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Canvas _bufferedLayer = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Border _playedTrack;
+    private readonly Canvas _segmentDots = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
+    private readonly List<Border> _unbufferedSegments = [];
+    private readonly List<Border> _bufferedSegments = [];
     private readonly List<(double Time, Border Element)> _dotItems = [];
     private readonly Grid _thumbHost;
     private readonly Border _thumbHalo;
@@ -40,6 +43,7 @@ public sealed partial class VelaPlayerScrubber : Grid
     private double _lastLayoutValue = -1;
     private double _lastLayoutBuffered = -1;
     private double _lastLayoutMax = -1;
+    private bool _lastLayoutActive;
     private IReadOnlyList<double> _chapters = [];
     private IReadOnlyList<double> _segmentMarkers = [];
     private bool _pointerOver;
@@ -57,23 +61,8 @@ public sealed partial class VelaPlayerScrubber : Grid
         Background = new SolidColorBrush(Colors.Transparent);
         VerticalAlignment = VerticalAlignment.Center;
 
-        _baseTrack = new Border
-        {
-            Height = TrackHeightNormal,
-            CornerRadius = new CornerRadius(TrackHeightNormal / 2),
-            Background = new SolidColorBrush(Color.FromArgb(0x3D, 0xFF, 0xFF, 0xFF)),
-            VerticalAlignment = VerticalAlignment.Center,
-            IsHitTestVisible = false
-        };
-        _bufferedTrack = new Border
-        {
-            Height = TrackHeightNormal,
-            CornerRadius = new CornerRadius(TrackHeightNormal / 2),
-            Background = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF)),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Center,
-            IsHitTestVisible = false
-        };
+        _unbufferedLayer.Height = TrackHeightNormal;
+        _bufferedLayer.Height = TrackHeightNormal;
         _playedTrack = new Border
         {
             Height = TrackHeightNormal,
@@ -87,7 +76,7 @@ public sealed partial class VelaPlayerScrubber : Grid
                 EndPoint = new Windows.Foundation.Point(1, 0.5),
                 GradientStops =
                 {
-                    new GradientStop { Color = Color.FromArgb(0xFF, 0x19, 0x76, 0xD2), Offset = 0 },
+                    new GradientStop { Color = Color.FromArgb(0xFF, 0x15, 0x65, 0xC0), Offset = 0 },
                     new GradientStop { Color = Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6), Offset = 1 }
                 }
             }
@@ -98,7 +87,7 @@ public sealed partial class VelaPlayerScrubber : Grid
             Width = ThumbActive + 10,
             Height = ThumbActive + 10,
             CornerRadius = new CornerRadius((ThumbActive + 10) / 2),
-            Background = new SolidColorBrush(Color.FromArgb(0x48, 0x64, 0xB5, 0xF6)),
+            Background = new SolidColorBrush(Color.FromArgb(0x57, 0x64, 0xB5, 0xF6)),
             Opacity = 0,
             IsHitTestVisible = false
         };
@@ -123,17 +112,15 @@ public sealed partial class VelaPlayerScrubber : Grid
             Children = { _thumbHalo, _thumbCore }
         };
 
-        Children.Add(_baseTrack);
-        Children.Add(_bufferedTrack);
+        Children.Add(_unbufferedLayer);
+        Children.Add(_bufferedLayer);
         Children.Add(_playedTrack);
-        Children.Add(_chapterNotches);
         Children.Add(_segmentDots);
         Children.Add(_thumbHost);
 
         SizeChanged += (_, _) =>
         {
-            LayoutTracks();
-            PositionChapterNotches();
+            LayoutTracks(force: true);
             PositionSegmentDots();
         };
         PointerEntered += (_, _) =>
@@ -206,10 +193,9 @@ public sealed partial class VelaPlayerScrubber : Grid
         _maximum = nextMax;
         if (!_dragging) _value = Math.Clamp(value, 0, Math.Max(_maximum, 1));
         _buffered = Math.Clamp(buffered, 0, Math.Max(_maximum, 1));
-        LayoutTracks();
+        LayoutTracks(force: maxChanged);
         if (maxChanged)
         {
-            PositionChapterNotches();
             PositionSegmentDots();
         }
     }
@@ -218,7 +204,7 @@ public sealed partial class VelaPlayerScrubber : Grid
     {
         if (_chapters.Count == chapterStarts.Count && _chapters.SequenceEqual(chapterStarts)) return;
         _chapters = chapterStarts;
-        RebuildChapterNotches();
+        LayoutTracks(force: true);
     }
 
     /// <summary>设置片头 / 片尾等区段起止点（秒），在轨道上绘制 Vela 标志性亮白圆点标记。</summary>
@@ -236,23 +222,25 @@ public sealed partial class VelaPlayerScrubber : Grid
         var active = _pointerOver || _dragging;
         var h = active ? TrackHeightActive : TrackHeightNormal;
         var radius = new CornerRadius(h / 2);
-        _baseTrack.Height = _bufferedTrack.Height = _playedTrack.Height = h;
-        _baseTrack.CornerRadius = _bufferedTrack.CornerRadius = _playedTrack.CornerRadius = radius;
-        _chapterNotches.Height = h;
+        _unbufferedLayer.Height = _bufferedLayer.Height = _playedTrack.Height = h;
+        _playedTrack.CornerRadius = radius;
 
         var thumbSize = active ? ThumbActive : ThumbNormal;
         _thumbCore.Width = _thumbCore.Height = thumbSize;
         _thumbCore.CornerRadius = new CornerRadius(thumbSize / 2);
         _thumbHalo.Opacity = _dragging ? 1 : _pointerOver ? 0.5 : 0;
-        PositionChapterNotches();
+        LayoutTracks(force: true);
         PositionSegmentDots();
     }
 
-    private void LayoutTracks()
+    private void LayoutTracks(bool force = false)
     {
         var width = ActualWidth;
         if (width <= 0) return;
-        if (Math.Abs(width - _lastLayoutWidth) < 0.25
+        var active = _pointerOver || _dragging;
+        if (!force
+            && active == _lastLayoutActive
+            && Math.Abs(width - _lastLayoutWidth) < 0.25
             && Math.Abs(_value - _lastLayoutValue) < 0.005
             && Math.Abs(_buffered - _lastLayoutBuffered) < 0.05
             && Math.Abs(_maximum - _lastLayoutMax) < 0.01)
@@ -263,54 +251,91 @@ public sealed partial class VelaPlayerScrubber : Grid
         _lastLayoutValue = _value;
         _lastLayoutBuffered = _buffered;
         _lastLayoutMax = _maximum;
+        _lastLayoutActive = active;
 
+        var h = active ? TrackHeightActive : TrackHeightNormal;
         var denom = _maximum > 0 ? _maximum : 1;
         var playedFraction = _maximum > 0 ? Math.Clamp(_value / denom, 0, 1) : 0;
         var bufferedFraction = _maximum > 0 ? Math.Clamp(_buffered / denom, 0, 1) : 0;
+        var playedX = width * playedFraction;
+        var bufferedX = width * bufferedFraction;
 
-        _bufferedTrack.Width = width * bufferedFraction;
-        _playedTrack.Width = width * playedFraction;
+        var segments = BuildTrackSegments(width);
+        LayoutSegmentLayer(_unbufferedLayer, _unbufferedSegments, _unbufferedBrush, segments, 0, width, h);
+        LayoutSegmentLayer(_bufferedLayer, _bufferedSegments, _bufferedBrush, segments, playedX, bufferedX, h);
+
+        _playedTrack.Width = playedX;
         _thumbHost.Visibility = _maximum > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _thumbShift.X = Math.Clamp(width * playedFraction - _thumbHost.Width / 2, -_thumbHost.Width / 2 + 6, width - _thumbHost.Width / 2 - 6);
+        var halfThumb = (active ? ThumbActive : ThumbNormal) / 2;
+        _thumbShift.X = Math.Clamp(playedX - _thumbHost.Width / 2, -_thumbHost.Width / 2 + halfThumb, width - _thumbHost.Width / 2 - halfThumb);
     }
 
-    private void RebuildChapterNotches()
+    /// <summary>按章节起点切分出真间隙分段区间（与 Apple / Android 的 4.5pt 章节间隙一致）。</summary>
+    private List<(double Start, double End)> BuildTrackSegments(double width)
     {
-        _chapterNotches.Children.Clear();
-        _notchItems.Clear();
-        foreach (var start in _chapters)
+        var result = new List<(double Start, double End)>(_chapters.Count + 1);
+        double segmentStart = 0;
+        double lastCut = double.NegativeInfinity;
+        if (_maximum > 0 && _chapters.Count > 0)
         {
-            if (start <= 1) continue;
-            var notch = new Border
+            foreach (var start in _chapters)
             {
-                Width = 2.5,
-                Height = TrackHeightNormal + 0.5,
-                Background = _notchBrush
-            };
-            _notchItems.Add((start, notch));
-            _chapterNotches.Children.Add(notch);
-        }
-        PositionChapterNotches();
-    }
-
-    private void PositionChapterNotches()
-    {
-        var width = ActualWidth;
-        var show = _notchItems.Count > 0 && _maximum > 0 && width > 24;
-        _chapterNotches.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        if (!show) return;
-        var h = (_pointerOver || _dragging ? TrackHeightActive : TrackHeightNormal) + 0.5;
-        _chapterNotches.Height = h;
-        foreach (var (start, notch) in _notchItems)
-        {
-            if (start >= _maximum - 1)
-            {
-                notch.Visibility = Visibility.Collapsed;
-                continue;
+                if (start <= 0.5 || start >= _maximum - 0.5) continue;
+                var x = width * (start / _maximum);
+                if (x - lastCut < MinChapterSpacing || x - segmentStart < MinChapterSpacing) continue;
+                var segEnd = x - ChapterGap / 2;
+                if (segEnd > segmentStart + 0.5) result.Add((segmentStart, segEnd));
+                segmentStart = x + ChapterGap / 2;
+                lastCut = x;
             }
-            notch.Visibility = Visibility.Visible;
-            if (Math.Abs(notch.Height - h) > 0.01) notch.Height = h;
-            Canvas.SetLeft(notch, width * (start / _maximum) - 1.25);
+        }
+        if (width > segmentStart + 0.5) result.Add((segmentStart, width));
+        return result;
+    }
+
+    private static void LayoutSegmentLayer(
+        Canvas layer,
+        List<Border> pool,
+        SolidColorBrush brush,
+        List<(double Start, double End)> segments,
+        double clipFrom,
+        double clipTo,
+        double height)
+    {
+        var used = 0;
+        if (clipTo > clipFrom + 0.5)
+        {
+            foreach (var (segStart, segEnd) in segments)
+            {
+                var left = Math.Max(segStart, clipFrom);
+                var right = Math.Min(segEnd, clipTo);
+                var length = right - left;
+                if (length < 0.5) continue;
+
+                Border element;
+                if (used < pool.Count)
+                {
+                    element = pool[used];
+                }
+                else
+                {
+                    element = new Border { Background = brush, IsHitTestVisible = false };
+                    pool.Add(element);
+                    layer.Children.Add(element);
+                }
+                used++;
+                var radius = Math.Min(height, length) / 2;
+                element.Visibility = Visibility.Visible;
+                element.Width = length;
+                element.Height = height;
+                element.CornerRadius = new CornerRadius(radius);
+                Canvas.SetLeft(element, left);
+                Canvas.SetTop(element, 0);
+            }
+        }
+        for (var i = used; i < pool.Count; i++)
+        {
+            pool[i].Visibility = Visibility.Collapsed;
         }
     }
 

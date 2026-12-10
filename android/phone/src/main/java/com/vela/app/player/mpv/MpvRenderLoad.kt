@@ -226,15 +226,22 @@ internal object MpvRenderLoad {
         return if (isHdrSource(mediaStreams)) DEFAULT_FBO_FORMAT else HEAVY_FBO_FORMAT
     }
 
-    /** 设备分级 FBO 格式：中低端设备及高吞吐 SDR 片源同样走 `rgba8`，减半 GPU 中间纹理读写带宽。 */
+    /** 设备分级 FBO 格式：中低端设备、高吞吐或热节流时的 SDR 片源走 `rgba8`，减半 GPU 中间纹理读写带宽。 */
     fun fboFormatForDevice(
         tier: MpvDeviceTier,
         mediaStreams: List<MediaStream>?,
         vrFlattenActive: Boolean = false,
-        highThroughputSource: Boolean = false
+        highThroughputSource: Boolean = false,
+        thermalThrottled: Boolean = false
     ): String {
         if (isHdrSource(mediaStreams)) return DEFAULT_FBO_FORMAT
-        if (tier != MpvDeviceTier.HIGH || vrFlattenActive || isHeavySource(mediaStreams) || highThroughputSource) {
+        if (
+            tier != MpvDeviceTier.HIGH ||
+            vrFlattenActive ||
+            isHeavySource(mediaStreams) ||
+            highThroughputSource ||
+            thermalThrottled
+        ) {
             return HEAVY_FBO_FORMAT
         }
         return DEFAULT_FBO_FORMAT

@@ -335,6 +335,7 @@ fun PlayerScreen(
     }
     val seekBackwardSeconds = playerPreferences.getSeekBackwardIntervalSeconds()
     var showPlaybackInfoSheet by remember { mutableStateOf(false) }
+    var showEpisodesSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
     val seekForwardSeconds = playerPreferences.getSeekForwardIntervalSeconds()
@@ -357,6 +358,7 @@ fun PlayerScreen(
     LaunchedEffect(inPip) {
         if (inPip) {
             showPlaybackInfoSheet = false
+            showEpisodesSheet = false
         }
     }
 
@@ -644,8 +646,9 @@ fun PlayerScreen(
     // Back handler
     // 只在有浮层可关时拦截返回；否则交给系统，播放跨 Activity 的原生预测性返回（跟手露出下层详情页）。
     // 退出前的暂停、上报由 PlayerActivity.finish 统一处理。
-    BackHandler(enabled = !miniLayout && showPlaybackInfoSheet) {
+    BackHandler(enabled = !miniLayout && (showPlaybackInfoSheet || showEpisodesSheet)) {
         showPlaybackInfoSheet = false
+        showEpisodesSheet = false
     }
 
     val isPortraitPlayback = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -706,6 +709,7 @@ fun PlayerScreen(
                 !playerState.isLocked &&
                 !inPip &&
                 !showPlaybackInfoSheet &&
+                !showEpisodesSheet &&
                 !showSubtitleStyleSheet &&
                 !showSubtitleDelaySheet &&
                 !showVideoWidthSheet,
@@ -798,17 +802,22 @@ fun PlayerScreen(
         )
 
         if (!miniLayout) {
+        val resolvedPlaybackItem = viewModel.playbackItem ?: initialItemDetails
+        val hasSeasonEpisodesEntry = resolvedPlaybackItem?.type.equals("Episode", ignoreCase = true) &&
+            !resolvedPlaybackItem?.seriesId.isNullOrBlank()
         PlayerOverlayHost(
             uiState = uiState.copy(
                 controlsVisible = uiState.controlsVisible &&
                     !inPip &&
                     !showPlaybackInfoSheet &&
+                    !showEpisodesSheet &&
                     !showSubtitleStyleSheet &&
                     !showSubtitleDelaySheet &&
                     !showVideoWidthSheet
             ),
             playerState = playerState,
             hasPlaybackSettings = hasPlaybackSettings,
+            isQualityLimited = currentStreamingQuality != PlayerPreferences.STREAMING_QUALITY_ORIGINAL,
             chapterMarkersEnabled = chapterMarkersEnabled,
             seekBackwardSeconds = seekBackwardSeconds,
             seekForwardSeconds = seekForwardSeconds,
@@ -878,6 +887,14 @@ fun PlayerScreen(
             onShowPlaylist = if (playlist.size > 1) {
                 {
                     showPlaylistSheet = true
+                    uiState = uiState.copy(controlsVisible = false)
+                }
+            } else {
+                null
+            },
+            onShowEpisodes = if (hasSeasonEpisodesEntry) {
+                {
+                    showEpisodesSheet = true
                     uiState = uiState.copy(controlsVisible = false)
                 }
             } else {
@@ -1019,6 +1036,17 @@ fun PlayerScreen(
                 currentItemId = mediaId,
                 mediaRepository = mediaRepository,
                 onDismiss = { showPlaybackInfoSheet = false },
+                onEpisodeSelected = playEpisodeInPlace
+            )
+        }
+
+        if (showEpisodesSheet) {
+            PlayerEpisodesSheet(
+                item = viewModel.playbackItem ?: initialItemDetails,
+                currentItemId = mediaId,
+                isPortrait = isPortraitPlayback,
+                mediaRepository = mediaRepository,
+                onDismiss = { showEpisodesSheet = false },
                 onEpisodeSelected = playEpisodeInPlace
             )
         }

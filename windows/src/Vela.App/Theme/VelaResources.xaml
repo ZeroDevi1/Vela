@@ -40,10 +40,10 @@
                 <GradientStop Color="#22FFFFFF" Offset="1" />
             </LinearGradientBrush>
             <AcrylicBrush x:Key="VelaPlayerCapsuleSurfaceBrush"
-                          TintColor="#0C1018"
-                          TintOpacity="0.54"
-                          TintLuminosityOpacity="0.62"
-                          FallbackColor="#B00C1018" />
+                          TintColor="#000000"
+                          TintOpacity="0.40"
+                          TintLuminosityOpacity="0.52"
+                          FallbackColor="#5C000000" />
             <LinearGradientBrush x:Key="VelaStageCardBorderBrush" StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#40FFFFFF" Offset="0" />
                 <GradientStop Color="#12FFFFFF" Offset="1" />
@@ -83,10 +83,10 @@
                           FallbackColor="#99141A28" />
             <SolidColorBrush x:Key="VelaStageGlassStrokeBrush" Color="#47FFFFFF" />
             <AcrylicBrush x:Key="VelaPlayerCapsuleSurfaceBrush"
-                          TintColor="#0C1018"
-                          TintOpacity="0.54"
-                          TintLuminosityOpacity="0.62"
-                          FallbackColor="#B00C1018" />
+                          TintColor="#000000"
+                          TintOpacity="0.40"
+                          TintLuminosityOpacity="0.52"
+                          FallbackColor="#5C000000" />
             <SolidColorBrush x:Key="VelaStageCardBorderBrush" Color="#1F000000" />
             <LinearGradientBrush x:Key="VelaHeroPrimaryGradientBrush" StartPoint="0,0" EndPoint="1,1">
                 <GradientStop Color="#1565C0" Offset="0" />
@@ -174,7 +174,7 @@
     <Style x:Key="VelaPlayerCapsuleStyle" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource VelaPlayerCapsuleSurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="0.75" />
         <Setter Property="CornerRadius" Value="18" />
         <Setter Property="Padding" Value="4,2" />
     </Style>
