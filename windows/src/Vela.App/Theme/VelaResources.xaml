@@ -18,7 +18,7 @@
             <SolidColorBrush x:Key="VelaTitlePillBorderBrush" Color="#34FFFFFF" />
             <SolidColorBrush x:Key="VelaImageScrimBrush" Color="#D6070A12" />
             <SolidColorBrush x:Key="VelaImageBadgeBorderBrush" Color="#38FFFFFF" />
-            <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="#8864B5F6" />
+            <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="{ThemeResource SystemAccentColorLight2}" Opacity="0.55" />
             <SolidColorBrush x:Key="VelaCardSurfaceBrush" Color="#80141926" />
             <SolidColorBrush x:Key="VelaCardBorderBrush" Color="#1EFFFFFF" />
             <AcrylicBrush x:Key="VelaOverlaySurfaceBrush"
@@ -48,10 +48,7 @@
                 <GradientStop Color="#40FFFFFF" Offset="0" />
                 <GradientStop Color="#12FFFFFF" Offset="1" />
             </LinearGradientBrush>
-            <LinearGradientBrush x:Key="VelaHeroPrimaryGradientBrush" StartPoint="0,0" EndPoint="1,1">
-                <GradientStop Color="#1565C0" Offset="0" />
-                <GradientStop Color="#2196F3" Offset="1" />
-            </LinearGradientBrush>
+            <SolidColorBrush x:Key="VelaHeroPrimaryGradientBrush" Color="{ThemeResource SystemAccentColor}" />
             <SolidColorBrush x:Key="VelaProgressFillBrush" Color="{ThemeResource SystemAccentColorLight2}" />
             <LinearGradientBrush x:Key="VelaTitleBarScrimBrush" StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#B8070A10" Offset="0" />
@@ -67,7 +64,7 @@
             <SolidColorBrush x:Key="VelaTitlePillBorderBrush" Color="#24000000" />
             <SolidColorBrush x:Key="VelaImageScrimBrush" Color="#D6070A12" />
             <SolidColorBrush x:Key="VelaImageBadgeBorderBrush" Color="#38FFFFFF" />
-            <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="#8C1565C0" />
+            <SolidColorBrush x:Key="VelaImageStrokeBrush" Color="{ThemeResource SystemAccentColorDark1}" Opacity="0.55" />
             <SolidColorBrush x:Key="VelaCardSurfaceBrush" Color="#CCFFFFFF" />
             <SolidColorBrush x:Key="VelaCardBorderBrush" Color="#16000000" />
             <AcrylicBrush x:Key="VelaOverlaySurfaceBrush"
@@ -88,10 +85,7 @@
                           TintLuminosityOpacity="0.52"
                           FallbackColor="#5C000000" />
             <SolidColorBrush x:Key="VelaStageCardBorderBrush" Color="#1F000000" />
-            <LinearGradientBrush x:Key="VelaHeroPrimaryGradientBrush" StartPoint="0,0" EndPoint="1,1">
-                <GradientStop Color="#1565C0" Offset="0" />
-                <GradientStop Color="#1E88E5" Offset="1" />
-            </LinearGradientBrush>
+            <SolidColorBrush x:Key="VelaHeroPrimaryGradientBrush" Color="{ThemeResource SystemAccentColorDark1}" />
             <SolidColorBrush x:Key="VelaProgressFillBrush" Color="{ThemeResource SystemAccentColorDark1}" />
             <LinearGradientBrush x:Key="VelaTitleBarScrimBrush" StartPoint="0,0" EndPoint="0,1">
                 <GradientStop Color="#D9F4F7FC" Offset="0" />
@@ -175,8 +169,23 @@
         <Setter Property="Background" Value="{ThemeResource VelaPlayerCapsuleSurfaceBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
         <Setter Property="BorderThickness" Value="0.75" />
-        <Setter Property="CornerRadius" Value="18" />
-        <Setter Property="Padding" Value="4,2" />
+        <Setter Property="CornerRadius" Value="19" />
+        <Setter Property="Padding" Value="5,2" />
+    </Style>
+    <!-- 播放器锚定 Popover 面板：深色影院 Acrylic 底衬 + 玻璃描边 + 16 DIP 大圆角。 -->
+    <Style x:Key="VelaPlayerFlyoutPresenterStyle" TargetType="FlyoutPresenter">
+        <Setter Property="RequestedTheme" Value="Dark" />
+        <Setter Property="Background" Value="{ThemeResource VelaOverlaySurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource VelaOverlayStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="16" />
+        <Setter Property="Padding" Value="14,12,14,14" />
+        <Setter Property="MinWidth" Value="248" />
+        <Setter Property="MaxWidth" Value="420" />
+        <Setter Property="ScrollViewer.HorizontalScrollMode" Value="Disabled" />
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollMode" Value="Disabled" />
+        <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled" />
     </Style>
     <!-- 延伸到标题栏下方的头图顶部遮罩。 -->
     <Style x:Key="VelaTitleBarScrimStyle" TargetType="Border">

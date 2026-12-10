@@ -24,6 +24,9 @@ public sealed partial class VelaPlayerScrubber : Grid
     private readonly SolidColorBrush _unbufferedBrush = new(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
     private readonly SolidColorBrush _bufferedBrush = new(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF));
     private readonly SolidColorBrush _dotBrush = new(Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
+    private readonly GradientStop _playedStartStop = new() { Color = Color.FromArgb(0xFF, 0x15, 0x65, 0xC0), Offset = 0 };
+    private readonly GradientStop _playedEndStop = new() { Color = Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6), Offset = 1 };
+    private readonly SolidColorBrush _thumbHaloBrush = new(Color.FromArgb(0x57, 0x64, 0xB5, 0xF6));
     private readonly Canvas _unbufferedLayer = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Canvas _bufferedLayer = new() { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Center };
     private readonly Border _playedTrack;
@@ -74,11 +77,7 @@ public sealed partial class VelaPlayerScrubber : Grid
             {
                 StartPoint = new Windows.Foundation.Point(0, 0.5),
                 EndPoint = new Windows.Foundation.Point(1, 0.5),
-                GradientStops =
-                {
-                    new GradientStop { Color = Color.FromArgb(0xFF, 0x15, 0x65, 0xC0), Offset = 0 },
-                    new GradientStop { Color = Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6), Offset = 1 }
-                }
+                GradientStops = { _playedStartStop, _playedEndStop }
             }
         };
 
@@ -87,7 +86,7 @@ public sealed partial class VelaPlayerScrubber : Grid
             Width = ThumbActive + 10,
             Height = ThumbActive + 10,
             CornerRadius = new CornerRadius((ThumbActive + 10) / 2),
-            Background = new SolidColorBrush(Color.FromArgb(0x57, 0x64, 0xB5, 0xF6)),
+            Background = _thumbHaloBrush,
             Opacity = 0,
             IsHitTestVisible = false
         };
@@ -185,6 +184,14 @@ public sealed partial class VelaPlayerScrubber : Grid
 
     public double Maximum => _maximum;
     public bool IsDragging => _dragging;
+
+    /// <summary>同步已播放渐变与滑块光晕强调色（品牌蓝或 Windows 系统强调色）。</summary>
+    public void SetAccentColors(Color deep, Color light)
+    {
+        _playedStartStop.Color = deep;
+        _playedEndStop.Color = light;
+        _thumbHaloBrush.Color = Color.FromArgb(0x57, light.R, light.G, light.B);
+    }
 
     public void Update(double value, double buffered, double maximum)
     {

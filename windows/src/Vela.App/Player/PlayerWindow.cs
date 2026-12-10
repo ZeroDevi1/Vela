@@ -57,7 +57,7 @@ public sealed class PlayerWindow : Window
 
     // 播放器控制层复用的实例画刷：绑定当前窗口 UI 线程，避免 10 Hz Refresh 反复分配新 SolidColorBrush 触发合成失效。
     private readonly SolidColorBrush _brushWhite = new(Colors.White);
-    private readonly SolidColorBrush _brushAccentLight = new(Windows.UI.Color.FromArgb(0xFF, 0x64, 0xB5, 0xF6));
+    private readonly SolidColorBrush _brushAccentLight;
     private readonly SolidColorBrush _brushWhite92 = new(Windows.UI.Color.FromArgb(0xEB, 0xFF, 0xFF, 0xFF));
     private readonly SolidColorBrush _brushWhite84 = new(Windows.UI.Color.FromArgb(0xD6, 0xFF, 0xFF, 0xFF));
     private readonly SolidColorBrush _brushDolbyText = new(Windows.UI.Color.FromArgb(0xFF, 0xFF, 0xDB, 0x8F));
@@ -68,7 +68,8 @@ public sealed class PlayerWindow : Window
     private readonly SolidColorBrush _brushOsdBackground = new(Windows.UI.Color.FromArgb(115, 0, 0, 0));
     private readonly SolidColorBrush _brushPlayCenterBg = new(Windows.UI.Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF));
     private readonly SolidColorBrush _brushPlayCenterBorder = new(Windows.UI.Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF));
-    private readonly SolidColorBrush _brushDeltaPillFill = new(Windows.UI.Color.FromArgb(0x2E, 0x64, 0xB5, 0xF6));
+    private readonly SolidColorBrush _brushDeltaPillFill;
+    private readonly SolidColorBrush _brushSelectedRowFill;
 
     private static PlayerWindow? _current;
 
@@ -304,6 +305,16 @@ public sealed class PlayerWindow : Window
         _controller = _session.Controller;
         _preferences = model.PlayerPreferences;
 
+        var (accentDeep, accentLight) = VelaBrandAccent.ResolvePlayerAccent(model.FollowSystemAccent);
+        _brushAccentLight = new SolidColorBrush(accentLight);
+        _brushDeltaPillFill = new SolidColorBrush(Windows.UI.Color.FromArgb(0x2E, accentLight.R, accentLight.G, accentLight.B));
+        _brushSelectedRowFill = new SolidColorBrush(Windows.UI.Color.FromArgb(0x28, accentLight.R, accentLight.G, accentLight.B));
+        _scrubber.SetAccentColors(accentDeep, accentLight);
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(_positionText, FontNumeralAlignment.Tabular);
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(_durationText, FontNumeralAlignment.Tabular);
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(_previewTimeText, FontNumeralAlignment.Tabular);
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(_previewDeltaText, FontNumeralAlignment.Tabular);
+
         Title = request.Title;
         ExtendsContentIntoTitleBar = true;
         ConfigureCaptionButtons();
@@ -368,12 +379,12 @@ public sealed class PlayerWindow : Window
         _seekBackLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
         _seekForwardLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
 
-        _episodesButton = CapsulePopoverButton("\uE8FD", "选集", "本季剧集", BuildEpisodesPopover);
-        _chaptersButton = CapsulePopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover, FlyoutPlacementMode.Bottom);
-        _partsButton = CapsulePopoverButton("\uE8F1", "分段", "影片分段", BuildPartsPopover);
+        _episodesButton = CapsulePopoverButton("\uE8FD", "选集", "本季剧集", BuildEpisodesPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "点击切换当前季剧集");
+        _chaptersButton = CapsulePopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover, FlyoutPlacementMode.BottomEdgeAlignedRight, "选择章节快速跳转");
+        _partsButton = CapsulePopoverButton("\uE8F1", "分段", "影片分段", BuildPartsPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "切换多段影片");
         _aspectButton = CapsuleIconButton("\uE799", "画面比例", () => _controller.CycleGravity());
-        _audioButton = CapsulePopoverButton("\uE8D6", "音轨", "音轨", BuildAudioPopover);
-        _subtitleButton = CapsulePopoverButton("\uED1E", "字幕", "字幕", BuildSubtitlePopover);
+        _audioButton = CapsulePopoverButton("\uE8D6", "音轨", "音轨", BuildAudioPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "选择首选播放曲目");
+        _subtitleButton = CapsulePopoverButton("\uED1E", "字幕", "字幕", BuildSubtitlePopover, FlyoutPlacementMode.TopEdgeAlignedRight, "切换字幕或调整样式");
         _qualityBadgeText = new TextBlock
         {
             Text = "HQ",
@@ -390,7 +401,7 @@ public sealed class PlayerWindow : Window
             Padding = new Thickness(4.5, 1.5, 4.5, 1.5),
             Child = _qualityBadgeText
         };
-        _qualityButton = CapsuleContentPopoverButton(_qualityBadgeBorder, "串流画质", "串流画质", BuildQualityPopover);
+        _qualityButton = CapsuleContentPopoverButton(_qualityBadgeBorder, "串流画质", "串流画质", BuildQualityPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "选择视频码率上限");
         _fullScreenButton = CapsuleIconButton("\uE740", "全屏（F）", ToggleFullScreen);
 
         _pinButton = CapsuleIconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop);
@@ -447,6 +458,7 @@ public sealed class PlayerWindow : Window
                 }
             }
         };
+        VelaMotion.AttachPressSpring(_skipButton);
         _unlockButton = new Button
         {
             Style = VelaStyles.OverlayButton,
@@ -799,10 +811,22 @@ public sealed class PlayerWindow : Window
     /// 锚定式 Fluent Acrylic Popover 按钮：替代多层嵌套 MenuFlyout，
     /// 既符合 specs/brand-and-tokens.md §2 桌面端面板规范，也规避 SwapChainPanel 上子菜单偶发点不动的问题。
     /// </summary>
-    private Button CapsulePopoverButton(string glyph, string tooltip, string header, Func<Flyout, UIElement> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Top) =>
-        CapsuleContentPopoverButton(new FontIcon { Glyph = glyph, FontSize = 14.5 }, tooltip, header, build, placement);
+    private Button CapsulePopoverButton(
+        string glyph,
+        string tooltip,
+        string header,
+        Func<Flyout, UIElement> build,
+        FlyoutPlacementMode placement = FlyoutPlacementMode.TopEdgeAlignedRight,
+        string? subtitle = null) =>
+        CapsuleContentPopoverButton(new FontIcon { Glyph = glyph, FontSize = 14.5 }, tooltip, header, build, placement, subtitle);
 
-    private Button CapsuleContentPopoverButton(UIElement content, string tooltip, string header, Func<Flyout, UIElement> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Top)
+    private Button CapsuleContentPopoverButton(
+        UIElement content,
+        string tooltip,
+        string header,
+        Func<Flyout, UIElement> build,
+        FlyoutPlacementMode placement = FlyoutPlacementMode.TopEdgeAlignedRight,
+        string? subtitle = null)
     {
         var button = new Button
         {
@@ -812,11 +836,21 @@ public sealed class PlayerWindow : Window
         };
         ToolTipService.SetToolTip(button, tooltip);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
-        var flyout = new Flyout { Placement = placement };
+        var flyout = new Flyout
+        {
+            Placement = placement,
+            FlyoutPresenterStyle = VelaStyles.PlayerFlyoutPresenter
+        };
         flyout.Opening += (_, _) =>
         {
-            var body = new StackPanel { Spacing = VelaTheme.SpacingS, MinWidth = 240, MaxWidth = 360, RequestedTheme = ElementTheme.Dark };
-            body.Children.Add(new TextBlock { Text = header, Style = VelaStyles.BodyStrong, Margin = new Thickness(4, 0, 4, 2) });
+            var headerPanel = new StackPanel { Spacing = 2, Margin = new Thickness(2, 0, 2, 4) };
+            headerPanel.Children.Add(new TextBlock { Text = header, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            if (!string.IsNullOrEmpty(subtitle))
+            {
+                headerPanel.Children.Add(new TextBlock { Text = subtitle, Style = VelaStyles.CaptionSecondary });
+            }
+            var body = new StackPanel { Spacing = VelaTheme.SpacingS, MinWidth = 248, MaxWidth = 372, RequestedTheme = ElementTheme.Dark };
+            body.Children.Add(headerPanel);
             body.Children.Add(build(flyout));
             flyout.Content = body;
             _controller.PinControls(true);
@@ -826,16 +860,9 @@ public sealed class PlayerWindow : Window
         return button;
     }
 
-    private static Button PopoverOption(string primary, string? secondary, bool selected, Action click)
+    private Button PopoverOption(string primary, string? secondary, bool selected, Action click, string? trailingBadge = null)
     {
-        var check = new FontIcon
-        {
-            Glyph = "\uE73E",
-            FontSize = 12,
-            Opacity = selected ? 1 : 0,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
         text.Children.Add(new TextBlock
         {
             Text = primary,
@@ -847,23 +874,66 @@ public sealed class PlayerWindow : Window
             text.Children.Add(new TextBlock { Text = secondary, Style = VelaStyles.CaptionSecondary, TextTrimming = TextTrimming.CharacterEllipsis });
         }
         var row = new Grid { ColumnSpacing = 10 };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(16) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(text, 1);
-        row.Children.Add(check);
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
         row.Children.Add(text);
+
+        if (!string.IsNullOrEmpty(trailingBadge))
+        {
+            var badge = new TextBlock
+            {
+                Text = trailingBadge,
+                Style = VelaStyles.CaptionSecondary,
+                FontWeight = selected ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            if (selected) badge.Foreground = _brushAccentLight;
+            Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(badge, FontNumeralAlignment.Tabular);
+            Grid.SetColumn(badge, 1);
+            row.Children.Add(badge);
+        }
+
+        var check = new FontIcon
+        {
+            Glyph = "\uE73E",
+            FontSize = 13,
+            Foreground = _brushAccentLight,
+            Opacity = selected ? 1 : 0,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(check, 2);
+        row.Children.Add(check);
 
         var button = new Button
         {
             Style = VelaStyles.SubtleButton,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(8, 6, 8, 6),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 7, 10, 7),
             Content = row
         };
-        if (selected) button.Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+        if (selected) button.Background = _brushSelectedRowFill;
         button.Click += (_, _) => click();
         return button;
+    }
+
+    private static (string Head, string? Tail) SplitQualityLabel(string label)
+    {
+        var trimmed = label.Trim();
+        var openIdx = trimmed.LastIndexOf('（');
+        var closeChar = '）';
+        if (openIdx <= 0)
+        {
+            openIdx = trimmed.LastIndexOf('(');
+            closeChar = ')';
+        }
+        if (openIdx <= 0 || !trimmed.EndsWith(closeChar)) return (trimmed, null);
+        var head = trimmed[..openIdx].Trim();
+        var tail = trimmed[(openIdx + 1)..^1].Trim();
+        return head.Length > 0 && tail.Length > 0 ? (head, tail) : (trimmed, null);
     }
 
     private static ScrollViewer PopoverScroll(StackPanel list, double maxHeight = 340) => new()
@@ -944,8 +1014,8 @@ public sealed class PlayerWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_closeButton, "关闭播放器（Esc）");
         _closeButton.Click += (_, _) => Close();
 
-        _infoButton = CapsulePopoverButton("\uE946", "媒体信息", "媒体信息", BuildInfoPopover, FlyoutPlacementMode.Bottom);
-        var moreButton = CapsuleMenuButton("\uE712", "更多选项", BuildMoreMenu, FlyoutPlacementMode.Bottom);
+        _infoButton = CapsulePopoverButton("\uE946", "媒体信息", "媒体信息", BuildInfoPopover, FlyoutPlacementMode.BottomEdgeAlignedRight, "当前码流与解码参数");
+        var moreButton = CapsuleMenuButton("\uE712", "更多选项", BuildMoreMenu, FlyoutPlacementMode.BottomEdgeAlignedRight);
         var topToolsPill = FluentCapsule(
             spacing: 2,
             _pinButton,
@@ -973,7 +1043,11 @@ public sealed class PlayerWindow : Window
         _controls.Children.Add(_vrStatusPill);
 
         // 底栏第一行：全宽 Vela 标志性标题块（弱化剧名 + 粗体单集/片名 + HDR 微胶囊 + 箭头），对齐其余四端。
-        var titleInfoFlyout = new Flyout { Placement = FlyoutPlacementMode.Top };
+        var titleInfoFlyout = new Flyout
+        {
+            Placement = FlyoutPlacementMode.TopEdgeAlignedLeft,
+            FlyoutPresenterStyle = VelaStyles.PlayerFlyoutPresenter
+        };
         titleInfoFlyout.Opening += (_, _) =>
         {
             titleInfoFlyout.Content = BuildEpisodeInfoPopover(titleInfoFlyout);
@@ -1016,7 +1090,7 @@ public sealed class PlayerWindow : Window
         };
         ToolTipService.SetToolTip(titleInfoButton, "查看节目简介与详情");
 
-        _speedButton = CapsuleContentPopoverButton(_speedLabel, "播放倍速", "播放倍速", BuildSpeedPopover, FlyoutPlacementMode.Top);
+        _speedButton = CapsuleContentPopoverButton(_speedLabel, "播放倍速", "播放倍速", BuildSpeedPopover, FlyoutPlacementMode.TopEdgeAlignedLeft, "选择播放速率");
         _speedButton.Width = double.NaN;
         _speedButton.MinWidth = 38;
         _speedButton.Padding = new Thickness(8, 0, 8, 0);
@@ -1331,19 +1405,33 @@ public sealed class PlayerWindow : Window
             : _controller.SubtitleTrack is { } track ? (track.Delay, value => track.Delay = value) : null;
         if (delay is { } access)
         {
-            var delayLabel = new TextBlock { Text = $"延迟：{access.Current:+0.0;-0.0;0} 秒", Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center };
+            var delayLabel = new TextBlock { Text = $"字幕延迟：{access.Current:+0.0;-0.0;0} 秒", Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center };
+            Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(delayLabel, FontNumeralAlignment.Tabular);
             void Adjust(double next)
             {
                 access.Set(next);
-                delayLabel.Text = $"延迟：{next:+0.0;-0.0;0} 秒";
+                delayLabel.Text = $"字幕延迟：{next:+0.0;-0.0;0} 秒";
             }
-            var earlier = new Button { Content = "-0.5s" };
+            var earlier = new Button { Content = "−0.5s", Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(6) };
             earlier.Click += (_, _) => Adjust((_controller.Engine is ISubtitleRendering r ? r.SubtitleDelay : _controller.SubtitleTrack?.Delay ?? 0) - 0.5);
-            var reset = new Button { Content = "重置" };
+            var reset = new Button { Content = "重置", Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(6) };
             reset.Click += (_, _) => Adjust(0);
-            var later = new Button { Content = "+0.5s" };
+            var later = new Button { Content = "+0.5s", Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(6) };
             later.Click += (_, _) => Adjust((_controller.Engine is ISubtitleRendering r ? r.SubtitleDelay : _controller.SubtitleTrack?.Delay ?? 0) + 0.5);
-            root.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { delayLabel, earlier, reset, later } });
+            var delayRow = new Grid { ColumnSpacing = 8 };
+            delayRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            delayRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { earlier, reset, later } };
+            Grid.SetColumn(controls, 1);
+            delayRow.Children.Add(delayLabel);
+            delayRow.Children.Add(controls);
+            root.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(10, 6, 8, 6),
+                Child = delayRow
+            });
         }
         return root;
     }
@@ -1351,13 +1439,26 @@ public sealed class PlayerWindow : Window
     private UIElement BuildQualityPopover(Flyout flyout)
     {
         var list = new StackPanel { Spacing = 2 };
+        string? previousGroup = null;
         foreach (var quality in QualityOption.All)
         {
-            list.Children.Add(PopoverOption(quality.Label, null, quality == _session.Quality, () =>
+            var (head, tail) = SplitQualityLabel(quality.Label);
+            var row = PopoverOption(
+                head,
+                quality.Bitrate is null ? "不限制码率" : null,
+                quality == _session.Quality,
+                () =>
+                {
+                    _ = _session.SelectQualityAsync(quality);
+                    flyout.Hide();
+                },
+                trailingBadge: tail);
+            if (previousGroup is not null && !string.Equals(previousGroup, head, StringComparison.OrdinalIgnoreCase))
             {
-                _ = _session.SelectQualityAsync(quality);
-                flyout.Hide();
-            }));
+                row.Margin = new Thickness(0, 7, 0, 0);
+            }
+            previousGroup = head;
+            list.Children.Add(row);
         }
         return PopoverScroll(list);
     }
@@ -1466,6 +1567,13 @@ public sealed class PlayerWindow : Window
             var row = new Grid { ColumnSpacing = 10 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var metaText = new TextBlock
+            {
+                Text = meta,
+                Style = VelaStyles.CaptionSecondary,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            if (selected) metaText.Foreground = _brushAccentLight;
             var info = new StackPanel
             {
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1473,7 +1581,7 @@ public sealed class PlayerWindow : Window
                 Children =
                 {
                     new TextBlock { Text = titleText, Style = selected ? VelaStyles.BodyStrong : VelaStyles.Body, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis },
-                    new TextBlock { Text = meta, Style = VelaStyles.CaptionSecondary, TextTrimming = TextTrimming.CharacterEllipsis }
+                    metaText
                 }
             };
             Grid.SetColumn(info, 1);
@@ -1485,11 +1593,11 @@ public sealed class PlayerWindow : Window
                 Style = VelaStyles.SubtleButton,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6),
-                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(7),
+                CornerRadius = new CornerRadius(10),
                 Content = row
             };
-            if (selected) button.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3));
+            if (selected) button.Background = _brushSelectedRowFill;
             var target = episode;
             button.Click += (_, _) =>
             {
@@ -1523,6 +1631,9 @@ public sealed class PlayerWindow : Window
             var row = new Grid { ColumnSpacing = 10 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var timeLabel = new TextBlock { Text = Clock(chapter.Start), Style = VelaStyles.CaptionSecondary };
+            Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(timeLabel, FontNumeralAlignment.Tabular);
+            if (isCurrent) timeLabel.Foreground = _brushAccentLight;
             var info = new StackPanel
             {
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1530,7 +1641,7 @@ public sealed class PlayerWindow : Window
                 Children =
                 {
                     new TextBlock { Text = name, Style = isCurrent ? VelaStyles.BodyStrong : VelaStyles.Body, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis },
-                    new TextBlock { Text = Clock(chapter.Start), Style = VelaStyles.CaptionSecondary }
+                    timeLabel
                 }
             };
             Grid.SetColumn(info, 1);
@@ -1542,11 +1653,11 @@ public sealed class PlayerWindow : Window
                 Style = VelaStyles.SubtleButton,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(6),
-                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(7),
+                CornerRadius = new CornerRadius(10),
                 Content = row
             };
-            if (isCurrent) button.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x36, 0x21, 0x96, 0xF3));
+            if (isCurrent) button.Background = _brushSelectedRowFill;
             var targetStart = chapter.Start;
             button.Click += (_, _) =>
             {
@@ -1580,10 +1691,10 @@ public sealed class PlayerWindow : Window
         return PopoverScroll(list);
     }
 
-    /// <summary>点击顶栏标题打开的节目详情 Popover：海报、标题、评分、简介与快捷切集。</summary>
+    /// <summary>点击底栏标题打开的节目详情 Popover：剧集竖版海报、标题、评分、简介与本季快捷切集。</summary>
     private UIElement BuildEpisodeInfoPopover(Flyout flyout)
     {
-        var root = new StackPanel { Spacing = 10, Width = 340, RequestedTheme = ElementTheme.Dark };
+        var root = new StackPanel { Spacing = 12, Width = 368, RequestedTheme = ElementTheme.Dark };
         if (_session.Item is not { } item)
         {
             root.Children.Add(new TextBlock { Text = _session.Title, Style = VelaStyles.BodyStrong, TextWrapping = TextWrapping.Wrap });
@@ -1596,14 +1707,14 @@ public sealed class PlayerWindow : Window
         var poster = new RemoteImage("\uE714")
         {
             Source = _session.PosterUrl(item),
-            DecodePixelWidth = 180,
-            Width = 72,
-            Height = item.Kind == MediaItemKind.Episode ? 54 : 104,
-            CornerRadius = new CornerRadius(8)
+            DecodePixelWidth = 220,
+            Width = 78,
+            Height = 114,
+            CornerRadius = new CornerRadius(10)
         };
         var meta = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        meta.Children.Add(new TextBlock { Text = _session.Title, Style = VelaStyles.BodyStrong, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
-        if (!string.IsNullOrEmpty(_session.Subtitle)) meta.Children.Add(new TextBlock { Text = _session.Subtitle, Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap });
+        meta.Children.Add(new TextBlock { Text = _session.Title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
+        if (!string.IsNullOrEmpty(_session.Subtitle)) meta.Children.Add(new TextBlock { Text = _session.Subtitle, Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap, MaxLines = 2 });
         var facts = string.Join(" · ", new[]
         {
             item.ProductionYear?.ToString(CultureInfo.InvariantCulture),
@@ -1620,9 +1731,81 @@ public sealed class PlayerWindow : Window
         {
             root.Children.Add(new ScrollViewer
             {
-                MaxHeight = 160,
+                MaxHeight = 156,
                 Content = new TextBlock { Text = item.Overview.Trim(), Style = VelaStyles.Caption, TextWrapping = TextWrapping.Wrap, LineHeight = 20, Opacity = 0.88 }
             });
+        }
+
+        if (item.Kind == MediaItemKind.Episode && _session.Episodes.Count > 1)
+        {
+            var (episodes, multiSeason) = EpisodesForPopover(item);
+            if (episodes.Count > 1)
+            {
+                var heading = item.ParentIndexNumber is { } seasonNum && !multiSeason
+                    ? $"来自 第 {seasonNum} 季"
+                    : "剧集";
+                root.Children.Add(new TextBlock { Text = heading, Style = VelaStyles.BodyStrong, Margin = new Thickness(0, 2, 0, -4) });
+                var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                foreach (var episode in episodes)
+                {
+                    var isCurrent = episode.Id == item.Id;
+                    var thumb = new RemoteImage("\uE714")
+                    {
+                        Source = _session.EpisodeImageUrl(episode),
+                        DecodePixelWidth = 260,
+                        Width = 140,
+                        Height = 79,
+                        CornerRadius = new CornerRadius(8)
+                    };
+                    var label = episode.IndexNumber is { } num ? $"{num}. {episode.Name}" : episode.Name;
+                    var cardContent = new StackPanel
+                    {
+                        Width = 140,
+                        Spacing = 4,
+                        Children =
+                        {
+                            new Border
+                            {
+                                CornerRadius = new CornerRadius(8),
+                                BorderThickness = new Thickness(isCurrent ? 1.5 : 0.75),
+                                BorderBrush = isCurrent ? _brushAccentLight : new SolidColorBrush(Windows.UI.Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                                Child = thumb
+                            },
+                            new TextBlock
+                            {
+                                Text = label,
+                                Style = isCurrent ? VelaStyles.BodyStrong : VelaStyles.Caption,
+                                Foreground = isCurrent ? _brushAccentLight : _brushWhite92,
+                                MaxLines = 1,
+                                TextTrimming = TextTrimming.CharacterEllipsis
+                            }
+                        }
+                    };
+                    var epButton = new Button
+                    {
+                        Style = VelaStyles.SubtleButton,
+                        Padding = new Thickness(3),
+                        CornerRadius = new CornerRadius(10),
+                        Background = isCurrent ? _brushSelectedRowFill : new SolidColorBrush(Colors.Transparent),
+                        Content = cardContent
+                    };
+                    var target = episode;
+                    epButton.Click += (_, _) =>
+                    {
+                        flyout.Hide();
+                        if (target.Id != item.Id) _ = _session.SwitchToAsync(target);
+                    };
+                    strip.Children.Add(epButton);
+                }
+                root.Children.Add(new ScrollViewer
+                {
+                    HorizontalScrollMode = ScrollMode.Auto,
+                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    VerticalScrollMode = ScrollMode.Disabled,
+                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                    Content = strip
+                });
+            }
         }
         return root;
     }
@@ -2078,11 +2261,15 @@ public sealed class PlayerWindow : Window
             }
         }
         Show(_hudBox, _hudText, HudText(_controller.Hud));
-        var scrubDisplay = _controller.ScrubTime is { } scrub
-            ? $"{Clock(scrub)}  {(scrub >= _controller.ScrubOrigin ? "+" : "−")}{Clock(Math.Abs(scrub - _controller.ScrubOrigin))}"
-            : engine.IsPrebufferingSeek && engine.PendingSeekPosition is { } prebufTarget
-                ? $"预缓冲 {Clock(prebufTarget)} · {Math.Round(engine.SeekPrebufferProgress * 100):0}%"
-                : _hoverPreviewTime is { } hover ? Clock(hover) : null;
+        // 底部小窗预览卡已带时间码与偏移量胶囊，避免顶部重复弹出第二份相同时间码；无预览卡或全屏预览时保留顶部提示。
+        var previewCardShowsTime = _previewBox.Visibility == Visibility.Visible && _previewMetaPanel.Visibility == Visibility.Visible;
+        var scrubDisplay = engine.IsPrebufferingSeek && engine.PendingSeekPosition is { } prebufTarget
+            ? $"预缓冲 {Clock(prebufTarget)} · {Math.Round(engine.SeekPrebufferProgress * 100):0}%"
+            : previewCardShowsTime
+                ? null
+                : _controller.ScrubTime is { } scrub
+                    ? $"{Clock(scrub)}  {(scrub >= _controller.ScrubOrigin ? "+" : "−")}{Clock(Math.Abs(scrub - _controller.ScrubOrigin))}"
+                    : _hoverPreviewTime is { } hover ? Clock(hover) : null;
         Show((Border)_scrubText.Parent, _scrubText, scrubDisplay);
 
         var segment = _controller.ActiveSkippableSegment;

@@ -46,6 +46,8 @@ internal static class VelaBrandAccent
         var darkButtonPressed = Color.FromArgb(255, 0x14, 0x5E, 0xAC);
         SetAccentBrushes(dark, darkPrimary, darkHover, darkPressed, darkButtonBg, darkButtonHover, darkButtonPressed, Colors.White, darkPrimary);
         dark["VelaProgressFillBrush"] = BrandProgressGradient();
+        dark["VelaHeroPrimaryGradientBrush"] = BrandHeroGradient(Color.FromArgb(255, 0x21, 0x96, 0xF3));
+        dark["VelaImageStrokeBrush"] = new SolidColorBrush(Color.FromArgb(0x88, 0x64, 0xB5, 0xF6));
 
         var light = new ResourceDictionary();
         // 浅色主题：以品牌深蓝 #1565C0 为主强调，白字对比度 > 5.8:1。
@@ -54,6 +56,8 @@ internal static class VelaBrandAccent
         var lightPressed = Color.FromArgb(255, 0x0D, 0x47, 0xA1);
         SetAccentBrushes(light, lightPrimary, lightHover, lightPressed, lightPrimary, lightHover, lightPressed, Colors.White, lightPrimary);
         light["VelaProgressFillBrush"] = BrandProgressGradient();
+        light["VelaHeroPrimaryGradientBrush"] = BrandHeroGradient(Color.FromArgb(255, 0x1E, 0x88, 0xE5));
+        light["VelaImageStrokeBrush"] = new SolidColorBrush(Color.FromArgb(0x8C, 0x15, 0x65, 0xC0));
 
         var dictionary = new ResourceDictionary();
         dictionary.ThemeDictionaries["Default"] = dark;
@@ -84,6 +88,18 @@ internal static class VelaBrandAccent
         target["SelectorBarItemSelectedIndicatorColor"] = new SolidColorBrush(primary);
     }
 
+    /// <summary>解析播放器深色影院层使用的强调色对（深端 / 亮端）：开启「跟随系统强调色」时取 Windows 个性化色，否则取 Vela 品牌蓝。</summary>
+    public static (Color Deep, Color Light) ResolvePlayerAccent(bool followSystemAccent)
+    {
+        if (followSystemAccent && Application.Current?.Resources is { } resources)
+        {
+            var deep = resources.TryGetValue("SystemAccentColorDark1", out var d) && d is Color dc ? dc : VelaTheme.BrandBlueLight;
+            var light = resources.TryGetValue("SystemAccentColorLight2", out var l) && l is Color lc ? lc : VelaTheme.BrandBlueDark;
+            return (deep, light);
+        }
+        return (VelaTheme.BrandBlueLight, VelaTheme.BrandBlueDark);
+    }
+
     /// <summary>品牌蓝胶囊进度条渐变（#1565C0 → #64B5F6），对齐 specs/brand-and-tokens.md §2。</summary>
     private static LinearGradientBrush BrandProgressGradient() => new()
     {
@@ -93,6 +109,17 @@ internal static class VelaBrandAccent
         {
             new GradientStop { Color = VelaTheme.BrandBlueLight, Offset = 0 },
             new GradientStop { Color = VelaTheme.BrandBlueDark, Offset = 1 }
+        }
+    };
+
+    private static LinearGradientBrush BrandHeroGradient(Color endColor) => new()
+    {
+        StartPoint = new Windows.Foundation.Point(0, 0),
+        EndPoint = new Windows.Foundation.Point(1, 1),
+        GradientStops =
+        {
+            new GradientStop { Color = VelaTheme.BrandBlueLight, Offset = 0 },
+            new GradientStop { Color = endColor, Offset = 1 }
         }
     };
 }

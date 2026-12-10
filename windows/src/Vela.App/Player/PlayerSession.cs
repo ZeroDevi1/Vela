@@ -131,8 +131,16 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>是否有服务器条目（外部地址播放时没有音轨 / 字幕 / 画质选项）。</summary>
     public bool HasServerItem => _request.ItemId is not null;
 
-    /// <summary>条目海报地址（系统「正在播放」与详情面板的缩略图）；没有图片时为 null。</summary>
-    public Uri? PosterUrl(MediaItem item) => _model.ImageUrl(item, MediaImageKind.Primary, 480);
+    /// <summary>条目海报地址（系统「正在播放」与详情面板的缩略图）：剧集优先取所属剧集海报，其余回退主图与背景图。</summary>
+    public Uri? PosterUrl(MediaItem item)
+    {
+        if (item.Kind == MediaItemKind.Episode && item.SeriesId is { Length: > 0 } seriesId && _client is { } client)
+        {
+            return client.PrimaryImageUrl(seriesId, 480);
+        }
+        return _model.ImageUrl(item, MediaImageKind.Primary, 480)
+            ?? _model.ImageUrl(item, MediaImageKind.Backdrop, 480);
+    }
 
     /// <summary>当前条目的作品 Logo 地址（剧集自动取剧集 Logo）；无 Logo 时为 null。</summary>
     public Uri? LogoUrl => Item is { } item && _client is { } client ? client.LogoUrl(item, 480) : null;

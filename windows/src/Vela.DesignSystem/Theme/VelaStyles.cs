@@ -34,6 +34,8 @@ public static class VelaStyles
     public static Style PlayerCapsuleItemButton => Get("VelaPlayerCapsuleItemButtonStyle");
     /// <summary>播放器 Fluent 2 Acrylic 轻透胶囊容器。</summary>
     public static Style PlayerCapsule => Get("VelaPlayerCapsuleStyle");
+    /// <summary>播放器锚定 Popover 的 Fluent 2 深色影院 Presenter 样式。</summary>
+    public static Style PlayerFlyoutPresenter => Get("VelaPlayerFlyoutPresenterStyle");
     /// <summary>图片 / 视频上的磨砂浮层按钮。</summary>
     public static Style OverlayButton => Get("VelaOverlayButtonStyle");
     /// <summary>影院展台与详情页品牌蓝胶囊主按钮。</summary>

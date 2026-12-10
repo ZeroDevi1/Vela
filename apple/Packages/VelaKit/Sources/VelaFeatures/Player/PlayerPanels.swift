@@ -5,7 +5,7 @@ import VelaDesignSystem
 import VelaNetwork
 import VelaPlayer
 
-/// 播放器面板（横屏 / iPad 贴右下角，iPhone 竖屏贴底，打开时隐藏控制层，点击面板外关闭；
+/// 播放器面板（横屏 / iPad 按触发位置贴左或贴右，iPhone 竖屏贴底，打开时隐藏控制层，点击面板外关闭；
 /// macOS 从触发按钮弹出 popover，控制层保持显示，见 `PlayerPanelPopover`）。
 enum PlayerPanel: String, Identifiable {
     case info, audio, subtitle, episodes, chapters
@@ -17,6 +17,14 @@ enum PlayerPanel: String, Identifiable {
     case quality
 
     var id: String { rawValue }
+
+    /// 横屏 / iPad 侧边面板贴靠边缘：左侧触发（标题块）贴左、右侧触发（工具与媒体胶囊）贴右，缩短单手操作路径。
+    var anchorsLeading: Bool {
+        switch self {
+        case .episodeInfo: true
+        case .info, .audio, .subtitle, .episodes, .chapters, .parts, .subtitleStyle, .subtitleDelay, .quality: false
+        }
+    }
 
     /// 面板标题；单集信息自带大标题，返回 nil。
     var title: String? {
@@ -46,7 +54,7 @@ struct PlayerPanelHost: View {
     #endif
     @State private var dragOffset: CGFloat = 0
 
-    /// iPhone 竖屏时面板从底部弹出、占满宽度；其余情况（横屏、iPad、Mac）贴右侧。
+    /// iPhone 竖屏时面板从底部弹出、占满宽度；其余情况（横屏、iPad、Mac）按触发位置贴左或贴右。
     private var isBottomSheet: Bool {
         #if os(iOS)
         horizontalSizeClass == .compact && verticalSizeClass == .regular
@@ -55,10 +63,14 @@ struct PlayerPanelHost: View {
         #endif
     }
 
+    private var isLeadingSide: Bool { !isBottomSheet && panel.anchorsLeading }
+
     var body: some View {
         GeometryReader { proxy in
-            // 侧边面板贴右下角：打开它的音轨 / 字幕 / 剧集按钮都在底部，手指不必移到屏幕顶部。
-            ZStack(alignment: isBottomSheet ? .bottom : .bottomTrailing) {
+            // 侧边面板贴触发侧底角：左侧标题触发的详情贴左下，右侧工具/媒体胶囊触发的面板贴右下，无需换手操作。
+            let alignment: Alignment = isBottomSheet ? .bottom : (isLeadingSide ? .bottomLeading : .bottomTrailing)
+            let paddingEdges: Edge.Set = isBottomSheet ? .all : (isLeadingSide ? [.vertical, .leading] : [.vertical, .trailing])
+            ZStack(alignment: alignment) {
                 // 面板外区域：点击关闭，同时挡住下面的手势层。
                 Color.black.opacity(0.25)
                     .contentShape(.rect)
@@ -78,25 +90,40 @@ struct PlayerPanelHost: View {
                     )
                     .offset(x: isBottomSheet ? 0 : dragOffset, y: isBottomSheet ? dragOffset : 0)
                     .gesture(dismissDrag)
-                    .padding(isBottomSheet ? .all : [.vertical, .trailing], 12)
+                    .padding(paddingEdges, 12)
             }
         }
         .foregroundStyle(.white)
-        .transition(.move(edge: isBottomSheet ? .bottom : .trailing).combined(with: .opacity))
+        .transition(.move(edge: isBottomSheet ? .bottom : (isLeadingSide ? .leading : .trailing)).combined(with: .opacity))
         .onAppear { session.controller.pinControls(true) }
         .onDisappear { session.controller.pinControls(false) }
     }
 
-    /// iOS 交互式拖拽收起：竖屏下拉、横屏右滑关闭面板，未达阈值时弹性回弹。
+    /// iOS 交互式拖拽收起：竖屏下拉、左侧面板左滑、右侧面板右滑关闭，未达阈值时弹性回弹。
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12)
             .onChanged { value in
-                let raw = isBottomSheet ? value.translation.height : value.translation.width
-                dragOffset = max(0, raw)
+                if isBottomSheet {
+                    dragOffset = max(0, value.translation.height)
+                } else if isLeadingSide {
+                    dragOffset = min(0, value.translation.width)
+                } else {
+                    dragOffset = max(0, value.translation.width)
+                }
             }
             .onEnded { value in
-                let raw = isBottomSheet ? value.translation.height : value.translation.width
-                let predicted = isBottomSheet ? value.predictedEndTranslation.height : value.predictedEndTranslation.width
+                let raw: CGFloat
+                let predicted: CGFloat
+                if isBottomSheet {
+                    raw = value.translation.height
+                    predicted = value.predictedEndTranslation.height
+                } else if isLeadingSide {
+                    raw = -value.translation.width
+                    predicted = -value.predictedEndTranslation.width
+                } else {
+                    raw = value.translation.width
+                    predicted = value.predictedEndTranslation.width
+                }
                 if raw > 72 || predicted > 140 {
                     onClose()
                 } else {
