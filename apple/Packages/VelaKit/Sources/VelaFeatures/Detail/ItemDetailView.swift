@@ -229,11 +229,7 @@ struct ItemDetailView: View {
                     iconButton("从头播放", systemImage: "arrow.counterclockwise") { playFromBeginning(target) }
                 }
                 if item.kind == .movie || item.kind == .episode {
-                    #if os(macOS)
                     DownloadButton(item: model.playbackItem, source: model.selectedSource, heroCircleStyle: true)
-                    #else
-                    DownloadButton(item: model.playbackItem, source: model.selectedSource)
-                    #endif
                 }
                 iconButton(
                     item.isPlayed ? "标记为未看" : "标记为已看",
@@ -369,7 +365,7 @@ struct ItemDetailView: View {
                 }
             }
             if item.kind == .movie || item.kind == .episode {
-                DownloadButton(item: model.playbackItem, source: model.selectedSource)
+                DownloadButton(item: model.playbackItem, source: model.selectedSource, heroCircleStyle: true, heroCircleSize: 50)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -700,7 +696,7 @@ struct ItemDetailView: View {
     }
 }
 
-/// 播放按钮：深色模式延续白底差值进度条；浅色模式使用品牌蓝渐变与双色精准裁切进度，保证任何进度下文字都锐利通透。
+/// 播放按钮：深浅模式统一品牌蓝进度渐变，深色模式下搭配深透未播底与纯白文字，保证任何进度与亮场头图下都清晰锐利。
 private struct ProgressPlayLabel: View {
     let title: String
     let progress: Double?
@@ -708,62 +704,58 @@ private struct ProgressPlayLabel: View {
 
     var body: some View {
         let fraction = min(max(progress ?? 1, 0), 1)
-        if colorScheme == .dark {
-            Label(title, systemImage: "play.fill")
-                .font(.headline)
-                .foregroundStyle(.white)
-                .blendMode(.difference)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background {
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Color.white.opacity(0.14)
-                            Color.white.frame(width: proxy.size.width * fraction)
+        let isDark = colorScheme == .dark
+        let accentGradient = LinearGradient(
+            colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        ZStack {
+            if isDark {
+                Label(title, systemImage: "play.fill")
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.94))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 15)
+                    .background {
+                        ZStack {
+                            Color.black.opacity(0.36)
+                            Color.white.opacity(0.08)
                         }
                     }
-                }
-                .compositingGroup()
-                .clipShape(.capsule)
-                .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
-                .shadow(color: .white.opacity(0.16), radius: 14, y: 4)
-                .contentShape(.capsule)
-                .accessibilityElement(children: .combine)
-        } else {
-            ZStack {
+            } else {
                 Label(title, systemImage: "play.fill")
                     .font(.headline)
                     .foregroundStyle(VelaTheme.accentDeep)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
                     .background(VelaTheme.accentDeep.opacity(0.12))
-
-                Label(title, systemImage: "play.fill")
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
-                    .background(
-                        LinearGradient(
-                            colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .mask {
-                        GeometryReader { proxy in
-                            Rectangle()
-                                .frame(width: proxy.size.width * fraction)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
             }
-            .clipShape(.capsule)
-            .overlay(Capsule().strokeBorder(VelaTheme.accentDeep.opacity(0.24), lineWidth: 0.75))
-            .shadow(color: VelaTheme.accentDeep.opacity(0.24), radius: 12, y: 4)
-            .contentShape(.capsule)
-            .accessibilityElement(children: .combine)
+
+            Label(title, systemImage: "play.fill")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(accentGradient)
+                .mask {
+                    GeometryReader { proxy in
+                        Rectangle()
+                            .frame(width: proxy.size.width * fraction)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
         }
+        .clipShape(.capsule)
+        .overlay(
+            Capsule().strokeBorder(
+                isDark ? .white.opacity(0.22) : VelaTheme.accentDeep.opacity(0.24),
+                lineWidth: 0.75
+            )
+        )
+        .shadow(color: VelaTheme.accentDeep.opacity(isDark ? 0.28 : 0.24), radius: 12, y: 4)
+        .contentShape(.capsule)
+        .accessibilityElement(children: .combine)
     }
 }
 

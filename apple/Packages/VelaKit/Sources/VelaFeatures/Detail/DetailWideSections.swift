@@ -244,9 +244,7 @@ struct WideDetailHero<Actions: View>: View {
     }
 }
 
-/// 宽屏头图右侧的主播放按钮：
-/// - macOS：与 iPad 对齐的 60pt 全高双层进度填充按钮（已播部分品牌蓝渐变，未播部分通透玻璃底，居中播放图标与文案）；
-/// - iPad：延续深色白底差值 / 浅色品牌蓝双色裁切风格。
+/// 宽屏头图右侧的主播放按钮（macOS 与 iPad 统一品牌蓝进度 + 深透玻璃未播底 + 纯白文字，避免亮色头图发飘或文字劈色）。
 struct WidePlayButtonLabel: View {
     let title: String
     let subtitle: String?
@@ -257,33 +255,47 @@ struct WidePlayButtonLabel: View {
     #endif
 
     var body: some View {
-        #if os(macOS)
-        macBody
-        #else
-        iosBody
-        #endif
-    }
-
-    #if os(macOS)
-    private var macBody: some View {
         let fraction = min(max(progress ?? 1, 0), 1)
+        #if os(macOS)
+        let buttonHeight: CGFloat = 60
+        let isHovering = hovering
+        let isDarkHero = true
+        #else
+        let buttonHeight: CGFloat = 64
+        let isHovering = false
+        let isDarkHero = colorScheme == .dark
+        #endif
         let accentGradient = LinearGradient(
             colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
             startPoint: .leading,
             endPoint: .trailing
         )
-        return ZStack {
-            labelContent
-                .foregroundStyle(.white.opacity(0.92))
-                .frame(maxWidth: .infinity)
-                .frame(height: 60)
-                .background(Color.white.opacity(hovering ? 0.24 : 0.18))
+
+        ZStack {
+            if isDarkHero {
+                labelContent
+                    .foregroundStyle(.white.opacity(0.94))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: buttonHeight)
+                    .background {
+                        ZStack {
+                            Color.black.opacity(0.36)
+                            Color.white.opacity(isHovering ? 0.14 : 0.08)
+                        }
+                    }
+            } else {
+                labelContent
+                    .foregroundStyle(VelaTheme.accentDeep)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: buttonHeight)
+                    .background(VelaTheme.accentDeep.opacity(0.12))
+            }
 
             labelContent
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 60)
-                .background { accentGradient.opacity(hovering ? 1.0 : 0.94) }
+                .frame(height: buttonHeight)
+                .background { accentGradient.opacity(isHovering ? 1.0 : 0.96) }
                 .mask {
                     GeometryReader { proxy in
                         Rectangle()
@@ -295,79 +307,20 @@ struct WidePlayButtonLabel: View {
         .clipShape(.rect(cornerRadius: 18, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(.white.opacity(hovering ? 0.34 : 0.22), lineWidth: 0.75)
+                .strokeBorder(
+                    isDarkHero
+                        ? .white.opacity(isHovering ? 0.34 : 0.22)
+                        : VelaTheme.accentDeep.opacity(0.24),
+                    lineWidth: 0.75
+                )
         )
-        .shadow(color: VelaTheme.accentDeep.opacity(0.28), radius: 14, y: 5)
+        .shadow(color: VelaTheme.accentDeep.opacity(isDarkHero ? 0.28 : 0.22), radius: 14, y: 5)
         .contentShape(.rect(cornerRadius: 18, style: .continuous))
+        #if os(macOS)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.14), value: hovering)
+        #endif
         .accessibilityElement(children: .combine)
-    }
-    #endif
-
-    private var iosBody: some View {
-        let fraction = min(max(progress ?? 1, 0), 1)
-        return Group {
-            if colorScheme == .dark {
-                labelContent
-                    .foregroundStyle(.white)
-                    .blendMode(.difference)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 64)
-                    .background {
-                        GeometryReader { proxy in
-                            ZStack(alignment: .leading) {
-                                Color.white.opacity(0.18)
-                                Color.white.frame(width: proxy.size.width * fraction)
-                            }
-                        }
-                    }
-                    .compositingGroup()
-                    .clipShape(.rect(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .strokeBorder(.white.opacity(0.28), lineWidth: 0.75)
-                    )
-                    .shadow(color: .white.opacity(0.14), radius: 14, y: 4)
-                    .contentShape(.rect(cornerRadius: 18, style: .continuous))
-                    .accessibilityElement(children: .combine)
-            } else {
-                ZStack {
-                    labelContent
-                        .foregroundStyle(VelaTheme.accentDeep)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 64)
-                        .background(VelaTheme.accentDeep.opacity(0.12))
-
-                    labelContent
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 64)
-                        .background(
-                            LinearGradient(
-                                colors: [VelaTheme.accentDeep, Color(red: 0x1E / 255, green: 0x7E / 255, blue: 0xE6 / 255)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .mask {
-                            GeometryReader { proxy in
-                                Rectangle()
-                                    .frame(width: proxy.size.width * fraction)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                }
-                .clipShape(.rect(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(VelaTheme.accentDeep.opacity(0.24), lineWidth: 0.75)
-                )
-                .shadow(color: VelaTheme.accentDeep.opacity(0.24), radius: 14, y: 5)
-                .contentShape(.rect(cornerRadius: 18, style: .continuous))
-                .accessibilityElement(children: .combine)
-            }
-        }
     }
 
     private var labelContent: some View {
@@ -816,13 +769,13 @@ struct WideSourceSection: View {
                                 #endif
                                 .background(
                                     isSelected
-                                        ? (colorScheme == .light ? VelaTheme.accent : Color.white.opacity(0.2))
+                                        ? (colorScheme == .light ? VelaTheme.accent : VelaTheme.accent.opacity(0.22))
                                         : Color.primary.opacity(0.06),
                                     in: .capsule
                                 )
                                 .foregroundStyle(
                                     isSelected
-                                        ? (colorScheme == .light ? Color.white : Color.primary)
+                                        ? (colorScheme == .light ? Color.white : VelaTheme.accentLight)
                                         : Color.secondary
                                 )
                                 .contentShape(.capsule)
@@ -1059,17 +1012,24 @@ private struct SourceCard: View {
         }
         .padding(VelaTheme.Spacing.l)
         .frame(width: 300, alignment: .leading)
-        .background(
-            colorScheme == .light ? Color.primary.opacity(0.055) : Color.white.opacity(0.08),
-            in: .rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
-        )
+        .background {
+            let baseFill = colorScheme == .light ? Color.primary.opacity(0.055) : Color.white.opacity(0.06)
+            RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+                .fill(baseFill)
+                .overlay {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
+                            .fill(VelaTheme.accent.opacity(colorScheme == .light ? 0.08 : 0.14))
+                    }
+                }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: VelaTheme.Radius.panel, style: .continuous)
                 .strokeBorder(
                     isSelected
-                        ? (colorScheme == .light ? VelaTheme.accent : Color.white.opacity(0.6))
+                        ? VelaTheme.accent.opacity(colorScheme == .light ? 0.85 : 0.90)
                         : Color.primary.opacity(0.10),
-                    lineWidth: isSelected ? 1.5 : 0.75
+                    lineWidth: isSelected ? 1.4 : 0.75
                 )
         )
         .contentShape(.rect(cornerRadius: VelaTheme.Radius.panel, style: .continuous))
