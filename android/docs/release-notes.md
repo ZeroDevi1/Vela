@@ -4,6 +4,16 @@
 
 写法对齐已发布的 `Vela v1.0.0`：一句简介、若干要点、结尾提示选架构。不要写 commit / PR changelog。
 
+## 1.3.56
+
+重做 Android 播放器选单为 MD3 Expressive 影院暗底分组样式，规避 Android 端播放 MKV 触发系统解复用器持续发热问题，并修复 Apple 端关闭视频后退桌面误入画中画的问题，同步 Android 与 Apple 版本号至 `1.3.56`。
+
+- Android 播放器音轨、字幕、串流画质、音频转码与 VR 排布面板全面升级为 MD3 Expressive Grouped List 样式，采用影院深暗底板、顶部拖拽把手、下滑手势关闭、品牌蓝选中徽标与弹簧圆角形变，并将画质档位的分辨率与码率分列展示
+- 修复 Android 端播放 MKV 时因系统 `MediaExtractor` 解析异常导致 `media.extractor` 守护进程持续高负载发热（即使退出应用仍不停止）的问题：在索引定位与关键帧抽帧路径中通过容器元数据与 EBML 魔数双层拦截 Matroska 容器，同时保留后台磁盘预取能力
+- 修复 iPhone / iPad 关闭视频后返回桌面仍会自动进入画中画（PiP）的问题：退出播放或切换内核时显式关闭自动画中画并解绑图层与内容源（覆盖 KSPlayer、AVPlayer 与带字幕画中画源），并阻断退场动画期间重建渲染宿主的竞态，同时补齐 macOS 小窗全屏退出的清理保护
+
+请根据设备架构选择对应 APK。
+
 ## 1.3.55
 
 统一五端（Windows / macOS / iPad / iPhone / Android）播放器视觉语言，补齐 Android 独立剧集抽屉并接入系统温控降载，同步三端版本号至 `1.3.55`。
