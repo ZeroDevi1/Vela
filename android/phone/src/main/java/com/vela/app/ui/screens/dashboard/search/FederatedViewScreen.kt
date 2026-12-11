@@ -41,7 +41,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.vela.app.ui.components.common.VelaModalBottomSheet
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -294,7 +295,7 @@ private fun FederatedHomeContent(
     val groups = remember(items) { items.groupBy { it.serverId }.values.toList() }
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = navigationBarBottomPadding(24.dp)),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
@@ -448,7 +449,7 @@ private fun FederatedServerFilterSheet(
     onIncludedChange: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -469,7 +470,7 @@ private fun FederatedServerFilterSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp, bottom = 12.dp)
             )
-            LazyColumn(contentPadding = PaddingValues(bottom = 28.dp)) {
+            LazyColumn(contentPadding = PaddingValues(bottom = navigationBarBottomPadding(28.dp))) {
                 items(servers, key = { it.id }) { server ->
                     Row(
                         modifier = Modifier

@@ -2,14 +2,15 @@ package com.vela.app.ui.screens.cast
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import com.vela.app.cast.CastPlaybackState
 import com.vela.shared.util.image.imageTagFor
 import com.vela.data.model.BaseItemDto
@@ -59,7 +60,7 @@ internal fun CastPlayback(
         selectedStreamIndex = selectedSubtitleStreamIndex,
         options = subtitleTrackOptions
     )
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = Color(0xFF0E131A),
@@ -91,7 +92,7 @@ internal fun CastPlayback(
             },
             isTrackSelectionUpdating = isTrackSelectionUpdating
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.navigationBarsPadding().height(12.dp))
     }
 }
 

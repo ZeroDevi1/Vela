@@ -13,6 +13,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.data.model.BaseItemDto
 import com.vela.data.api.MoviePilotException
 import com.vela.data.repository.*
@@ -92,10 +94,26 @@ fun TraktConnectionCard(onLibrary: (BaseItemDto) -> Unit) {
         if (state.loggedIn || state.code != null) TextButton(onClick = vm::logout) { Text(stringResource(R.string.catalog_logout)) }
     } }
     if (showHistory) {
-        androidx.compose.ui.window.Dialog(onDismissRequest = { showHistory = false }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showHistory = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            ApplyDialogEdgeToEdgeWindow()
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 CatalogNavigationHost(onLibrary) { openCatalog ->
-                    LazyColumn(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().statusBarsPadding(),
+                        contentPadding = PaddingValues(
+                            start = 20.dp,
+                            top = 20.dp,
+                            end = 20.dp,
+                            bottom = navigationBarBottomPadding(20.dp)
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         item { TextButton(onClick = { showHistory = false }) { Text(stringResource(R.string.catalog_back)) }; Text(stringResource(R.string.catalog_trakt_readonly)) }
                         items(state.history) { entry -> Card(onClick = { openCatalog(entry.title) }, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) { Text(entry.title.displayTitle); Text(stringResource(when (entry.state) { "watched" -> R.string.catalog_status_watched; "watching" -> R.string.catalog_trakt_watching; else -> R.string.catalog_status_paused }) + (entry.progress?.let { " · %.1f%%".format(it) } ?: "")); entry.date?.let { Text(it) } }

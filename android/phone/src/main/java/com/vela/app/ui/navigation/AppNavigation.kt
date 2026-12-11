@@ -30,6 +30,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.vela.app.ui.components.privacy.ServerPrivacyGate
+import com.vela.shared.ui.components.common.excludeBottom
 import com.vela.app.ui.player.findActivity
 import com.vela.app.ui.screens.dashboard.DashboardContainer
 import com.vela.app.ui.screens.dashboard.home.CachedData
@@ -1160,11 +1161,12 @@ private fun ExploreSubPageScaffold(
             )
         }
     ) { innerPadding ->
+        val contentPadding = innerPadding.excludeBottom()
         content(
             Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
+                .padding(contentPadding)
+                .consumeWindowInsets(contentPadding)
         )
     }
 }

@@ -35,10 +35,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -118,7 +118,7 @@ internal fun DetailOverflowSheet(
         ?: item.productionYear?.toString()
 
     val scheme = MaterialTheme.colorScheme
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = scheme.surfaceContainerLow,
@@ -128,8 +128,8 @@ internal fun DetailOverflowSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
         ) {
             Row(

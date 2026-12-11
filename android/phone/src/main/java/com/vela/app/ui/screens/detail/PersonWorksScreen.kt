@@ -39,7 +39,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -412,7 +412,7 @@ private fun PersonWorksFilterSheet(
     var typeMenu by remember { mutableStateOf(false) }
     var yearMenu by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = scheme.surfaceContainerLow,

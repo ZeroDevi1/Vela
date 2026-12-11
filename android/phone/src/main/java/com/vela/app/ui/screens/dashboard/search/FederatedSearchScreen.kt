@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.vela.app.ui.components.common.VelaModalBottomSheet
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.CatalogTitle
 import com.vela.data.model.SearchMediaType
@@ -72,7 +74,10 @@ fun FederatedSearchScreen(
             items(SearchMediaType.entries) { type -> FilterChip(type in state.selectedTypes, { vm.toggleType(type) }, label = { Text(stringResource(when(type) { SearchMediaType.MOVIE -> R.string.catalog_movies; SearchMediaType.SERIES -> R.string.catalog_series; SearchMediaType.EPISODE -> R.string.catalog_episodes })) }) }
         }
         if (state.isSearching) LinearProgressIndicator(Modifier.fillMaxWidth())
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 12.dp, bottom = navigationBarBottomPadding(12.dp))
+        ) {
             state.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             items(state.failures) { failure -> Row { Text("${failure.serverName}: ${failure.message}", Modifier.weight(1f), color = MaterialTheme.colorScheme.error); TextButton(onClick = vm::submitSearch) { Text(stringResource(R.string.catalog_retry)) } } }
             if (state.selectedSources.isEmpty()) item { Text(stringResource(R.string.catalog_select_source)) }
@@ -108,8 +113,8 @@ fun FederatedSearchScreen(
     }, confirmButton = { TextButton(onClick = { scope.launch {
         catalogResult { CatalogRepository().search(title.title) }.fold(onSuccess = { candidates = it }, onFailure = { resolutionError = it.message })
     } }) { Text(stringResource(R.string.catalog_find_title)) } }, dismissButton = { TextButton(onClick = { uri.openUri("https://movie.douban.com/subject/${title.id}/") }) { Text(stringResource(R.string.catalog_source_detail)) } }) }
-    if (showSources) ModalBottomSheet(onDismissRequest = { showSources = false }) {
-        Column(Modifier.padding(20.dp)) {
+    if (showSources) VelaModalBottomSheet(onDismissRequest = { showSources = false }) {
+        Column(Modifier.navigationBarsPadding().padding(20.dp)) {
             Text(stringResource(R.string.catalog_source_title), style = MaterialTheme.typography.titleLarge)
             Row {
                 TextButton(onClick = { vm.selectSources(sources.map { it.first }.toSet()) }) { Text(stringResource(R.string.catalog_all)) }

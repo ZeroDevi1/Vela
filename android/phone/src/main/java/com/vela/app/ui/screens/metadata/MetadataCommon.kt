@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,11 +19,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.produceState
@@ -99,10 +98,11 @@ internal fun MetadataSheetScaffold(
         skipPartiallyExpanded = true,
         confirmValueChange = { it != SheetValue.Hidden || dismissAllowed }
     )
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        sheetGesturesEnabled = canDismiss,
+        // 编辑面板占屏 94% 且顶部已有明确的关闭/返回按钮，禁用整板拖拽避免与内部长列表滚动冲突和弹簧回弹。
+        sheetGesturesEnabled = false,
         properties = ModalBottomSheetProperties(
             shouldDismissOnBackPress = onSystemBack == null,
             shouldDismissOnClickOutside = canDismiss
@@ -115,7 +115,6 @@ internal fun MetadataSheetScaffold(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.94f)
-                .navigationBarsPadding()
                 .imePadding()
         ) {
             Row(

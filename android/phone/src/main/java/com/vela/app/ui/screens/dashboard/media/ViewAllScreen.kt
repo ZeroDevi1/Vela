@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Check
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import com.vela.app.ui.screens.dashboard.home.ImageLoader
 import com.vela.app.ui.screens.dashboard.home.ImagePreloader
 import androidx.compose.foundation.horizontalScroll
@@ -1051,7 +1052,7 @@ private fun SortBottomSheet(
     val isTablet = isTabletLayout(screenWidthDp)
     val scheme = MaterialTheme.colorScheme
 
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = scheme.surfaceContainerLow,
@@ -1067,9 +1068,9 @@ private fun SortBottomSheet(
                     else it 
                 }
                 .heightIn(max = if (isTablet) 700.dp else 560.dp)
-                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp)
-                .windowInsetsPadding(WindowInsets.navigationBars)
                 .verticalScroll(rememberScrollState())
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp)
         ) {
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -1387,7 +1388,7 @@ private fun LibraryStyleSheet(
         LibraryImageStyle.BACKDROP to R.string.library_style_backdrop,
         LibraryImageStyle.BANNER to R.string.library_style_banner
     )
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = scheme.surfaceContainerLow,
@@ -1398,8 +1399,8 @@ private fun LibraryStyleSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp)
                 .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(start = 24.dp, end = 24.dp, bottom = 32.dp)
         ) {
             Text(
                 text = stringResource(R.string.library_style_title),

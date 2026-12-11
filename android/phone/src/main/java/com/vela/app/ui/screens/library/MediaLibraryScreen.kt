@@ -1,5 +1,6 @@
 package com.vela.app.ui.screens.library
 
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import com.vela.shared.ui.components.common.bottomContentPadding
 import com.vela.shared.ui.components.common.excludeBottom
 import android.content.Context
@@ -450,7 +451,7 @@ internal fun LibraryBrowser(
         }
     }
     actionItem?.takeIf { playlistName == null }?.let { item ->
-        ModalBottomSheet(onDismissRequest = { actionItem = null }) {
+        VelaModalBottomSheet(onDismissRequest = { actionItem = null }) {
             ListItem(headlineContent = { Text(item.name.orEmpty(), style = MaterialTheme.typography.titleLarge) },
                 supportingContent = { Text(item.librarySubtitle()) }, leadingContent = { LibraryArtwork(session, item, Modifier.size(56.dp)) })
             ListItem(headlineContent = { Text(if (item.isBookItem()) "查看书籍 / 继续阅读" else if (item.isAudioItem()) "立即播放" else "打开") },
@@ -464,7 +465,7 @@ internal fun LibraryBrowser(
                 } })
             if (item.isAudioItem()) ListItem(headlineContent = { Text("新建歌单并添加") },
                 leadingContent = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) }, modifier = Modifier.clickable { playlistName = "" })
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.navigationBarsPadding().height(24.dp))
         }
     }
     playlistName?.let { name -> AlertDialog(onDismissRequest = { playlistName = null }, title = { Text("新建歌单") }, text = {
@@ -561,7 +562,11 @@ internal fun BaseItemDto.librarySubtitle(): String = when {
     BackHandler { if (reading) reading = false else onBack() }
     if (reading) { BookReadingRoute(session, book, { reading = false }, onRead); return }
     Scaffold(topBar = { TopAppBar(title = { Text("书籍详情") }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回书库") } }) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding.excludeBottom()),
+            contentPadding = PaddingValues(start = 20.dp, top = 20.dp, end = 20.dp, bottom = padding.calculateBottomPadding() + 20.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
             item {
                 Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.extraLarge)
                     .background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.surfaceContainerLow)))

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -92,6 +93,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.vela.app.ui.components.common.ImageViewer
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.ItemImageInfo
 import com.vela.data.model.RemoteImageInfo
@@ -391,7 +393,12 @@ fun ImageManagerSheet(
                     )
                 }
             }
-            SnackbarHost(snackbar, modifier = Modifier.align(Alignment.BottomCenter))
+            SnackbarHost(
+                snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+            )
         }
     }
 
@@ -662,7 +669,11 @@ private fun CurrentImagesPage(
 
     LazyVerticalGrid(
         columns = GridCells.Adaptive(if (landscape) 180.dp else 150.dp),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 88.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            bottom = navigationBarBottomPadding(88.dp)
+        ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
@@ -1261,7 +1272,7 @@ private fun RemoteImagesPage(
                         start = 16.dp,
                         end = 16.dp,
                         top = 8.dp,
-                        bottom = if (batchMode) 128.dp else 88.dp
+                        bottom = navigationBarBottomPadding(if (batchMode) 128.dp else 88.dp)
                     ),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1337,6 +1348,7 @@ private fun RemoteImagesPage(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {

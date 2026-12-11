@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
 import com.vela.data.model.SeerrRequestDestination
 import com.vela.data.model.SeerrRequestOptions
 import com.vela.data.model.SeerrRequestProfile
@@ -116,8 +117,12 @@ internal fun SeerrRequestDialog(
     val scheme = MaterialTheme.colorScheme
     Dialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        ApplyDialogEdgeToEdgeWindow()
         Surface(
             modifier = Modifier
                 .widthIn(max = 960.dp)

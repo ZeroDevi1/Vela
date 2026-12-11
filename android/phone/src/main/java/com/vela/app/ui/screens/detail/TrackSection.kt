@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
 import com.vela.data.model.MediaStream
 import com.vela.player.core.TrackDetails
 import com.vela.player.core.mediaStreamDisplayTitles
@@ -329,8 +330,12 @@ internal fun OptionSelectorRow(
     if (showDialog) {
         Dialog(
             onDismissRequest = { showDialog = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
+            ApplyDialogEdgeToEdgeWindow()
             Surface(
                 modifier = Modifier.fillMaxWidth(0.92f).widthIn(max = 420.dp),
                 shape = RoundedCornerShape(24.dp),

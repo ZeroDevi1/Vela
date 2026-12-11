@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,7 +21,8 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.vela.app.ui.components.common.VelaModalBottomSheet
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -56,7 +56,7 @@ internal fun PlayerPlaylistSheet(
     onDismiss: () -> Unit,
     onItemSelected: (String) -> Unit
 ) {
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -67,9 +67,12 @@ internal fun PlayerPlaylistSheet(
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)
         )
         LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.navigationBarsPadding()
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                bottom = navigationBarBottomPadding(24.dp)
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(items, key = { index, item -> item.id ?: "part:$index" }) { index, item ->
                 PlaylistRow(

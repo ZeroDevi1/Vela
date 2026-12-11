@@ -38,6 +38,7 @@ import com.vela.data.network.ServerTrust
 import com.vela.data.peach.PeachCredential
 import com.vela.data.peach.PeachRepository
 import com.vela.data.peach.PeachWebEntry
+import com.vela.shared.ui.components.common.excludeBottom
 import com.vela.shared.R
 
 /**
@@ -78,7 +79,7 @@ fun PeachWebScreen(path: String, onBack: () -> Unit) {
             )
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(padding.excludeBottom()), contentAlignment = Alignment.Center) {
             val current = entry
             when {
                 error != null -> Text(error.orEmpty(), color = scheme.onSurface)

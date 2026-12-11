@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.ExternalIdInfo
 import com.vela.data.model.RemoteSearchInfo
@@ -164,7 +165,11 @@ fun IdentifyMetadataSheet(
         canDismiss = !applying
     ) {
         LazyColumn(
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                bottom = navigationBarBottomPadding(24.dp)
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize()
         ) {

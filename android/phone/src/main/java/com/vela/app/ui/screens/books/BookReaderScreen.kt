@@ -26,6 +26,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
+import com.vela.app.ui.components.common.navigationBarBottomPadding
+import com.vela.shared.ui.components.common.excludeBottom
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +104,7 @@ internal fun BookReaderScreen(file: File?, format: String, title: String, progre
         if (book != null) prefs.edit().putInt("$progressKey.page", page).putFloat("$progressKey.font", fontSize).putBoolean("$progressKey.night", night).apply()
     }
     Scaffold(
+        containerColor = background,
         topBar = { if (controls) TopAppBar(title = { Text(title, maxLines = 1) }, navigationIcon = {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回书库") }
         }, actions = { TextButton(onClick = { settings = true }) { Text("设置") } }) },
@@ -124,7 +127,8 @@ internal fun BookReaderScreen(file: File?, format: String, title: String, progre
             }
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).background(background)) {
+        val contentPadding = if (controls) padding else padding.excludeBottom()
+        Box(Modifier.fillMaxSize().background(background).padding(contentPadding)) {
             val current = book
             when {
                 error != null -> Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -144,7 +148,21 @@ internal fun BookReaderScreen(file: File?, format: String, title: String, progre
                         "txt" -> {
                             val scroll = rememberScrollState(prefs.getInt("$progressKey.scroll.$page", 0))
                             LaunchedEffect(scroll.value) { prefs.edit().putInt("$progressKey.scroll.$page", scroll.value).apply() }
-                            Text(current.textPages[page], Modifier.fillMaxSize().verticalScroll(scroll).padding(24.dp), color = foreground, fontSize = fontSize.sp, lineHeight = (fontSize * 1.75f).sp)
+                            Text(
+                                current.textPages[page],
+                                Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scroll)
+                                    .padding(
+                                        start = 24.dp,
+                                        top = 24.dp,
+                                        end = 24.dp,
+                                        bottom = if (controls) 24.dp else navigationBarBottomPadding(64.dp)
+                                    ),
+                                color = foreground,
+                                fontSize = fontSize.sp,
+                                lineHeight = (fontSize * 1.75f).sp
+                            )
                         }
                         else -> Unit
                     }

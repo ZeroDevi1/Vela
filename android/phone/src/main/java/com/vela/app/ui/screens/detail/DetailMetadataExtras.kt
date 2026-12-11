@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
 import com.vela.app.ui.components.common.ImageViewer
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.ChapterInfo
@@ -327,8 +328,12 @@ private fun TrackOptionDialog(
     val scheme = MaterialTheme.colorScheme
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        ApplyDialogEdgeToEdgeWindow()
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)

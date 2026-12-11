@@ -23,6 +23,7 @@ import coil3.compose.AsyncImage
 import com.vela.data.model.*
 import com.vela.data.repository.*
 import com.vela.app.ui.activity.PlayerActivity
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.app.ui.screens.dashboard.search.FederatedSessionNavigator
 import com.vela.shared.R
 import kotlinx.coroutines.launch
@@ -69,7 +70,16 @@ fun CalendarScreen(onLibrary: (BaseItemDto) -> Unit, onCatalog: (CatalogTitle) -
         lib.pending.isNotEmpty() || (record.type == "movie" && lib.resources.any { it.item.userData?.played == false } && lib.resources.none { it.item.userData?.played == true })
     } == true }
     val rows = if (tab == 2) pendingRecords else filtered
-    LazyColumn(modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyColumn(
+        modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            top = 20.dp,
+            end = 20.dp,
+            bottom = navigationBarBottomPadding(20.dp)
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         item { Text(stringResource(R.string.sub_heading), style = MaterialTheme.typography.headlineLarge)
             Row {
                 TextButton(onClick = onConnections) { Text(stringResource(R.string.sub_connections)) }

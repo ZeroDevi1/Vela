@@ -66,6 +66,7 @@ internal fun ImageViewer(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        ApplyDialogEdgeToEdgeWindow(lightNavigationBars = false)
         Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             HorizontalPager(
                 state = pager,

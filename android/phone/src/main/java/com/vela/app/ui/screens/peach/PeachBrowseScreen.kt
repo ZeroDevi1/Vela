@@ -32,7 +32,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.layout.navigationBarsPadding
+import com.vela.app.ui.components.common.VelaModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
@@ -363,13 +364,14 @@ internal fun PeachItemsPage(
         peachPagerFooter(pager, R.string.peach_empty)
     }
     if (showFilters) {
-        ModalBottomSheet(onDismissRequest = { showFilters = false }) {
+        VelaModalBottomSheet(onDismissRequest = { showFilters = false }) {
             val facets = rememberPeachLoad { facets(query.filterNot { it.first == "sort" }) }
             Column(
                 Modifier
-                    .padding(16.dp)
                     .heightIn(max = 560.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 when (val value = facets.value) {

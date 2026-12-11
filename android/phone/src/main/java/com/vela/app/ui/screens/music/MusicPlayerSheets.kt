@@ -19,6 +19,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.util.UnstableApi
+import com.vela.app.ui.components.common.VelaModalBottomSheet
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.app.ui.screens.library.LibraryArtwork
 import com.vela.app.ui.screens.library.librarySubtitle
 import com.vela.shared.R
@@ -30,7 +32,7 @@ internal fun PlayerQueueSheet(state: MusicState, onDismiss: () -> Unit, onStop: 
     val list = rememberLazyListState(initialFirstVisibleItemIndex = (state.index - 1).coerceAtLeast(0))
     val colors = MaterialTheme.colorScheme
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = landscape),
         containerColor = colors.surfaceContainerLow
@@ -49,7 +51,7 @@ internal fun PlayerQueueSheet(state: MusicState, onDismiss: () -> Unit, onStop: 
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = navigationBarBottomPadding(16.dp)),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             itemsIndexed(state.queue) { index, track ->
@@ -81,13 +83,17 @@ internal fun PlayerQueueSheet(state: MusicState, onDismiss: () -> Unit, onStop: 
 @Composable
 internal fun PlayerOptionsSheet(state: MusicState, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(
+    VelaModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surfaceContainerLow
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(stringResource(R.string.player_settings_title), style = MaterialTheme.typography.titleLarge)

@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import com.vela.data.model.*
 import com.vela.data.repository.*
 import com.vela.shared.R
@@ -66,8 +67,13 @@ internal fun CatalogBrowseScreen(shelf: CatalogShelf, back: () -> Unit, open: (C
         if (shelf in setOf(CatalogShelf.TOP_MOVIES, CatalogShelf.TOP_TV, CatalogShelf.RECENT_TOP, CatalogShelf.CLASSICS, CatalogShelf.ANIMATION_TOP) || state.filter.sort == "vote_average.desc")
             Text(stringResource(R.string.feed_top_hint), style = MaterialTheme.typography.bodySmall)
         if (shelf in setOf(CatalogShelf.AIRING_TODAY, CatalogShelf.ON_AIR)) Text(stringResource(R.string.feed_schedule_hint), style = MaterialTheme.typography.bodySmall)
-        LazyVerticalGrid(columns = GridCells.Adaptive(132.dp), state = grid, contentPadding = PaddingValues(vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(132.dp),
+            state = grid,
+            contentPadding = PaddingValues(top = 16.dp, bottom = navigationBarBottomPadding(16.dp)),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             items(state.titles, key = { it.key }) { title ->
                 Card(onClick = { open(title) }) {
                     AsyncImage(title.posterUrl, title.displayTitle, Modifier.fillMaxWidth().aspectRatio(2f / 3), contentScale = ContentScale.Crop)

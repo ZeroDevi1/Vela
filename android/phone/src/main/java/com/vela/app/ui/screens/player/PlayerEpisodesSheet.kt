@@ -37,7 +37,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import com.vela.app.ui.components.common.VelaModalBottomSheet
+import com.vela.app.ui.components.common.navigationBarBottomPadding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -105,7 +106,7 @@ internal fun PlayerEpisodesSheet(
 
     val colorScheme = MaterialTheme.colorScheme
     if (isPortrait) {
-        ModalBottomSheet(
+        VelaModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colorScheme.surfaceContainerLow,
@@ -117,12 +118,12 @@ internal fun PlayerEpisodesSheet(
                 currentItemId = currentItemId,
                 mediaRepository = mediaRepository,
                 showCloseButton = false,
+                immersiveBottomInset = true,
                 onDismiss = onDismiss,
                 onEpisodeSelected = onEpisodeSelected,
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.66f)
-                    .navigationBarsPadding()
             )
         }
     } else {
@@ -176,6 +177,7 @@ private fun EpisodesPanelContent(
     currentItemId: String?,
     mediaRepository: MediaRepository,
     showCloseButton: Boolean,
+    immersiveBottomInset: Boolean = false,
     onDismiss: () -> Unit,
     onEpisodeSelected: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -239,7 +241,11 @@ private fun EpisodesPanelContent(
         } else {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 18.dp),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    bottom = if (immersiveBottomInset) navigationBarBottomPadding(18.dp) else 18.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier
                     .fillMaxWidth()
