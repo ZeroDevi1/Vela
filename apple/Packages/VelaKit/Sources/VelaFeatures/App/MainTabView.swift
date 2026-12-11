@@ -31,6 +31,8 @@ struct MainTabView: View {
     @State private var histories: [AppTab: NavigationHistory] = Dictionary(
         uniqueKeysWithValues: [AppTab.home, .media, .favorites, .settings, .discover, .subscriptions, .search].map { ($0, NavigationHistory()) }
     )
+    /// 窗口级首页数据模型：macOS 切换标签重建视图时保留已加载的轮播海报，避免切回首页自动重抽。
+    @State private var homeModel = HomeModel()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #else
@@ -143,7 +145,7 @@ struct MainTabView: View {
     @ViewBuilder
     private func pageContent(_ tab: AppTab) -> some View {
         switch tab {
-        case .home: PrivacyGate { HomeView() }.measuresVelaLayout()
+        case .home: PrivacyGate { HomeView(model: homeModel) }.measuresVelaLayout()
         case .media: PrivacyGate { MyMediaView() }.measuresVelaLayout()
         case .favorites: PrivacyGate { FavoritesView() }.measuresVelaLayout()
         case .discover: DiscoverView().measuresVelaLayout()

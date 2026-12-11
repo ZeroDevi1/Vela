@@ -138,8 +138,17 @@ private val DefaultSingleImageTypes = listOf(
 private val RemoteImageType.isMultiImage: Boolean
     get() = this == RemoteImageType.Backdrop || this == RemoteImageType.Screenshot
 
-/** 面板内的二级页：远程搜索图片，可自由切换所有支持的图片类型。 */
-private data class RemoteBrowse(val initial: RemoteImageType)
+/** 面板内的二级页：远程搜索图片，可自由切换所有支持的图片类型并直接进入批量下载模式。 */
+private data class RemoteBrowse(val initial: RemoteImageType, val startBatchMode: Boolean = false)
+
+/** 跨图片类型批量下载的待下载项。 */
+private data class BatchImageTarget(
+    val type: RemoteImageType,
+    val image: RemoteImageInfo,
+    val url: String
+) {
+    val key: String get() = "${type.apiValue}|$url"
+}
 
 /** 调整多图（背景/截图等）顺序时的对话框状态。 */
 private data class PendingReorder(
@@ -241,9 +250,8 @@ fun ImageManagerSheet(
     }
 
     fun batchDownload(
-        type: RemoteImageType,
-        targets: List<RemoteImageInfo>,
-        onItemSucceeded: (RemoteImageInfo) -> Unit
+        targets: List<BatchImageTarget>,
+        onItemSucceeded: (BatchImageTarget) -> Unit
     ) {
         if (busy || targets.isEmpty()) return
         busy = true
@@ -255,12 +263,10 @@ fun ImageManagerSheet(
             try {
                 targets.forEachIndexed { index, target ->
                     batchProgress = (index + 1) to targets.size
-                    val outcome = mediaRepository.downloadRemoteImage(itemId, type, target)
+                    val outcome = mediaRepository.downloadRemoteImage(itemId, target.type, target.image)
                     if (outcome.isSuccess) {
                         succeeded++
-                        target.url?.takeIf { it.isNotBlank() }?.let { url ->
-                            downloadedUrls = downloadedUrls + url
-                        }
+                        downloadedUrls = downloadedUrls + target.key
                         onItemSucceeded(target)
                     } else {
                         failed++
@@ -354,6 +360,7 @@ fun ImageManagerSheet(
                         mediaRepository = mediaRepository,
                         onRetry = { reloadKey++ },
                         onSearch = { initial -> browse = RemoteBrowse(initial) },
+                        onBatchDownload = { browse = RemoteBrowse(RemoteImageType.Primary, startBatchMode = true) },
                         onUploadSingle = { choosingUploadType = true },
                         onUploadBackdrop = { startUpload(RemoteImageType.Backdrop) },
                         onUploadScreenshot = { startUpload(RemoteImageType.Screenshot) },
@@ -369,9 +376,10 @@ fun ImageManagerSheet(
                     RemoteImagesPage(
                         itemId = itemId,
                         initialType = page.initial,
+                        initialBatchMode = page.startBatchMode,
                         availableTypes = availableSearchTypes,
                         providerInfos = providerInfos,
-                        downloadedUrls = downloadedUrls,
+                        downloadedKeys = downloadedUrls,
                         mediaRepository = mediaRepository,
                         applying = busy,
                         batchProgress = batchProgress,
@@ -380,15 +388,15 @@ fun ImageManagerSheet(
                                 keepBrowseOnSuccess = type.isMultiImage,
                                 onSuccessExtra = {
                                     image.url?.takeIf { it.isNotBlank() }?.let { url ->
-                                        downloadedUrls = downloadedUrls + url
+                                        downloadedUrls = downloadedUrls + "${type.apiValue}|$url"
                                     }
                                 }
                             ) {
                                 mediaRepository.downloadRemoteImage(itemId, type, image)
                             }
                         },
-                        onBatchApply = { type, targets, onItemSucceeded ->
-                            batchDownload(type, targets, onItemSucceeded)
+                        onBatchApply = { targets, onItemSucceeded ->
+                            batchDownload(targets, onItemSucceeded)
                         }
                     )
                 }
@@ -625,6 +633,7 @@ private fun CurrentImagesPage(
     mediaRepository: MediaRepository,
     onRetry: () -> Unit,
     onSearch: (RemoteImageType) -> Unit,
+    onBatchDownload: () -> Unit,
     onUploadSingle: () -> Unit,
     onUploadBackdrop: () -> Unit,
     onUploadScreenshot: () -> Unit,
@@ -678,6 +687,19 @@ private fun CurrentImagesPage(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
+        item(key = "banner:batch_download", span = { GridItemSpan(maxLineSpan) }) {
+            FilledTonalButton(
+                onClick = onBatchDownload,
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.metadata_images_batch_entry))
+            }
+        }
         item(key = "header:images", span = { GridItemSpan(maxLineSpan) }) {
             SectionHeader(
                 title = stringResource(R.string.metadata_images_section_images),
@@ -1037,14 +1059,15 @@ private fun CurrentImageCard(
 private fun RemoteImagesPage(
     itemId: String,
     initialType: RemoteImageType,
+    initialBatchMode: Boolean = false,
     availableTypes: List<RemoteImageType>,
     providerInfos: List<RemoteImageProviderInfo>,
-    downloadedUrls: Set<String>,
+    downloadedKeys: Set<String>,
     mediaRepository: MediaRepository,
     applying: Boolean,
     batchProgress: Pair<Int, Int>?,
     onApply: (RemoteImageType, RemoteImageInfo) -> Unit,
-    onBatchApply: (RemoteImageType, List<RemoteImageInfo>, (RemoteImageInfo) -> Unit) -> Unit
+    onBatchApply: (List<BatchImageTarget>, (BatchImageTarget) -> Unit) -> Unit
 ) {
     val landscape = LocalConfiguration.current.screenWidthDp > LocalConfiguration.current.screenHeightDp
     var imageType by remember(initialType) { mutableStateOf(initialType) }
@@ -1060,8 +1083,9 @@ private fun RemoteImagesPage(
     var retry by remember { mutableIntStateOf(0) }
     var pending by remember { mutableStateOf<RemoteImageInfo?>(null) }
     var fullscreenIndex by remember { mutableStateOf<Int?>(null) }
-    var batchMode by remember(imageType) { mutableStateOf(false) }
-    val selectedUrls = remember(imageType) { mutableStateListOf<String>() }
+    var batchMode by remember(itemId, initialBatchMode) { mutableStateOf(initialBatchMode) }
+    // 跨图片类型保留的批量下载队列：多图类型可多选，单图类型每种保留 1 张。
+    val selectedTargets = remember(itemId) { mutableStateListOf<BatchImageTarget>() }
     val gridState = rememberLazyGridState()
 
     val providers = remember(providerInfos, resultProviders, imageType) {
@@ -1193,7 +1217,7 @@ private fun RemoteImagesPage(
         }
 
         val totalCount = result?.totalRecordCount?.takeIf { it > 0 }
-        val showBatchControls = imageType.isMultiImage && filteredImages.isNotEmpty()
+        val showBatchControls = filteredImages.isNotEmpty() || batchMode || selectedTargets.isNotEmpty()
         if ((totalCount != null && allImages.isNotEmpty()) || showBatchControls) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1214,23 +1238,27 @@ private fun RemoteImagesPage(
                 }
                 if (showBatchControls) {
                     if (batchMode) {
-                        TextButton(
-                            enabled = !applying,
-                            onClick = {
-                                val candidates = filteredImages.mapNotNull { it.url?.takeIf(String::isNotBlank) }
-                                    .filter { it !in downloadedUrls }
-                                val pool = candidates.ifEmpty { filteredImages.mapNotNull { it.url?.takeIf(String::isNotBlank) } }
-                                pool.forEach { url ->
-                                    if (url !in selectedUrls) selectedUrls.add(url)
-                                }
-                            }
-                        ) {
-                            Text(stringResource(R.string.metadata_images_select_all))
-                        }
-                        if (selectedUrls.isNotEmpty()) {
+                        if (imageType.isMultiImage && filteredImages.isNotEmpty()) {
                             TextButton(
                                 enabled = !applying,
-                                onClick = { selectedUrls.clear() }
+                                onClick = {
+                                    val candidates = filteredImages.mapNotNull { img ->
+                                        img.url?.takeIf(String::isNotBlank)?.let { url -> BatchImageTarget(imageType, img, url) }
+                                    }
+                                    val unadded = candidates.filter { it.key !in downloadedKeys }
+                                    val pool = unadded.ifEmpty { candidates }
+                                    pool.forEach { target ->
+                                        if (selectedTargets.none { it.key == target.key }) selectedTargets.add(target)
+                                    }
+                                }
+                            ) {
+                                Text(stringResource(R.string.metadata_images_select_all))
+                            }
+                        }
+                        if (selectedTargets.isNotEmpty()) {
+                            TextButton(
+                                enabled = !applying,
+                                onClick = { selectedTargets.clear() }
                             ) {
                                 Text(stringResource(R.string.metadata_images_clear_selection))
                             }
@@ -1241,7 +1269,7 @@ private fun RemoteImagesPage(
                         enabled = !applying,
                         onClick = {
                             batchMode = !batchMode
-                            if (!batchMode) selectedUrls.clear()
+                            if (!batchMode) selectedTargets.clear()
                         },
                         label = {
                             Text(
@@ -1253,6 +1281,16 @@ private fun RemoteImagesPage(
                     )
                 }
             }
+        }
+        if (batchMode && !imageType.isMultiImage) {
+            Text(
+                text = stringResource(R.string.metadata_images_batch_single_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1284,8 +1322,10 @@ private fun RemoteImagesPage(
                         contentType = { _, _ -> imageType }
                     ) { index, image ->
                         val imageUrl = image.url?.takeIf { it.isNotBlank() }
-                        val selectionOrder = if (batchMode && imageUrl != null) {
-                            selectedUrls.indexOf(imageUrl).takeIf { it >= 0 }?.plus(1)
+                        val itemKey = imageUrl?.let { "${imageType.apiValue}|$it" }
+                        val sameTypeSelected = selectedTargets.filter { it.type == imageType }
+                        val selectionOrder = if (batchMode && itemKey != null) {
+                            sameTypeSelected.indexOfFirst { it.key == itemKey }.takeIf { it >= 0 }?.plus(1)
                         } else {
                             null
                         }
@@ -1294,15 +1334,23 @@ private fun RemoteImagesPage(
                             mediaRepository = mediaRepository,
                             aspect = imageType.gridAspect,
                             fitContent = imageType == RemoteImageType.Logo,
-                            downloaded = imageUrl != null && imageUrl in downloadedUrls,
+                            downloaded = itemKey != null && itemKey in downloadedKeys,
                             batchMode = batchMode,
+                            showOrderNumber = imageType.isMultiImage,
                             selectionOrder = selectionOrder,
                             enabled = !applying,
                             onClick = {
                                 if (batchMode) {
-                                    if (imageUrl != null) {
-                                        if (imageUrl in selectedUrls) selectedUrls.remove(imageUrl)
-                                        else selectedUrls.add(imageUrl)
+                                    if (imageUrl != null && itemKey != null) {
+                                        val existingIndex = selectedTargets.indexOfFirst { it.key == itemKey }
+                                        if (existingIndex >= 0) {
+                                            selectedTargets.removeAt(existingIndex)
+                                        } else {
+                                            if (!imageType.isMultiImage) {
+                                                selectedTargets.removeAll { it.type == imageType }
+                                            }
+                                            selectedTargets.add(BatchImageTarget(imageType, image, imageUrl))
+                                        }
                                     }
                                 } else {
                                     pending = image
@@ -1337,11 +1385,8 @@ private fun RemoteImagesPage(
                 }
             }
 
-            if (batchMode && imageType.isMultiImage) {
-                val imageByUrl = remember(allImages) {
-                    allImages.mapNotNull { img -> img.url?.takeIf(String::isNotBlank)?.let { it to img } }.toMap()
-                }
-                val selectedTargets = selectedUrls.mapNotNull { imageByUrl[it] }
+            if (batchMode || selectedTargets.isNotEmpty()) {
+                val queuedTargets = selectedTargets.toList()
                 Surface(
                     tonalElevation = 6.dp,
                     shadowElevation = 6.dp,
@@ -1370,22 +1415,22 @@ private fun RemoteImagesPage(
                             )
                         } else {
                             Text(
-                                text = stringResource(R.string.metadata_images_selected_count, selectedTargets.size),
+                                text = stringResource(R.string.metadata_images_selected_count, queuedTargets.size),
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.weight(1f)
                             )
                         }
                         Button(
-                            enabled = !applying && selectedTargets.isNotEmpty(),
+                            enabled = !applying && queuedTargets.isNotEmpty(),
                             onClick = {
-                                onBatchApply(imageType, selectedTargets) { succeeded ->
-                                    succeeded.url?.let { selectedUrls.remove(it) }
+                                onBatchApply(queuedTargets) { succeeded ->
+                                    selectedTargets.removeAll { it.key == succeeded.key }
                                 }
                             }
                         ) {
                             Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.metadata_images_batch_download, selectedTargets.size))
+                            Text(stringResource(R.string.metadata_images_batch_download, queuedTargets.size))
                         }
                     }
                 }
@@ -1519,6 +1564,7 @@ private fun RemoteImageCell(
     fitContent: Boolean,
     downloaded: Boolean,
     batchMode: Boolean,
+    showOrderNumber: Boolean = true,
     selectionOrder: Int?,
     enabled: Boolean,
     onClick: () -> Unit,
@@ -1573,12 +1619,21 @@ private fun RemoteImageCell(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (selectionOrder != null) {
-                            Text(
-                                text = selectionOrder.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            if (showOrderNumber) {
+                                Text(
+                                    text = selectionOrder.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }

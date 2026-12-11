@@ -24,6 +24,7 @@ struct HomeListView: View {
     @Environment(\.isCompactLayout) private var isCompact
     @Environment(\.velaLayout) private var layout
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.playMedia) private var playMedia
     @State private var availableWidth: CGFloat = 393
     @State private var items: [MediaItem] = []
     @State private var total = 0
@@ -40,7 +41,7 @@ struct HomeListView: View {
             LazyVGrid(columns: columns, spacing: VelaTheme.Spacing.l) {
                 ForEach(items) { item in
                     NavigationLink(value: item) { card(item) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.velaCard)
                         .itemContextMenu(item)
                         .onAppear {
                             if item.id == items.last?.id { Task { await loadMore() } }
@@ -67,17 +68,33 @@ struct HomeListView: View {
         .task(id: app.servers.activeServer?.baseURL) { await reload() }
     }
 
-    // 只调整「查看全部」网格；首页的横向继续观看分区保持横滑。
-    private var threeColumns: Bool { isCompact && !dynamicTypeSize.isAccessibilitySize && (320..<700).contains(availableWidth) }
+    // 竖版海报（我的收藏）在 iPhone 保持紧凑 3 列；横版继续观看 / 接下来播放改为双列大横卡，避免单集缩略图与剩余时长角标拥挤。
+    private var threeColumns: Bool { !usesLandscape && isCompact && !dynamicTypeSize.isAccessibilitySize && (320..<700).contains(availableWidth) }
+    private var twoColumns: Bool { usesLandscape && isCompact && !dynamicTypeSize.isAccessibilitySize && (320..<700).contains(availableWidth) }
     private var gridMargin: CGFloat { isCompact ? VelaTheme.Spacing.m : layout.pageMargin }
-    private var gridSpacing: CGFloat { isCompact ? 10 : VelaTheme.Spacing.m }
+    private var gridSpacing: CGFloat { usesLandscape ? (isCompact ? VelaTheme.Spacing.s : VelaTheme.Spacing.m) : (isCompact ? 10 : VelaTheme.Spacing.m) }
+    private var posterColumnWidth: CGFloat {
+        threeColumns ? max(96, (availableWidth - 2 * gridMargin - 2 * gridSpacing) / 3) : layout.posterWidth
+    }
     private var landscapeWidth: CGFloat {
-        threeColumns ? (availableWidth - 2 * gridMargin - 2 * gridSpacing) / 3 : (isCompact ? 170 : 260)
+        if twoColumns {
+            return max(140, (availableWidth - 2 * gridMargin - gridSpacing) / 2)
+        }
+        if isCompact {
+            return max(200, availableWidth - 2 * gridMargin)
+        }
+        return 260
     }
 
     private var columns: [GridItem] {
         if threeColumns {
             return Array(repeating: GridItem(.flexible(), spacing: gridSpacing, alignment: .top), count: 3)
+        }
+        if twoColumns {
+            return Array(repeating: GridItem(.flexible(), spacing: gridSpacing, alignment: .top), count: 2)
+        }
+        if usesLandscape && isCompact {
+            return [GridItem(.flexible(), spacing: gridSpacing, alignment: .top)]
         }
         let minimum = usesLandscape ? landscapeWidth : layout.posterWidth
         return [GridItem(.adaptive(minimum: minimum), spacing: gridSpacing, alignment: .top)]
@@ -86,23 +103,46 @@ struct HomeListView: View {
     @ViewBuilder
     private func card(_ item: MediaItem) -> some View {
         if usesLandscape {
-            let image = item.kind == .episode
-                ? app.imageURL(for: item, kind: .primary, maxWidth: 640)
-                : app.imageURL(for: item, kind: .backdrop, maxWidth: 640)
+            let prefs = app.libraryPreferences
+            let episodeImage = prefs.useEpisodeImages && item.kind == .episode
+                ? app.imageURL(for: item, kind: .primary, maxWidth: 640) : nil
+            let image = episodeImage
+                ?? app.imageURL(for: item, kind: .thumb, maxWidth: 640)
+                ?? app.imageURL(for: item, kind: .backdrop, maxWidth: 640)
+                ?? app.imageURL(for: item, kind: .primary, maxWidth: 640)
+            let width = landscapeWidth
             LandscapeCard(
                 title: item.seriesName ?? item.name,
                 subtitle: HomeView.episodeSubtitle(item),
-                imageURL: image ?? app.imageURL(for: item, kind: .primary, maxWidth: 640),
+                imageURL: image,
                 progress: item.playedFraction,
-                width: landscapeWidth,
+                width: width,
                 caption: HomeView.remainingCaption(item)
             )
+            .overlay(alignment: .top) {
+                if prefs.showPlayButton {
+                    Button {
+                        playMedia(.item(item))
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.callout)
+                            .foregroundStyle(.white)
+                            .offset(x: 1)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.58), in: .circle)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.26), lineWidth: 0.7))
+                    }
+                    .buttonStyle(.velaPress)
+                    .frame(height: width * 9 / 16)
+                    .accessibilityLabel("播放 \(item.seriesName ?? item.name)")
+                }
+            }
         } else {
             PosterCard(
                 title: item.kind == .episode ? (item.seriesName ?? item.name) : item.name,
                 subtitle: item.kind == .episode ? HomeView.episodeSubtitle(item) : item.productionYear.map(String.init),
                 imageURL: app.imageURL(for: item, kind: .primary, maxWidth: 400),
-                width: threeColumns ? landscapeWidth : layout.posterWidth,
+                width: posterColumnWidth,
                 badges: PosterBadges(item)
             )
         }

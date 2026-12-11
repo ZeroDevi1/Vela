@@ -328,12 +328,7 @@ fun SuggestionsStoriesView(
                             .width(16.dp)
                             .height(slotHeight)
                             .background(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color(0xFFFF2D2D),
-                                        Color(0xFFFF0000)
-                                    )
-                                ),
+                                color = MaterialTheme.colorScheme.primary,
                                 shape = CircleShape
                             )
                             .graphicsLayer { shadowElevation = 6.dp.toPx() }

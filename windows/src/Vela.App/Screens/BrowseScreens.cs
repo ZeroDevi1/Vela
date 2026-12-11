@@ -220,7 +220,7 @@ internal sealed class ItemListScreen(HomeListRoute route) : Screen
             }, token)
         }, PageSize);
         var landscape = route != HomeListRoute.Favorites;
-        var width = landscape ? (Layout == VelaLayout.Compact ? 170.0 : 260) : Layout.PosterWidth();
+        var width = landscape ? (Layout == VelaLayout.Compact ? 210.0 : 260) : Layout.PosterWidth();
         return new PagedGrid(
             _list, item => landscape ? Cards.Resume(item, width) : Cards.Poster(item), width, PageMargin, Heading(Title),
             route == HomeListRoute.Favorites ? "还没有收藏" : "暂无内容").Element;

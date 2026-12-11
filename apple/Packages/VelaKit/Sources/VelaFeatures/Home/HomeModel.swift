@@ -61,6 +61,9 @@ final class HomeModel {
     /// 分区名 → 失败原因。
     private(set) var failures: [String: String] = [:]
     private(set) var hasLoaded = false
+    /// 上一次完整加载对应的服务器键与合并版本偏好，供返回首页或切标签时判断是否需要重置轮播。
+    private(set) var loadedServerKey: String?
+    private(set) var loadedMergeVersions: Bool?
 
     /// 每个分区的条目数。
     private static let shelfLimit = 16
@@ -83,27 +86,32 @@ final class HomeModel {
         shelves = []
         failures = [:]
         hasLoaded = false
+        loadedServerKey = nil
+        loadedMergeVersions = nil
     }
 
-    func load(client: MediaServerClient, mergeVersions: Bool = true) async {
-        genreShelves = [:]
-        async let featuredTask = capture {
-            try await client.items(ItemQuery(
-                includeItemTypes: ["Movie", "Series"],
-                recursive: true,
-                sortBy: .random,
-                limit: Self.featuredLimit,
-                imageTypes: ["Backdrop"]
-            )).items
+    /// 加载首页内容；`refreshFeatured` 为 false 且已有轮播时保留当前海报大图，仅在首次加载、切换服务器或手动下拉刷新时重抽。
+    func load(
+        client: MediaServerClient,
+        serverKey: String? = nil,
+        mergeVersions: Bool = true,
+        refreshFeatured: Bool = true
+    ) async {
+        let shouldFetchFeatured = refreshFeatured || featured.isEmpty
+        if refreshFeatured {
+            genreShelves = [:]
         }
+        async let featuredTask = Self.fetchFeatured(if: shouldFetchFeatured, client: client)
         async let resumeTask = capture { try await client.resume(limit: Self.shelfLimit) }
         async let nextUpTask = capture { try await client.nextUpPage(limit: Self.shelfLimit) }
         async let librariesTask = capture { try await client.userViews() }
 
         var failures: [String: String] = [:]
-        switch await featuredTask {
-        case .success(let items): featured = items.filter { !$0.backdropImageTags.isEmpty }
-        case .failure: featured = [] // 轮播只是装饰，失败时不提示。
+        if let featuredResult = await featuredTask {
+            switch featuredResult {
+            case .success(let items): featured = items.filter { !$0.backdropImageTags.isEmpty }
+            case .failure: if featured.isEmpty { featured = [] } // 轮播只是装饰，刷新失败时保留已有或静默隐藏。
+            }
         }
         switch await resumeTask {
         case .success(let page): (resume, resumeTotal) = page
@@ -122,7 +130,22 @@ final class HomeModel {
             failures["媒体库"] = error.localizedDescription
         }
         self.failures = failures
+        if let serverKey { loadedServerKey = serverKey }
+        loadedMergeVersions = mergeVersions
         hasLoaded = true
+    }
+
+    private static func fetchFeatured(if needed: Bool, client: MediaServerClient) async -> Result<[MediaItem], any Error>? {
+        guard needed else { return nil }
+        return await capture {
+            try await client.items(ItemQuery(
+                includeItemTypes: ["Movie", "Series"],
+                recursive: true,
+                sortBy: .random,
+                limit: Self.featuredLimit,
+                imageTypes: ["Backdrop"]
+            )).items
+        }
     }
 
     private func loadShelves(libraries: [MediaItem], client: MediaServerClient, mergeVersions: Bool, failures: inout [String: String]) async -> [LibraryShelf] {

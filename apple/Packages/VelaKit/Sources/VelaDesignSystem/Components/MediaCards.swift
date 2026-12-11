@@ -250,6 +250,8 @@ public struct LandscapeCard: View {
                         Text(caption)
                             .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
                             .background(Color.black.opacity(0.68), in: .capsule)

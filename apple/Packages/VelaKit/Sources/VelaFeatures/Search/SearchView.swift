@@ -2,6 +2,9 @@ import SwiftUI
 import VelaCore
 import VelaDesignSystem
 import VelaNetwork
+#if os(iOS)
+import UIKit
+#endif
 
 /// 当前服务器内搜索（与 Android 版进入服务器后的搜索页一致）：按选中的类型请求服务器，
 /// 结果按标题与关键词的匹配程度排序（`SearchRanking`），分为电影 / 剧集横排海报与单集列表。
@@ -18,9 +21,7 @@ struct SearchView: View {
     @State private var suggestions: [MediaItem]?
     /// 推荐翻页的虚拟页号（见 `SearchSuggestionsView.pageCount`），条目为 `suggestions[page % count]`。
     @State private var suggestionPage: Int?
-    #if os(macOS)
     @FocusState private var isSearchFocused: Bool
-    #endif
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
 
@@ -29,6 +30,12 @@ struct SearchView: View {
             Group {
                 if trimmedQuery.isEmpty {
                     SearchSuggestionsView(items: suggestions, page: $suggestionPage)
+                        #if os(iOS)
+                        .contentShape(.rect)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            if isSearchFocused { isSearchFocused = false }
+                        })
+                        #endif
                 } else {
                     switch results {
                     case .failure(let error):
@@ -43,8 +50,19 @@ struct SearchView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                IOSSearchBar(
+                    query: $query,
+                    focused: $isSearchFocused,
+                    completions: trimmedQuery.isEmpty ? [] : completions
+                )
+            }
+            .ignoresSafeArea(.keyboard, edges: trimmedQuery.isEmpty ? .bottom : [])
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationBarTitleDisplayMode(.inline)
+            #else
             .navigationTitle(app.servers.activeServer?.displayName ?? "搜索")
-            #if os(macOS)
             .toolbarBackgroundVisibility(trimmedQuery.isEmpty ? .hidden : .automatic, for: .windowToolbar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -60,15 +78,6 @@ struct SearchView: View {
             .navigationDestination(for: SearchCategoryRoute.self) { SearchCategoryView(route: $0) }
             .detailDestinations()
         }
-        #if os(iOS)
-        .searchable(text: $query, prompt: "电影、剧集、单集")
-        // 输入联想：已返回结果中最匹配的标题，点按补全为该标题再搜索。
-        .searchSuggestions {
-            ForEach(completions, id: \.self) { title in
-                Label(title, systemImage: "magnifyingglass").searchCompletion(title)
-            }
-        }
-        #endif
         // 输入停顿 300ms 后再搜索（与 Android 一致）；切换类型或服务器时重新搜索。
         .task(id: SearchKey(query: trimmedQuery, kinds: kinds, serverID: app.servers.activeServer?.id)) {
             try? await Task.sleep(for: .milliseconds(300))
@@ -109,6 +118,9 @@ struct SearchView: View {
             }
             .padding(.vertical, VelaTheme.Spacing.l)
         }
+        #if os(iOS)
+        .scrollDismissesKeyboard(.interactively)
+        #endif
     }
 
     /// 单集为纵向列表：缩略图 + 剧名 + 集号与单集标题（与 Android `EpisodeResultCard` 一致）。
@@ -338,13 +350,19 @@ private struct SearchSuggestionsView: View {
 
     private func index(of page: Int, count: Int) -> Int { count == 0 ? 0 : page % count }
 
+    private static let posterAspect: CGFloat = 2.0 / 3.0
+
     var body: some View {
         let items = items ?? []
         let currentPage = page ?? Self.initialPage(count: items.count)
         let currentItem = items.isEmpty ? nil : items[index(of: currentPage, count: items.count)]
         GeometryReader { proxy in
-            // 手机卡片宽 280pt，宽屏固定 320pt（Android `SuggestionsCard` / 平板 `tabletPageWidth`）。
-            let cardWidth: CGFloat = isCompact ? min(280, proxy.size.width - 96) : 320
+            // 严格按 2:3 竖版海报比例等比缩放，避免高度受限时只压扁高度导致海报主体被裁切。
+            let reservedHeight: CGFloat = 196
+            let maxCardHeight = max(160, min(proxy.size.height - reservedHeight, proxy.size.height * 0.68))
+            let maxCardWidth: CGFloat = isCompact ? min(280, proxy.size.width - 96) : 320
+            let cardWidth = max(120, min(maxCardWidth, maxCardHeight * Self.posterAspect))
+            let cardHeight = cardWidth / Self.posterAspect
             ZStack {
                 if items.isEmpty {
                     if self.items != nil {
@@ -368,7 +386,7 @@ private struct SearchSuggestionsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .velaPageMargin()
                         Spacer(minLength: 0)
-                        carousel(items, cardWidth: cardWidth, height: min(cardWidth / 0.67, proxy.size.height * 0.6))
+                        carousel(items, cardWidth: cardWidth, height: cardHeight)
                         if let currentItem {
                             info(currentItem)
                         }
@@ -496,6 +514,91 @@ private struct SearchSuggestionsView: View {
         .accessibilityHidden(true)
     }
 }
+
+#if os(iOS)
+/// iOS / iPadOS 页内顶部 Liquid Glass 搜索栏：固定在安全区下方，聚焦时不再因导航栏折叠而上下跳动，
+/// 配合推荐页忽略键盘安全区，让系统键盘自然覆盖海报而非挤压画幅。
+private struct IOSSearchBar: View {
+    @Binding var query: String
+    var focused: FocusState<Bool>.Binding
+    let completions: [String]
+
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.secondary)
+                        TextField("电影、剧集、单集", text: $query)
+                            .textFieldStyle(.plain)
+                            .submitLabel(.search)
+                            .autocorrectionDisabled()
+                            .focused(focused)
+                        if !query.isEmpty {
+                            Button {
+                                query = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.body)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("清除搜索内容")
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+
+                    if focused.wrappedValue || !query.isEmpty {
+                        Button("取消") {
+                            query = ""
+                            focused.wrappedValue = false
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14)
+                        .frame(height: 44)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .buttonStyle(.plain)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+            }
+            .animation(VelaTheme.Motion.snappy, value: focused.wrappedValue || !query.isEmpty)
+            .velaPageMargin()
+
+            if focused.wrappedValue && !completions.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(completions, id: \.self) { title in
+                            Button {
+                                query = title
+                                focused.wrappedValue = false
+                            } label: {
+                                Label(title, systemImage: "magnifyingglass")
+                                    .font(.footnote)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .glassEffect(.regular.interactive(), in: .capsule)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .velaPageMargin()
+                }
+                .velaHideHorizontalScrollIndicators()
+            }
+        }
+        .padding(.top, isPad ? 10 : 6)
+        .padding(.bottom, 6)
+    }
+}
+#endif
 
 #if os(macOS)
 /// macOS 搜索页顶部工具栏输入条：承载在 `.principal` 槽位（系统以 Liquid Glass 胶囊呈现），

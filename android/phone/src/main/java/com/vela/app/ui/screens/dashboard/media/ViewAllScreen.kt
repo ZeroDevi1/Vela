@@ -112,14 +112,18 @@ fun ViewAllScreen(
     val isAward = contentType == ContentType.AWARD
     val isWatchedViewAll = parentId == WATCHED_VIEW_ALL_PARENT_ID
     val isFavoritesViewAll = parentId == FAVORITES_VIEW_ALL_PARENT_ID
+    val isResumeOrNextUpViewAll = parentId == RESUME_VIEW_ALL_PARENT_ID || parentId == NEXT_UP_VIEW_ALL_PARENT_ID
     val isWatchedEpisodeViewAll = (isWatchedViewAll || isFavoritesViewAll) && contentType == ContentType.EPISODES
     val isAggregationCatalog = !searchTerm.isNullOrBlank() || !tag.isNullOrBlank()
     val usesCompactHeader = isSeerrCatalog || isLibraryCatalog || isGenreCatalog || isAward || isAggregationCatalog
     var imageStyleName by rememberSaveable { mutableStateOf(LibraryImageStyle.POSTER.name) }
     val imageStyle = LibraryImageStyle.fromPersisted(imageStyleName)
 
-    val gridCells = remember(screenWidthDp, imageStyle, isWatchedEpisodeViewAll) {
+    val gridCells = remember(screenWidthDp, imageStyle, isWatchedEpisodeViewAll, isResumeOrNextUpViewAll) {
         when {
+            isResumeOrNextUpViewAll -> {
+                if (isTablet) GridCells.Adaptive(minSize = 240.dp) else GridCells.Fixed(2)
+            }
             isWatchedEpisodeViewAll -> {
                 if (isTablet) GridCells.Adaptive(minSize = 200.dp) else GridCells.Fixed(2)
             }
@@ -618,9 +622,17 @@ fun ViewAllScreen(
                                     items(
                                         items = displayItems,
                                         key = ::viewAllItemKey,
-                                        contentType = { "poster" }
+                                        contentType = { if (isResumeOrNextUpViewAll) "resume" else "poster" }
                                     ) { item ->
-                                        if (isWatchedEpisodeViewAll) {
+                                        if (isResumeOrNextUpViewAll) {
+                                            ResumeViewAllCard(
+                                                item = item,
+                                                isTablet = isTablet,
+                                                mediaRepository = mediaRepository,
+                                                onClick = { handleItemClick(item) },
+                                                onLongClick = { overflowItem = item }
+                                            )
+                                        } else if (isWatchedEpisodeViewAll) {
                                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                                                 LibraryItemCard(
                                                     item = item,
@@ -957,6 +969,175 @@ internal fun PosterCard(
                 fontSize = if (isTablet) 13.sp else 11.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+    }
+}
+
+/** 继续观看 / 接下来播放「查看全部」用的 16:9 横版大卡，双列排布并展示进度条、剩余时长与集号副标题。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ResumeViewAllCard(
+    item: BaseItemDto,
+    isTablet: Boolean,
+    mediaRepository: MediaRepository,
+    onClick: () -> Unit = {},
+    onLongClick: (() -> Unit)? = null
+) {
+    val isEpisode = item.type.equals("Episode", ignoreCase = true)
+    val displayTitle = if (isEpisode && !item.seriesName.isNullOrBlank()) {
+        item.seriesName!!
+    } else {
+        item.name ?: stringResource(R.string.search_result_unknown_title)
+    }
+    val subtitle = remember(item.id, item.type, item.parentIndexNumber, item.indexNumber, item.name, item.productionYear) {
+        if (isEpisode) {
+            val parts = buildList {
+                item.parentIndexNumber?.let { add("S%02d".format(it)) }
+                item.indexNumber?.let { add("E%02d".format(it)) }
+            }
+            val code = parts.joinToString(" ")
+            val epName = item.name?.takeIf { it.isNotBlank() }
+            when {
+                code.isNotEmpty() && epName != null -> "$code - $epName"
+                code.isNotEmpty() -> code
+                else -> epName
+            }
+        } else {
+            item.productionYear?.toString()
+        }
+    }
+    val progress = remember(item.userData, item.runTimeTicks) {
+        val pos = item.userData?.playbackPositionTicks ?: 0L
+        val total = item.runTimeTicks ?: 0L
+        when {
+            pos > 0L && total > 0L -> (pos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+            else -> ((item.userData?.playedPercentage ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
+        }
+    }
+    val remainingMinutes = remember(item.userData, item.runTimeTicks) {
+        val pos = item.userData?.playbackPositionTicks ?: 0L
+        val total = item.runTimeTicks ?: 0L
+        if (pos > 0L && total > pos) {
+            (((total - pos) / 10_000_000.0) / 60.0).toInt().coerceAtLeast(1)
+        } else {
+            null
+        }
+    }
+    val corner = if (isTablet) 16.dp else 14.dp
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(corner))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+        ) {
+            ImageLoader(
+                itemId = item.id,
+                seriesId = item.seriesId,
+                imageType = if (isEpisode) "Primary" else "Thumb",
+                fallbackImageType = "Backdrop",
+                extraFallbackImageTypes = listOf("Primary"),
+                preferSeriesIdForThumbBackdrop = !isEpisode,
+                contentDescription = displayTitle,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                cornerRadius = if (isTablet) 16 else 14,
+                crossfadeMillis = 0,
+                mediaRepository = mediaRepository,
+                imageMetadata = item,
+                itemType = item.type,
+                hasImageEnhancers = false
+            )
+
+            remainingMinutes?.let { minutes ->
+                val remainingText = if (minutes >= 60) {
+                    stringResource(R.string.dashboard_remaining_hours_minutes, minutes / 60, minutes % 60)
+                } else {
+                    stringResource(R.string.dashboard_remaining_minutes, minutes)
+                }
+                Surface(
+                    color = Color.Black.copy(alpha = 0.68f),
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = remainingText,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f))))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.28f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(progress)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Text(
+            text = displayTitle,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = if (isTablet) 15.sp else 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+        )
+
+        subtitle?.let { sub ->
+            Text(
+                text = sub,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = if (isTablet) 12.sp else 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
     }

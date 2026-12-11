@@ -115,10 +115,19 @@ struct ImageManagerView: View {
 
     var body: some View {
         Form {
-            NavigationLink {
-                RemoteImagePicker(item: item, types: searchableTypes, initialType: .primary, onApplied: didChange)
-            } label: {
-                Label("搜索图片", systemImage: "magnifyingglass")
+            Section {
+                NavigationLink {
+                    RemoteImagePicker(item: item, types: searchableTypes, initialType: .primary, onApplied: didChange)
+                } label: {
+                    Label("搜索图片", systemImage: "magnifyingglass")
+                }
+                NavigationLink {
+                    RemoteImagePicker(item: item, types: searchableTypes, initialType: .primary, initialBatchMode: true, onApplied: didChange)
+                } label: {
+                    Label("批量下载图片", systemImage: "square.and.arrow.down.on.square")
+                }
+            } footer: {
+                Text("批量下载支持在同一会话中跨类型挑选海报、背景图、标志、缩略图等远程图片并一次性下载到服务器。")
             }
             .disabled(isBusy)
 
@@ -205,7 +214,7 @@ struct ImageManagerView: View {
             NavigationLink {
                 RemoteImagePicker(item: item, types: searchableTypes, initialType: type, onApplied: didChange)
             } label: {
-                Label("搜索\(type.title)", systemImage: "magnifyingglass")
+                Label(type.allowsMultiple ? "搜索 / 批量添加\(type.title)" : "搜索\(type.title)", systemImage: "magnifyingglass")
             }
             PhotosPicker(selection: Binding(get: { nil }, set: { selection in
                 if let selection { Task { await upload(selection, type: type) } }
@@ -376,6 +385,12 @@ struct ImageManagerView: View {
 }
 
 private struct RemoteImagePicker: View {
+    private struct BatchSelection: Identifiable {
+        var type: ManagedImageType
+        var image: RemoteImageInfo
+        var id: String { "\(type.rawValue)|\(image.id)" }
+    }
+
     let item: MediaItem
     let types: [ManagedImageType]
     let onApplied: () -> Void
@@ -390,10 +405,11 @@ private struct RemoteImagePicker: View {
     @State private var nextIndex: Int?
     @State private var loadingMore = false
     @State private var applying: String?
-    @State private var batchMode = false
-    @State private var selectedIDs: [String] = []
+    @State private var batchMode: Bool
+    /// 跨图片类型保留的待下载队列：多图类型可多选，单图类型每种保留 1 张（切换类型时不清空）。
+    @State private var selectedItems: [BatchSelection] = []
     @State private var batchProgress: (current: Int, total: Int)?
-    @State private var addedIDs: Set<String> = []
+    @State private var addedKeys: Set<String> = []
     @State private var notice: String?
     @State private var error: String?
     @State private var preview: ImagePreviewSelection?
@@ -418,11 +434,18 @@ private struct RemoteImagePicker: View {
         var offset = 0
     }
 
-    init(item: MediaItem, types: [ManagedImageType], initialType: ManagedImageType, onApplied: @escaping () -> Void) {
+    init(
+        item: MediaItem,
+        types: [ManagedImageType],
+        initialType: ManagedImageType,
+        initialBatchMode: Bool = false,
+        onApplied: @escaping () -> Void
+    ) {
         self.item = item
         self.types = types
         self.onApplied = onApplied
         _request = State(initialValue: Request(query: Query(type: initialType)))
+        _batchMode = State(initialValue: initialBatchMode)
     }
 
     private var client: MediaServerClient? { app.client(forServerID: item.serverID) }
@@ -481,13 +504,20 @@ private struct RemoteImagePicker: View {
                 .padding()
             }
             .id(request.query)
-            if batchMode && request.query.type.allowsMultiple {
+            if batchMode || !selectedItems.isEmpty {
                 batchDownloadBar
             }
         }
-        .navigationTitle("搜索图片")
+        .navigationTitle(batchMode ? "批量下载图片" : "搜索图片")
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button(batchMode ? "取消批量" : "批量下载", systemImage: batchMode ? "checkmark.circle.fill" : "square.and.arrow.down.on.square") {
+                    batchMode.toggle()
+                    if !batchMode { selectedItems.removeAll() }
+                }
+                .disabled(isMutating)
+                .help(batchMode ? "退出批量下载模式" : "进入批量选择并下载远程图片")
+
                 Button("链接", systemImage: "link.badge.plus") {
                     customURL = ""
                     showsURLPrompt = true
@@ -523,8 +553,6 @@ private struct RemoteImagePicker: View {
                 Picker("图片类型", selection: Binding(get: { request.query.type }, set: { type in
                     guard type != request.query.type else { return }
                     providers = []
-                    batchMode = false
-                    selectedIDs = []
                     search(Query(
                         type: type,
                         allLanguages: request.query.allLanguages,
@@ -589,39 +617,51 @@ private struct RemoteImagePicker: View {
             }
         case .loaded(let list):
             let type = request.query.type
+            let currentTypeSelectedCount = selectedItems.filter { $0.type == type }.count
             HStack(spacing: 8) {
                 Text(summaryText(loaded: list.count, total: totalCount))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if type.allowsMultiple {
-                    if batchMode {
+                if batchMode {
+                    if type.allowsMultiple {
                         Button("全选") {
-                            let candidates = list.map(\.id).filter { !addedIDs.contains($0) }
-                            let pool = candidates.isEmpty ? list.map(\.id) : candidates
-                            for id in pool where !selectedIDs.contains(id) {
-                                selectedIDs.append(id)
+                            let candidates = list.filter { !addedKeys.contains(selectionKey(type: type, imageID: $0.id)) }
+                            let pool = candidates.isEmpty ? list : candidates
+                            for image in pool {
+                                let key = selectionKey(type: type, imageID: image.id)
+                                if !selectedItems.contains(where: { $0.id == key }) {
+                                    selectedItems.append(BatchSelection(type: type, image: image))
+                                }
                             }
                         }
                         .font(.caption)
                         .buttonStyle(.borderless)
                         .disabled(isMutating)
-                        if !selectedIDs.isEmpty {
-                            Button("清空") { selectedIDs.removeAll() }
-                                .font(.caption)
-                                .buttonStyle(.borderless)
-                                .disabled(isMutating)
+                    }
+                    if currentTypeSelectedCount > 0 {
+                        Button("清空本类") {
+                            selectedItems.removeAll { $0.type == type }
                         }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                        .disabled(isMutating)
                     }
-                    Button(batchMode ? "取消选择" : "批量选择") {
-                        batchMode.toggle()
-                        if !batchMode { selectedIDs.removeAll() }
-                    }
-                    .font(.caption.weight(.medium))
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(isMutating)
                 }
+                Button(batchMode ? "取消选择" : "批量选择") {
+                    batchMode.toggle()
+                    if !batchMode { selectedItems.removeAll() }
+                }
+                .font(.caption.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isMutating)
+            }
+            if batchMode && !type.allowsMultiple {
+                Text("单图类型（\(type.title)）每种最多选 1 张；可切换其他类型继续勾选后统一批量下载。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: type.minimumGridWidth), spacing: 12)], spacing: 14) {
                 ForEach(list) { image in candidate(image, type: type) }
@@ -654,13 +694,15 @@ private struct RemoteImagePicker: View {
     private func candidate(_ image: RemoteImageInfo, type: ManagedImageType) -> some View {
         let fullURL = client?.remoteImageDisplayURL(image.url) ?? URL(string: image.url)
         let thumbnail = image.thumbnailURL.flatMap { client?.remoteImageDisplayURL($0) ?? URL(string: $0) } ?? fullURL
-        let isAdded = addedIDs.contains(image.id)
-        let selectionOrder = batchMode ? selectedIDs.firstIndex(of: image.id).map { $0 + 1 } : nil
+        let key = selectionKey(type: type, imageID: image.id)
+        let isAdded = addedKeys.contains(key)
+        let sameTypeSelections = selectedItems.filter { $0.type == type }
+        let selectionOrder = batchMode ? sameTypeSelections.firstIndex(where: { $0.id == key }).map { $0 + 1 } : nil
         let isSelected = selectionOrder != nil
         return VStack(spacing: 6) {
             Button {
-                if batchMode && type.allowsMultiple {
-                    toggleSelection(image.id)
+                if batchMode {
+                    toggleSelection(image, type: type)
                 } else if let fullURL {
                     preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail)
                 }
@@ -669,16 +711,22 @@ private struct RemoteImagePicker: View {
                     .aspectRatio(type.aspectRatio(for: item.kind), contentMode: .fit)
                     .overlay { CachedImage(url: thumbnail, contentMode: .fit) { Image(systemName: "photo").foregroundStyle(.tertiary) } }
                     .overlay(alignment: .topLeading) {
-                        if batchMode && type.allowsMultiple {
+                        if batchMode {
                             ZStack {
                                 Circle()
                                     .fill(isSelected ? Color.accentColor : Color.black.opacity(0.45))
                                 Circle()
                                     .strokeBorder(.white.opacity(isSelected ? 0 : 0.85), lineWidth: 1.5)
                                 if let selectionOrder {
-                                    Text("\(selectionOrder)")
-                                        .font(.caption2.bold())
-                                        .foregroundStyle(.white)
+                                    if type.allowsMultiple {
+                                        Text("\(selectionOrder)")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.white)
+                                    } else {
+                                        Image(systemName: "checkmark")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.white)
+                                    }
                                 }
                             }
                             .frame(width: 24, height: 24)
@@ -726,11 +774,15 @@ private struct RemoteImagePicker: View {
                 }
             }
 
-            if batchMode && type.allowsMultiple {
+            if batchMode {
                 Button {
-                    toggleSelection(image.id)
+                    toggleSelection(image, type: type)
                 } label: {
-                    Label(isSelected ? "已选 #\(selectionOrder ?? 0)" : "选择", systemImage: isSelected ? "checkmark" : "plus")
+                    if isSelected {
+                        Label(type.allowsMultiple ? "已选 #\(selectionOrder ?? 0)" : "已选", systemImage: "checkmark")
+                    } else {
+                        Label("选择", systemImage: "plus")
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -741,8 +793,8 @@ private struct RemoteImagePicker: View {
                 } label: {
                     if applying == image.id {
                         ProgressView().controlSize(.small)
-                    } else if isAdded && type.allowsMultiple {
-                        Label("已添加", systemImage: "checkmark")
+                    } else if isAdded {
+                        Label("已下载", systemImage: "checkmark")
                     } else {
                         Label(type.allowsMultiple ? "添加图片" : "使用此图", systemImage: "arrow.down")
                     }
@@ -755,10 +807,22 @@ private struct RemoteImagePicker: View {
         .disabled(isMutating)
     }
 
+    private var batchSelectionSummary: String {
+        guard !selectedItems.isEmpty else { return "已选 0 张" }
+        var counts: [(ManagedImageType, Int)] = []
+        for type in types {
+            let count = selectedItems.filter { $0.type == type }.count
+            if count > 0 { counts.append((type, count)) }
+        }
+        if counts.count <= 1 {
+            return "已选 \(selectedItems.count) 张"
+        }
+        let breakdown = counts.map { "\($0.0.title) \($0.1)" }.joined(separator: " · ")
+        return "已选 \(selectedItems.count) 张（\(breakdown)）"
+    }
+
     private var batchDownloadBar: some View {
-        let list = images.value ?? []
-        let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let targets = selectedIDs.compactMap { byID[$0] }
+        let targets = selectedItems
         return VStack(spacing: 0) {
             Divider()
             HStack(spacing: 12) {
@@ -767,14 +831,23 @@ private struct RemoteImagePicker: View {
                     Text("正在下载 \(progress.current) / \(progress.total)…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 } else {
-                    Text("已选 \(targets.count) 张")
+                    Text(batchSelectionSummary)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
+                Spacer(minLength: 4)
+                if !targets.isEmpty && !isMutating {
+                    Button("清空") {
+                        selectedItems.removeAll()
+                    }
+                    .font(.subheadline)
+                    .buttonStyle(.borderless)
+                }
                 Button {
-                    Task { await batchApply(targets, type: request.query.type) }
+                    Task { await batchApply(targets) }
                 } label: {
                     Label("批量下载 (\(targets.count))", systemImage: "arrow.down.circle.fill")
                 }
@@ -787,12 +860,21 @@ private struct RemoteImagePicker: View {
         }
     }
 
-    private func toggleSelection(_ id: String) {
-        if let index = selectedIDs.firstIndex(of: id) {
-            selectedIDs.remove(at: index)
-        } else {
-            selectedIDs.append(id)
+    private func selectionKey(type: ManagedImageType, imageID: String) -> String {
+        "\(type.rawValue)|\(imageID)"
+    }
+
+    private func toggleSelection(_ image: RemoteImageInfo, type: ManagedImageType) {
+        let key = selectionKey(type: type, imageID: image.id)
+        if let index = selectedItems.firstIndex(where: { $0.id == key }) {
+            selectedItems.remove(at: index)
+            return
         }
+        if !type.allowsMultiple {
+            // 单图类型（海报、标志、缩略图等）同一类型只保留最后选中项，避免重复覆盖同一槽位。
+            selectedItems.removeAll { $0.type == type }
+        }
+        selectedItems.append(BatchSelection(type: type, image: image))
     }
 
     private static func metadataLine(for image: RemoteImageInfo) -> String {
@@ -888,8 +970,8 @@ private struct RemoteImagePicker: View {
         do {
             try await client.downloadRemoteImage(itemID: item.id, type: type.rawValue, image: image)
             onApplied()
+            addedKeys.insert(selectionKey(type: type, imageID: image.id))
             if type.allowsMultiple {
-                addedIDs.insert(image.id)
                 notice = "已添加一张\(type.title)，可继续选择或返回调整顺序。"
             } else {
                 dismiss()
@@ -899,8 +981,8 @@ private struct RemoteImagePicker: View {
         }
     }
 
-    private func batchApply(_ targets: [RemoteImageInfo], type: ManagedImageType) async {
-        guard !isMutating, !targets.isEmpty, type == request.query.type else { return }
+    private func batchApply(_ targets: [BatchSelection]) async {
+        guard !isMutating, !targets.isEmpty else { return }
         guard let client else {
             error = "无法连接媒体服务器。"
             return
@@ -915,10 +997,10 @@ private struct RemoteImagePicker: View {
         for (index, target) in targets.enumerated() {
             batchProgress = (index + 1, targets.count)
             do {
-                try await client.downloadRemoteImage(itemID: item.id, type: type.rawValue, image: target)
+                try await client.downloadRemoteImage(itemID: item.id, type: target.type.rawValue, image: target.image)
                 succeeded += 1
-                addedIDs.insert(target.id)
-                selectedIDs.removeAll { $0 == target.id }
+                addedKeys.insert(target.id)
+                selectedItems.removeAll { $0.id == target.id }
             } catch {
                 failed += 1
                 lastError = error.localizedDescription
@@ -928,9 +1010,9 @@ private struct RemoteImagePicker: View {
             onApplied()
         }
         if succeeded > 0 && failed == 0 {
-            notice = "已批量下载 \(succeeded) 张\(type.title)，可继续选择或返回调整顺序。"
+            notice = "已批量下载 \(succeeded) 张图片，可继续选择或返回查看效果。"
         } else if succeeded > 0 && failed > 0 {
-            notice = "已下载 \(succeeded) 张\(type.title)，\(failed) 张失败（仍保留选中以便重试）。"
+            notice = "已下载 \(succeeded) 张图片，\(failed) 张失败（仍保留选中以便重试）。"
             if let lastError { error = "部分下载失败：\(lastError)" }
         } else if let lastError {
             error = "批量下载失败：\(lastError)"

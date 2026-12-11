@@ -559,6 +559,17 @@
     <string name="metadata_images_move_first">移到首位</string>
     <string name="metadata_images_move_last">移至末尾</string>
     <string name="metadata_images_position_label">第 %1$d 位</string>
+    <string name="metadata_images_batch_entry">批量下载图片</string>
+    <string name="metadata_images_batch_select">批量选择</string>
+    <string name="metadata_images_batch_cancel">取消选择</string>
+    <string name="metadata_images_select_all">全选</string>
+    <string name="metadata_images_clear_selection">清空</string>
+    <string name="metadata_images_selected_count">已选 %1$d 张</string>
+    <string name="metadata_images_batch_download">批量下载 (%1$d)</string>
+    <string name="metadata_images_batch_downloading">正在下载 %1$d / %2$d…</string>
+    <string name="metadata_images_batch_done">已批量下载 %1$d 张图片</string>
+    <string name="metadata_images_batch_partial">已下载 %1$d 张，失败 %2$d 张</string>
+    <string name="metadata_images_batch_single_hint">单图类型每种最多选 1 张，可切换其他类型继续勾选后统一批量下载。</string>
     <string name="item_action_lock_metadata">锁定元数据</string>
     <string name="item_action_unlock_metadata">解锁元数据</string>
     <string name="item_action_delete">删除</string>

@@ -560,6 +560,7 @@
     <string name="metadata_images_move_first">Move to first</string>
     <string name="metadata_images_move_last">Move to last</string>
     <string name="metadata_images_position_label">#%1$d</string>
+    <string name="metadata_images_batch_entry">Batch download images</string>
     <string name="metadata_images_batch_select">Batch select</string>
     <string name="metadata_images_batch_cancel">Cancel select</string>
     <string name="metadata_images_select_all">Select all</string>
@@ -569,6 +570,7 @@
     <string name="metadata_images_batch_downloading">Downloading %1$d / %2$d…</string>
     <string name="metadata_images_batch_done">Downloaded %1$d images</string>
     <string name="metadata_images_batch_partial">Downloaded %1$d, %2$d failed</string>
+    <string name="metadata_images_batch_single_hint">Single-image type: 1 per type; switch types to queue more.</string>
     <string name="item_action_lock_metadata">Lock metadata</string>
     <string name="item_action_unlock_metadata">Unlock metadata</string>
     <string name="item_action_delete">Delete</string>

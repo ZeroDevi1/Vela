@@ -612,11 +612,36 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
         if (_images is not { } images) return Page(Error is { } error ? Message("", "无法读取图片", error) : Loading());
         var client = App.Client(item.ServerId);
         var showScreenshots = client?.Kind == MediaServerKind.Emby || images.Any(image => image.Type == "Screenshot");
-        var groups = new List<UIElement?> { ErrorText() };
-        var cacheBust = _revision.ToString();
-        foreach (var (type, title) in Types)
+        var availableTypes = Types.Where(entry => entry.Type != "Screenshot" || showScreenshots).ToList();
+        var topActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS };
+        var searchAll = new Button { Content = "搜索图片" };
+        searchAll.Click += (_, _) =>
         {
-            if (type == "Screenshot" && !showScreenshots) continue;
+            _stale = true;
+            Open(new RemoteImagePickerScreen(item, availableTypes, "Primary", onChange, startBatchMode: false));
+        };
+        var batchEntry = new Button { Content = "批量下载图片", Style = VelaStyles.AccentButton };
+        batchEntry.Click += (_, _) =>
+        {
+            _stale = true;
+            Open(new RemoteImagePickerScreen(item, availableTypes, "Primary", onChange, startBatchMode: true));
+        };
+        topActions.Children.Add(searchAll);
+        topActions.Children.Add(batchEntry);
+
+        var groups = new List<UIElement?>
+        {
+            ErrorText(),
+            Group("远程图源", topActions, new TextBlock
+            {
+                Text = "批量下载支持跨类型勾选海报、背景、标志、缩略图等远程图片并一次性下载到服务器。",
+                Style = VelaStyles.CaptionSecondary,
+                TextWrapping = TextWrapping.Wrap
+            })
+        };
+        var cacheBust = _revision.ToString();
+        foreach (var (type, title) in availableTypes)
+        {
             var multi = IsMultiImage(type);
             var current = images
                 .Where(image => image.Type == type)
@@ -687,7 +712,7 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
             pick.Click += (_, _) =>
             {
                 _stale = true;
-                Open(new RemoteImagePickerScreen(item, type, title, onChange));
+                Open(new RemoteImagePickerScreen(item, availableTypes, type, onChange));
             };
             rows.Add(pick);
             groups.Add(Group(title, [.. rows]));
@@ -715,24 +740,37 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
         });
 }
 
-/// <summary>从元数据提供方选择图片；单图类型选中即替换返回，多图类型（背景 / 剧照）支持连续添加与批量下载。</summary>
-internal sealed class RemoteImagePickerScreen(MediaItem item, string type, string title, Action onApplied) : FormScreen
+/// <summary>从元数据提供方选择图片；支持自由切换图片类型，并在批量模式下跨类型勾选后一次性下载到服务器。</summary>
+internal sealed class RemoteImagePickerScreen(
+    MediaItem item,
+    IReadOnlyList<(string Type, string Title)> availableTypes,
+    string initialType,
+    Action onApplied,
+    bool startBatchMode = false) : FormScreen
 {
+    private sealed record BatchTarget(string Type, string Title, RemoteImageInfo Image)
+    {
+        public string Key => $"{Type}|{Image.Url}";
+    }
+
+    private string _type = initialType;
     private IReadOnlyList<RemoteImageInfo>? _images;
     private bool _allLanguages;
     private bool _loading;
     /// <summary>正在应用的图片地址；期间不能再选。</summary>
     private string? _applying;
-    private bool _batchMode;
-    private readonly List<string> _selectedUrls = [];
-    private readonly HashSet<string> _downloadedUrls = [];
+    private bool _batchMode = startBatchMode;
+    private readonly List<BatchTarget> _selectedTargets = [];
+    private readonly HashSet<string> _downloadedKeys = [];
     private (int Current, int Total)? _batchProgress;
     private string? _notice;
 
-    private bool AllowMultiple => type is "Backdrop" or "Screenshot";
+    private string CurrentTitle => availableTypes.FirstOrDefault(entry => entry.Type == _type).Title ?? _type;
+    private static bool IsMultiImage(string type) => type is "Backdrop" or "Screenshot";
+    private bool AllowMultiple => IsMultiImage(_type);
     private bool IsMutating => _applying is not null || _batchProgress is not null;
 
-    public override string Title => $"选择{title}";
+    public override string Title => _batchMode ? "批量下载图片" : $"选择{CurrentTitle}";
 
     public override void Appeared()
     {
@@ -744,13 +782,12 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
         if (App.Client(item.ServerId) is not { } client) return;
         _loading = true;
         _images = null;
-        _selectedUrls.Clear();
         Error = null;
         _notice = null;
         Refresh();
         try
         {
-            _images = await client.RemoteImagesAsync(item.Id, type, _allLanguages);
+            _images = await client.RemoteImagesAsync(item.Id, _type, _allLanguages);
         }
         catch (ApiException error)
         {
@@ -762,6 +799,23 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
 
     protected override UIElement Build()
     {
+        var typePicker = new ComboBox
+        {
+            Header = "图片类型",
+            MinWidth = 140,
+            IsEnabled = !_loading && !IsMutating,
+            ItemsSource = availableTypes.Select(entry => entry.Title).ToList(),
+            SelectedIndex = Math.Max(0, availableTypes.ToList().FindIndex(entry => entry.Type == _type))
+        };
+        typePicker.SelectionChanged += (_, _) =>
+        {
+            if (typePicker.SelectedIndex < 0 || typePicker.SelectedIndex >= availableTypes.Count) return;
+            var next = availableTypes[typePicker.SelectedIndex].Type;
+            if (next == _type) return;
+            _type = next;
+            _ = LoadAsync();
+        };
+
         var languages = new ToggleSwitch { Header = "显示全部语言", IsOn = _allLanguages, IsEnabled = !_loading && !IsMutating };
         languages.Toggled += (_, _) =>
         {
@@ -770,24 +824,26 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
         };
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingM };
+        controls.Children.Add(typePicker);
         controls.Children.Add(languages);
-        if (AllowMultiple && _images is { Count: > 0 } loadedImages)
-        {
-            var batchToggle = new Button
-            {
-                Content = _batchMode ? "取消选择" : "批量选择",
-                IsEnabled = !IsMutating,
-                VerticalAlignment = VerticalAlignment.Bottom
-            };
-            batchToggle.Click += (_, _) =>
-            {
-                _batchMode = !_batchMode;
-                if (!_batchMode) _selectedUrls.Clear();
-                Refresh();
-            };
-            controls.Children.Add(batchToggle);
 
-            if (_batchMode)
+        var batchToggle = new Button
+        {
+            Content = _batchMode ? "取消选择" : "批量选择",
+            IsEnabled = !IsMutating,
+            VerticalAlignment = VerticalAlignment.Bottom
+        };
+        batchToggle.Click += (_, _) =>
+        {
+            _batchMode = !_batchMode;
+            if (!_batchMode) _selectedTargets.Clear();
+            Refresh();
+        };
+        controls.Children.Add(batchToggle);
+
+        if (_batchMode || _selectedTargets.Count > 0)
+        {
+            if (AllowMultiple && _images is { Count: > 0 } loadedImages)
             {
                 var selectAll = new Button
                 {
@@ -797,46 +853,57 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
                 };
                 selectAll.Click += (_, _) =>
                 {
-                    var candidates = loadedImages.Select(img => img.Url).Where(u => !_downloadedUrls.Contains(u)).ToList();
-                    var pool = candidates.Count > 0 ? candidates : loadedImages.Select(img => img.Url).ToList();
-                    foreach (var url in pool)
+                    var currentTitle = CurrentTitle;
+                    var candidates = loadedImages.Where(img => !_downloadedKeys.Contains($"{_type}|{img.Url}")).ToList();
+                    var pool = candidates.Count > 0 ? candidates : loadedImages.ToList();
+                    foreach (var img in pool)
                     {
-                        if (!_selectedUrls.Contains(url)) _selectedUrls.Add(url);
+                        var key = $"{_type}|{img.Url}";
+                        if (_selectedTargets.All(t => t.Key != key)) _selectedTargets.Add(new BatchTarget(_type, currentTitle, img));
                     }
                     Refresh();
                 };
                 controls.Children.Add(selectAll);
+            }
 
-                if (_selectedUrls.Count > 0)
+            if (_selectedTargets.Count > 0)
+            {
+                var clearBtn = new Button
                 {
-                    var clearBtn = new Button
-                    {
-                        Content = "清空",
-                        IsEnabled = !IsMutating,
-                        VerticalAlignment = VerticalAlignment.Bottom
-                    };
-                    clearBtn.Click += (_, _) =>
-                    {
-                        _selectedUrls.Clear();
-                        Refresh();
-                    };
-                    controls.Children.Add(clearBtn);
-                }
-
-                var selectedCount = _selectedUrls.Count;
-                var batchDownload = new Button
-                {
-                    Content = _batchProgress is { } progress
-                        ? $"正在下载 {progress.Current} / {progress.Total}…"
-                        : $"批量下载 ({selectedCount})",
-                    Style = VelaStyles.AccentButton,
-                    IsEnabled = !IsMutating && selectedCount > 0,
+                    Content = "清空",
+                    IsEnabled = !IsMutating,
                     VerticalAlignment = VerticalAlignment.Bottom
                 };
-                batchDownload.Click += (_, _) => _ = BatchApplyAsync();
-                controls.Children.Add(batchDownload);
+                clearBtn.Click += (_, _) =>
+                {
+                    _selectedTargets.Clear();
+                    Refresh();
+                };
+                controls.Children.Add(clearBtn);
             }
+
+            var selectedCount = _selectedTargets.Count;
+            var batchDownload = new Button
+            {
+                Content = _batchProgress is { } progress
+                    ? $"正在下载 {progress.Current} / {progress.Total}…"
+                    : $"批量下载 ({selectedCount})",
+                Style = VelaStyles.AccentButton,
+                IsEnabled = !IsMutating && selectedCount > 0,
+                VerticalAlignment = VerticalAlignment.Bottom
+            };
+            batchDownload.Click += (_, _) => _ = BatchApplyAsync();
+            controls.Children.Add(batchDownload);
         }
+
+        UIElement? singleHint = _batchMode && !AllowMultiple
+            ? new TextBlock
+            {
+                Text = $"单图类型（{CurrentTitle}）每种最多选 1 张；可切换其他类型继续勾选后统一批量下载。",
+                Style = VelaStyles.CaptionSecondary,
+                TextWrapping = TextWrapping.Wrap
+            }
+            : null;
 
         UIElement? noticeBar = _notice is { } notice
             ? new InfoBar { Severity = InfoBarSeverity.Success, IsOpen = true, IsClosable = false, Message = notice }
@@ -847,19 +914,22 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
         else if (images.Count == 0) content = Message("", "没有可用的图片");
         else
         {
-            var poster = type == "Primary";
+            var title = CurrentTitle;
+            var poster = _type == "Primary";
             var width = poster ? 120.0 : 200;
+            var sameTypeSelections = _selectedTargets.Where(target => target.Type == _type).ToList();
             var grid = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = width + VelaTheme.SpacingM, ItemHeight = (poster ? width * 1.5 : width * 9 / 16) + 40 };
             foreach (var image in images)
             {
+                var key = $"{_type}|{image.Url}";
                 var picture = new RemoteImage("")
                 {
                     Source = Uri.TryCreate(image.ThumbnailUrl ?? image.Url, UriKind.Absolute, out var url) ? url : null, DecodePixelWidth = (int)width * 2,
                     Width = width, Height = poster ? width * 1.5 : width * 9 / 16, CornerRadius = new CornerRadius(VelaTheme.ControlRadius)
                 };
-                var selectedIdx = _batchMode ? _selectedUrls.IndexOf(image.Url) : -1;
+                var selectedIdx = _batchMode ? sameTypeSelections.FindIndex(target => target.Key == key) : -1;
                 var isSelected = selectedIdx >= 0;
-                var isDownloaded = _downloadedUrls.Contains(image.Url);
+                var isDownloaded = _downloadedKeys.Contains(key);
 
                 var thumbFrame = new Grid { Width = width, Height = poster ? width * 1.5 : width * 9 / 16 };
                 thumbFrame.Children.Add(picture);
@@ -873,8 +943,20 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
                         IsHitTestVisible = false
                     });
                 }
-                if (_batchMode && AllowMultiple)
+                if (_batchMode)
                 {
+                    UIElement? badgeChild = null;
+                    if (isSelected)
+                    {
+                        badgeChild = AllowMultiple
+                            ? new TextBlock
+                            {
+                                Text = (selectedIdx + 1).ToString(),
+                                Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+                                FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+                            }
+                            : new FontIcon { Glyph = "", FontSize = 11, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White) };
+                    }
                     var badge = new Border
                     {
                         Width = 24, Height = 24, CornerRadius = new CornerRadius(12),
@@ -885,14 +967,7 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
                             : new SolidColorBrush(Windows.UI.Color.FromArgb(0x99, 0x00, 0x00, 0x00)),
                         BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.White),
                         BorderThickness = new Thickness(isSelected ? 0 : 1.5),
-                        Child = isSelected
-                            ? new TextBlock
-                            {
-                                Text = (selectedIdx + 1).ToString(),
-                                Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
-                                FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
-                            }
-                            : null
+                        Child = badgeChild
                     };
                     thumbFrame.Children.Add(badge);
                 }
@@ -917,9 +992,18 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
                 AutomationProperties.SetName(button, _batchMode ? $"选择这张{title}：{caption}" : $"使用这张{title}：{caption}");
                 button.Click += (_, _) =>
                 {
-                    if (_batchMode && AllowMultiple)
+                    if (_batchMode)
                     {
-                        if (!_selectedUrls.Remove(image.Url)) _selectedUrls.Add(image.Url);
+                        var existing = _selectedTargets.FindIndex(target => target.Key == key);
+                        if (existing >= 0)
+                        {
+                            _selectedTargets.RemoveAt(existing);
+                        }
+                        else
+                        {
+                            if (!AllowMultiple) _selectedTargets.RemoveAll(target => target.Type == _type);
+                            _selectedTargets.Add(new BatchTarget(_type, title, image));
+                        }
                         Refresh();
                     }
                     else
@@ -931,24 +1015,27 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
             }
             content = grid;
         }
-        return Page(Group(title, double.PositiveInfinity, controls, noticeBar, ErrorText(), IsMutating ? new ProgressRing { IsActive = true, Width = 20, Height = 20 } : null, content));
+        return Page(Group(CurrentTitle, double.PositiveInfinity, controls, singleHint, noticeBar, ErrorText(), IsMutating ? new ProgressRing { IsActive = true, Width = 20, Height = 20 } : null, content));
     }
 
     private async Task ApplyAsync(RemoteImageInfo image)
     {
         if (IsMutating || App.Client(item.ServerId) is not { } client) return;
+        var currentType = _type;
+        var currentTitle = CurrentTitle;
+        var multi = AllowMultiple;
         _applying = image.Url;
         Error = null;
         _notice = null;
         Refresh();
         try
         {
-            await client.DownloadRemoteImageAsync(item.Id, type, image);
+            await client.DownloadRemoteImageAsync(item.Id, currentType, image);
             onApplied();
-            if (AllowMultiple)
+            _downloadedKeys.Add($"{currentType}|{image.Url}");
+            if (multi)
             {
-                _downloadedUrls.Add(image.Url);
-                _notice = $"已添加一张{title}，可继续选择或返回调整顺序。";
+                _notice = $"已添加一张{currentTitle}，可继续选择或返回调整顺序。";
             }
             else
             {
@@ -966,10 +1053,8 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
 
     private async Task BatchApplyAsync()
     {
-        if (IsMutating || _selectedUrls.Count == 0 || _images is null || App.Client(item.ServerId) is not { } client) return;
-        var byUrl = _images.GroupBy(img => img.Url).ToDictionary(g => g.Key, g => g.First());
-        var targets = _selectedUrls.Where(byUrl.ContainsKey).Select(url => byUrl[url]).ToList();
-        if (targets.Count == 0) return;
+        if (IsMutating || _selectedTargets.Count == 0 || App.Client(item.ServerId) is not { } client) return;
+        var targets = _selectedTargets.ToList();
 
         Error = null;
         _notice = null;
@@ -986,10 +1071,10 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
             var target = targets[i];
             try
             {
-                await client.DownloadRemoteImageAsync(item.Id, type, target);
+                await client.DownloadRemoteImageAsync(item.Id, target.Type, target.Image);
                 succeeded++;
-                _downloadedUrls.Add(target.Url);
-                _selectedUrls.Remove(target.Url);
+                _downloadedKeys.Add(target.Key);
+                _selectedTargets.RemoveAll(entry => entry.Key == target.Key);
             }
             catch (ApiException error)
             {
@@ -1002,11 +1087,11 @@ internal sealed class RemoteImagePickerScreen(MediaItem item, string type, strin
         if (succeeded > 0) onApplied();
         if (succeeded > 0 && failed == 0)
         {
-            _notice = $"已批量下载 {succeeded} 张{title}，可继续选择或返回调整顺序。";
+            _notice = $"已批量下载 {succeeded} 张图片，可继续选择或返回查看效果。";
         }
         else if (succeeded > 0 && failed > 0)
         {
-            _notice = $"已下载 {succeeded} 张{title}，{failed} 张失败（仍保留选中以便重试）。";
+            _notice = $"已下载 {succeeded} 张图片，{failed} 张失败（仍保留选中以便重试）。";
             if (lastError is not null) Error = $"部分下载失败：{lastError}";
         }
         else if (lastError is not null)

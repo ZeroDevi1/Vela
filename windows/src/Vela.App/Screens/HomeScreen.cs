@@ -45,7 +45,8 @@ internal sealed class HomeScreen : Screen
         {
             ResetForServerChange();
         }
-        if (_content is null && !_loading && App.Network.IsOnline) _ = LoadAsync();
+        if (_content is null && !_loading && App.Network.IsOnline) _ = LoadAsync(refreshFeatured: true);
+        else if (_content is not null && !_loading && App.Network.IsOnline) _ = LoadAsync(refreshFeatured: false, silent: true);
     }
 
     public override void Disappeared()
@@ -101,12 +102,15 @@ internal sealed class HomeScreen : Screen
             list);
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool refreshFeatured = true, bool silent = false)
     {
         if (App.ActiveClient is not { } client)
         {
-            _error = "无法连接当前服务器，请重新登录";
-            Refresh();
+            if (!silent)
+            {
+                _error = "无法连接当前服务器，请重新登录";
+                Refresh();
+            }
             return;
         }
         _loadSource?.Cancel();
@@ -114,15 +118,22 @@ internal sealed class HomeScreen : Screen
         var expectedKey = CurrentServerKey();
         _loadedServerKey = expectedKey;
         _loading = true;
-        _error = null;
-        Refresh();
+        if (!silent)
+        {
+            _error = null;
+            Refresh();
+        }
         try
         {
-            var content = await HomeLoader.LoadAsync(client, source.Token, App.LibraryPreferences.MergeVersions);
+            var preservedFeatured = refreshFeatured ? null : _content?.Featured;
+            var content = await HomeLoader.LoadAsync(client, source.Token, App.LibraryPreferences.MergeVersions, preservedFeatured);
             if (source.IsCancellationRequested || CurrentServerKey() != expectedKey) return;
             _content = content;
-            _genres.Clear();
-            _genreErrors.Clear();
+            if (refreshFeatured)
+            {
+                _genres.Clear();
+                _genreErrors.Clear();
+            }
         }
         catch (OperationCanceledException)
         {

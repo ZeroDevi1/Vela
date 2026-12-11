@@ -15,16 +15,21 @@ struct HomeView: View {
     @Environment(\.isCompactLayout) private var isCompact
     @Environment(\.velaLayout) private var layout
     @Environment(\.playMedia) private var playMedia
-    @State private var model = HomeModel()
+    let model: HomeModel
     @State private var heroAmbientTone: Color?
-    @State private var loadedServerKey: String?
     @State private var resolvingPlayItemID: String?
     #if os(iOS)
     @State private var isAddingServer = false
+    #else
+    @State private var isManualRefreshing = false
     #endif
     @SceneStorage("home.category") private var category: HomeModel.Category = .home
     /// `MainTabView` 按标签注入；调试启动参数据此推入详情页。
     @Environment(NavigationHistory.self) private var history: NavigationHistory?
+
+    init(model: HomeModel = HomeModel()) {
+        self.model = model
+    }
 
     var body: some View {
         if app.network.isOnline {
@@ -114,8 +119,12 @@ struct HomeView: View {
             .sheet(isPresented: $isAddingServer) { AddServerView() }
             .navigationTitle(isPad ? "" : (app.servers.activeServer?.displayName ?? "首页"))
             #else
-            // Mac 用精简窗口工具栏承载分类、线路与下载入口（服务器切换已归口到原生侧边栏）。
-            .toolbar { HomeToolbar(category: $category) }
+            // Mac 用精简窗口工具栏承载分类、线路、手动刷新与下载入口（服务器切换已归口到原生侧边栏）。
+            .toolbar {
+                HomeToolbar(category: $category, isRefreshing: isManualRefreshing) {
+                    Task { await manualRefresh() }
+                }
+            }
             .navigationTitle(app.servers.activeServer?.displayName ?? "首页")
             #endif
             .navigationDestination(for: HomeListRoute.self) { route in
@@ -124,12 +133,12 @@ struct HomeView: View {
             .navigationDestination(for: LibraryRoute.self) { LibraryItemsView(library: $0.library, initialSort: $0.initialSort, mixedContentView: app.libraryPreferences.mixedContentView) }
             .navigationDestination(for: GenreRoute.self) { GenreItemsView(route: $0) }
             .detailDestinations()
-            .refreshableLoad { await load(resetIfServerChanged: false) }
+            .refreshableLoad { await load(manualRefresh: true) }
             .task(id: HomeLoadKey(
                 serverID: app.servers.activeServer?.id,
                 server: app.servers.activeServer?.baseURL,
                 mergeVersions: prefs.mergeVersions
-            )) { await load(resetIfServerChanged: true) }
+            )) { await load(manualRefresh: false) }
             .task(id: TaskKey(
                 category: category,
                 serverID: app.servers.activeServer?.id,
@@ -360,19 +369,36 @@ struct HomeView: View {
         return minutes >= 60 ? "剩余 \(minutes / 60) 小时 \(minutes % 60) 分钟" : "剩余 \(minutes) 分钟"
     }
 
-    private func load(resetIfServerChanged: Bool = false) async {
+    private func load(manualRefresh: Bool) async {
         let currentKey = "\(app.servers.activeServer?.id ?? "")|\(app.servers.activeServer?.baseURL.absoluteString ?? "")"
-        if resetIfServerChanged && loadedServerKey != currentKey {
-            loadedServerKey = currentKey
+        let serverChanged = model.loadedServerKey != nil && model.loadedServerKey != currentKey
+        if serverChanged {
             model.reset()
             heroAmbientTone = nil
-        } else if loadedServerKey == nil {
-            loadedServerKey = currentKey
         }
         guard let client = app.activeClient else { return }
-        await model.load(client: client, mergeVersions: prefs.mergeVersions)
+        // 仅在首次加载、切换服务器或用户手动下拉/点按刷新时重抽海报大图；从详情页或子页返回时保留当前轮播。
+        let shouldRefreshFeatured = manualRefresh || serverChanged || !model.hasLoaded || model.featured.isEmpty
+        await model.load(
+            client: client,
+            serverKey: currentKey,
+            mergeVersions: prefs.mergeVersions,
+            refreshFeatured: shouldRefreshFeatured
+        )
+        if manualRefresh, category != .home {
+            await model.loadGenres(category, client: client, mergeVersions: prefs.mergeVersions)
+        }
         prefetchInitialArtwork()
     }
+
+    #if os(macOS)
+    private func manualRefresh() async {
+        guard !isManualRefreshing else { return }
+        isManualRefreshing = true
+        defer { isManualRefreshing = false }
+        await load(manualRefresh: true)
+    }
+    #endif
 
     /// 展台「立即播放」：电影/单集直接起播；剧集先解析下一集（失败则回退首集），无可用剧集时进入详情页。
     private func playFeatured(_ item: MediaItem) async {
@@ -1074,9 +1100,11 @@ private struct ServerMenuContent: View {
 }
 
 #if os(macOS)
-/// Mac 首页工具栏：精简为分类分段控件、线路切换与下载入口（服务器管理已收口至原生侧边栏）。
+/// Mac 首页工具栏：精简为分类分段控件、线路切换、手动刷新与下载入口（服务器管理已收口至原生侧边栏）。
 private struct HomeToolbar: ToolbarContent {
     @Binding var category: HomeModel.Category
+    let isRefreshing: Bool
+    let onRefresh: () -> Void
     @Environment(AppModel.self) private var app
 
     var body: some ToolbarContent {
@@ -1092,6 +1120,12 @@ private struct HomeToolbar: ToolbarContent {
                 Menu { LineMenuContent(server: server) } label: { Label("线路", systemImage: "bolt.fill") }
                     .help("切换线路")
             }
+            Button(action: onRefresh) {
+                Label("刷新", systemImage: "arrow.clockwise")
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(isRefreshing)
+            .help("刷新首页内容与海报轮播")
             NavigationLink(value: HomeListRoute.downloads) {
                 Label("下载", systemImage: "arrow.down.circle")
             }

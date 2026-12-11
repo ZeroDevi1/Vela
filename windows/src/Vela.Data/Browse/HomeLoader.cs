@@ -64,15 +64,21 @@ public static class HomeLoader
 
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> 被取消。</exception>
     public static async Task<HomeContent> LoadAsync(
-        MediaServerClient client, CancellationToken cancellationToken = default, bool mergeVersions = true)
+        MediaServerClient client,
+        CancellationToken cancellationToken = default,
+        bool mergeVersions = true,
+        IReadOnlyList<MediaItem>? existingFeatured = null)
     {
-        var featuredTask = Capture(() => client.ItemsAsync(
-            new ItemQuery
-            {
-                IncludeItemTypes = ["Movie", "Series"], Recursive = true, SortBy = ItemSortField.Random, Limit = FeaturedLimit,
-                ImageTypes = ["Backdrop"]
-            },
-            cancellationToken));
+        var shouldFetchFeatured = existingFeatured is null or { Count: 0 };
+        var featuredTask = shouldFetchFeatured
+            ? Capture(() => client.ItemsAsync(
+                new ItemQuery
+                {
+                    IncludeItemTypes = ["Movie", "Series"], Recursive = true, SortBy = ItemSortField.Random, Limit = FeaturedLimit,
+                    ImageTypes = ["Backdrop"]
+                },
+                cancellationToken))
+            : Task.FromResult<(ItemPage? Value, string? Error)>((null, null));
         var resumeTask = Capture(() => client.ResumeAsync(ShelfLimit, cancellationToken: cancellationToken));
         var nextUpTask = Capture(() => client.NextUpAsync(ShelfLimit, cancellationToken: cancellationToken));
         var librariesTask = Capture(() => client.UserViewsAsync(cancellationToken));
@@ -103,8 +109,10 @@ public static class HomeLoader
 
         return new HomeContent
         {
-            // 轮播只是装饰，失败时不提示；没有背景图的条目不进轮播。
-            Featured = [.. (featured?.Items ?? []).Where(item => item.BackdropImageTags.Count > 0)],
+            // 轮播只是装饰，失败时不提示；非手动刷新时沿用已有轮播避免返回首页自动换图。
+            Featured = shouldFetchFeatured
+                ? [.. (featured?.Items ?? []).Where(item => item.BackdropImageTags.Count > 0)]
+                : existingFeatured!,
             Resume = resume?.Items ?? [],
             ResumeTotal = resume?.Total ?? 0,
             NextUp = nextUp?.Items ?? [],

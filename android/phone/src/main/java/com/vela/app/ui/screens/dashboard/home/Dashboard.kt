@@ -27,6 +27,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import com.vela.app.ui.components.common.VelaModalBottomSheet
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -264,6 +267,8 @@ class QueryManager(private val scope: CoroutineScope) {
     fun refreshStaleQueries() {
         val currentTime = System.currentTimeMillis()
         queries.forEach { (key, state) ->
+            // 首页海报轮播只响应手动下拉刷新或切换服务器，不在返回首页时按过期时间自动重抽。
+            if (key.startsWith("featured_")) return@forEach
             val isStale = currentTime - state.lastFetched > 300_000L
             if (isStale && !state.isLoading) {
                 invalidateQuery(key)
@@ -1179,6 +1184,7 @@ private data class PagedHomeItems(
     val totalCount: Int
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Dashboard(
     onLogout: () -> Unit = {},
@@ -1439,7 +1445,7 @@ fun Dashboard(
         val featuredQuery = useQuery(
             key = "featured_$selectedCategory",
             config = QueryConfig(
-                staleTime = 300_000L,
+                staleTime = Long.MAX_VALUE,
                 enabled = isTabActive && isNetworkAvailable && featureCarouselEnabled,
                 requestTimeoutMs = networkRequestTimeoutMs
             )
@@ -1871,7 +1877,51 @@ fun Dashboard(
             }
             val continueWatchingTitle = stringResource(R.string.dashboard_continue_watching)
             val nextUpTitle = stringResource(R.string.dashboard_next_up)
+            var isManualRefreshing by remember { mutableStateOf(false) }
+            val pullRefreshState = rememberPullToRefreshState()
+            val anyHomeQueryBusy = (featureCarouselEnabled && (featuredQuery.isLoading || featuredQuery.isStale)) ||
+                (selectedCategory == HomeCategory.HOME && (
+                    homeLibraryBurstQuery.isLoading || homeLibraryBurstQuery.isStale ||
+                        homeMyMediaLibrariesQuery.isLoading || homeMyMediaLibrariesQuery.isStale ||
+                        (continueWatchingEnabled && (continueWatchingQuery.isLoading || continueWatchingQuery.isStale)) ||
+                        (nextUpEnabled && (nextUpQuery.isLoading || nextUpQuery.isStale))
+                    ))
+            LaunchedEffect(isManualRefreshing, anyHomeQueryBusy) {
+                if (isManualRefreshing && !anyHomeQueryBusy) {
+                    isManualRefreshing = false
+                }
+            }
 
+            PullToRefreshBox(
+                isRefreshing = isManualRefreshing,
+                onRefresh = {
+                    isManualRefreshing = true
+                    if (featureCarouselEnabled) {
+                        queryManager.invalidateQuery("featured_$selectedCategory")
+                    }
+                    if (selectedCategory == HomeCategory.HOME) {
+                        queryManager.invalidateQuery("home_library_burst")
+                        queryManager.invalidateQuery("home_my_media_libraries")
+                        if (continueWatchingEnabled) {
+                            queryManager.invalidateQuery("continue_watching_resume_api_v3")
+                        }
+                        if (nextUpEnabled) {
+                            queryManager.invalidateQuery("home_next_up_api_v2")
+                        }
+                    }
+                },
+                state = pullRefreshState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullRefreshState,
+                        isRefreshing = isManualRefreshing,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
             LazyColumn(
                 state = lazyColumnState,
                 modifier = Modifier
@@ -2107,6 +2157,7 @@ fun Dashboard(
                         )
                     }
                 }
+            }
             }
             // 首页顶栏随列表滚走；滚动后给状态栏补一层渐显遮罩，避免时间、电量图标压在海报上。
             val statusBarScrimProgress = rememberCompactProgress(lazyColumnState, 96.dp)
