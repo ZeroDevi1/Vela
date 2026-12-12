@@ -656,6 +656,8 @@ internal sealed class ImageManagerScreen(MediaItem item, Action onChange) : Form
                 var preview = new RemoteImage("")
                 {
                     Source = client?.ImageUrl(item.Id, image, 300, cacheBust),
+                    SaveSource = client?.ImageUrl(item.Id, image, 2560, cacheBust),
+                    SaveName = $"{item.Name}_{title}",
                     DecodePixelWidth = 300, Width = 120, Height = 70, Stretch = Stretch.Uniform
                 };
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = VelaTheme.SpacingS };
@@ -924,7 +926,10 @@ internal sealed class RemoteImagePickerScreen(
                 var key = $"{_type}|{image.Url}";
                 var picture = new RemoteImage("")
                 {
-                    Source = Uri.TryCreate(image.ThumbnailUrl ?? image.Url, UriKind.Absolute, out var url) ? url : null, DecodePixelWidth = (int)width * 2,
+                    Source = Uri.TryCreate(image.ThumbnailUrl ?? image.Url, UriKind.Absolute, out var url) ? url : null,
+                    SaveSource = Uri.TryCreate(image.Url, UriKind.Absolute, out var fullUrl) ? fullUrl : null,
+                    SaveName = $"{item.Name}_{title}",
+                    DecodePixelWidth = (int)width * 2,
                     Width = width, Height = poster ? width * 1.5 : width * 9 / 16, CornerRadius = new CornerRadius(VelaTheme.ControlRadius)
                 };
                 var selectedIdx = _batchMode ? sameTypeSelections.FindIndex(target => target.Key == key) : -1;

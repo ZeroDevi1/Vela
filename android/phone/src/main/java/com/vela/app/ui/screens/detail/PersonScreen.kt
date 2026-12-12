@@ -4,8 +4,10 @@ import com.vela.app.ui.screens.peach.PeachEntityActions
 import com.vela.data.peach.PeachIds
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -65,8 +67,12 @@ import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.SeerrRepository
 import com.vela.app.ui.components.common.BackButton
+import com.vela.app.ui.components.common.ImageSaveBottomSheet
+import com.vela.app.ui.components.common.ImageViewer
 import com.vela.app.ui.components.common.SeerTitlesRow
 import com.vela.app.ui.components.common.fetchSeerDirectedTitlesForTmdbPerson
+import com.vela.app.ui.components.common.onSecondaryClick
+import com.vela.app.ui.components.common.rememberImageSaveAction
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -475,6 +481,7 @@ private fun ExpandableOverviewText(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PersonHero(
     person: BaseItemDto?,
@@ -502,6 +509,21 @@ private fun PersonHero(
 
     val scheme = MaterialTheme.colorScheme
     val isLightTheme = scheme.background.luminance() > 0.5f
+    var previewPortrait by remember(personImageUrl) { mutableStateOf(false) }
+    var showSavePortrait by remember(personImageUrl) { mutableStateOf(false) }
+    val savePortrait = rememberImageSaveAction()
+    val portraitInteraction = if (!personImageUrl.isNullOrBlank()) {
+        Modifier
+            .combinedClickable(
+                onClickLabel = stringResource(R.string.image_viewer_open),
+                onLongClickLabel = stringResource(R.string.image_save_action),
+                onLongClick = { showSavePortrait = true },
+                onClick = { previewPortrait = true }
+            )
+            .onSecondaryClick { showSavePortrait = true }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = Modifier
@@ -513,7 +535,7 @@ private fun PersonHero(
             JellyfinPosterImage(
                 imageUrl = personImageUrl,
                 contentDescription = person?.name,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(portraitInteraction),
                 contentScale = ContentScale.Crop,
                 context = context
             )
@@ -577,7 +599,7 @@ private fun PersonHero(
                 colors = CardDefaults.cardColors(containerColor = scheme.surfaceContainerHigh)
             ) {
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(portraitInteraction),
                     contentAlignment = Alignment.Center
                 ) {
                     if (!personImageUrl.isNullOrBlank()) {
@@ -643,6 +665,16 @@ private fun PersonHero(
                 }
             }
         }
+    }
+
+    if (previewPortrait && !personImageUrl.isNullOrBlank()) {
+        ImageViewer(personImageUrl, person?.name) { previewPortrait = false }
+    }
+    if (showSavePortrait && !personImageUrl.isNullOrBlank()) {
+        ImageSaveBottomSheet(
+            onSave = { savePortrait(personImageUrl, person?.name) },
+            onDismiss = { showSavePortrait = false }
+        )
     }
 }
 

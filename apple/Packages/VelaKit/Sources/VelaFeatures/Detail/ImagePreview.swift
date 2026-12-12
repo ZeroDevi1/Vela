@@ -7,11 +7,13 @@ public struct ImagePreviewPage: Identifiable, Equatable, Sendable {
     public let id: String
     public let previewURL: URL
     public let thumbnailURL: URL?
+    public let suggestedName: String?
 
-    public init(id: String, previewURL: URL, thumbnailURL: URL?) {
+    public init(id: String, previewURL: URL, thumbnailURL: URL?, suggestedName: String? = nil) {
         self.id = id
         self.previewURL = previewURL
         self.thumbnailURL = thumbnailURL
+        self.suggestedName = suggestedName
     }
 }
 
@@ -25,8 +27,8 @@ public struct ImagePreviewSelection: Identifiable, Equatable, Sendable {
         self.initialIndex = initialIndex
     }
 
-    public init(url: URL, thumbnailURL: URL? = nil) {
-        self.init(pages: [ImagePreviewPage(id: url.absoluteString, previewURL: url, thumbnailURL: thumbnailURL)])
+    public init(url: URL, thumbnailURL: URL? = nil, suggestedName: String? = nil) {
+        self.init(pages: [ImagePreviewPage(id: url.absoluteString, previewURL: url, thumbnailURL: thumbnailURL, suggestedName: suggestedName)])
     }
 }
 
@@ -87,11 +89,11 @@ struct DetailHeroArtwork: View {
         let backdrop = style == .backdrop ? client?.imageURL(for: item, kind: .backdrop, maxWidth: backdropWidth) : nil
         let url = backdrop ?? client?.imageURL(for: item, kind: .primary, maxWidth: posterWidth)
         let kind: MediaItem.ImageKind = backdrop == nil ? .primary : .backdrop
+        let previewURL = url.map { client?.imageURL(for: item, kind: kind, maxWidth: 2560) ?? $0 }
         Group {
-            if let url {
+            if let url, let previewURL {
                 Button {
-                    let previewURL = client?.imageURL(for: item, kind: kind, maxWidth: 2560) ?? url
-                    selection = ImagePreviewSelection(url: previewURL, thumbnailURL: url)
+                    selection = ImagePreviewSelection(url: previewURL, thumbnailURL: url, suggestedName: item.name)
                 } label: {
                     Color.clear
                         .overlay { RemoteArtwork(url: url) }
@@ -99,6 +101,14 @@ struct DetailHeroArtwork: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
+                .imageSaveContextMenu(
+                    url: previewURL,
+                    suggestedName: item.name,
+                    openPreviewLabel: kind == .primary ? "查看海报" : "查看背景图",
+                    onOpenPreview: {
+                        selection = ImagePreviewSelection(url: previewURL, thumbnailURL: url, suggestedName: item.name)
+                    }
+                )
                 .accessibilityLabel(kind == .primary ? "查看海报" : "查看背景图")
             } else {
                 RemoteArtwork(url: nil)
@@ -109,10 +119,19 @@ struct DetailHeroArtwork: View {
 }
 
 private struct ImagePreviewView: View {
+    private struct PreviewToast: Equatable {
+        let id = UUID()
+        let message: String
+        let symbol: String
+        let isError: Bool
+    }
+
     let selection: ImagePreviewSelection
     @Environment(\.dismiss) private var dismiss
     @State private var page: Int?
     @State private var zoomingPage: Int?
+    @State private var toast: PreviewToast?
+    @State private var showPermissionAlert = false
     @GestureState(resetTransaction: Transaction(animation: .snappy)) private var pullDistance: CGFloat = 0
 
     init(selection: ImagePreviewSelection) {
@@ -142,6 +161,9 @@ private struct ImagePreviewView: View {
                                 #if os(iOS)
                                 dismiss()
                                 #endif
+                            },
+                            onSave: {
+                                save(page: image)
                             }
                         )
                         .containerRelativeFrame([.horizontal, .vertical])
@@ -176,14 +198,46 @@ private struct ImagePreviewView: View {
             }
             #else
             .ignoresSafeArea()
-            // macOS 使用原生窗口红黄绿关闭按钮，保留 Esc 快捷关闭。
+            // macOS 使用原生窗口红黄绿关闭按钮，保留 Esc 快捷关闭与 ⌘S 保存当前图片。
             .background {
-                Button("") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .opacity(0)
-                    .accessibilityHidden(true)
+                Group {
+                    Button("") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("") {
+                        if pages.indices.contains(currentPage) {
+                            save(page: pages[currentPage])
+                        }
+                    }
+                    .keyboardShortcut("s", modifiers: .command)
+                }
+                .opacity(0)
+                .accessibilityHidden(true)
             }
             #endif
+            .overlay(alignment: .top) {
+                if let toast {
+                    Label {
+                        Text(toast.message)
+                            .font(.subheadline.weight(.medium))
+                    } icon: {
+                        Image(systemName: toast.symbol)
+                            .foregroundStyle(toast.isError ? .orange : .green)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.72), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+                    .padding(.top, 16)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: toast.id) {
+                        try? await Task.sleep(for: .milliseconds(2200))
+                        if !Task.isCancelled, self.toast?.id == toast.id {
+                            withAnimation(.easeOut(duration: 0.2)) { self.toast = nil }
+                        }
+                    }
+                }
+            }
+            .animation(.snappy, value: toast)
             .overlay(alignment: .bottom) {
                 if pages.count > 1 {
                     HStack(spacing: 18) {
@@ -235,6 +289,27 @@ private struct ImagePreviewView: View {
         .task(id: currentPage, priority: .utility) {
             await prefetchPreviews(around: currentPage)
         }
+        .alert("需要相册权限", isPresented: $showPermissionAlert) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("请在系统「设置 → 隐私与安全性 → 照片」中允许 Vela 添加照片。")
+        }
+    }
+
+    private func save(page image: ImagePreviewPage) {
+        Task {
+            let outcome = await ImageSaver.save(url: image.previewURL, suggestedName: image.suggestedName)
+            switch outcome {
+            case .saved(let message):
+                toast = PreviewToast(message: message, symbol: "checkmark.circle.fill", isError: false)
+            case .cancelled:
+                break
+            case .permissionDenied:
+                showPermissionAlert = true
+            case .failed(let message):
+                toast = PreviewToast(message: message, symbol: "exclamationmark.triangle.fill", isError: true)
+            }
+        }
     }
 
     private func previewURL(for image: ImagePreviewPage, index: Int) -> URL? {
@@ -284,6 +359,7 @@ private struct ZoomablePreviewPage: View {
     let isCurrent: Bool
     let onZoomActivity: (Bool) -> Void
     let onClose: () -> Void
+    let onSave: () -> Void
 
     @State private var preview: CGImage?
     @State private var thumbnail: CGImage?
@@ -311,6 +387,14 @@ private struct ZoomablePreviewPage: View {
                         Image(decorative: image, scale: 1)
                             .resizable()
                             .frame(width: fitted.width, height: fitted.height)
+                            #if os(iOS)
+                            // iOS / iPadOS：长按图片（或 iPad 外接鼠标右键）弹出原生保存菜单，仅抬起图片本身。
+                            .contextMenu {
+                                Button(ImageSaver.menuTitle, systemImage: "square.and.arrow.down") {
+                                    onSave()
+                                }
+                            }
+                            #endif
                             .scaleEffect(current.scale)
                             .offset(current.offset)
                     } else if previewFailed {
@@ -321,6 +405,16 @@ private struct ZoomablePreviewPage: View {
                 }
                 .clipped()
                 .contentShape(.rect)
+                #if os(macOS)
+                // macOS（PC 设备）：右键点击预览区域任意位置即可保存当前图片。
+                .contextMenu {
+                    if image != nil {
+                        Button(ImageSaver.menuTitle, systemImage: "square.and.arrow.down") {
+                            onSave()
+                        }
+                    }
+                }
+                #endif
                 .gesture(
                     SpatialTapGesture(count: 2).onEnded { tap in
                         guard image != nil else { return }

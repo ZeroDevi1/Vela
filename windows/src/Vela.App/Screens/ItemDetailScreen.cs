@@ -330,11 +330,12 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         if (Preferences.ShowMediaInfo && SelectedSource(content) is { } source) yield return MediaInfo(content.Details, source);
         if (item.BackdropImageTags.Count > 1 && Client is { } imageClient)
         {
-            var fullUrls = imageClient.BackdropImageUrls(item, 1920).ToList();
+            var fullUrls = imageClient.BackdropImageUrls(item, 2560).ToList();
             yield return new MediaShelf("剧照", [.. imageClient.BackdropImageUrls(item, 640).Select((url, index) => new MediaCardData
             {
                 Title = "", ImageUrl = url, Shape = MediaCardShape.Landscape, Width = 300, PlaceholderGlyph = "\uE714",
-                Open = () => _ = OpenStillLightboxAsync(fullUrls, index)
+                Open = () => _ = OpenStillLightboxAsync(fullUrls, index),
+                Menu = () => RemoteImage.CreateSaveFlyout(fullUrls[index], $"{item.Name}_剧照_{index + 1}")
             })], PageMargin);
         }
         if (Trailers(content) is { } trailers) yield return trailers;
@@ -367,9 +368,13 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         var wide = Layout != VelaLayout.Compact;
         var height = Layout switch { VelaLayout.Compact => 330.0, VelaLayout.Regular => 450, _ => 510 } + VelaTheme.TitleBarHeight;
         var usePoster = Preferences.DetailHeaderStyle == ArtworkStyle.Poster;
+        var heroDisplayUrl = client is null ? null : (usePoster ? null : client.ImageUrl(item, MediaImageKind.Backdrop, 1920)) ?? client.ImageUrl(item, MediaImageKind.Primary, 800);
+        var heroSaveUrl = client is null ? null : (usePoster ? null : client.ImageUrl(item, MediaImageKind.Backdrop, 2560)) ?? client.ImageUrl(item, MediaImageKind.Primary, 2560);
         var image = new RemoteImage("\uE714")
         {
-            Source = client is null ? null : (usePoster ? null : client.ImageUrl(item, MediaImageKind.Backdrop, 1920)) ?? client.ImageUrl(item, MediaImageKind.Primary, 800),
+            Source = heroDisplayUrl,
+            SaveSource = heroSaveUrl ?? heroDisplayUrl,
+            SaveName = item.Name,
             DecodePixelWidth = 1920
         };
 
@@ -458,7 +463,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         {
             info.Children.Add(new RemoteImage("")
             {
-                Source = logoUrl, Stretch = Stretch.Uniform, Height = wide ? 104 : 84, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left,
+                Source = logoUrl, SaveName = $"{item.Name}_Logo", Stretch = Stretch.Uniform, Height = wide ? 104 : 84, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Left,
                 Background = new SolidColorBrush(Colors.Transparent)
             });
         }
@@ -883,6 +888,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         {
             index = (target + urls.Count) % urls.Count;
             image.Source = urls[index];
+            image.SaveName = $"{_item?.Name ?? seed.Name}_剧照_{index + 1}";
             counter.Text = $"剧照 {index + 1} / {urls.Count}";
         }
         prev.Click += (_, _) => ShowAt(index - 1);
@@ -1178,6 +1184,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         thumbGrid.Children.Add(new RemoteImage("\uE714")
         {
             Source = imageUrl,
+            EnableContextSave = false,
             DecodePixelWidth = 720,
             Stretch = Stretch.UniformToFill
         });
@@ -1726,7 +1733,9 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         {
             var role = string.IsNullOrEmpty(person.Role) ? MediaFormat.PersonTypeName(person.Type) : person.Role;
             var picture = new PersonPicture { Width = 112, Height = 112, DisplayName = person.Name };
-            if (Client?.PersonImageUrl(person, 280) is { } url) _ = LoadPortraitAsync(picture, url);
+            var portraitThumb = Client?.PersonImageUrl(person, 280);
+            var portraitFull = Client?.PersonImageUrl(person, 1600) ?? portraitThumb;
+            if (portraitThumb is not null) _ = LoadPortraitAsync(picture, portraitThumb);
             var avatarRing = new Border
             {
                 Width = 114,
@@ -1759,6 +1768,10 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             card.PointerExited += (_, _) => VelaMotion.SpringScale(avatarRing, 1f);
             AutomationProperties.SetName(card, $"{person.Name}，{role}");
             card.Click += (_, _) => Open(new PersonScreen(person, seed.ServerId));
+            if (portraitFull is not null)
+            {
+                card.ContextFlyout = RemoteImage.CreateSaveFlyout(portraitFull, person.Name);
+            }
             row.Children.Add(card);
         }
         return new StackPanel
@@ -1897,9 +1910,12 @@ internal sealed class PersonScreen(ItemDetails.Person person, string serverId) :
     protected override UIElement BuildLoaded(PersonContent content)
     {
         var picture = new PersonPicture { Width = 160, Height = 160, DisplayName = person.Name };
-        if (Client?.PersonImageUrl(person with { PrimaryImageTag = content.Details.Item.ImageTags.GetValueOrDefault(MediaImageKind.Primary) ?? person.PrimaryImageTag }, 400) is { } url)
+        var personWithTag = person with { PrimaryImageTag = content.Details.Item.ImageTags.GetValueOrDefault(MediaImageKind.Primary) ?? person.PrimaryImageTag };
+        if (Client?.PersonImageUrl(personWithTag, 400) is { } url)
         {
             _ = ItemDetailScreen.LoadPortraitAsync(picture, url);
+            var fullPortraitUrl = Client?.PersonImageUrl(personWithTag, 1600) ?? url;
+            picture.ContextFlyout = RemoteImage.CreateSaveFlyout(fullPortraitUrl, person.Name);
         }
         var facts = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         var name = new TextBlock { Text = person.Name, Style = VelaStyles.Title };

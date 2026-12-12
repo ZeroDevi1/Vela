@@ -48,6 +48,7 @@ struct PersonDetailView: View {
     @Environment(\.velaLayout) private var layout
     @State private var details: ItemDetails?
     @State private var works: LoadState<[WorksSection]> = .idle
+    @State private var portraitPreview: ImagePreviewSelection?
 
     /// 一个分区：横滑里的前几项与服务器上的总数。
     struct WorksSection: Identifiable {
@@ -75,15 +76,39 @@ struct PersonDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: route) { await load() }
+        .imagePreview($portraitPreview)
     }
 
     // MARK: - 头部
 
     private var header: some View {
-        HStack(alignment: .top, spacing: VelaTheme.Spacing.l) {
-            RemoteArtwork(url: client?.personImageURL(route.person, maxWidth: 400), placeholderSymbol: "person.fill")
-                .frame(width: isCompact ? 110 : 150, height: isCompact ? 146 : 200)
-                .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+        let thumbnailURL = client?.personImageURL(route.person, maxWidth: 400)
+        let fullURL = client?.personImageURL(route.person, maxWidth: 1600) ?? thumbnailURL
+        return HStack(alignment: .top, spacing: VelaTheme.Spacing.l) {
+            Group {
+                if let fullURL {
+                    Button {
+                        portraitPreview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnailURL, suggestedName: route.person.name)
+                    } label: {
+                        RemoteArtwork(url: thumbnailURL, placeholderSymbol: "person.fill")
+                            .frame(width: isCompact ? 110 : 150, height: isCompact ? 146 : 200)
+                            .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+                    }
+                    .buttonStyle(.plain)
+                    .imageSaveContextMenu(
+                        url: fullURL,
+                        suggestedName: route.person.name,
+                        openPreviewLabel: "查看头像",
+                        onOpenPreview: {
+                            portraitPreview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnailURL, suggestedName: route.person.name)
+                        }
+                    )
+                } else {
+                    RemoteArtwork(url: nil, placeholderSymbol: "person.fill")
+                        .frame(width: isCompact ? 110 : 150, height: isCompact ? 146 : 200)
+                        .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+                }
+            }
 
             VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
                 Text(route.person.name).font(.title2.weight(.bold))

@@ -1,8 +1,9 @@
 package com.vela.app.ui.components.common
 
 import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Arrangement
@@ -154,6 +155,7 @@ private fun detailBackdropHeroStyleSpec(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DetailBackdropHero(
     imageUrl: String?,
@@ -169,6 +171,7 @@ fun DetailBackdropHero(
     bottomFadeGradient: Array<Pair<Float, Color>>? = null,
     onErrorStateChange: (Boolean) -> Unit = {},
     onImageClick: (() -> Unit)? = null,
+    onImageLongClick: (() -> Unit)? = null,
     overlayContent: @Composable BoxScope.() -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -190,15 +193,24 @@ fun DetailBackdropHero(
             .height(heroHeight)
     ) {
         if (imageUrl != null) {
+            val imageInteraction = if (onImageClick != null || onImageLongClick != null) {
+                Modifier
+                    .combinedClickable(
+                        onClickLabel = if (onImageClick != null) stringResource(R.string.image_viewer_open) else null,
+                        onLongClickLabel = if (onImageLongClick != null) stringResource(R.string.image_save_action) else null,
+                        onLongClick = onImageLongClick,
+                        onClick = { onImageClick?.invoke() }
+                    )
+                    .onSecondaryClick(enabled = onImageLongClick != null) {
+                        onImageLongClick?.invoke()
+                    }
+            } else {
+                Modifier
+            }
             JellyfinPosterImage(
                 imageUrl = imageUrl,
                 contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize().then(
-                    if (onImageClick == null) Modifier else Modifier.clickable(
-                        onClickLabel = stringResource(R.string.image_viewer_open),
-                        onClick = onImageClick
-                    )
-                ),
+                modifier = Modifier.fillMaxSize().then(imageInteraction),
                 context = context,
                 contentScale = ContentScale.Crop,
                 alignment = resolvedImageAlignment,

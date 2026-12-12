@@ -49,7 +49,12 @@ public sealed partial class MainWindow : Window
 
         // 鼠标侧键：已处理的事件也要收到（卡片等控件会先处理按下）。
         Root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnRootPointerPressed), handledEventsToo: true);
-        _noticeTimer.Tick += (_, _) => _model.LineRouter.DismissNotice();
+        _noticeTimer.Tick += (_, _) =>
+        {
+            _noticeTimer.Stop();
+            if (_model.LineRouter.Notice is not null) _model.LineRouter.DismissNotice();
+            else NoticeBar.IsOpen = false;
+        };
 
         _model.Servers.PropertyChanged += (_, _) => SyncShell();
         _model.Privacy.PropertyChanged += (_, _) => SyncShell();
@@ -61,6 +66,7 @@ public sealed partial class MainWindow : Window
         {
             if (change.PropertyName == nameof(LineRouter.Notice)) ShowNotice(_model.LineRouter.Notice);
         };
+        _model.NoticeRequested += ShowAppNotice;
         Activated += OnActivated;
         // Ctrl+,（VK_OEM_COMMA = 188，没有对应的 VirtualKey 名称，无法写在 XAML 里）。
         var settingsAccelerator = new KeyboardAccelerator { Modifiers = Windows.System.VirtualKeyModifiers.Control, Key = (Windows.System.VirtualKey)188 };
@@ -95,6 +101,7 @@ public sealed partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            _model.NoticeRequested -= ShowAppNotice;
             WindowBoundsStore.Save(AppWindow, _model.Preferences, "main", _lastNormalBounds);
             _countsSource?.Cancel();
         };
@@ -261,6 +268,19 @@ public sealed partial class MainWindow : Window
         NoticeBar.Message = notice.IsFailure ? $"将继续使用「{notice.LineName}」，网络恢复后自动重试" : notice.Reason.Text();
         NoticeBar.IsOpen = true;
         _noticeTimer.Start();
+    }
+
+    private void ShowAppNotice(string message, bool isError)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _noticeTimer.Stop();
+            NoticeBar.Severity = isError ? InfoBarSeverity.Error : InfoBarSeverity.Success;
+            NoticeBar.Title = isError ? "保存失败" : "图片已保存";
+            NoticeBar.Message = message;
+            NoticeBar.IsOpen = true;
+            _noticeTimer.Start();
+        });
     }
 
     private void OnNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args)

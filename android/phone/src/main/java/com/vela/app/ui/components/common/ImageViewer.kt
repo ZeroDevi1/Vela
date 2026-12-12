@@ -31,10 +31,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -62,8 +64,13 @@ internal fun ImageViewer(
     if (pageCount == 0) return
     val pager = rememberPagerState(initialPage = initialPage.coerceIn(0, pageCount - 1)) { pageCount }
     var zoomedPage by remember { mutableStateOf<Int?>(null) }
+    var pendingSaveUrl by remember { mutableStateOf<String?>(null) }
+    val saveImage = rememberImageSaveAction()
+    val haptic = LocalHapticFeedback.current
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (pendingSaveUrl != null) pendingSaveUrl = null else onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         ApplyDialogEdgeToEdgeWindow(lightNavigationBars = false)
@@ -71,14 +78,22 @@ internal fun ImageViewer(
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize(),
-                userScrollEnabled = pageCount > 1 && zoomedPage != pager.currentPage
+                userScrollEnabled = pageCount > 1 && zoomedPage != pager.currentPage && pendingSaveUrl == null
             ) { page ->
                 val url = imageUrl(page)
                 key(url) {
-                    ZoomableImage(url, description) { zoomed ->
-                        if (zoomed) zoomedPage = page
-                        else if (zoomedPage == page) zoomedPage = null
-                    }
+                    ZoomableImage(
+                        url = url,
+                        description = description,
+                        onZoomChanged = { zoomed ->
+                            if (zoomed) zoomedPage = page
+                            else if (zoomedPage == page) zoomedPage = null
+                        },
+                        onRequestSave = { targetUrl ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            pendingSaveUrl = targetUrl
+                        }
+                    )
                 }
             }
             IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.TopEnd)) {
@@ -91,12 +106,24 @@ internal fun ImageViewer(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp)
                 )
             }
+            pendingSaveUrl?.let { saveUrl ->
+                val pageSuffix = if (pageCount > 1) "${description ?: "Vela"}_${pager.currentPage + 1}" else description
+                ImageSaveOverlaySheet(
+                    onSave = { saveImage(saveUrl, pageSuffix) },
+                    onDismiss = { pendingSaveUrl = null }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun ZoomableImage(url: String?, description: String?, onZoomChanged: (Boolean) -> Unit) {
+private fun ZoomableImage(
+    url: String?,
+    description: String?,
+    onZoomChanged: (Boolean) -> Unit,
+    onRequestSave: (String) -> Unit
+) {
     val context = LocalContext.current
     val request = remember(context, url) {
         ImageRequest.Builder(context).data(url).size(2560).scale(Scale.FIT).build()
@@ -132,10 +159,18 @@ private fun ZoomableImage(url: String?, description: String?, onZoomChanged: (Bo
                 transform(Offset.Unspecified, 1f, Offset.Zero)
             }
             .pointerInput(url) {
-                detectTapGestures(onDoubleTap = { tap ->
-                    val nextScale = if (scale > 1f) 1f else 2.5f
-                    transform(tap, nextScale / scale, Offset.Zero)
-                })
+                detectTapGestures(
+                    onDoubleTap = { tap ->
+                        val nextScale = if (scale > 1f) 1f else 2.5f
+                        transform(tap, nextScale / scale, Offset.Zero)
+                    },
+                    onLongPress = {
+                        if (!url.isNullOrBlank()) onRequestSave(url)
+                    }
+                )
+            }
+            .onSecondaryClick(enabled = !url.isNullOrBlank()) {
+                url?.takeIf { it.isNotBlank() }?.let(onRequestSave)
             }
             .transformable(gestures, canPan = { scale > 1f }),
         contentAlignment = Alignment.Center

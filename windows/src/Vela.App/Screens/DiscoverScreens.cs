@@ -566,14 +566,19 @@ internal sealed class CatalogDetailScreen(CatalogTitle title) : Screen
         var image = new RemoteImage("")
         {
             Source = CatalogImage.Url(shown.BackdropPath, CatalogImageSize.Backdrop) ?? CatalogImage.Url(shown.PosterPath, CatalogImageSize.PosterLarge),
+            SaveSource = CatalogImage.Url(shown.BackdropPath, CatalogImageSize.Original) ?? CatalogImage.Url(shown.PosterPath, CatalogImageSize.Original),
+            SaveName = shown.Title,
             DecodePixelWidth = 1280
         };
-        var scrim = new Border { Background = VelaStyles.BottomScrim(0.3, 0xE0) };
-        var titleBarScrim = new Border { Style = VelaStyles.TitleBarScrim, Height = VelaTheme.TitleBarHeight * 2, VerticalAlignment = VerticalAlignment.Top };
+        var scrim = new Border { Background = VelaStyles.BottomScrim(0.3, 0xE0), IsHitTestVisible = false };
+        var titleBarScrim = new Border { Style = VelaStyles.TitleBarScrim, Height = VelaTheme.TitleBarHeight * 2, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
 
         var poster = new RemoteImage("")
         {
-            Source = CatalogImage.Url(shown.PosterPath, CatalogImageSize.Poster), DecodePixelWidth = 260,
+            Source = CatalogImage.Url(shown.PosterPath, CatalogImageSize.Poster),
+            SaveSource = CatalogImage.Url(shown.PosterPath, CatalogImageSize.Original) ?? CatalogImage.Url(shown.PosterPath, CatalogImageSize.PosterLarge),
+            SaveName = shown.Title,
+            DecodePixelWidth = 260,
             Width = compact ? 100 : 130, Height = compact ? 150 : 195, CornerRadius = new CornerRadius(VelaTheme.CardRadius), VerticalAlignment = VerticalAlignment.Bottom
         };
         var text = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Bottom };

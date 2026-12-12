@@ -51,6 +51,10 @@ struct CatalogDetailView: View {
                             RemoteArtwork(url: CatalogImage.url(member.profilePath, size: .profile), placeholderSymbol: "person.fill")
                                 .frame(width: 96, height: 128)
                                 .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
+                                .imageSaveContextMenu(
+                                    url: CatalogImage.url(member.profilePath, size: .original) ?? CatalogImage.url(member.profilePath, size: .profile),
+                                    suggestedName: member.name
+                                )
                             Text(member.name).font(.subheadline).lineLimit(1)
                             if let character = member.character, !character.isEmpty {
                                 Text(character).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -83,7 +87,14 @@ struct CatalogDetailView: View {
     // MARK: - 头图
 
     private var hero: some View {
-        Color.clear
+        let heroSaveURL = CatalogImage.url(shown.backdropPath, size: .original)
+            ?? CatalogImage.url(shown.backdropPath, size: .backdrop)
+            ?? CatalogImage.url(shown.posterPath, size: .original)
+            ?? CatalogImage.url(shown.posterPath, size: .posterLarge)
+        let posterSaveURL = CatalogImage.url(shown.posterPath, size: .original)
+            ?? CatalogImage.url(shown.posterPath, size: .posterLarge)
+            ?? CatalogImage.url(shown.posterPath, size: .poster)
+        return Color.clear
             .frame(height: isCompact ? 420 : 500)
             .frame(maxWidth: .infinity)
             .overlay {
@@ -96,12 +107,14 @@ struct CatalogDetailView: View {
                 )
             }
             .clipped()
+            .imageSaveContextMenu(url: heroSaveURL, suggestedName: shown.title)
             .overlay(alignment: .bottomLeading) {
                 HStack(alignment: .bottom, spacing: VelaTheme.Spacing.l) {
                     RemoteArtwork(url: CatalogImage.url(shown.posterPath, size: .poster), placeholderSymbol: "film")
                         .frame(width: isCompact ? 100 : 130, height: isCompact ? 150 : 195)
                         .clipShape(.rect(cornerRadius: VelaTheme.Radius.card))
                         .shadow(radius: 8)
+                        .imageSaveContextMenu(url: posterSaveURL, suggestedName: shown.title)
                     VStack(alignment: .leading, spacing: 6) {
                         Text(shown.title).font(.title2.weight(.bold)).lineLimit(3)
                         if let original = shown.originalTitle, original != shown.title {

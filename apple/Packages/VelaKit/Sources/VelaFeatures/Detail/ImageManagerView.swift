@@ -243,15 +243,25 @@ struct ImageManagerView: View {
     ) -> some View {
         HStack {
             let thumbnail = imageURL(for: image, maxWidth: 300)
+            let fullURL = imageURL(for: image, maxWidth: 2560)
+            let imageLabel = "\(item.name)_\(type.title)"
             Button {
-                if let url = imageURL(for: image, maxWidth: 1920) {
-                    preview = ImagePreviewSelection(url: url, thumbnailURL: thumbnail)
+                if let fullURL {
+                    preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail, suggestedName: imageLabel)
                 }
             } label: {
                 CachedImage(url: thumbnail, contentMode: .fit) { Color.secondary.opacity(0.2) }
                     .frame(width: 108, height: 64)
             }
             .buttonStyle(.borderless)
+            .imageSaveContextMenu(
+                url: fullURL,
+                suggestedName: imageLabel,
+                openPreviewLabel: "查看\(type.title)",
+                onOpenPreview: fullURL.map { url in
+                    { preview = ImagePreviewSelection(url: url, thumbnailURL: thumbnail, suggestedName: imageLabel) }
+                }
+            )
             .accessibilityLabel("查看\(type.title)")
 
             VStack(alignment: .leading, spacing: 2) {
@@ -699,12 +709,13 @@ private struct RemoteImagePicker: View {
         let sameTypeSelections = selectedItems.filter { $0.type == type }
         let selectionOrder = batchMode ? sameTypeSelections.firstIndex(where: { $0.id == key }).map { $0 + 1 } : nil
         let isSelected = selectionOrder != nil
+        let imageLabel = "\(item.name)_\(type.title)"
         return VStack(spacing: 6) {
             Button {
                 if batchMode {
                     toggleSelection(image, type: type)
                 } else if let fullURL {
-                    preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail)
+                    preview = ImagePreviewSelection(url: fullURL, thumbnailURL: thumbnail, suggestedName: imageLabel)
                 }
             } label: {
                 Color.secondary.opacity(0.12)
@@ -751,6 +762,14 @@ private struct RemoteImagePicker: View {
             }
             .buttonStyle(.plain)
             .disabled(fullURL == nil)
+            .imageSaveContextMenu(
+                url: fullURL,
+                suggestedName: imageLabel,
+                openPreviewLabel: "预览\(type.title)",
+                onOpenPreview: fullURL.map { url in
+                    { preview = ImagePreviewSelection(url: url, thumbnailURL: thumbnail, suggestedName: imageLabel) }
+                }
+            )
             .accessibilityLabel(batchMode ? "选择\(type.title)" : "预览\(type.title)")
 
             VStack(spacing: 2) {

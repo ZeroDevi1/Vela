@@ -29,7 +29,7 @@ public sealed record CatalogTitle
 }
 
 /// <summary>TMDB 图片尺寸。</summary>
-public enum CatalogImageSize { Poster, PosterLarge, Backdrop, Profile }
+public enum CatalogImageSize { Poster, PosterLarge, Backdrop, Profile, Original }
 
 /// <summary>TMDB 图片地址。</summary>
 public static class CatalogImage
@@ -44,6 +44,7 @@ public static class CatalogImage
             CatalogImageSize.PosterLarge => "w500",
             CatalogImageSize.Backdrop => "w1280",
             CatalogImageSize.Profile => "w185",
+            CatalogImageSize.Original => "original",
             _ => throw new ArgumentOutOfRangeException(nameof(size))
         };
         return new Uri($"https://image.tmdb.org/t/p/{segment}{path}");

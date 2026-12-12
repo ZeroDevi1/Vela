@@ -21,10 +21,18 @@ struct StillsShelf: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 12) {
                         ForEach(Array(images.enumerated()), id: \.element.id) { index, image in
-                            Button {
-                                selection = ImagePreviewSelection(pages: images.map {
-                                    ImagePreviewPage(id: $0.id, previewURL: $0.previewURL, thumbnailURL: $0.thumbnailURL)
+                            let openPreview = {
+                                selection = ImagePreviewSelection(pages: images.enumerated().map { idx, still in
+                                    ImagePreviewPage(
+                                        id: still.id,
+                                        previewURL: still.previewURL,
+                                        thumbnailURL: still.thumbnailURL,
+                                        suggestedName: "剧照_\(idx + 1)"
+                                    )
                                 }, initialIndex: index)
+                            }
+                            Button {
+                                openPreview()
                             } label: {
                                 // 先确定容器，再让图片填充；原图比例不能改变布局尺寸。
                                 Color.clear
@@ -38,6 +46,12 @@ struct StillsShelf: View {
                                     }
                             }
                             .buttonStyle(.plain)
+                            .imageSaveContextMenu(
+                                url: image.previewURL,
+                                suggestedName: "剧照_\(index + 1)",
+                                openPreviewLabel: "查看大图",
+                                onOpenPreview: openPreview
+                            )
                             .accessibilityLabel("查看剧照 \(index + 1)，共 \(images.count) 张")
                         }
                     }

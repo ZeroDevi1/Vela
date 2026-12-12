@@ -66,6 +66,14 @@ public final class ImagePipeline: Sendable {
         return await loader.load(url, priority: priority)
     }
 
+    /// 读取图片的原始字节数据（优先命中磁盘缓存，未命中时下载并写入磁盘缓存），用于无损保存到设备。
+    public func imageData(for url: URL) async -> Data? {
+        if url.isFileURL {
+            return try? Data(contentsOf: url)
+        }
+        return await loader.loadData(url)
+    }
+
     /// 需要鉴权的图片使用不含凭据的稳定标识去重，下载器负责生成实际请求。
     public func image(key: URL, memoryOnly: Bool, fetch: @escaping @Sendable () async throws -> Data) async -> CGImage? {
         await loader.load(key, priority: .userInitiated, memoryOnly: memoryOnly, download: fetch)
@@ -207,6 +215,27 @@ public final class ImagePipeline: Sendable {
                 guard (try? data.write(to: file, options: .atomic)) != nil else { return .image(image, writtenBytes: 0) }
                 return .image(image, writtenBytes: Int64(data.count))
             }
+        }
+
+        func loadData(_ url: URL) async -> Data? {
+            let file = fileURL(for: url)
+            if let cached = try? Data(contentsOf: file), !cached.isEmpty {
+                Self.touch(file)
+                return cached
+            }
+            let session = session
+            let downloaded = await Task.detached(priority: .userInitiated) { () -> (data: Data, written: Int64)? in
+                guard let (bytes, response) = try? await session.data(from: url),
+                      let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      !bytes.isEmpty else { return nil }
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let written: Int64 = (try? bytes.write(to: file, options: .atomic)) != nil ? Int64(bytes.count) : 0
+                return (bytes, written)
+            }.value
+            guard let downloaded else { return nil }
+            if downloaded.written > 0 { didWrite(downloaded.written) }
+            return downloaded.data
         }
 
         private func didWrite(_ bytes: Int64) {

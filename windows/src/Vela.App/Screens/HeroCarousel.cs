@@ -383,6 +383,8 @@ internal sealed partial class HeroCarousel : Grid
             Source = usePosterStyle
                 ? client?.ImageUrl(item, MediaImageKind.Backdrop, 960) ?? client?.ImageUrl(item, MediaImageKind.Primary, 960)
                 : client?.ImageUrl(item, MediaImageKind.Backdrop, 1920) ?? client?.ImageUrl(item, MediaImageKind.Primary, 1200),
+            SaveSource = client?.ImageUrl(item, MediaImageKind.Backdrop, 2560) ?? client?.ImageUrl(item, MediaImageKind.Primary, 2560),
+            SaveName = item.Name,
             DecodePixelWidth = usePosterStyle ? 960 : 1920,
             Opacity = usePosterStyle ? 0.55 : 1.0
         };

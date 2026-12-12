@@ -46,7 +46,10 @@ public struct VelaRootView: View {
         }
         #endif
         .overlay(alignment: .top) {
-            LineSwitchBanner().animation(.snappy, value: app.lineRouter.notice)
+            VStack(spacing: 8) {
+                LineSwitchBanner().animation(.snappy, value: app.lineRouter.notice)
+                AppToastBanner().animation(.snappy, value: app.toast)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { app.lineRouter.appDidBecomeActive() }
@@ -137,6 +140,34 @@ private struct LineSwitchBanner: View {
             .task(id: notice.id) {
                 try? await Task.sleep(for: .seconds(3))
                 if !Task.isCancelled, app.lineRouter.notice?.id == notice.id { app.lineRouter.dismissNotice() }
+            }
+            .accessibilityAddTraits(.updatesFrequently)
+        }
+    }
+}
+
+/// 应用级轻量提示条（图片保存等），2.4 秒后自动收起。
+private struct AppToastBanner: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        if let toast = app.toast {
+            Label {
+                Text(toast.message)
+                    .font(.subheadline.weight(.medium))
+            } icon: {
+                Image(systemName: toast.symbol)
+                    .foregroundStyle(toast.isError ? .orange : .green)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .velaGlassPill(interactive: true)
+            .padding(.top, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
+            .onTapGesture { app.dismissToast() }
+            .task(id: toast.id) {
+                try? await Task.sleep(for: .milliseconds(2400))
+                if !Task.isCancelled, app.toast?.id == toast.id { app.dismissToast() }
             }
             .accessibilityAddTraits(.updatesFrequently)
         }

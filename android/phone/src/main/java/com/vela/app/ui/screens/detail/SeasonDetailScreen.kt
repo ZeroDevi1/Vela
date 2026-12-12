@@ -37,7 +37,9 @@ import com.vela.app.ui.components.common.DownloadActionMenu
 import com.vela.app.ui.components.common.DownloadContent
 import com.vela.app.ui.components.common.CompactTopLogo
 import com.vela.app.ui.components.common.DetailBackdropHero
+import com.vela.app.ui.components.common.ImageSaveBottomSheet
 import com.vela.app.ui.components.common.ImageViewer
+import com.vela.app.ui.components.common.rememberImageSaveAction
 import com.vela.app.ui.components.common.canResumeDownloads
 import com.vela.app.ui.components.common.compactHeaderLogo
 import com.vela.app.ui.components.common.containerHeightDp
@@ -233,7 +235,15 @@ fun SeasonDetailScreen(
     val currentHeroImageUrl = heroImageCandidates.getOrNull(heroImageIndex)
         ?: initialHeroImageCandidates.firstOrNull()
     var heroPreviewUrl by remember(seasonId) { mutableStateOf<String?>(null) }
+    var heroSaveUrl by remember(seasonId) { mutableStateOf<String?>(null) }
+    val saveHeroImage = rememberImageSaveAction()
     heroPreviewUrl?.let { url -> ImageViewer(url, seasonName) { heroPreviewUrl = null } }
+    heroSaveUrl?.let { url ->
+        ImageSaveBottomSheet(
+            onSave = { saveHeroImage(url, seasonName) },
+            onDismiss = { heroSaveUrl = null }
+        )
+    }
     val currentLogoImageUrl = logoImageCandidates.getOrNull(logoImageIndex)
         ?: initialLogoImageCandidates.firstOrNull()
     val showLogoImage = currentLogoImageUrl != null && !logoLoadError
@@ -368,6 +378,9 @@ fun SeasonDetailScreen(
                             bottomFadeGradient = if (isLightTheme) lightStageHeroBottomFadeGradient else darkFade,
                             onImageClick = currentHeroImageUrl?.let { url ->
                                 { heroPreviewUrl = detailHeroPreviewUrl(url) }
+                            },
+                            onImageLongClick = currentHeroImageUrl?.let { url ->
+                                { heroSaveUrl = detailHeroPreviewUrl(url) }
                             },
                             onErrorStateChange = { hasError ->
                                 if (hasError && heroImageIndex < heroImageCandidates.lastIndex) {

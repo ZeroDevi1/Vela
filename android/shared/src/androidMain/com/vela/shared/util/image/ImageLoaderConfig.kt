@@ -49,6 +49,16 @@ object ImageLoaderConfig {
 
     private val deviceId by lazy { UUID.randomUUID().toString() }
     private const val IMAGE_STORE_DIR = "media_store/image_cache"
+    @Volatile
+    private var sharedHttpClient: OkHttpClient? = null
+
+    /** 返回与图片加载器共用的已认证 OkHttpClient（携带媒体库/Peach 凭据与自签证书信任），供原图保存复用。 */
+    fun getImageHttpClient(context: Context): OkHttpClient {
+        sharedHttpClient?.let { return it }
+        return synchronized(this) {
+            sharedHttpClient ?: createAuthenticatedOkHttpClient(context).also { sharedHttpClient = it }
+        }
+    }
 
     private fun persistentImageCacheDir(context: Context): File {
         val dir = File(context.filesDir, IMAGE_STORE_DIR)
@@ -218,7 +228,7 @@ object ImageLoaderConfig {
         val componentRegistry = ComponentRegistry.Builder()
             .add(
                 OkHttpNetworkFetcherFactory(
-                    callFactory = { createAuthenticatedOkHttpClient(context) }
+                    callFactory = { getImageHttpClient(context) }
                 )
             )
             .build()

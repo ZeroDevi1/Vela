@@ -5,8 +5,10 @@ import com.vela.app.ui.screens.peach.PeachFollowPanel
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -79,7 +81,10 @@ import com.vela.shared.playback.UserDataRefreshSignals
 import com.vela.app.ui.components.common.DetailBackdropHero
 import com.vela.app.ui.components.common.DetailBackdropHeroStyle
 import com.vela.app.ui.components.common.DetailHeroCastButtonOverlay
+import com.vela.app.ui.components.common.ImageSaveBottomSheet
 import com.vela.app.ui.components.common.ImageViewer
+import com.vela.app.ui.components.common.onSecondaryClick
+import com.vela.app.ui.components.common.rememberImageSaveAction
 import com.vela.app.ui.components.common.ScreenCastButton
 import com.vela.app.ui.components.common.containerHeightDp
 import com.vela.app.ui.components.common.containerWidthDp
@@ -118,6 +123,7 @@ import kotlinx.coroutines.launch
  * @param onPlayPart 播放指定分段条目。
  * @return 无返回值，通过 Compose 渲染页面并在操作时调用回调。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DetailContent(
     item: BaseItemDto,
@@ -203,7 +209,10 @@ fun DetailContent(
     var heroImageIndex by remember(item.id) { mutableStateOf(0) }
     val backdropImageUrl = heroImageCandidates.getOrNull(heroImageIndex)
     var heroPreviewUrl by remember(item.id) { mutableStateOf<String?>(null) }
+    var heroSaveUrl by remember(item.id) { mutableStateOf<String?>(null) }
+    val saveHeroImage = rememberImageSaveAction()
     val openHero: (() -> Unit)? = backdropImageUrl?.let { url -> { heroPreviewUrl = detailHeroPreviewUrl(url) } }
+    val saveHero: (() -> Unit)? = backdropImageUrl?.let { url -> { heroSaveUrl = detailHeroPreviewUrl(url) } }
     var logoImageUrl by remember { mutableStateOf<String?>(null) }
     var logoResolved by remember { mutableStateOf(false) }
     var logoLookup by remember { mutableStateOf(true) }
@@ -838,10 +847,14 @@ fun DetailContent(
                 item {
                     Spacer(
                         Modifier.fillMaxWidth().height(layout.contentTopPadding).then(
-                            if (openHero == null) Modifier else Modifier.clickable(
-                                onClickLabel = stringResource(R.string.image_viewer_open),
-                                onClick = openHero
-                            )
+                            if (openHero == null) Modifier else Modifier
+                                .combinedClickable(
+                                    onClickLabel = stringResource(R.string.image_viewer_open),
+                                    onLongClickLabel = stringResource(R.string.image_save_action),
+                                    onLongClick = saveHero,
+                                    onClick = openHero
+                                )
+                                .onSecondaryClick(enabled = saveHero != null) { saveHero?.invoke() }
                         )
                     )
                 }
@@ -869,7 +882,8 @@ fun DetailContent(
                         overlayGradient = if (useLightCinemaStage) lightStageHeroOverlayGradient else heroOverlayGradient,
                         bottomFadeGradient = if (useLightCinemaStage) lightStageHeroBottomFadeGradient else darkHeroBottomFade,
                         onErrorStateChange = onBackdropLoadError,
-                        onImageClick = openHero
+                        onImageClick = openHero,
+                        onImageLongClick = saveHero
                     ) {
                         if (!isSeerDetail) {
                             DetailHeroCastButtonOverlay(
@@ -1661,6 +1675,12 @@ fun DetailContent(
 
     heroPreviewUrl?.let { url ->
         ImageViewer(url, item.name) { heroPreviewUrl = null }
+    }
+    heroSaveUrl?.let { url ->
+        ImageSaveBottomSheet(
+            onSave = { saveHeroImage(url, item.name) },
+            onDismiss = { heroSaveUrl = null }
+        )
     }
 
     Dialogs(

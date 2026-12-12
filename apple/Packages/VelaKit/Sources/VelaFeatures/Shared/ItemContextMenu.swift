@@ -64,9 +64,20 @@ struct ItemContextMenu: ViewModifier {
             run { try await $0.setFavorite(itemID: item.id, !item.isFavorite) }
         }
         Divider()
+        if let coverURL = coverImageURL {
+            Button(ImageSaver.coverMenuTitle, systemImage: "square.and.arrow.down") {
+                Task { await ImageSaver.save(url: coverURL, suggestedName: item.name, app: app) }
+            }
+        }
         Button("刷新元数据", systemImage: "arrow.clockwise") {
             run { try await $0.refreshMetadata(itemID: item.id) }
         }
+    }
+
+    private var coverImageURL: URL? {
+        app.imageURL(for: item, kind: .primary, maxWidth: 2560)
+            ?? app.imageURL(for: item, kind: .backdrop, maxWidth: 2560)
+            ?? app.imageURL(for: item, kind: .thumb, maxWidth: 2560)
     }
 
     #if os(macOS)

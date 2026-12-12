@@ -59,6 +59,7 @@ public enum CatalogImage {
         case posterLarge = "w500"
         case backdrop = "w1280"
         case profile = "w185"
+        case original = "original"
     }
 
     public static func url(_ path: String?, size: Size) -> URL? {

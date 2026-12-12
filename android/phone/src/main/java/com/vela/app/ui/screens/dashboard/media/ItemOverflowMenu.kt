@@ -1,7 +1,9 @@
 package com.vela.app.ui.screens.dashboard.media
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +46,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.vela.app.ui.components.common.ImageViewer
 import com.vela.app.ui.components.common.VelaModalBottomSheet
+import com.vela.app.ui.components.common.onSecondaryClick
+import com.vela.app.ui.components.common.rememberImageSaveAction
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -87,7 +92,7 @@ import kotlinx.coroutines.withContext
 
 private enum class OverflowPicker { None, Playlist, Collection }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ItemOverflowSheet(
     item: BaseItemDto,
@@ -130,6 +135,16 @@ fun ItemOverflowSheet(
         mediaRepository = mediaRepository
     )
     var posterAspect by remember(posterUrl) { mutableStateOf(2f / 3f) }
+    var showPoster by remember(item.id) { mutableStateOf(false) }
+    val fullPosterUrl = rememberImageUrl(
+        itemId = item.id,
+        imageType = "Primary",
+        width = 2560,
+        quality = 95,
+        imageTag = item.imageTagFor("Primary"),
+        mediaRepository = mediaRepository
+    ) ?: posterUrl
+    val saveCoverImage = rememberImageSaveAction()
 
     fun runAction(block: suspend () -> Result<*>) {
         if (busy) return
@@ -179,7 +194,17 @@ fun ItemOverflowSheet(
                             }
                         )
                         .clip(RoundedCornerShape(8.dp))
-                        .background(scheme.surfaceContainerHigh),
+                        .background(scheme.surfaceContainerHigh)
+                        .combinedClickable(
+                            enabled = !fullPosterUrl.isNullOrBlank(),
+                            onClickLabel = stringResource(R.string.image_viewer_open),
+                            onLongClickLabel = stringResource(R.string.image_save_action),
+                            onLongClick = { fullPosterUrl?.let { saveCoverImage(it, item.name) } },
+                            onClick = { showPoster = true }
+                        )
+                        .onSecondaryClick(enabled = !fullPosterUrl.isNullOrBlank()) {
+                            fullPosterUrl?.let { saveCoverImage(it, item.name) }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     JellyfinPosterImage(
@@ -299,6 +324,18 @@ fun ItemOverflowSheet(
                 }
             )
 
+            if (!fullPosterUrl.isNullOrBlank()) {
+                OverflowAction(
+                    icon = Icons.Outlined.Download,
+                    label = stringResource(R.string.image_save_cover_action),
+                    enabled = !busy,
+                    onClick = {
+                        saveCoverImage(fullPosterUrl, item.name)
+                        onDismiss()
+                    }
+                )
+            }
+
             if (canDownload) {
                 HorizontalDivider(
                     modifier = Modifier.padding(vertical = 8.dp),
@@ -411,6 +448,10 @@ fun ItemOverflowSheet(
                 )
             }
         }
+    }
+
+    if (showPoster && !fullPosterUrl.isNullOrBlank()) {
+        ImageViewer(fullPosterUrl, item.name) { showPoster = false }
     }
 
     if (picker != OverflowPicker.None) {

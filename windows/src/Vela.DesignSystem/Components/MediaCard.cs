@@ -147,6 +147,7 @@ public sealed partial class MediaCard : Button
         Resources["ButtonBackgroundPointerOver"] = Background;
         Resources["ButtonBackgroundPressed"] = Background;
 
+        _image.EnableContextSave = false;
         _ratingLabel.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         _ratingBadge = new Border
         {
@@ -298,11 +299,20 @@ public sealed partial class MediaCard : Button
 
     private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (_data?.Menu is not { } menu) return;
+        MenuFlyout? flyout = null;
+        if (_data?.Menu is { } menu)
+        {
+            flyout = menu();
+        }
+        else if (_data?.ImageUrl is { } imageUrl && RemoteImage.SaveHandler is not null)
+        {
+            flyout = RemoteImage.CreateSaveFlyout(imageUrl, _data.Title);
+        }
+        if (flyout is null) return;
         args.Handled = true;
         // 键盘触发（Shift+F10 / 菜单键）时没有指针位置，菜单贴着卡片显示。
-        if (args.TryGetPosition(this, out var point)) menu().ShowAt(this, point);
-        else menu().ShowAt(this);
+        if (args.TryGetPosition(this, out var point)) flyout.ShowAt(this, point);
+        else flyout.ShowAt(this);
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)

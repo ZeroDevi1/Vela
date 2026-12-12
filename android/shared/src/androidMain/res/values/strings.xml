@@ -486,6 +486,12 @@
     <string name="image_viewer_open">View image</string>
     <string name="image_viewer_position">%1$d / %2$d</string>
     <string name="image_viewer_load_failed">Could not load image</string>
+    <string name="image_save_action">Save image</string>
+    <string name="image_save_cover_action">Save cover image</string>
+    <string name="image_save_success">Image saved to gallery</string>
+    <string name="image_save_failed">Failed to save image</string>
+    <string name="image_save_permission_denied">Storage permission is required to save images</string>
+    <string name="image_save_cancel">Cancel</string>
     <string name="image_action_retry">Retry</string>
     <string name="metadata_images_move_earlier">Move earlier</string>
     <string name="metadata_images_move_later">Move later</string>

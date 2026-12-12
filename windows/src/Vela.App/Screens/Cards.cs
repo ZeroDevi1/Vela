@@ -125,6 +125,13 @@ internal sealed class Cards(AppModel app, Action<Screen> open, Func<XamlRoot?> x
         Add(menu, item.IsFavorite ? "取消收藏" : "收藏", item.IsFavorite ? "" : "",
             client => client.SetFavoriteAsync(item.Id, !item.IsFavorite));
         menu.Items.Add(new MenuFlyoutSeparator());
+        var coverUrl = app.ImageUrl(item, MediaImageKind.Primary, 2560)
+            ?? app.ImageUrl(item, MediaImageKind.Backdrop, 2560)
+            ?? app.ImageUrl(item, MediaImageKind.Thumb, 2560);
+        if (coverUrl is not null)
+        {
+            menu.Items.Add(RemoteImage.CreateSaveMenuItem(coverUrl, item.Name, "保存封面图片…"));
+        }
         Add(menu, "刷新元数据", "", client => client.RefreshMetadataAsync(item.Id));
         return menu;
 

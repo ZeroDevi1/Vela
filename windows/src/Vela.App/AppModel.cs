@@ -145,6 +145,11 @@ public sealed class AppModel : IDisposable
     /// <summary>主窗口句柄，系统认证对话框挂在它上面；主窗口创建后由它设置，之前为 0。</summary>
     public nint WindowHandle { get; set; }
 
+    /// <summary>应用级轻量提示事件（如图片保存结果），由主窗口展示数秒后自动收起。</summary>
+    public event Action<string, bool>? NoticeRequested;
+
+    public void ShowNotice(string message, bool isError = false) => NoticeRequested?.Invoke(message, isError);
+
     /// <summary>构建服务并读取已保存的服务器；首次运行时迁入重做前的账号。不访问网络。</summary>
     /// <exception cref="IOException">设备 id 无法写入数据目录。</exception>
     public AppModel()
@@ -192,8 +197,9 @@ public sealed class AppModel : IDisposable
         Downloads.SetMeteredBlocked(WifiOnlyDownloads && Network.IsMetered);
         Trakt = new TraktService(Preferences, connections, reason => traktLogger.LogWarning("Trakt scrobble 失败：{Reason}", reason));
 
-        // 图片控件经磁盘缓存取图；海报角标与标题对齐跟随偏好。
+        // 图片控件经磁盘缓存取图并支持右键/长按保存到设备；海报角标与标题对齐跟随偏好。
         RemoteImage.Loader = Images.FileAsync;
+        RemoteImage.SaveHandler = (url, name) => ImageSaver.SaveAsync(this, url, name);
         ApplyPosterOptions();
         LibraryPreferences.PropertyChanged += (_, _) => ApplyPosterOptions();
         // 统计图片磁盘缓存并按上限淘汰；之后写入时累计维护。

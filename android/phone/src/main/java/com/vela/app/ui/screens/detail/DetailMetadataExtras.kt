@@ -1,8 +1,10 @@
 package com.vela.app.ui.screens.detail
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,7 +63,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
+import com.vela.app.ui.components.common.ImageSaveBottomSheet
 import com.vela.app.ui.components.common.ImageViewer
+import com.vela.app.ui.components.common.onSecondaryClick
+import com.vela.app.ui.components.common.rememberImageSaveAction
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.ChapterInfo
 import com.vela.data.model.ExternalUrl
@@ -514,6 +519,8 @@ internal fun PhotosSection(
     if (images.isEmpty()) return
 
     var previewIndex by remember(item.id) { mutableStateOf<Int?>(null) }
+    var saveIndex by remember(item.id) { mutableStateOf<Int?>(null) }
+    val saveImage = rememberImageSaveAction()
 
     val scheme = MaterialTheme.colorScheme
     Column(modifier = modifier.padding(top = 24.dp)) {
@@ -536,10 +543,34 @@ internal fun PhotosSection(
                     itemId = itemId,
                     image = image,
                     mediaRepository = mediaRepository,
-                    onClick = { previewIndex = index }
+                    onClick = { previewIndex = index },
+                    onLongClick = { saveIndex = index }
                 )
             }
         }
+    }
+
+    saveIndex?.let { index ->
+        val image = images.getOrNull(index)
+        val fullUrl = image?.let {
+            rememberImageUrl(
+                itemId = itemId,
+                imageType = it.imageType,
+                width = 2560,
+                quality = 95,
+                imageTag = it.imageTag,
+                mediaRepository = mediaRepository
+            )
+        }
+        ImageSaveBottomSheet(
+            onSave = {
+                if (!fullUrl.isNullOrBlank()) {
+                    val base = item.name?.takeIf { it.isNotBlank() } ?: "Vela"
+                    saveImage(fullUrl, "${base}_${index + 1}")
+                }
+            },
+            onDismiss = { saveIndex = null }
+        )
     }
 
     previewIndex?.let { index ->
@@ -562,12 +593,14 @@ internal fun PhotosSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoCard(
     itemId: String,
     image: DetailAlbumImage,
     mediaRepository: MediaRepository,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val context = LocalContext.current
     val imageUrl = rememberImageUrl(
@@ -586,7 +619,13 @@ private fun PhotoCard(
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(14.dp))
             .background(scheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClickLabel = stringResource(R.string.image_viewer_open),
+                onLongClickLabel = stringResource(R.string.image_save_action),
+                onLongClick = onLongClick,
+                onClick = onClick
+            )
+            .onSecondaryClick(onSecondaryClick = onLongClick)
     ) {
         if (!imageUrl.isNullOrBlank()) {
             JellyfinPosterImage(

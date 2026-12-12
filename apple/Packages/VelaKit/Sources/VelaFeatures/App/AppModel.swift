@@ -38,6 +38,30 @@ public final class AppModel {
     /// 启动时探测一次；外接显示器变化导致的 HDR 能力变化在播放前重新探测。
     public private(set) var capabilities: PlaybackCapabilities
 
+    /// 应用级轻量提示条（如图片保存结果），展示数秒后自动收起。
+    public struct AppToast: Equatable, Sendable {
+        public let id: UUID
+        public let message: String
+        public let symbol: String
+        public let isError: Bool
+
+        public init(id: UUID = UUID(), message: String, symbol: String = "checkmark.circle.fill", isError: Bool = false) {
+            self.id = id
+            self.message = message
+            self.symbol = symbol
+            self.isError = isError
+        }
+    }
+    public var toast: AppToast?
+
+    public func showToast(_ message: String, symbol: String = "checkmark.circle.fill", isError: Bool = false) {
+        toast = AppToast(message: message, symbol: symbol, isError: isError)
+    }
+
+    public func dismissToast() {
+        toast = nil
+    }
+
     /// iPhone / iPad 上全屏呈现的播放请求；macOS 使用独立窗口，不经过此属性。
     public var presentedPlayback: PlaybackRequest?
     #if os(macOS)

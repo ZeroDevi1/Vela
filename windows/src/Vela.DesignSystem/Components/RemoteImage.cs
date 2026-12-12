@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -38,6 +39,9 @@ public sealed partial class RemoteImage : Grid
     /// <summary>把图片地址解析为本地文件路径（磁盘缓存 / 下载）；失败返回 null。由应用启动时设置，未设置时只显示占位。</summary>
     public static Func<Uri, Task<string?>>? Loader { get; set; }
 
+    /// <summary>将指定图片保存到设备的处理回调（由应用启动时设置）；触发方式覆盖 PC 右键、触屏长按与菜单键。</summary>
+    public static Func<Uri, string?, Task>? SaveHandler { get; set; }
+
     /// <summary>内存中保留的已解码位图数量上限。经验值：约覆盖几屏卡片，海报按显示宽度解码后每张几百 KB。</summary>
     private const int MemoryLimit = 300;
     private static readonly Dictionary<Uri, LinkedListNode<(Uri Url, BitmapImage Image)>> Memory = [];
@@ -55,7 +59,17 @@ public sealed partial class RemoteImage : Grid
         _placeholder.Glyph = placeholderGlyph;
         Children.Add(_placeholder);
         Children.Add(_image);
+        ContextRequested += OnContextRequested;
     }
+
+    /// <summary>是否响应右键 / 长按弹出「保存图片…」菜单；嵌入自带上下文菜单的卡片时设为 false。</summary>
+    public bool EnableContextSave { get; set; } = true;
+
+    /// <summary>保存时使用的高清原图地址；未设置时使用当前显示的 <see cref="Source"/>。</summary>
+    public Uri? SaveSource { get; set; }
+
+    /// <summary>保存时的建议文件名（不含扩展名）。</summary>
+    public string? SaveName { get; set; }
 
     /// <summary>解码宽度（像素）：按显示尺寸解码，避免把大图完整解码进内存。0 为原始尺寸。</summary>
     public int DecodePixelWidth { get; set; }
@@ -156,5 +170,35 @@ public sealed partial class RemoteImage : Grid
     {
         Memory.Clear();
         MemoryOrder.Clear();
+    }
+
+    /// <summary>构造统一的「保存图片…」菜单项，供卡片菜单与独立右键菜单复用。</summary>
+    public static MenuFlyoutItem CreateSaveMenuItem(Uri url, string? suggestedName = null, string text = "保存图片…")
+    {
+        var item = new MenuFlyoutItem
+        {
+            Text = text,
+            Icon = new FontIcon { Glyph = "\uE74E" }
+        };
+        item.Click += (_, _) =>
+        {
+            if (SaveHandler is { } handler) _ = handler(url, suggestedName);
+        };
+        return item;
+    }
+
+    /// <summary>构造仅含「保存图片…」的右键菜单。</summary>
+    public static MenuFlyout CreateSaveFlyout(Uri url, string? suggestedName = null, string text = "保存图片…") =>
+        new() { Items = { CreateSaveMenuItem(url, suggestedName, text) } };
+
+    private void OnContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (!EnableContextSave || SaveHandler is null) return;
+        var target = SaveSource ?? _source;
+        if (target is null) return;
+        args.Handled = true;
+        var flyout = CreateSaveFlyout(target, SaveName);
+        if (args.TryGetPosition(this, out var point)) flyout.ShowAt(this, point);
+        else flyout.ShowAt(this);
     }
 }

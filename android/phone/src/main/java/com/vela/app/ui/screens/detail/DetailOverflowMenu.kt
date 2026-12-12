@@ -1,7 +1,9 @@
 package com.vela.app.ui.screens.detail
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -61,6 +63,8 @@ import androidx.compose.ui.unit.sp
 import com.vela.data.model.BaseItemDto
 import com.vela.data.repository.MediaRepository
 import com.vela.app.ui.components.common.ImageViewer
+import com.vela.app.ui.components.common.onSecondaryClick
+import com.vela.app.ui.components.common.rememberImageSaveAction
 import com.vela.app.ui.screens.metadata.MetadataEditor
 import com.vela.app.ui.screens.metadata.MetadataEditorSheet
 import com.vela.app.ui.screens.metadata.supportsSubtitleSearch
@@ -72,7 +76,7 @@ import com.vela.shared.util.image.imageTagFor
 import com.vela.shared.util.image.rememberImageUrl
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun DetailOverflowSheet(
     item: BaseItemDto,
@@ -109,6 +113,15 @@ internal fun DetailOverflowSheet(
     )
     var posterAspect by remember(posterUrl) { mutableStateOf(2f / 3f) }
     var showPoster by rememberSaveable(item.id) { mutableStateOf(false) }
+    val fullPosterUrl = rememberImageUrl(
+        itemId = item.id,
+        imageType = "Primary",
+        width = 2560,
+        quality = 95,
+        imageTag = item.imageTagFor("Primary"),
+        mediaRepository = mediaRepository
+    ) ?: posterUrl
+    val saveCoverImage = rememberImageSaveAction()
     val title = if (item.type.equals("Episode", true)) {
         item.seriesName?.takeIf { it.isNotBlank() } ?: item.name.orEmpty()
     } else {
@@ -153,11 +166,16 @@ internal fun DetailOverflowSheet(
                         )
                         .clip(RoundedCornerShape(8.dp))
                         .background(scheme.surfaceContainerHigh)
-                        .clickable(
+                        .combinedClickable(
                             enabled = posterUrl != null,
                             onClickLabel = stringResource(R.string.image_viewer_open),
+                            onLongClickLabel = stringResource(R.string.image_save_action),
+                            onLongClick = { fullPosterUrl?.let { saveCoverImage(it, title) } },
                             onClick = { showPoster = true }
-                        ),
+                        )
+                        .onSecondaryClick(enabled = fullPosterUrl != null) {
+                            fullPosterUrl?.let { saveCoverImage(it, title) }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     JellyfinPosterImage(
@@ -270,6 +288,17 @@ internal fun DetailOverflowSheet(
                         onClick = { editor = MetadataEditor.Identify }
                     )
                 }
+            }
+            if (!fullPosterUrl.isNullOrBlank()) {
+                DetailOverflowAction(
+                    icon = Icons.Outlined.Download,
+                    label = stringResource(R.string.image_save_cover_action),
+                    enabled = !busy,
+                    onClick = {
+                        saveCoverImage(fullPosterUrl, title)
+                        onDismiss()
+                    }
+                )
             }
             DetailOverflowAction(
                 icon = Icons.Outlined.Refresh,
