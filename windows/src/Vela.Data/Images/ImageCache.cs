@@ -28,7 +28,8 @@ public sealed class ImageCache
     private readonly PreferencesStore _preferences;
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
-    private readonly ConcurrentDictionary<Uri, Task<Fetch>> _inFlight = new();
+    private readonly Lock _inFlightGate = new();
+    private readonly Dictionary<Uri, InFlightFetch> _inFlight = [];
     private readonly ConcurrentDictionary<Uri, DateTimeOffset> _failures = new();
     /// <summary>限制同时下载数，滚动大网格时不占满连接。</summary>
     private readonly SemaphoreSlim _downloads = new(6);
@@ -46,6 +47,15 @@ public sealed class ImageCache
     }
 
     private readonly record struct Fetch(FetchStatus Status, string? Path);
+
+    /// <summary>同一地址的共享下载任务：多个调用方复用同一请求，所有等待方都取消时立即终止排队与网络下载。</summary>
+    private sealed class InFlightFetch
+    {
+        public CancellationTokenSource Cts { get; } = new();
+        public Task<Fetch> Task { get; set; } = null!;
+        public int Waiters;
+        public bool Finished;
+    }
 
     /// <param name="directory">缓存目录（绝对路径）。</param>
     /// <param name="handler">HTTP 测试桩；null 时使用独立的连接池（不带 Cookie 与鉴权头）。</param>
@@ -69,16 +79,50 @@ public sealed class ImageCache
 
     /// <summary>取图片的本地文件路径：磁盘命中直接返回，否则下载后返回。</summary>
     /// <returns>失败（404、网络错误）时为 null，由调用方显示占位。</returns>
-    public async Task<string?> FileAsync(Uri url)
+    public Task<string?> FileAsync(Uri url) => FileAsync(url, CancellationToken.None);
+
+    /// <summary>取图片的本地文件路径：磁盘探测在后台执行，等待并发通道与下载期间支持取消。</summary>
+    /// <returns>失败（404、网络错误）时为 null，由调用方显示占位。</returns>
+    public async Task<string?> FileAsync(Uri url, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_failures.TryGetValue(url, out var failedAt))
         {
             if (_time.GetUtcNow() - failedAt < FailureLifetime) return null;
             _failures.TryRemove(url, out _);
         }
-        var task = _inFlight.GetOrAdd(url, FetchAsync);
-        var fetch = await task.ConfigureAwait(false);
-        _inFlight.TryRemove(new KeyValuePair<Uri, Task<Fetch>>(url, task));
+        InFlightFetch entry;
+        lock (_inFlightGate)
+        {
+            if (!_inFlight.TryGetValue(url, out entry!))
+            {
+                entry = new InFlightFetch { Waiters = 1 };
+                _inFlight[url] = entry;
+                entry.Task = Task.Run(() => FetchAsync(url, entry));
+            }
+            else
+            {
+                entry.Waiters++;
+            }
+        }
+        Fetch fetch;
+        try
+        {
+            fetch = await entry.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_inFlightGate)
+            {
+                entry.Waiters--;
+                if (entry.Waiters == 0)
+                {
+                    if (_inFlight.TryGetValue(url, out var current) && ReferenceEquals(current, entry)) _inFlight.Remove(url);
+                    if (!entry.Finished) entry.Cts.Cancel();
+                    else entry.Cts.Dispose();
+                }
+            }
+        }
         if (fetch.Status == FetchStatus.Missing) _failures[url] = _time.GetUtcNow();
         return fetch.Path;
     }
@@ -124,37 +168,65 @@ public sealed class ImageCache
         _failures.Clear();
     });
 
-    private async Task<Fetch> FetchAsync(Uri url)
+    private async Task<Fetch> FetchAsync(Uri url, InFlightFetch entry)
     {
-        var path = PathFor(url);
-        if (File.Exists(path))
-        {
-            Touch(path);
-            return new Fetch(FetchStatus.Loaded, path);
-        }
-        await _downloads.WaitAsync().ConfigureAwait(false);
+        var cancellationToken = entry.Cts.Token;
         try
         {
-            using var response = await _http.GetAsync(url).ConfigureAwait(false);
-            var status = (int)response.StatusCode;
-            if (status is < 200 or >= 300) return new Fetch(status is >= 400 and < 500 ? FetchStatus.Missing : FetchStatus.Failed, null);
-            var data = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-            if (data.Length == 0) return new Fetch(FetchStatus.Missing, null);
-            Directory.CreateDirectory(_directory);
-            // 先写临时文件再改名：读取方不会看到写到一半的图片。
-            var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
-            await File.WriteAllBytesAsync(temporary, data).ConfigureAwait(false);
-            File.Move(temporary, path, overwrite: true);
-            DidWrite(data.Length);
-            return new Fetch(FetchStatus.Loaded, path);
+            var path = PathFor(url);
+            if (File.Exists(path))
+            {
+                Touch(path);
+                return new Fetch(FetchStatus.Loaded, path);
+            }
+            await _downloads.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    Touch(path);
+                    return new Fetch(FetchStatus.Loaded, path);
+                }
+                using var response = await _http.GetAsync(url, cancellationToken).ConfigureAwait(false);
+                var status = (int)response.StatusCode;
+                if (status is < 200 or >= 300) return new Fetch(status is >= 400 and < 500 ? FetchStatus.Missing : FetchStatus.Failed, null);
+                var data = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                if (data.Length == 0) return new Fetch(FetchStatus.Missing, null);
+                Directory.CreateDirectory(_directory);
+                // 先写临时文件再改名：读取方不会看到写到一半的图片。
+                var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    await File.WriteAllBytesAsync(temporary, data, cancellationToken).ConfigureAwait(false);
+                    File.Move(temporary, path, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(temporary)) File.Delete(temporary); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    throw;
+                }
+                DidWrite(data.Length);
+                return new Fetch(FetchStatus.Loaded, path);
+            }
+            finally
+            {
+                _downloads.Release();
+            }
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or TaskCanceledException or UnauthorizedAccessException)
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException or UnauthorizedAccessException)
         {
             return new Fetch(FetchStatus.Failed, null);
         }
         finally
         {
-            _downloads.Release();
+            lock (_inFlightGate)
+            {
+                entry.Finished = true;
+                if (_inFlight.TryGetValue(url, out var current) && ReferenceEquals(current, entry)) _inFlight.Remove(url);
+                if (entry.Waiters == 0) entry.Cts.Dispose();
+            }
         }
     }
 

@@ -859,7 +859,11 @@ public sealed class PlayerWindow : Window
             flyout.Content = body;
             _controller.PinControls(true);
         };
-        flyout.Closed += (_, _) => _controller.PinControls(false);
+        flyout.Closed += (_, _) =>
+        {
+            flyout.Content = null;
+            _controller.PinControls(false);
+        };
         button.Flyout = flyout;
         return button;
     }
@@ -1057,7 +1061,11 @@ public sealed class PlayerWindow : Window
             titleInfoFlyout.Content = BuildEpisodeInfoPopover(titleInfoFlyout);
             _controller.PinControls(true);
         };
-        titleInfoFlyout.Closed += (_, _) => _controller.PinControls(false);
+        titleInfoFlyout.Closed += (_, _) =>
+        {
+            titleInfoFlyout.Content = null;
+            _controller.PinControls(false);
+        };
 
         var headlineRow = new StackPanel
         {
@@ -1547,70 +1555,138 @@ public sealed class PlayerWindow : Window
         return (_session.Episodes, multi);
     }
 
-    /// <summary>扁平化选集 Acrylic Popover：展示当前季缩略图、集数与时长，一键切集。</summary>
+    /// <summary>扁平化选集 Acrylic Popover：按 30 集区间分段展示当前季缩略图、集数与时长，默认定位当前集，一键切集。</summary>
     private UIElement BuildEpisodesPopover(Flyout flyout)
     {
-        var list = new StackPanel { Spacing = 4, Width = 330 };
-        if (_session.Item is not { Kind: MediaItemKind.Episode } playing) return list;
+        var container = new StackPanel { Spacing = 8, Width = 336 };
+        if (_session.Item is not { Kind: MediaItemKind.Episode } playing) return container;
         var (episodes, multiSeason) = EpisodesForPopover(playing);
-        foreach (var episode in episodes)
-        {
-            var selected = episode.Id == playing.Id;
-            var thumb = new RemoteImage("\uE714")
-            {
-                Source = _session.EpisodeImageUrl(episode),
-                DecodePixelWidth = 220,
-                Width = 96,
-                Height = 54,
-                CornerRadius = new CornerRadius(6)
-            };
-            var titleText = multiSeason && episode.EpisodeLabel is { } epLabel
-                ? $"{epLabel} · {episode.Name}"
-                : episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
-            var meta = string.Join(" · ", new[] { MediaFormat.Runtime(episode.RunTimeTicks), selected ? "正在播放" : episode.IsPlayed ? "已看" : null }.Where(s => !string.IsNullOrEmpty(s)));
-            var row = new Grid { ColumnSpacing = 10 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var metaText = new TextBlock
-            {
-                Text = meta,
-                Style = VelaStyles.CaptionSecondary,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            if (selected) metaText.Foreground = _brushAccentLight;
-            var info = new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                Spacing = 2,
-                Children =
-                {
-                    new TextBlock { Text = titleText, Style = selected ? VelaStyles.BodyStrong : VelaStyles.Body, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis },
-                    metaText
-                }
-            };
-            Grid.SetColumn(info, 1);
-            row.Children.Add(thumb);
-            row.Children.Add(info);
+        var pages = EpisodePaging.Count(episodes.Count);
+        var currentPage = Math.Clamp(EpisodePaging.InitialPage(episodes, playing.Id), 0, Math.Max(pages - 1, 0));
 
-            var button = new Button
+        var list = new StackPanel { Spacing = 4 };
+        var scroller = PopoverScroll(list, maxHeight: pages > 1 ? 336 : 380);
+
+        void RenderPage(int pageIndex)
+        {
+            list.Children.Clear();
+            Button? selectedButton = null;
+            foreach (var episode in episodes.Take(EpisodePaging.Range(pageIndex, episodes.Count)))
             {
-                Style = VelaStyles.SubtleButton,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(7),
-                CornerRadius = new CornerRadius(10),
-                Content = row
-            };
-            if (selected) button.Background = _brushSelectedRowFill;
-            var target = episode;
-            button.Click += (_, _) =>
+                var selected = episode.Id == playing.Id;
+                var thumb = new RemoteImage("\uE714")
+                {
+                    Source = _session.EpisodeImageUrl(episode),
+                    DecodePixelWidth = 220,
+                    Width = 96,
+                    Height = 54,
+                    CornerRadius = new CornerRadius(6)
+                };
+                var titleText = multiSeason && episode.EpisodeLabel is { } epLabel
+                    ? $"{epLabel} · {episode.Name}"
+                    : episode.IndexNumber is { } number ? $"{number}. {episode.Name}" : episode.Name;
+                var meta = string.Join(" · ", new[] { MediaFormat.Runtime(episode.RunTimeTicks), selected ? "正在播放" : episode.IsPlayed ? "已看" : null }.Where(s => !string.IsNullOrEmpty(s)));
+                var row = new Grid { ColumnSpacing = 10 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                var metaText = new TextBlock
+                {
+                    Text = meta,
+                    Style = VelaStyles.CaptionSecondary,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                if (selected) metaText.Foreground = _brushAccentLight;
+                var info = new StackPanel
+                {
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Spacing = 2,
+                    Children =
+                    {
+                        new TextBlock { Text = titleText, Style = selected ? VelaStyles.BodyStrong : VelaStyles.Body, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis },
+                        metaText
+                    }
+                };
+                Grid.SetColumn(info, 1);
+                row.Children.Add(thumb);
+                row.Children.Add(info);
+
+                var button = new Button
+                {
+                    Style = VelaStyles.SubtleButton,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(7),
+                    CornerRadius = new CornerRadius(10),
+                    Content = row
+                };
+                if (selected)
+                {
+                    button.Background = _brushSelectedRowFill;
+                    selectedButton = button;
+                }
+                var target = episode;
+                button.Click += (_, _) =>
+                {
+                    flyout.Hide();
+                    if (target.Id != playing.Id) _ = _session.SwitchToAsync(target);
+                };
+                list.Children.Add(button);
+            }
+
+            if (selectedButton is { } currentBtn)
             {
-                flyout.Hide();
-                if (target.Id != playing.Id) _ = _session.SwitchToAsync(target);
-            };
-            list.Children.Add(button);
+                currentBtn.Loaded += (_, _) => ScrollIntoVerticalCenter(scroller, list, currentBtn);
+            }
+            else
+            {
+                scroller.ChangeView(null, 0, null, disableAnimation: true);
+            }
         }
-        return PopoverScroll(list, maxHeight: 380);
+
+        if (pages > 1)
+        {
+            var pillBar = new VelaPillBar<int>(
+                Enumerable.Range(0, pages).Select(index => (index, EpisodePaging.Label(episodes, index))),
+                currentPage,
+                RenderPage)
+            {
+                MaxWidth = 336
+            };
+            container.Children.Add(pillBar);
+        }
+        container.Children.Add(scroller);
+        RenderPage(currentPage);
+        return container;
+    }
+
+    private static void ScrollIntoVerticalCenter(ScrollViewer scroller, UIElement container, FrameworkElement item)
+    {
+        item.DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (!item.IsLoaded || scroller.ScrollableHeight <= 1 || scroller.ViewportHeight <= 0) return;
+            try
+            {
+                var origin = item.TransformToVisual(container).TransformPoint(new Windows.Foundation.Point(0, 0));
+                var target = Math.Clamp(origin.Y + item.ActualHeight / 2 - scroller.ViewportHeight / 2, 0, scroller.ScrollableHeight);
+                scroller.ChangeView(null, target, null, disableAnimation: true);
+            }
+            catch (ArgumentException) { }
+        });
+    }
+
+    private static void ScrollIntoHorizontalCenter(ScrollViewer scroller, UIElement container, FrameworkElement item)
+    {
+        item.DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (!item.IsLoaded || scroller.ScrollableWidth <= 1 || scroller.ViewportWidth <= 0) return;
+            try
+            {
+                var origin = item.TransformToVisual(container).TransformPoint(new Windows.Foundation.Point(0, 0));
+                var target = Math.Clamp(origin.X + item.ActualWidth / 2 - scroller.ViewportWidth / 2, 0, scroller.ScrollableWidth);
+                scroller.ChangeView(target, null, null, disableAnimation: true);
+            }
+            catch (ArgumentException) { }
+        });
     }
 
     /// <summary>扁平化章节 Acrylic Popover：附带章节缩略图与时间码，点击即跳。</summary>
@@ -1745,12 +1821,18 @@ public sealed class PlayerWindow : Window
             var (episodes, multiSeason) = EpisodesForPopover(item);
             if (episodes.Count > 1)
             {
+                var pages = EpisodePaging.Count(episodes.Count);
+                var currentPage = Math.Clamp(EpisodePaging.InitialPage(episodes, item.Id), 0, Math.Max(pages - 1, 0));
+                var rangeLabel = pages > 1 ? $"（{EpisodePaging.Label(episodes, currentPage)}）" : "";
                 var heading = item.ParentIndexNumber is { } seasonNum && !multiSeason
-                    ? $"来自 第 {seasonNum} 季"
-                    : "剧集";
+                    ? $"来自 第 {seasonNum} 季{rangeLabel}"
+                    : $"剧集{rangeLabel}";
                 root.Children.Add(new TextBlock { Text = heading, Style = VelaStyles.BodyStrong, Margin = new Thickness(0, 2, 0, -4) });
                 var strip = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                foreach (var episode in episodes)
+                var subtleBorder = new SolidColorBrush(Windows.UI.Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF));
+                var transparent = new SolidColorBrush(Colors.Transparent);
+                Button? currentButton = null;
+                foreach (var episode in episodes.Take(EpisodePaging.Range(currentPage, episodes.Count)))
                 {
                     var isCurrent = episode.Id == item.Id;
                     var thumb = new RemoteImage("\uE714")
@@ -1772,7 +1854,7 @@ public sealed class PlayerWindow : Window
                             {
                                 CornerRadius = new CornerRadius(8),
                                 BorderThickness = new Thickness(isCurrent ? 1.5 : 0.75),
-                                BorderBrush = isCurrent ? _brushAccentLight : new SolidColorBrush(Windows.UI.Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)),
+                                BorderBrush = isCurrent ? _brushAccentLight : subtleBorder,
                                 Child = thumb
                             },
                             new TextBlock
@@ -1790,9 +1872,10 @@ public sealed class PlayerWindow : Window
                         Style = VelaStyles.SubtleButton,
                         Padding = new Thickness(3),
                         CornerRadius = new CornerRadius(10),
-                        Background = isCurrent ? _brushSelectedRowFill : new SolidColorBrush(Colors.Transparent),
+                        Background = isCurrent ? _brushSelectedRowFill : transparent,
                         Content = cardContent
                     };
+                    if (isCurrent) currentButton = epButton;
                     var target = episode;
                     epButton.Click += (_, _) =>
                     {
@@ -1801,14 +1884,19 @@ public sealed class PlayerWindow : Window
                     };
                     strip.Children.Add(epButton);
                 }
-                root.Children.Add(new ScrollViewer
+                var stripScroller = new ScrollViewer
                 {
                     HorizontalScrollMode = ScrollMode.Auto,
                     HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
                     VerticalScrollMode = ScrollMode.Disabled,
                     VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
                     Content = strip
-                });
+                };
+                if (currentButton is { } selectedBtn)
+                {
+                    selectedBtn.Loaded += (_, _) => ScrollIntoHorizontalCenter(stripScroller, strip, selectedBtn);
+                }
+                root.Children.Add(stripScroller);
             }
         }
         return root;
@@ -1948,9 +2036,11 @@ public sealed class PlayerWindow : Window
         }
         if (_session.Item is { Kind: MediaItemKind.Episode } playing && _session.Episodes.Count > 1)
         {
-            var episodes = new MenuFlyoutSubItem { Text = "选集" };
             var (items, multiSeason) = EpisodesForPopover(playing);
-            foreach (var episode in items)
+            var pages = EpisodePaging.Count(items.Count);
+            var currentPage = Math.Clamp(EpisodePaging.InitialPage(items, playing.Id), 0, Math.Max(pages - 1, 0));
+            var episodes = new MenuFlyoutSubItem { Text = pages > 1 ? $"选集（{EpisodePaging.Label(items, currentPage)}）" : "选集" };
+            foreach (var episode in items.Take(EpisodePaging.Range(currentPage, items.Count)))
             {
                 var title = multiSeason && episode.EpisodeLabel is { } epLabel
                     ? $"{epLabel} · {episode.Name}"

@@ -49,6 +49,10 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>mpv 无法创建（缺少 libmpv 或初始化失败），本会话内只用系统内核。</summary>
     private bool _mpvUnavailable = !MpvEngine.IsAvailable;
     private bool _closed;
+    /// <summary>当前 <see cref="Episodes"/> 所属的剧集 id；同剧内切集时复用，避免重复向服务器全量拉取。</summary>
+    private string? _episodesSeriesId;
+    /// <summary>进行中的相邻剧集加载取消源；切集或关闭会话时取消。</summary>
+    private CancellationTokenSource? _neighboursCts;
     /// <summary>多段文件的全部段 id（按顺序）；在段之间切换时保留，换到其他条目时清空。</summary>
     private IReadOnlyList<string> _partIds = [];
     /// <summary><see cref="_partIds"/> 第一段要播放的版本（见 <see cref="PlaybackOptions.PartsSourceId"/>）；与 <see cref="_partIds"/> 同时保留 / 清空。</summary>
@@ -439,11 +443,13 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>上一个 / 下一个条目：多段文件为相邻的段，剧集为上一集 / 下一集（按全剧播出顺序）。</summary>
     private async Task LoadNeighboursAsync(MediaItem item, int generation)
     {
+        CancelNeighboursLoad();
         PreviousItem = null;
         NextItem = null;
         var partIndex = _partIds.ToList().IndexOf(item.Id);
         if (partIndex >= 0 && _partIds.Count > 1)
         {
+            _episodesSeriesId = null;
             Episodes = [];
             async Task<MediaItem?> PartAsync(int index)
             {
@@ -472,27 +478,67 @@ public sealed partial class PlayerSession : ObservableObject
         Parts = [];
         if (item.Kind != MediaItemKind.Episode || item.SeriesId is null)
         {
+            _episodesSeriesId = null;
             Episodes = [];
             return;
         }
+        // 同剧集内切集直接复用已加载的单集列表，避免长篇番剧每次切集重复全量拉取。
+        if (_episodesSeriesId == item.SeriesId && Episodes.Count > 0 && UpdateEpisodeNeighbours(Episodes, item.Id))
+        {
+            return;
+        }
+        var cts = new CancellationTokenSource();
+        _neighboursCts = cts;
+        var token = cts.Token;
         try
         {
-            var episodes = await DetailLoader.LoadEpisodesWithFallbackAsync(_client!, item.SeriesId, null);
+            var episodes = await DetailLoader.LoadEpisodesWithFallbackAsync(_client!, item.SeriesId, null, cancellationToken: token);
             if (episodes.Count == 0 && item.SeasonId is not null)
             {
-                episodes = await DetailLoader.LoadEpisodesWithFallbackAsync(_client!, item.SeriesId, item.SeasonId, item.ParentIndexNumber);
+                episodes = await DetailLoader.LoadEpisodesWithFallbackAsync(_client!, item.SeriesId, item.SeasonId, item.ParentIndexNumber, token);
             }
-            if (generation != _generation && Item?.Id != item.Id) return;
+            if (token.IsCancellationRequested || (generation != _generation && Item?.Id != item.Id)) return;
+            _episodesSeriesId = item.SeriesId;
             Episodes = episodes;
-            var index = episodes.ToList().FindIndex(episode => episode.Id == item.Id);
-            if (index < 0) return;
-            PreviousItem = index > 0 ? episodes[index - 1] : null;
-            NextItem = index + 1 < episodes.Count ? episodes[index + 1] : null;
+            UpdateEpisodeNeighbours(episodes, item.Id);
         }
-        catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+        catch (OperationCanceledException)
+        {
+            // 切集或关闭会话取消了在途加载。
+        }
+        catch (Exception error) when (error is ApiException or HttpRequestException)
         {
             _logger.LogInformation("剧集列表不可用，上一集 / 下一集不显示：{Reason}", error.Message);
         }
+        finally
+        {
+            if (ReferenceEquals(_neighboursCts, cts)) _neighboursCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private bool UpdateEpisodeNeighbours(IReadOnlyList<MediaItem> episodes, string itemId)
+    {
+        var index = -1;
+        for (var i = 0; i < episodes.Count; i++)
+        {
+            if (episodes[i].Id == itemId)
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) return false;
+        PreviousItem = index > 0 ? episodes[index - 1] : null;
+        NextItem = index + 1 < episodes.Count ? episodes[index + 1] : null;
+        return true;
+    }
+
+    private void CancelNeighboursLoad()
+    {
+        if (_neighboursCts is not { } cts) return;
+        _neighboursCts = null;
+        cts.Cancel();
     }
 
     // 播放循环
@@ -812,6 +858,8 @@ public sealed partial class PlayerSession : ObservableObject
         Controller.Engine.Pause();
         Item = null;
         Stream = null;
+        CancelNeighboursLoad();
+        _episodesSeriesId = null;
         Episodes = [];
         Parts = [];
         PreviousItem = null;
@@ -986,6 +1034,7 @@ public sealed partial class PlayerSession : ObservableObject
         if (_closed) return;
         _closed = true;
         _generation++;
+        CancelNeighboursLoad();
         _ticker.Stop();
         var position = Controller.Engine.CurrentTime;
         TraktStop();

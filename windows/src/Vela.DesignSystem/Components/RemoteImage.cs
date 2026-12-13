@@ -39,6 +39,9 @@ public sealed partial class RemoteImage : Grid
     /// <summary>把图片地址解析为本地文件路径（磁盘缓存 / 下载）；失败返回 null。由应用启动时设置，未设置时只显示占位。</summary>
     public static Func<Uri, Task<string?>>? Loader { get; set; }
 
+    /// <summary>支持取消的磁盘缓存 / 下载加载器；优先于 <see cref="Loader"/> 使用，控件卸载或切换地址时立即取消在途请求。</summary>
+    public static Func<Uri, CancellationToken, Task<string?>>? CancellableLoader { get; set; }
+
     /// <summary>将指定图片保存到设备的处理回调（由应用启动时设置）；触发方式覆盖 PC 右键、触屏长按与菜单键。</summary>
     public static Func<Uri, string?, Task>? SaveHandler { get; set; }
 
@@ -50,6 +53,7 @@ public sealed partial class RemoteImage : Grid
     private readonly Image _image = new() { Stretch = Stretch.UniformToFill, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private readonly FontIcon _placeholder = new() { FontSize = 24, Opacity = 0.4 };
     private Uri? _source;
+    private CancellationTokenSource? _loadCts;
 
     /// <param name="placeholderGlyph">占位图标（Segoe Fluent Icons 字形）；空字符串只显示灰底。</param>
     public RemoteImage(string placeholderGlyph = "")
@@ -59,6 +63,8 @@ public sealed partial class RemoteImage : Grid
         _placeholder.Glyph = placeholderGlyph;
         Children.Add(_placeholder);
         Children.Add(_image);
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
         ContextRequested += OnContextRequested;
     }
 
@@ -90,7 +96,7 @@ public sealed partial class RemoteImage : Grid
         set => _image.Stretch = value;
     }
 
-    /// <summary>图片地址；null 时显示占位。卡片被复用到别的条目时不残留旧图。</summary>
+    /// <summary>图片地址；null 时显示占位。卡片被复用到别的条目时不残留旧图；未挂入可视树时延迟到 Loaded 后再发起网络请求。</summary>
     public Uri? Source
     {
         get => _source;
@@ -98,18 +104,46 @@ public sealed partial class RemoteImage : Grid
         {
             if (_source == value) return;
             _source = value;
+            CancelPending();
             _image.Source = null;
             _placeholder.Visibility = Visibility.Visible;
             if (value is null) return;
-            if (Memory.TryGetValue(value, out var node))
-            {
-                MemoryOrder.Remove(node);
-                MemoryOrder.AddFirst(node);
-                Show(node.Value.Image);
-                return;
-            }
-            _ = LoadAsync(value);
+            if (TryShowFromMemory(value)) return;
+            if (IsLoaded) StartLoad(value);
         }
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        if (_source is not { } url || _image.Source is not null) return;
+        if (TryShowFromMemory(url)) return;
+        StartLoad(url);
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e) => CancelPending();
+
+    private bool TryShowFromMemory(Uri url)
+    {
+        if (!Memory.TryGetValue(url, out var node)) return false;
+        MemoryOrder.Remove(node);
+        MemoryOrder.AddFirst(node);
+        Show(node.Value.Image);
+        return true;
+    }
+
+    private void StartLoad(Uri url)
+    {
+        CancelPending();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+        _ = LoadAsync(url, cts);
+    }
+
+    private void CancelPending()
+    {
+        if (_loadCts is not { } cts) return;
+        _loadCts = null;
+        cts.Cancel();
     }
 
     private void Show(BitmapImage image)
@@ -118,40 +152,55 @@ public sealed partial class RemoteImage : Grid
         _placeholder.Visibility = Visibility.Collapsed;
     }
 
-    private async Task LoadAsync(Uri url)
+    private static Task<string?> ResolvePathAsync(Uri url, CancellationToken cancellationToken)
     {
-        if (url.IsFile)
+        if (CancellableLoader is { } cancellable) return cancellable(url, cancellationToken);
+        if (Loader is { } loader) return loader(url);
+        return Task.FromResult<string?>(null);
+    }
+
+    private async Task LoadAsync(Uri url, CancellationTokenSource cts)
+    {
+        var token = cts.Token;
+        try
         {
-            if (_source != url || !File.Exists(url.LocalPath)) return;
-            var local = new BitmapImage { UriSource = url };
-            if (DecodePixelWidth > 0) local.DecodePixelWidth = DecodePixelWidth;
-            Remember(url, local);
-            Show(local);
-            return;
-        }
-        if (Loader is not { } loader) return;
-        var path = await loader(url);
-        if (_source != url) return;
-        if (path is null && FallbackSource is { } fallback && fallback != url)
-        {
-            if (Memory.TryGetValue(fallback, out var cached))
+            if (url.IsFile)
             {
-                Show(cached.Value.Image);
+                if (token.IsCancellationRequested || _source != url || !IsLoaded || !File.Exists(url.LocalPath)) return;
+                var local = new BitmapImage { UriSource = url };
+                if (DecodePixelWidth > 0) local.DecodePixelWidth = DecodePixelWidth;
+                Remember(url, local);
+                Show(local);
                 return;
             }
-            path = await loader(fallback);
-            if (_source != url || path is null) return;
-            var fbBitmap = new BitmapImage { UriSource = new Uri(path) };
-            if (DecodePixelWidth > 0) fbBitmap.DecodePixelWidth = DecodePixelWidth;
-            Remember(fallback, fbBitmap);
-            Show(fbBitmap);
-            return;
+            var path = await ResolvePathAsync(url, token);
+            if (token.IsCancellationRequested || _source != url || !IsLoaded) return;
+            if (path is null && FallbackSource is { } fallback && fallback != url)
+            {
+                if (TryShowFromMemory(fallback)) return;
+                path = await ResolvePathAsync(fallback, token);
+                if (token.IsCancellationRequested || _source != url || !IsLoaded || path is null) return;
+                var fbBitmap = new BitmapImage { UriSource = new Uri(path) };
+                if (DecodePixelWidth > 0) fbBitmap.DecodePixelWidth = DecodePixelWidth;
+                Remember(fallback, fbBitmap);
+                Show(fbBitmap);
+                return;
+            }
+            if (path is null) return;
+            var bitmap = new BitmapImage { UriSource = new Uri(path) };
+            if (DecodePixelWidth > 0) bitmap.DecodePixelWidth = DecodePixelWidth;
+            Remember(url, bitmap);
+            Show(bitmap);
         }
-        if (path is null) return;
-        var bitmap = new BitmapImage { UriSource = new Uri(path) };
-        if (DecodePixelWidth > 0) bitmap.DecodePixelWidth = DecodePixelWidth;
-        Remember(url, bitmap);
-        Show(bitmap);
+        catch (OperationCanceledException)
+        {
+            // 控件卸载或地址变更导致的取消无需处理。
+        }
+        finally
+        {
+            if (ReferenceEquals(_loadCts, cts)) _loadCts = null;
+            cts.Dispose();
+        }
     }
 
     private static void Remember(Uri url, BitmapImage image)

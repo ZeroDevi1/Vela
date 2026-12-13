@@ -199,6 +199,7 @@ public sealed class AppModel : IDisposable
 
         // 图片控件经磁盘缓存取图并支持右键/长按保存到设备；海报角标与标题对齐跟随偏好。
         RemoteImage.Loader = Images.FileAsync;
+        RemoteImage.CancellableLoader = Images.FileAsync;
         RemoteImage.SaveHandler = (url, name) => ImageSaver.SaveAsync(this, url, name);
         ApplyPosterOptions();
         LibraryPreferences.PropertyChanged += (_, _) => ApplyPosterOptions();
