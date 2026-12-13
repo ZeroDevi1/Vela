@@ -78,6 +78,7 @@ public sealed class PlayerWindow : Window
     private readonly PlayerController _controller;
     private readonly PlayerPreferences _preferences;
     private readonly NowPlaying _nowPlaying;
+    private readonly TaskbarThumbBar _taskbarThumbBar;
     private readonly DispatcherQueueTimer _refreshTimer;
     private readonly DispatcherQueueTimer _clickTimer;
     private readonly ScrollSeekAccumulator _scroll = new();
@@ -316,6 +317,7 @@ public sealed class PlayerWindow : Window
         Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(_previewDeltaText, FontNumeralAlignment.Tabular);
 
         Title = request.Title;
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "vela-app.ico"));
         ExtendsContentIntoTitleBar = true;
         ConfigureCaptionButtons();
         if (AppWindow.Presenter is OverlappedPresenter presenter)
@@ -616,6 +618,7 @@ public sealed class PlayerWindow : Window
         };
         _controller.OnRequestClose = Close;
         _nowPlaying = new NowPlaying(_session, DispatcherQueue);
+        _taskbarThumbBar = new TaskbarThumbBar(WinRT.Interop.WindowNative.GetWindowHandle(this), _session, DispatcherQueue);
         _clickTimer = DispatcherQueue.CreateTimer();
         _clickTimer.Interval = ClickDelay;
         _clickTimer.IsRepeating = false;
@@ -678,6 +681,7 @@ public sealed class PlayerWindow : Window
             _refreshTimer.Stop();
             _clickTimer.Stop();
             _nowPlaying.Dispose();
+            _taskbarThumbBar.Dispose();
             // 先把画面元素移出可视树，再让会话停止内核。
             _surfaceHost.Child = null;
             if (ReferenceEquals(_current, this)) _current = null;
@@ -2293,6 +2297,7 @@ public sealed class PlayerWindow : Window
         _loading.IsActive = error is null && (_session.IsPreparing || status is PlaybackStatusKind.Loading or PlaybackStatusKind.Buffering);
 
         _nowPlaying.Update();
+        _taskbarThumbBar.Update();
     }
 
     /// <summary>控制层隐藏且指针停在画面上时隐藏指针；控制层显示、指针离开或窗口关闭时恢复。</summary>
