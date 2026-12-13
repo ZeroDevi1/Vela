@@ -231,7 +231,7 @@ internal sealed class TaskbarThumbBar : IDisposable
     {
         try
         {
-            var taskbar = (ITaskbarList3)new TaskbarListClass();
+            var taskbar = (ITaskbarList3)(object)new TaskbarListClass();
             if (taskbar.HrInit() < 0)
             {
                 Marshal.ReleaseComObject(taskbar);
@@ -432,7 +432,7 @@ internal sealed class TaskbarThumbBar : IDisposable
     [ComImport]
     [Guid("56fdf344-fd6d-11d0-958a-006097c9a090")]
     [ClassInterface(ClassInterfaceType.None)]
-    private sealed class TaskbarListClass;
+    private class TaskbarListClass;
 
     [ComImport]
     [Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf")]
