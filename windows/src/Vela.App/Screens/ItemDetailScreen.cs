@@ -1128,7 +1128,7 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
                 Refresh();
             };
 
-            var pagerRow = new Grid { Margin = new Thickness(PageMargin, 0, PageMargin, 0) };
+            var pagerRow = new Grid { Margin = new Thickness(PageMargin, 0, PageMargin, 0), ColumnSpacing = 12 };
             pagerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             pagerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             Grid.SetColumn(jumpLatest, 1);
