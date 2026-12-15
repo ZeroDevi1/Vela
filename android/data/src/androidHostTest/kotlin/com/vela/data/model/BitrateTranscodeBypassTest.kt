@@ -39,7 +39,8 @@ class BitrateTranscodeBypassTest {
         assertTrue(PlaybackDeviceProfileFactory.supportsVideoDirectPlay("mkv", "h264", null))
         assertFalse(PlaybackDeviceProfileFactory.supportsVideoDirectPlay("mp4", "hevc", "pcm_s24le"))
         assertFalse(PlaybackDeviceProfileFactory.supportsVideoDirectPlay("flv", "h264", "aac"))
-        assertFalse(PlaybackDeviceProfileFactory.supportsVideoDirectPlay("mp4", "vc1", "aac"))
+        assertTrue(PlaybackDeviceProfileFactory.supportsVideoDirectPlay("mkv", "vc1", "aac"))
+        assertFalse(PlaybackDeviceProfileFactory.supportsVideoDirectPlay("mp4", "rv40", "aac"))
     }
 
     @Test

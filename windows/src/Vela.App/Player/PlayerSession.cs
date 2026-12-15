@@ -1,6 +1,8 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.Extensions.Logging;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Vela.Core;
 using Vela.Data;
 using Vela.Network;
@@ -49,6 +51,15 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>mpv 无法创建（缺少 libmpv 或初始化失败），本会话内只用系统内核。</summary>
     private bool _mpvUnavailable = !MpvEngine.IsAvailable;
     private bool _closed;
+    /// <summary>会话关闭时取消后台 mpv 初始化，避免窗口已关仍泄漏原生句柄。</summary>
+    private readonly CancellationTokenSource _sessionCts = new();
+    /// <summary>起播期间在后台线程与服务端请求并行预热的 mpv 内核。</summary>
+    private Task<MpvEngine?>? _mpvWarmupTask;
+    /// <summary>当前已挂载提前 EOF 监听的 mpv 实例。</summary>
+    private MpvEngine? _hookedMpvEngine;
+    /// <summary>当前条目的提前 EOF 自动重连计数与上次中断位置（秒）。</summary>
+    private int _prematureEofRetries;
+    private double _lastPrematureEofPosition;
     /// <summary>当前 <see cref="Episodes"/> 所属的剧集 id；同剧内切集时复用，避免重复向服务器全量拉取。</summary>
     private string? _episodesSeriesId;
     /// <summary>进行中的相邻剧集加载取消源；切集或关闭会话时取消。</summary>
@@ -106,7 +117,8 @@ public sealed partial class PlayerSession : ObservableObject
         _trackMemory = new TrackMemory(model.Preferences);
         _logger = model.LoggerFactory.CreateLogger<PlayerSession>();
         Title = request.Title;
-        Controller = new PlayerController(CreateEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv), _preferences)
+        // 构造时使用轻量占位内核，不阻塞窗口首帧激活；真实 mpv 会话在 StartAsync 中于后台线程并行初始化。
+        Controller = new PlayerController(new PendingPlaybackEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv), _preferences)
         {
             OnPlayNext = () => _ = PlayNextAsync(),
             OnPlayPrevious = () => _ = PlayPreviousAsync(),
@@ -165,6 +177,8 @@ public sealed partial class PlayerSession : ObservableObject
     public async Task StartAsync()
     {
         var generation = ++_generation;
+        _prematureEofRetries = 0;
+        _lastPrematureEofPosition = 0;
         IsPreparing = true;
         Error = null;
         _ticker.Start();
@@ -172,7 +186,7 @@ public sealed partial class PlayerSession : ObservableObject
         {
             if (_request.Url is { } url)
             {
-                UseEngine(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv);
+                if (!await UseEngineAsync(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv, generation)) return;
                 Controller.Load(new PlaybackSource
                 {
                     Url = url, Title = _request.Title, ForwardBufferSeconds = _preferences.ForwardBufferSeconds, UsesDefaultSubtitle = true,
@@ -183,6 +197,8 @@ public sealed partial class PlayerSession : ObservableObject
                 Controller.OnScrubPreview = Preview.Request;
                 return;
             }
+            // 在后台线程提前预热 mpv，与下方服务器 Item / PlaybackInfo 网络请求并行执行，消除点击播放卡顿。
+            StartMpvWarmupIfNeeded();
             _server = _model.Servers.Servers.FirstOrDefault(server => server.Id == _request.ServerId);
             _client = _model.Client(_request.ServerId!);
             if (_server is null || _client is null) throw new InvalidOperationException("服务器不存在或尚未登录");
@@ -208,6 +224,10 @@ public sealed partial class PlayerSession : ObservableObject
             if (generation != _generation) return;
             _ = LoadSegmentsAsync(item, generation);
             _ = LoadNeighboursAsync(item, generation);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+            // 窗口关闭中断了后台初始化，无需提示错误。
         }
         catch (Exception error) when (error is ApiException or PlaybackResolveException or InvalidOperationException or HttpRequestException or TaskCanceledException)
         {
@@ -326,7 +346,7 @@ public sealed partial class PlayerSession : ObservableObject
         if (generation != _generation) return;
 
         // 6. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
-        UseEngine(actual);
+        if (!await UseEngineAsync(actual, generation)) return;
         if (preselectedMuted) Controller.Engine.SetMuted(true);
         Stream = stream;
         AudioIndex = audio;
@@ -339,6 +359,7 @@ public sealed partial class PlayerSession : ObservableObject
             {
                 Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
                 Bitrate = source.Bitrate,
+                ExpectedDuration = item.RunTimeTicks is > 0 ? Ticks.Seconds(item.RunTimeTicks.Value) : 0,
                 VrLayout = VRLayoutParser.Parse(
                     source.Path, item.Path, item.Name, source.Name, item.Tags, item.Video3DFormat, source.VideoStream?.Width, source.VideoStream?.Height),
                 HlsPlaylist = playlist?.Text, TimeOffset = playlist?.Offset ?? 0,
@@ -398,32 +419,119 @@ public sealed partial class PlayerSession : ObservableObject
         return true;
     }
 
-    /// <summary>确保当前内核是 <paramref name="kind"/>；mpv 创建失败时改用系统内核并提示。</summary>
-    private void UseEngine(PlaybackEngineKind kind)
+    /// <summary>在后台线程提前预热 mpv 实例，减少首次起播等待。</summary>
+    private void StartMpvWarmupIfNeeded()
     {
-        if (Controller.Engine.Kind == kind && Controller.Engine.Status.Kind != PlaybackStatusKind.Failed) return;
-        Controller.ReplaceEngine(CreateEngine(kind));
+        if (_closed || _mpvUnavailable || _mpvWarmupTask is not null || Controller.Engine is not PendingPlaybackEngine) return;
+        if (_preferences.EngineMode == PlaybackEngineMode.System) return;
+        _mpvWarmupTask = CreateMpvEngineAsync();
     }
 
-    private IPlaybackEngine CreateEngine(PlaybackEngineKind kind)
+    /// <summary>确保当前内核是 <paramref name="kind"/>；mpv 在后台线程创建，失败时回退系统内核。会话已过期或关闭返回 false。</summary>
+    private async Task<bool> UseEngineAsync(PlaybackEngineKind kind, int generation)
     {
+        if (Controller.Engine is not PendingPlaybackEngine && Controller.Engine.Kind == kind && Controller.Engine.Status.Kind != PlaybackStatusKind.Failed)
+        {
+            return true;
+        }
         if (kind == PlaybackEngineKind.Mpv && !_mpvUnavailable)
+        {
+            var pending = _mpvWarmupTask;
+            _mpvWarmupTask = null;
+            var mpv = pending is not null ? await pending : await CreateMpvEngineAsync();
+            if (generation != _generation || _closed)
+            {
+                mpv?.Stop();
+                return false;
+            }
+            if (mpv is not null)
+            {
+                AttachEngine(mpv);
+                return true;
+            }
+        }
+        else
+        {
+            DiscardMpvWarmup();
+        }
+        if (generation != _generation || _closed) return false;
+        AttachEngine(new MediaPlayerEngine());
+        return true;
+    }
+
+    private async Task<MpvEngine?> CreateMpvEngineAsync()
+    {
+        try
+        {
+            // HDR 输出只在显示器当前已开启 HDR 时打开；否则 mpv 把 HDR 片源色调映射为 SDR。
+            var hdrOutput = _preferences.HdrOutput == HdrOutputMode.Auto && _isHdrDisplay?.Invoke() == true;
+            var options = new MpvEngineOptions(
+                _preferences.DecodeMode == DecodeMode.Hardware, _preferences.SoftwareDecodeThreads, _preferences.Renderer, hdrOutput,
+                _preferences.AudioPassthrough);
+            return await MpvEngine.CreateAsync(options, _sessionCts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (Exception error) when (error is DllNotFoundException or InvalidOperationException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            _mpvUnavailable = true;
+            _logger.LogError(error, "mpv 内核初始化失败，改用系统内核");
+            return null;
+        }
+    }
+
+    private void DiscardMpvWarmup()
+    {
+        if (_mpvWarmupTask is not { } task) return;
+        _mpvWarmupTask = null;
+        _ = StopWarmupAsync(task);
+
+        static async Task StopWarmupAsync(Task<MpvEngine?> pending)
         {
             try
             {
-                // HDR 输出只在显示器当前已开启 HDR 时打开；否则 mpv 把 HDR 片源色调映射为 SDR。
-                var hdrOutput = _preferences.HdrOutput == HdrOutputMode.Auto && _isHdrDisplay?.Invoke() == true;
-                return new MpvEngine(new MpvEngineOptions(
-                    _preferences.DecodeMode == DecodeMode.Hardware, _preferences.SoftwareDecodeThreads, _preferences.Renderer, hdrOutput,
-                    _preferences.AudioPassthrough));
+                if (await pending is { } engine) engine.Stop();
             }
-            catch (Exception error) when (error is DllNotFoundException or InvalidOperationException or EntryPointNotFoundException or BadImageFormatException)
-            {
-                _mpvUnavailable = true;
-                _logger.LogError(error, "mpv 内核初始化失败，改用系统内核");
-            }
+            catch (Exception) { }
         }
-        return new MediaPlayerEngine();
+    }
+
+    private void AttachEngine(IPlaybackEngine engine)
+    {
+        if (_hookedMpvEngine is not null)
+        {
+            _hookedMpvEngine.PrematureEof -= OnPrematureEof;
+            _hookedMpvEngine = null;
+        }
+        Controller.ReplaceEngine(engine);
+        if (engine is MpvEngine mpv)
+        {
+            _hookedMpvEngine = mpv;
+            mpv.PrematureEof += OnPrematureEof;
+        }
+    }
+
+    /// <summary>网络流中途提前 EOF 时的自动重连恢复；连续原地失败则报错，避免误判为正常播完。</summary>
+    private void OnPrematureEof(double resumePosition)
+    {
+        if (_closed || IsPreparing) return;
+        if (Item is null)
+        {
+            Error = $"媒体流在 {MediaFormat.Timecode(resumePosition)} 提前中断，请重试";
+            return;
+        }
+        if (_prematureEofRetries >= 3 || (_prematureEofRetries > 0 && Math.Abs(resumePosition - _lastPrematureEofPosition) < 3.0))
+        {
+            Error = $"媒体流在 {MediaFormat.Timecode(resumePosition)} 提前中断，请点击重试或检查服务器与网络";
+            return;
+        }
+        _prematureEofRetries++;
+        _lastPrematureEofPosition = resumePosition;
+        _logger.LogWarning("检测到网络流提前 EOF（位置 {Position:0.0}s），尝试第 {Attempt} 次自动重连", resumePosition, _prematureEofRetries);
+        Controller.ShowMessage("媒体流意外中断，正在自动重连…", seconds: 2.5);
+        _ = RestartAsync(engine: Controller.Engine.Kind, position: Math.Max(0, resumePosition - 1));
     }
 
     private async Task LoadSegmentsAsync(MediaItem item, int generation)
@@ -554,6 +662,11 @@ public sealed partial class PlayerSession : ObservableObject
             return;
         }
         if (status.Kind is PlaybackStatusKind.Idle or PlaybackStatusKind.Loading) return;
+
+        if (status.Kind == PlaybackStatusKind.Playing && _prematureEofRetries > 0 && engine.CurrentTime - _lastPrematureEofPosition >= 60)
+        {
+            _prematureEofRetries = 0;
+        }
 
         if (_pendingApply)
         {
@@ -941,12 +1054,17 @@ public sealed partial class PlayerSession : ObservableObject
     {
         if (Item is not { } item || _closed) return;
         var generation = ++_generation;
+        if (Error is not null) _prematureEofRetries = 0;
         position ??= Controller.Engine.CurrentTime;
         IsPreparing = true;
         Error = null;
         try
         {
             await ResolveAndLoadAsync(item, position.Value, resetMetadata: false, generation, engine);
+        }
+        catch (OperationCanceledException) when (_closed)
+        {
+            // 窗口关闭中断了重试，无需展示错误。
         }
         catch (Exception error) when (error is ApiException or PlaybackResolveException or InvalidOperationException or HttpRequestException or TaskCanceledException)
         {
@@ -1034,17 +1152,61 @@ public sealed partial class PlayerSession : ObservableObject
         if (_closed) return;
         _closed = true;
         _generation++;
+        try { _sessionCts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        _sessionCts.Dispose();
+        DiscardMpvWarmup();
+        if (_hookedMpvEngine is not null)
+        {
+            _hookedMpvEngine.PrematureEof -= OnPrematureEof;
+            _hookedMpvEngine = null;
+        }
         CancelNeighboursLoad();
         _ticker.Stop();
         var position = Controller.Engine.CurrentTime;
         TraktStop();
-        Controller.Shutdown();
-        Preview.Dispose();
-        DiscardPreloaded();
+        try { Controller.Shutdown(); }
+        finally
+        {
+            Preview.Dispose();
+            DiscardPreloaded();
+        }
         if (_reporter is { } reporter)
         {
             _reporter = null;
             await Task.WhenAny(reporter.StopAsync(position), Task.Delay(StopReportTimeout));
         }
+    }
+
+    /// <summary>起播初始化前的轻量占位内核：立即呈现窗口与加载态，待后台线程建好真实内核后无缝替换。</summary>
+    private sealed class PendingPlaybackEngine(PlaybackEngineKind kind) : ObservableObject, IPlaybackEngine
+    {
+        public PlaybackEngineKind Kind { get; } = kind;
+        public PlaybackStatus Status { get; private set => SetProperty(ref field, value); } = PlaybackStatusKind.Loading;
+        public double CurrentTime => 0;
+        public double Duration => 0;
+        public double BufferedTime => 0;
+        public double Rate { get; private set => SetProperty(ref field, value); } = 1;
+        public double? NetworkThroughput => null;
+        public bool IsMuted { get; private set => SetProperty(ref field, value); }
+        public double Volume { get; private set => SetProperty(ref field, value); } = 1;
+        public (int Width, int Height) VideoSize => (0, 0);
+        public double PreciseCurrentTime => 0;
+        public FrameworkElement Surface { get; } = new Border();
+        public bool PreciseSeeking { get; set; }
+
+        public double? CurrentFrameRate() => null;
+        public IReadOnlyList<(string Name, string Value)> Diagnostics() => [];
+        public void Load(PlaybackSource source) => Status = PlaybackStatusKind.Loading;
+        public void Play() { }
+        public void Pause() { }
+        public void Seek(double seconds) { }
+        public void SetRate(double rate) => Rate = rate;
+        public void SetMuted(bool muted) => IsMuted = muted;
+        public void SetVolume(double volume) => Volume = Math.Clamp(volume, 0, 1);
+        public void SetTransform(VideoTransform transform) { }
+        public bool SelectAudioTrack(int ordinal) => false;
+        public Task<bool> CaptureFrameAsync(string path, double jpegQuality) => Task.FromResult(false);
+        public void Stop() => Status = PlaybackStatus.Idle;
     }
 }

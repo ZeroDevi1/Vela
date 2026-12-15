@@ -367,30 +367,40 @@ private struct SubtitleDelayControls: View {
 
     var body: some View {
         if session.hasActiveSubtitle {
-            HStack {
-                Text("延迟")
-                Spacer()
-                Button("提前 0.5 秒", systemImage: "minus") { session.adjustSubtitleDelay(by: -0.5) }
-                    .labelStyle(.iconOnly)
-                Text(delayText)
-                    .monospacedDigit()
-                    .frame(minWidth: 64)
-                    .onTapGesture(count: 2) { session.adjustSubtitleDelay(by: -session.subtitleDelay) }
-                    .accessibilityHint("轻点两下重置")
-                Button("延后 0.5 秒", systemImage: "plus") { session.adjustSubtitleDelay(by: 0.5) }
-                    .labelStyle(.iconOnly)
+            VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
+                HStack {
+                    Text("延迟")
+                    Spacer()
+                    Text(delayText)
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                HStack(spacing: 6) {
+                    stepButton("−0.5s", by: -0.5)
+                    stepButton("−0.1s", by: -0.1)
+                    Button("重置") { session.adjustSubtitleDelay(by: -session.subtitleDelay) }
+                        .frame(maxWidth: .infinity)
+                    stepButton("+0.1s", by: 0.1)
+                    stepButton("+0.5s", by: 0.5)
+                }
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.circle)
         } else {
             // 时间偏移作用于客户端渲染的字幕（服务器 WebVTT / 本地文件），KSPlayer 读取的内嵌字幕不支持。
             Text("当前没有可调整时间的字幕").foregroundStyle(.white.opacity(0.7))
         }
     }
 
+    private func stepButton(_ title: String, by seconds: TimeInterval) -> some View {
+        Button(title) { session.adjustSubtitleDelay(by: seconds) }
+            .frame(maxWidth: .infinity)
+    }
+
     private var delayText: String {
         let delay = session.subtitleDelay
-        return delay == 0 ? "0 秒" : String(format: "%+.1f 秒", delay)
+        return abs(delay) < 0.005 ? "0 秒" : String(format: "%+.1f 秒", delay)
     }
 }
 

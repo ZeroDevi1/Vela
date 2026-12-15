@@ -54,7 +54,6 @@ internal static class WindowBoundsStore
     {
         if (appWindow.Presenter is not OverlappedPresenter presenter) return;
         var isMaximized = presenter.State == OverlappedPresenterState.Maximized;
-        preferences.Set($"window.{key}.maximized", isMaximized);
         var bounds = isMaximized
             ? lastNormalBounds
             : (presenter.State == OverlappedPresenterState.Restored
@@ -62,10 +61,16 @@ internal static class WindowBoundsStore
                 : lastNormalBounds);
         if (bounds is { Width: >= 480, Height: >= 320 } rect)
         {
-            preferences.Set($"window.{key}.x", rect.X);
-            preferences.Set($"window.{key}.y", rect.Y);
-            preferences.Set($"window.{key}.w", rect.Width);
-            preferences.Set($"window.{key}.h", rect.Height);
+            preferences.SetMany(
+                ($"window.{key}.maximized", isMaximized),
+                ($"window.{key}.x", rect.X),
+                ($"window.{key}.y", rect.Y),
+                ($"window.{key}.w", rect.Width),
+                ($"window.{key}.h", rect.Height));
+        }
+        else
+        {
+            preferences.Set($"window.{key}.maximized", isMaximized);
         }
     }
 }

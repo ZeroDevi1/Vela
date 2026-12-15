@@ -118,7 +118,14 @@ struct SubtitleOverlay: View {
 
     private func bottomPadding(in proxy: GeometryProxy, scale: CGFloat) -> CGFloat {
         if fitsSmallWindow { return 12 + preferences.subtitleBottomOffset * scale }
-        let controls = controller.controlsVisible ? PlayerLayout.controlsBottomInset(landscape: proxy.size.width > proxy.size.height) : 28
+        guard controller.controlsVisible else { return 28 + preferences.subtitleBottomOffset }
+        let landscape = proxy.size.width > proxy.size.height
+        // 居中字幕只需避让底栏中部的进度条与传输按钮，无需按左侧标题行全高（140~154pt）大幅上抬。
+        #if os(macOS)
+        let controls: CGFloat = 100
+        #else
+        let controls: CGFloat = landscape ? 104 : 118
+        #endif
         return controls + preferences.subtitleBottomOffset
     }
 

@@ -15,8 +15,8 @@ namespace Vela.App.Player;
 /// </summary>
 public sealed class ScrubPreviewCoordinator : IDisposable
 {
-    private const int MaxDecodedTiles = 6;
-    private const int MaxRawTiles = 20;
+    private const int MaxDecodedTiles = 3;
+    private const int MaxRawTiles = 10;
 
     private readonly Action<Action> _dispatch;
     private readonly Func<(VRLayout Layout, VRViewState View)?> _getActiveVr;

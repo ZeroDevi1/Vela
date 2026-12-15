@@ -50,6 +50,20 @@ public sealed class PreferencesStore : Vela.Core.IPreferenceStore
         }
     }
 
+    /// <summary>批量写入多项偏好并仅执行一次落盘，减少窗口关闭等场景下的同步磁盘 I/O。</summary>
+    public void SetMany(params (string Key, object? Value)[] entries)
+    {
+        if (entries.Length == 0) return;
+        lock (_gate)
+        {
+            foreach (var (key, value) in entries)
+            {
+                _values[key] = JsonValue.Create(value);
+            }
+            Save();
+        }
+    }
+
     public void Remove(string key)
     {
         lock (_gate)

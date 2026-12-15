@@ -228,21 +228,37 @@ fun SubtitleDelaySheet(
                     PlayerPreferences.MAX_SUBTITLE_DELAY_MS.toFloat(),
                 colors = subtitleSliderColors()
             )
+            fun applyDelay(nextMs: Int) {
+                val clamped = nextMs.coerceIn(
+                    PlayerPreferences.MIN_SUBTITLE_DELAY_MS,
+                    PlayerPreferences.MAX_SUBTITLE_DELAY_MS
+                )
+                delayMs = clamped.toFloat()
+                playerPreferences.setSubtitleDelayMs(clamped)
+                onChanged()
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(
-                    onClick = {
-                        delayMs = 0f
-                        playerPreferences.setSubtitleDelayMs(0)
-                        onChanged()
-                    }
-                ) {
+                TextButton(onClick = { applyDelay(delayMs.toInt() - 500) }) {
+                    Text(text = "−0.5s", color = colorScheme.onSurface)
+                }
+                TextButton(onClick = { applyDelay(delayMs.toInt() - 100) }) {
+                    Text(text = "−0.1s", color = colorScheme.onSurface)
+                }
+                TextButton(onClick = { applyDelay(0) }) {
                     Text(
                         text = stringResource(R.string.player_subtitle_delay_reset),
                         color = colorScheme.primary
                     )
+                }
+                TextButton(onClick = { applyDelay(delayMs.toInt() + 100) }) {
+                    Text(text = "+0.1s", color = colorScheme.onSurface)
+                }
+                TextButton(onClick = { applyDelay(delayMs.toInt() + 500) }) {
+                    Text(text = "+0.5s", color = colorScheme.onSurface)
                 }
             }
         }

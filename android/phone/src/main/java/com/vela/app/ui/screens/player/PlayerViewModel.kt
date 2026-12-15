@@ -186,6 +186,8 @@ class PlayerViewModel @Inject constructor(
     private var defaultAudioStreamIndex: Int? = null
     private var defaultSubtitleStreamIndex: Int? = null
     private var hasHandledPlaybackCompletion = false
+    private var prematureEofRetries = 0
+    private var lastPrematureEofPositionMs = -1L
     private var videoTranscodingAllowed: Boolean? = null
     private var audioTranscodingAllowed: Boolean? = null
     private var audioDiagnosticsSignature: String? = null
@@ -404,6 +406,10 @@ class PlayerViewModel @Inject constructor(
                 playerContext = context
                 ensureThermalMonitor(context)
                 hasHandledPlaybackCompletion = false
+                if (playbackSession.mediaId != mediaId) {
+                    prematureEofRetries = 0
+                    lastPrematureEofPositionMs = -1L
+                }
                 remotePlaybackRequestKey = null
                 requestedMediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() }
                 resetVrPlayback()
@@ -1057,6 +1063,10 @@ class PlayerViewModel @Inject constructor(
                 ensureThermalMonitor(context)
                 activePlayerEngine = PlayerPreferences.PLAYER_ENGINE_EXO
                 hasHandledPlaybackCompletion = false
+                if (playbackSession.mediaId != mediaId) {
+                    prematureEofRetries = 0
+                    lastPrematureEofPositionMs = -1L
+                }
                 hasRenderedFirstFrame = false
                 currentItemDetails = null
                 apiMediaStreams = null
@@ -1289,6 +1299,8 @@ class PlayerViewModel @Inject constructor(
     /** 播放出错后从当前位置用同一引擎重试（服务器转码进程可能已被回收）。 */
     fun retryPlayback() {
         if (!canSwitchPlayerEngine()) return
+        prematureEofRetries = 0
+        lastPrematureEofPositionMs = -1L
         restartCurrentPlayback(forcedPlayerEngine = currentPlayerEngine())
     }
 
@@ -2883,6 +2895,10 @@ class PlayerViewModel @Inject constructor(
                 notifySeekFrameReady()
                 val wasPlaying = _playerState.value.isPlaying
                 hasHandledPlaybackCompletion = false
+                if (prematureEofRetries > 0 && getCurrentPosition() - lastPrematureEofPositionMs >= 60_000L) {
+                    prematureEofRetries = 0
+                    lastPrematureEofPositionMs = -1L
+                }
                 _playerState.value = _playerState.value.copy(
                     isLoading = false,
                     isPlaying = isPlayingNow(),
@@ -2905,6 +2921,26 @@ class PlayerViewModel @Inject constructor(
                     isLoading = false
                 )
                 handlePlaybackCompleted()
+            }
+
+            override fun onPrematureEof(positionMs: Long) {
+                viewModelScope.launch {
+                    val stuckAtSameSpot = prematureEofRetries > 0 &&
+                        kotlin.math.abs(positionMs - lastPrematureEofPositionMs) < 3_000L
+                    if (prematureEofRetries >= 3 || stuckAtSameSpot || !canSwitchPlayerEngine()) {
+                        _playerState.value = _playerState.value.copy(
+                            isPlaying = false,
+                            playWhenReady = false,
+                            isLoading = false,
+                            error = "媒体流提前中断，请点击重试或检查服务器与网络"
+                        )
+                        return@launch
+                    }
+                    prematureEofRetries += 1
+                    lastPrematureEofPositionMs = positionMs
+                    _playerState.value = _playerState.value.copy(isLoading = true)
+                    restartCurrentPlayback(forcedPlayerEngine = currentPlayerEngine())
+                }
             }
 
             override fun onWeakNetworkStall(stallLevel: Int) {

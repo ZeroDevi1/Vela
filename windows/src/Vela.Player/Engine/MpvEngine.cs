@@ -71,6 +71,16 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private double _offset;
     /// <summary>当前片源是否为网络流；仅网络流启用弱网防锯齿蓄水与跳转预缓冲策略。</summary>
     private bool _isNetworkStream;
+    /// <summary>片源预期总时长（秒，来自服务端元数据）；用于识别网络流提前 EOF。</summary>
+    private double _expectedDuration;
+    /// <summary>当前片源是否已发出提前 EOF 中断通知，避免每轮轮询重复触发重连。</summary>
+    private bool _prematureEofNotified;
+    /// <summary>保留事件委托引用，以便 <see cref="Stop"/> 时完整解绑防止内存滞留。</summary>
+    private readonly SizeChangedEventHandler _onPanelSizeChanged;
+    private readonly Windows.Foundation.TypedEventHandler<SwapChainPanel, object> _onPanelScaleChanged;
+
+    /// <summary>网络流在远未到达片尾时提前遇到 EOF（如服务端转码中止或连接断流）时在 UI 线程触发，参数为当前播放位置（秒）。</summary>
+    public event Action<double>? PrematureEof;
     /// <summary>用户当前的播放意图（Play 为 true，Pause 为 false），与跳转预缓冲内部暂停隔离。</summary>
     private bool _wantsPlay = true;
     /// <summary>是否由跳转预缓冲门控临时暂停了 mpv；蓄够安全跑道后自动恢复。</summary>
@@ -94,10 +104,46 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     /// <exception cref="DllNotFoundException">应用目录缺少 libmpv。</exception>
     /// <exception cref="InvalidOperationException">mpv 初始化失败。</exception>
     public MpvEngine(MpvEngineOptions? options = null)
+        : this(CreateInitial(options))
+    {
+    }
+
+    private MpvEngine((MpvEngineOptions Options, MpvSession Session, string? Fallback) init)
+        : this(init.Options, init.Session, init.Fallback)
+    {
+    }
+
+    private static (MpvEngineOptions Options, MpvSession Session, string? Fallback) CreateInitial(MpvEngineOptions? options)
+    {
+        var resolved = options ?? new MpvEngineOptions();
+        var session = CreateSession(resolved, out var fallback);
+        return (resolved, session, fallback);
+    }
+
+    /// <summary>
+    /// 在后台线程初始化原生 libmpv 会话并在调用方（UI）线程组装 <see cref="MpvEngine"/>，
+    /// 避免点击播放时 <c>mpv_initialize</c> 阻塞主窗口与播放器窗口首帧呈现。
+    /// </summary>
+    public static async Task<MpvEngine> CreateAsync(MpvEngineOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new MpvEngineOptions();
+        var (session, fallback) = await Task.Run(() =>
+        {
+            var created = CreateSession(options, out var reason);
+            return (created, reason);
+        });
+        if (cancellationToken.IsCancellationRequested)
+        {
+            session.DisposeInBackground();
+            throw new OperationCanceledException(cancellationToken);
+        }
+        return new MpvEngine(options, session, fallback);
+    }
+
+    private MpvEngine(MpvEngineOptions options, MpvSession session, string? fallback)
+    {
         _options = options;
-        _session = CreateSession(options, out var fallback);
+        _session = session;
         RendererFallback = fallback;
         if (options.AudioPassthrough) _session.TrySetProperty("audio-spdif", "ac3,eac3,dts,dts-hd,truehd");
         _session.TrySetProperty("hwdec", options.HardwareDecoding ? "d3d11va,auto-safe" : "no");
@@ -124,13 +170,15 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             if (matched || --_transformSyncRetries <= 0) _transformSyncTimer.Stop();
         };
 
-        _panel.SizeChanged += (_, _) => OnSurfaceSizeChanged();
-        // 该事件可能在合成线程触发，回到 UI 线程再访问 mpv。
-        _panel.CompositionScaleChanged += (_, _) => _dispatcher.TryEnqueue(() =>
+        _onPanelSizeChanged = (_, _) => OnSurfaceSizeChanged();
+        _onPanelScaleChanged = (_, _) => _dispatcher.TryEnqueue(() =>
         {
             if (_stopped) return;
             OnSurfaceSizeChanged();
         });
+        _panel.SizeChanged += _onPanelSizeChanged;
+        // 该事件可能在合成线程触发，回到 UI 线程再访问 mpv。
+        _panel.CompositionScaleChanged += _onPanelScaleChanged;
         _timer = _dispatcher.CreateTimer();
         _timer.Interval = PollInterval;
         _timer.Tick += (_, _) => Poll();
@@ -252,6 +300,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _failure = null;
         _offset = source.TimeOffset;
         _isNetworkStream = !source.Url.IsFile;
+        _expectedDuration = source.ExpectedDuration;
+        _prematureEofNotified = false;
         _wantsPlay = true;
         _internalPrebufferPause = false;
         _hasPlayedOnce = false;
@@ -274,20 +324,21 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
             if (source.Url.IsFile)
             {
-                // 本地文件零等待起播，同时保留 96 MiB 回看缓存让快退/快进瞬时响应。
+                // 本地文件零等待起播，保留适量回看缓存兼顾快退瞬时响应与内存控制。
                 _session.TrySetProperty("cache", "yes");
                 _session.TrySetProperty("cache-pause-initial", "no");
-                _session.TrySetProperty("demuxer-readahead-secs", "30");
-                _session.TrySetProperty("demuxer-max-bytes", "192MiB");
-                _session.TrySetProperty("demuxer-max-back-bytes", "96MiB");
+                _session.TrySetProperty("demuxer-readahead-secs", "20");
+                _session.TrySetProperty("demuxer-max-bytes", "96MiB");
+                _session.TrySetProperty("demuxer-max-back-bytes", "48MiB");
                 _session.TrySetProperty("stream-lavf-o", "");
             }
             else
             {
-                // 网络流启用大容量可跳转前向/后向内存缓存、HTTP Keep-Alive 复用与弱网自动重连。
-                var ahead = source.ForwardBufferSeconds > 0 ? source.ForwardBufferSeconds : 90;
-                var maxMiB = Math.Clamp(ahead * 5, 256, 640);
-                var backMiB = Math.Clamp(maxMiB / 3, 96, 192);
+                // 网络流启用适度可跳转前向/后向内存缓存与完整 HTTP 重连策略；
+                // 不开启 multiple_requests=1，避免反代/媒体服务器/302 直链空闲断连后返回静默提前 EOF。
+                var ahead = source.ForwardBufferSeconds > 0 ? source.ForwardBufferSeconds : 45;
+                var maxMiB = Math.Clamp(ahead * 3, 96, 256);
+                var backMiB = Math.Clamp(maxMiB / 3, 32, 96);
                 _bufferPolicy.Reset(baseRebufferSeconds: 1.5, maxBufferSeconds: ahead, bitrate: source.Bitrate, maxBufferBytes: (long)maxMiB * 1024 * 1024, isVr: source.VrLayout is not null);
                 _session.TrySetProperty("cache", "yes");
                 _session.TrySetProperty("demuxer-seekable-cache", "yes");
@@ -297,7 +348,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 _session.TrySetProperty("demuxer-readahead-secs", Text(ahead));
                 _session.TrySetProperty("demuxer-max-bytes", $"{maxMiB}MiB");
                 _session.TrySetProperty("demuxer-max-back-bytes", $"{backMiB}MiB");
-                _session.TrySetProperty("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=4,multiple_requests=1");
+                _session.TrySetProperty("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=4");
             }
             // VR 片源与高倍速关闭逐帧 HDR 峰值计算，把全部 GPU 算力留给高帧率反投影与解码输出。
             if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
@@ -328,7 +379,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             {
                 _session.SetProperty("demuxer-lavf-o", "");
             }
-            _session.Command("loadfile", location, "replace");
+            _session.CommandAsync("loadfile", location, "replace");
         }
         catch (MpvException error)
         {
@@ -602,9 +653,12 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     {
         if (_stopped) return;
         _stopped = true;
+        PrematureEof = null;
         _timer.Stop();
         _resizeTimer.Stop();
         _transformSyncTimer.Stop();
+        _panel.SizeChanged -= _onPanelSizeChanged;
+        _panel.CompositionScaleChanged -= _onPanelScaleChanged;
         // 须先从面板解绑，再销毁 mpv：交换链归 mpv 所有。
         if (_attachedSwapChain != 0)
         {
@@ -612,10 +666,20 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             catch (System.Runtime.InteropServices.COMException) { }
             _attachedSwapChain = 0;
         }
-        _session.Dispose();
-        DeletePlaylistFile();
-        if (_vrShaderPath is { } shader) DeleteVrShader(shader);
-        _vrShaderPath = null;
+        // 在后台线程销毁原生 mpv 会话，避免 UI 线程阻塞在网络/VO 退出上或与 XAML 合成器互等死锁。
+        if (_playlistFile is { } currentPlaylist) _stalePlaylistFiles.Add(currentPlaylist);
+        _playlistFile = null;
+        var filesToDelete = _stalePlaylistFiles.ToList();
+        _stalePlaylistFiles.Clear();
+        if (_vrShaderPath is { } shader)
+        {
+            filesToDelete.Add(shader);
+            _vrShaderPath = null;
+        }
+        _session.DisposeInBackground(() =>
+        {
+            foreach (var path in filesToDelete) DeleteVrShader(path);
+        });
         Status = PlaybackStatus.Idle;
     }
 
@@ -654,7 +718,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     {
         if (_stopped) return;
         // 消费事件、同步交换链并刷新观察属性；慢变属性降频读取，降低与 mpv 核心线程的锁争用。
-        for (var count = 0; count < 32 && _session.NextEvent() is { } received; count++)
+        for (var count = 0; count < 128 && _session.NextEvent() is { } received; count++)
         {
             switch (received.Id)
             {
@@ -773,7 +837,20 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             BufferedTime = cacheEnd + _offset ?? CurrentTime;
         }
 
-        if (eof) Status = PlaybackStatusKind.Ended;
+        var knownDuration = Math.Max(Duration, _expectedDuration);
+        var isPrematureEof = eof && _isNetworkStream && knownDuration > 60 && CurrentTime < knownDuration - 15;
+        if (isPrematureEof)
+        {
+            // 网络流远未到片尾就收到 eof-reached（常见于服务端转码中断、反代空闲超时或 302 链接过期）：
+            // 不误判为正常播完，交由会话从当前位置自动重连恢复。
+            Status = PlaybackStatusKind.Buffering;
+            if (!_prematureEofNotified)
+            {
+                _prematureEofNotified = true;
+                PrematureEof?.Invoke(CurrentTime);
+            }
+        }
+        else if (eof) Status = PlaybackStatusKind.Ended;
         else if (paused && !_internalPrebufferPause) Status = PlaybackStatusKind.Paused;
         else if (cachePaused || seeking) Status = PlaybackStatusKind.Buffering;
         else

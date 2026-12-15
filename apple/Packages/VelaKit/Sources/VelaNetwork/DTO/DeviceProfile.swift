@@ -115,11 +115,11 @@ public struct DeviceProfile: Encodable, Sendable {
         profile.name = "Vela KSPlayer"
         profile.directPlayProfiles = [
             DirectPlayProfile(
-                container: "mp4,m4v,mov,mkv,webm,ts,m2ts,avi",
+                container: "mp4,m4v,mov,mkv,webm,ts,m2ts,avi,wmv,asf,flv,ogv,rmvb",
                 type: "Video",
-                videoCodec: "h264,hevc,vp9,av1,mpeg4,mpeg2video,vp8",
+                videoCodec: "h264,hevc,vp9,av1,vc1,wmv3,mpeg4,mpeg2video,mpeg1video,vp8,mjpeg,theora,flv1,prores",
                 // Emby 按具体 PCM 编码匹配；只写 pcm 会把 pcm_s16le 音轨误判为需要转码。
-                audioCodec: "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac"
+                audioCodec: "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac,wma,wmav2,wmapro,dca"
             )
         ]
         let textFormats = ["srt", "subrip", "ass", "ssa", "vtt", "webvtt", "mov_text", "ttml", "sub", "smi", "microdvd"]

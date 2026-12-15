@@ -123,6 +123,9 @@ final class PlayerSession {
 
     /// 本次起播已自动重试过一次（转码流偶发失败时）；开始正常播放后复位。
     @ObservationIgnored private var autoRetriedFailure = false
+    /// 网络流提前 EOF 自动重连计数与上次中断位置（秒）；切集或稳定播放 60 秒后复位。
+    @ObservationIgnored private var prematureEOFRetries = 0
+    @ObservationIgnored private var lastPrematureEOFPosition: TimeInterval = -1
     /// 片段数据缺失时，离结尾多少秒提示下一集。
     private static let upNextFallbackLead: TimeInterval = 30
     /// 下一集自动播放倒计时（秒）。
@@ -886,7 +889,10 @@ final class PlayerSession {
     }
 
     func adjustSubtitleDelay(by seconds: TimeInterval) {
-        controller.subtitleTrack?.delay += seconds
+        guard var track = controller.subtitleTrack else { return }
+        let next = ((track.delay + seconds) * 100).rounded() / 100
+        track.delay = abs(next) < 0.005 ? 0 : next
+        controller.subtitleTrack = track
     }
 
     /// 当前字幕延迟（秒）。
@@ -1293,6 +1299,8 @@ final class PlayerSession {
     /// 在当前会话内切换到同剧的另一集（下一集、上一集或剧集面板中选择）。
     func playEpisode(_ episode: MediaItem) {
         guard episode.id != item?.id else { return }
+        prematureEOFRetries = 0
+        lastPrematureEOFPosition = -1
         traktStop()
         reporter?.stop(position: controller.engine.currentTime)
         reporter = nil
@@ -1512,9 +1520,19 @@ final class PlayerSession {
             systemBufferedStallSince = nil
         }
 
-        // 转码流偶发起播失败（服务器在新位置的转码尚未就绪，分片请求出错，如 CoreMedia -16046）：
-        // 自动从当前位置重新请求一次；再失败才按系统内核失败处理。
+        // 转码流偶发起播失败或网络流中途提前 EOF：自动从当前位置重新请求；连续失败再回退或报错。
         if case .failed(let message) = engine.status {
+            if message == KSPlayerEngine.prematureEOFMessage, stream != nil {
+                let stuckAtSameSpot = prematureEOFRetries > 0 && abs(position - lastPrematureEOFPosition) < 3
+                if prematureEOFRetries < 3, !stuckAtSameSpot {
+                    prematureEOFRetries += 1
+                    lastPrematureEOFPosition = position
+                    Log.player.error("检测到网络流提前 EOF（位置 \(String(format: "%.1f", position), privacy: .public)s），尝试第 \(self.prematureEOFRetries) 次自动重连")
+                    controller.showMessage("媒体流意外中断，正在自动重连…", symbol: "arrow.clockwise", duration: .seconds(2.5))
+                    retryAfterFailure()
+                    return
+                }
+            }
             if stream?.method == .transcode, !autoRetriedFailure {
                 autoRetriedFailure = true
                 Log.player.error("转码流播放失败，自动重试一次：\(message, privacy: .public)")
@@ -1529,6 +1547,10 @@ final class PlayerSession {
         if engine.status == .playing {
             autoRetriedFailure = false
             hasStartedPlayingItem = true
+            if prematureEOFRetries > 0, position - lastPrematureEOFPosition >= 60 {
+                prematureEOFRetries = 0
+                lastPrematureEOFPosition = -1
+            }
         }
         updateWeakNetworkSuggestion(engine: engine)
 

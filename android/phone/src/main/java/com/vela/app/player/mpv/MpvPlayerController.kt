@@ -72,6 +72,8 @@ class MpvPlayerController(
         fun onBuffering()
         fun onReady()
         fun onEnded()
+        /** 网络流远未到片尾时提前收到 eof-reached，由调用方按当前位置自动重连恢复。 */
+        fun onPrematureEof(positionMs: Long) = Unit
         /** 播放中因弱网反复欠载触发蓄水档位变化时回调（0..3）。 */
         fun onWeakNetworkStall(stallLevel: Int) = Unit
     }
@@ -1229,7 +1231,14 @@ class MpvPlayerController(
                 }
             }
             "eof-reached" -> {
-                if (value) listener.onEnded()
+                if (value) {
+                    val posMs = currentPosition
+                    if (pendingRemoteHttpPlayback && durationMs > 60_000L && posMs in 0L until (durationMs - 15_000L)) {
+                        listener.onPrematureEof(posMs)
+                    } else {
+                        listener.onEnded()
+                    }
+                }
             }
         }
     }
@@ -1391,7 +1400,7 @@ class MpvPlayerController(
         MPVLib.setOptionString("cache", "yes")
         MPVLib.setOptionString("force-seekable", "yes")
         MPVLib.setOptionString("network-timeout", "30")
-        MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=10")
+        MPVLib.setOptionString("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=10")
         MPVLib.setOptionString("stream-buffer-size", if (deviceTier == MpvDeviceTier.LOW) "4MiB" else "8MiB")
         applyCachePolicy(asOptions = true)
         MPVLib.setOptionString("index", "default")

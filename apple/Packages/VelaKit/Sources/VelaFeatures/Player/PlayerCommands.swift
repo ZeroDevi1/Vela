@@ -55,6 +55,19 @@ public struct PlayerCommands: Commands {
             .keyboardShortcut("\\", modifiers: [])
             .disabled(controller.engine.rate == 1)
         Divider()
+        Button("字幕提前 0.1 秒") { adjustSubtitleDelay(session, by: -0.1) }
+            .keyboardShortcut("z", modifiers: [])
+            .disabled(!session.hasActiveSubtitle)
+        Button("字幕延后 0.1 秒") { adjustSubtitleDelay(session, by: 0.1) }
+            .keyboardShortcut("x", modifiers: [])
+            .disabled(!session.hasActiveSubtitle)
+        Button("字幕提前 0.5 秒") { adjustSubtitleDelay(session, by: -0.5) }
+            .keyboardShortcut("z", modifiers: .shift)
+            .disabled(!session.hasActiveSubtitle)
+        Button("字幕延后 0.5 秒") { adjustSubtitleDelay(session, by: 0.5) }
+            .keyboardShortcut("x", modifiers: .shift)
+            .disabled(!session.hasActiveSubtitle)
+        Divider()
         Button(controller.engine.isMuted ? "取消静音" : "静音") { controller.engine.setMuted(!controller.engine.isMuted) }
             .keyboardShortcut("m", modifiers: [])
         // Mac 的画中画是置顶小窗（`MiniPlayerWindow`）。
@@ -93,6 +106,13 @@ public struct PlayerCommands: Commands {
         let stepped = ((controller.engine.rate + delta) * 20).rounded() / 20
         controller.engine.setRate(min(max(stepped, 0.25), 4))
         controller.flash("\(controller.engine.rate.formatted())×", symbol: "speedometer")
+    }
+
+    private func adjustSubtitleDelay(_ session: PlayerSession, by delta: TimeInterval) {
+        session.adjustSubtitleDelay(by: delta)
+        let delay = session.subtitleDelay
+        let label = abs(delay) < 0.005 ? "字幕延迟：0 秒" : String(format: "字幕延迟：%+.1f 秒", delay)
+        session.controller.flash(label, symbol: "captions.bubble")
     }
 
 }

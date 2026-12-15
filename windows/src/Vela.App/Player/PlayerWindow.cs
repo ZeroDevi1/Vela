@@ -291,18 +291,28 @@ public sealed class PlayerWindow : Window
     private Action? _pendingClick;
     private bool _closing;
 
-    /// <summary>打开播放器播放 <paramref name="request"/>；已有播放器窗口时先关闭它。</summary>
+    /// <summary>打开播放器播放 <paramref name="request"/>；已有播放器窗口时先安全关闭它。</summary>
     public static void Show(AppModel model, PlaybackRequest request)
     {
-        _current?.Close();
-        _current = new PlayerWindow(model, request);
-        _current.Activate();
+        var previous = _current;
+        _current = null;
+        if (previous is not null && !previous._closing)
+        {
+            try { previous.Close(); }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException or ObjectDisposedException or InvalidOperationException) { }
+        }
+        var next = new PlayerWindow(model, request);
+        _current = next;
+        next.Activate();
+        next.Start();
     }
+
+    private void Start() => _ = _session.StartAsync();
 
     private PlayerWindow(AppModel model, PlaybackRequest request)
     {
         _model = model;
-        _session = new PlayerSession(model, request, () => PlaybackCapabilityProbe.IsHdrDisplay(AppWindow.Id));
+        _session = new PlayerSession(model, request, () => !_closing && PlaybackCapabilityProbe.IsHdrDisplay(AppWindow.Id));
         _controller = _session.Controller;
         _preferences = model.PlayerPreferences;
 
@@ -641,6 +651,7 @@ public sealed class PlayerWindow : Window
             UpdateRefreshCadence();
         };
         AppWindow.Changed += OnAppWindowChanged;
+        AppWindow.Closing += OnAppWindowClosing;
         root.PointerWheelChanged += OnWheel;
         root.PreviewKeyDown += OnKeyDown;
         root.PreviewKeyUp += OnKeyUp;
@@ -669,25 +680,51 @@ public sealed class PlayerWindow : Window
 
         Closed += (_, _) =>
         {
+            // 最先标记关闭并释放单例引用：即便后续 WinUI 销毁期间抛出 COM 异常，也不会锁死 _current 导致无法再次打开播放器。
             _closing = true;
-            _model.Servers.PropertyChanged -= OnPrivateSessionDependencyChanged;
-            _model.Privacy.PropertyChanged -= OnPrivateSessionDependencyChanged;
-            AppWindow.Changed -= OnAppWindowChanged;
-            if (_boundsBeforeMini is null && AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
-            {
-                WindowBoundsStore.Save(AppWindow, _model.Preferences, "player", _lastNormalBounds);
-            }
-            UpdateCursor(controlsVisible: true);
-            _refreshTimer.Stop();
-            _clickTimer.Stop();
-            _nowPlaying.Dispose();
-            _taskbarThumbBar.Dispose();
-            // 先把画面元素移出可视树，再让会话停止内核。
-            _surfaceHost.Child = null;
             if (ReferenceEquals(_current, this)) _current = null;
-            _ = _session.CloseAsync();
+            try
+            {
+                _model.Servers.PropertyChanged -= OnPrivateSessionDependencyChanged;
+                _model.Privacy.PropertyChanged -= OnPrivateSessionDependencyChanged;
+                try
+                {
+                    AppWindow.Changed -= OnAppWindowChanged;
+                    AppWindow.Closing -= OnAppWindowClosing;
+                }
+                catch (System.Runtime.InteropServices.COMException) { }
+                UpdateCursor(controlsVisible: true);
+                _refreshTimer.Stop();
+                _clickTimer.Stop();
+                try { _nowPlaying.Dispose(); }
+                catch (System.Runtime.InteropServices.COMException) { }
+                try { _taskbarThumbBar.Dispose(); }
+                catch (System.Runtime.InteropServices.COMException) { }
+                // 释放可视树与图片引用，避免 WinUI 二级窗口关闭后长久滞留 SwapChainPanel 与位图。
+                _surfaceHost.Child = null;
+                _shownPreviewPath = null;
+                _previewImage.Source = null;
+                _topLogo.Source = null;
+                Content = null;
+            }
+            finally
+            {
+                _ = _session.CloseAsync();
+            }
         };
-        _ = _session.StartAsync();
+    }
+
+    /// <summary>在窗口尚未销毁的 Closing 阶段持久化窗口位置与大小，避免 Closed 阶段访问 AppWindow 触发 RO_E_CLOSED。</summary>
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        try
+        {
+            if (_boundsBeforeMini is null && sender.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+            {
+                WindowBoundsStore.Save(sender, _model.Preferences, "player", _lastNormalBounds);
+            }
+        }
+        catch (System.Runtime.InteropServices.COMException) { }
     }
 
     /// <summary>切换服务器或锁定私密服务器时立即关闭私密播放窗口，触发 SMTC 与播放会话彻底清理。</summary>
@@ -1412,37 +1449,61 @@ public sealed class PlayerWindow : Window
         styleGrid.Children.Add(posCombo);
         root.Children.Add(styleGrid);
 
-        (double Current, Action<double> Set)? delay = _controller.Engine is ISubtitleRendering renderer
-            ? (renderer.SubtitleDelay, value => renderer.SubtitleDelay = value)
-            : _controller.SubtitleTrack is { } track ? (track.Delay, value => track.Delay = value) : null;
-        if (delay is { } access)
+        if (TryGetSubtitleDelayAccess(out var access))
         {
-            var delayLabel = new TextBlock { Text = $"字幕延迟：{access.Current:+0.0;-0.0;0} 秒", Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center };
+            var delayLabel = new TextBlock { Text = $"字幕延迟：{FormatSubtitleDelay(access.Get())}", Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center };
             Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(delayLabel, FontNumeralAlignment.Tabular);
-            void Adjust(double next)
+            void SetDelay(double next)
             {
-                access.Set(next);
-                delayLabel.Text = $"字幕延迟：{next:+0.0;-0.0;0} 秒";
+                var rounded = Math.Round(next, 2);
+                if (Math.Abs(rounded) < 0.005) rounded = 0;
+                access.Set(rounded);
+                delayLabel.Text = $"字幕延迟：{FormatSubtitleDelay(rounded)}";
             }
-            var earlier = new Button { Content = "−0.5s", Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(6) };
-            earlier.Click += (_, _) => Adjust((_controller.Engine is ISubtitleRendering r ? r.SubtitleDelay : _controller.SubtitleTrack?.Delay ?? 0) - 0.5);
-            var reset = new Button { Content = "重置", Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(6) };
-            reset.Click += (_, _) => Adjust(0);
-            var later = new Button { Content = "+0.5s", Style = VelaStyles.SubtleButton, Padding = new Thickness(8, 4, 8, 4), CornerRadius = new CornerRadius(6) };
-            later.Click += (_, _) => Adjust((_controller.Engine is ISubtitleRendering r ? r.SubtitleDelay : _controller.SubtitleTrack?.Delay ?? 0) + 0.5);
-            var delayRow = new Grid { ColumnSpacing = 8 };
-            delayRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            delayRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var controls = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, Children = { earlier, reset, later } };
-            Grid.SetColumn(controls, 1);
-            delayRow.Children.Add(delayLabel);
-            delayRow.Children.Add(controls);
+            Button DelayStepButton(string label, double delta)
+            {
+                var button = new Button
+                {
+                    Content = label,
+                    Style = VelaStyles.SubtleButton,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    Padding = new Thickness(4, 5, 4, 5),
+                    CornerRadius = new CornerRadius(6)
+                };
+                button.Click += (_, _) => SetDelay(access.Get() + delta);
+                return button;
+            }
+            var reset = new Button
+            {
+                Content = "重置",
+                Style = VelaStyles.SubtleButton,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(4, 5, 4, 5),
+                CornerRadius = new CornerRadius(6)
+            };
+            reset.Click += (_, _) => SetDelay(0);
+            var controls = new Grid { ColumnSpacing = 4 };
+            Button[] delayButtons =
+            [
+                DelayStepButton("−0.5s", -0.5),
+                DelayStepButton("−0.1s", -0.1),
+                reset,
+                DelayStepButton("+0.1s", 0.1),
+                DelayStepButton("+0.5s", 0.5)
+            ];
+            for (var index = 0; index < delayButtons.Length; index++)
+            {
+                controls.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                Grid.SetColumn(delayButtons[index], index);
+                controls.Children.Add(delayButtons[index]);
+            }
+            var delayPanel = new StackPanel { Spacing = 6, Children = { delayLabel, controls } };
             root.Children.Add(new Border
             {
                 Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)),
                 CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(10, 6, 8, 6),
-                Child = delayRow
+                Padding = new Thickness(10, 7, 10, 7),
+                Child = delayPanel
             });
         }
         return root;
@@ -2332,8 +2393,8 @@ public sealed class PlayerWindow : Window
             _lastSubtitleFontSize = targetFontSize;
             _subtitleText.FontSize = targetFontSize;
         }
-        // 底栏三层控制显示时自动将应用绘制字幕和 libass 内核字幕同步向上轻抬避让，隐藏后自然贴近底部。
-        var targetSubBottom = (showControls ? 138 : 36) + _preferences.SubtitleBottomOffset;
+        // 底栏控制显示时对字幕做克制避让：扣除视频底部黑边与字幕自带边距，避免 ASS/双语字幕跳到画面中下部。
+        var targetSubBottom = (showControls ? 104 : 36) + _preferences.SubtitleBottomOffset;
         if (Math.Abs(_lastSubtitleBottomMargin - targetSubBottom) > 0.5)
         {
             _lastSubtitleBottomMargin = targetSubBottom;
@@ -2343,9 +2404,24 @@ public sealed class PlayerWindow : Window
         if (!activelyResizing && engine is ISubtitleRendering subRenderer)
         {
             var basePercent = _preferences.SubtitleBottomOffset / 10.0;
-            var dockPercent = showControls && Content is FrameworkElement host && host.ActualHeight > 220
-                ? Math.Clamp(132.0 / host.ActualHeight * 100.0, 12.0, 23.0)
-                : 0.0;
+            var dockPercent = 0.0;
+            if (showControls && Content is FrameworkElement host && host.ActualHeight > 220)
+            {
+                var hostH = host.ActualHeight;
+                var hostW = host.ActualWidth;
+                var renderedVideoH = hostH;
+                var bottomLetterboxDip = 0.0;
+                if (_controller.Gravity == VideoGravity.Fit && engine.VideoSize is { Width: > 0, Height: > 0 } && hostW > 0)
+                {
+                    renderedVideoH = Math.Min(hostH, hostW * engine.VideoSize.Height / engine.VideoSize.Width);
+                    bottomLetterboxDip = Math.Max(0, (hostH - renderedVideoH) / 2.0);
+                }
+                var intrusionDip = Math.Max(0, 88.0 - bottomLetterboxDip);
+                var extraLiftDip = Math.Max(0, intrusionDip - 36.0);
+                dockPercent = renderedVideoH > 120
+                    ? Math.Clamp(extraLiftDip / renderedVideoH * 100.0, 0.0, 10.0)
+                    : 0.0;
+            }
             var effectivePercent = Math.Max(basePercent, dockPercent);
             var targetStyle = (Engine: (IPlaybackEngine?)engine, Scale: _preferences.SubtitleScale, OffsetPercent: Math.Round(effectivePercent, 1));
             if (targetStyle != _lastAppliedSubStyle)
@@ -2409,8 +2485,13 @@ public sealed class PlayerWindow : Window
         var activeTime = _controller.ScrubTime ?? _hoverPreviewTime;
         if (activeTime is not { } scrub || _preferences.ScrubPreview == ScrubPreviewMode.Off)
         {
-            // 拖动 / 悬停结束：清掉当前帧（缓存保留，下次拖回同一位置直接命中）。
+            // 拖动 / 悬停结束：清掉当前帧与位图引用（磁盘缓存保留，下次拖回同一位置直接命中）。
             if (_previewBox.Visibility == Visibility.Visible || preview.ImagePath is not null) preview.Clear();
+            if (_shownPreviewPath is not null)
+            {
+                _shownPreviewPath = null;
+                _previewImage.Source = null;
+            }
             _previewBox.Visibility = Visibility.Collapsed;
             return;
         }
@@ -2890,6 +2971,13 @@ public sealed class PlayerWindow : Window
             case VirtualKey.R when _controller.VrEnabled && !control && !args.KeyStatus.WasKeyDown:
                 _controller.ResetVrView();
                 break;
+            // Z / X 微调字幕延迟（±0.1s；按住 Shift 为 ±0.5s）。
+            case VirtualKey.Z when !control:
+                AdjustSubtitleDelay(shift ? -0.5 : -0.1);
+                break;
+            case VirtualKey.X when !control:
+                AdjustSubtitleDelay(shift ? 0.5 : 0.1);
+                break;
             // ] 加快、[ 减慢、\ 恢复正常速度。
             case (VirtualKey)221:
                 _controller.StepRate(1);
@@ -3003,6 +3091,34 @@ public sealed class PlayerWindow : Window
         }
         return matched >= 0 && !string.IsNullOrWhiteSpace(chapters[matched].Name) ? chapters[matched].Name!.Trim() : null;
     }
+
+    private bool TryGetSubtitleDelayAccess(out (Func<double> Get, Action<double> Set) access)
+    {
+        if (_controller.Engine is ISubtitleRendering renderer)
+        {
+            access = (() => renderer.SubtitleDelay, value => renderer.SubtitleDelay = value);
+            return true;
+        }
+        if (_controller.SubtitleTrack is { } track)
+        {
+            access = (() => track.Delay, value => track.Delay = value);
+            return true;
+        }
+        access = default;
+        return false;
+    }
+
+    private void AdjustSubtitleDelay(double delta)
+    {
+        if (!TryGetSubtitleDelayAccess(out var access)) return;
+        var next = Math.Round(access.Get() + delta, 2);
+        if (Math.Abs(next) < 0.005) next = 0;
+        access.Set(next);
+        _controller.ShowMessage($"字幕延迟：{FormatSubtitleDelay(next)}", seconds: 1.5);
+    }
+
+    private static string FormatSubtitleDelay(double seconds) =>
+        Math.Abs(seconds) < 0.005 ? "0 秒" : $"{seconds:+0.0#;-0.0#;0} 秒";
 
     private void ToggleAlwaysOnTop()
     {

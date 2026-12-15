@@ -17,6 +17,8 @@ import VelaCore
 public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitleProviding, EnginePictureInPictureProviding,
     PictureInPictureSubtitleBurning, VideoGravityAdjustable, VRDisplaySuppressing, DecodedFrameProviding, HDRMetadataReporting, PlaybackMediaInfoProviding {
     public let kind: PlaybackEngineKind = .ksPlayer
+    /// 网络流远未到片尾时提前 EOF 时的统一错误文案，供会话识别并触发自动重连。
+    public static let prematureEOFMessage = "媒体流提前中断"
     public private(set) var status: PlaybackStatus = .idle
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
@@ -285,6 +287,10 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             options.seekForwardBufferDuration = 0.25
         }
         options.maxPacketBufferBytes = source.packetBufferByteLimit
+        options.formatContextOptions["reconnect"] = 1
+        options.formatContextOptions["reconnect_streamed"] = 1
+        options.formatContextOptions["reconnect_on_network_error"] = 1
+        options.formatContextOptions["reconnect_on_http_error"] = "4xx,5xx"
         options.formatContextOptions["reconnect_delay_max"] = 5
         options.formatContextOptions["rw_timeout"] = 20_000_000
         options.formatContextOptions["tcp_nodelay"] = 1
@@ -1523,7 +1529,12 @@ extension KSPlayerEngine: MediaPlayerDelegate {
             interruptSeekWaiters()
             let time = player.currentPlaybackTime
             if time.isFinite, currentTime != time { currentTime = time }
-            status = .ended
+            if !isLocalMedia, duration > 60, currentTime < duration - 15 {
+                Log.player.error("KSPlayer 网络流提前 EOF：pos=\(String(format: "%.1f", self.currentTime), privacy: .public)s duration=\(String(format: "%.1f", self.duration), privacy: .public)s")
+                status = .failed(Self.prematureEOFMessage)
+            } else {
+                status = .ended
+            }
         }
         updatePolling()
     }

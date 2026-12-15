@@ -31,7 +31,8 @@ internal sealed class MpvSession : IDisposable
     /// <summary>创建 D3D11 composition 会话；缺 DLL、选项不支持或初始化失败时抛异常。</summary>
     /// <param name="renderingOptions">可选的可信渲染配置；仅允许固定色彩输出选项，null 沿用默认配置。</param>
     /// <param name="localFilesOnly">离线会话禁用外部引用、自动伴随文件及 FFmpeg 网络协议；调用方仍须只传已校验的本地绝对路径。</param>
-    public MpvSession(IReadOnlyDictionary<string, string>? renderingOptions = null, bool localFilesOnly = false)
+    /// <param name="lightweight">轻量模式（如进度条关键帧预览）：关闭异步解码队列与大缓存，显著降低常驻内存。</param>
+    public MpvSession(IReadOnlyDictionary<string, string>? renderingOptions = null, bool localFilesOnly = false, bool lightweight = false)
     {
         _handle = Native.Create();
         if (_handle == 0) throw new InvalidOperationException("mpv_create 返回空句柄。");
@@ -49,40 +50,51 @@ internal sealed class MpvSession : IDisposable
             })
                 Check(Native.SetOption(_handle, option.Key, option.Value), option.Key);
 
-            // 极限硬解与 GPU 渲染管线压榨：零拷贝 D3D11VA + 异步音视频解码队列 + 三重缓冲交换链 + 极速跳转。
-            // 所有增强选项均走 TrySetOption，旧版 libmpv 不支持时静默忽略，不阻塞初始化。
-            TrySetOption("hwdec-codecs", "all");
-            TrySetOption("hwdec-extra-frames", "16");
-            TrySetOption("hwdec-software-fallback", "3");
-            TrySetOption("vd-lavc-dr", "yes");
-            TrySetOption("vd-lavc-framedrop", "nonref");
-            TrySetOption("vd-lavc-threads", "0");
-            // 独立异步解码线程队列：把解码与渲染/音画同步彻底解耦，4K 60fps / 10-bit HEVC / AV1 / VR / 4x 倍速零掉帧。
-            TrySetOption("vd-queue-enable", "yes");
-            TrySetOption("vd-queue-max-bytes", "256MiB");
-            TrySetOption("vd-queue-max-samples", "24");
-            TrySetOption("vd-queue-max-secs", "2");
-            TrySetOption("ad-queue-enable", "yes");
-            TrySetOption("ad-queue-max-bytes", "32MiB");
-            TrySetOption("ad-queue-max-samples", "48");
-            // D3D11 Composition 三重缓冲与高速缩放着色器：消除 120/144/240Hz 高刷屏与 4K HDR 管线气泡。
-            TrySetOption("swapchain-depth", "3");
-            TrySetOption("allow-delayed-peak-detect", "yes");
-            TrySetOption("cscale", "bilinear");
-            TrySetOption("dscale", "mitchell");
-            TrySetOption("video-sync", "audio");
-            TrySetOption("hr-seek-framedrop", "yes");
-            TrySetOption("demuxer-thread", "yes");
-            TrySetOption("audio-pitch-correction", "yes");
-            TrySetOption("gpu-shader-cache", "yes");
-            var shaderCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "cache", "shaders");
-            try
+            if (lightweight)
             {
-                Directory.CreateDirectory(shaderCacheDir);
-                TrySetOption("gpu-shader-cache-dir", shaderCacheDir);
+                TrySetOption("vd-queue-enable", "no");
+                TrySetOption("ad-queue-enable", "no");
+                TrySetOption("cache", "no");
+                TrySetOption("demuxer-readahead-secs", "0");
+                TrySetOption("demuxer-max-bytes", "16MiB");
+                TrySetOption("demuxer-max-back-bytes", "0");
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            else
+            {
+                // 零拷贝 D3D11VA + 节制内存上限的异步解码队列 + 三重缓冲交换链，平衡高刷/4K 流畅度与长时间播放内存占用。
+                // 所有增强选项均走 TrySetOption，旧版 libmpv 不支持时静默忽略，不阻塞初始化。
+                TrySetOption("hwdec-codecs", "all");
+                TrySetOption("hwdec-extra-frames", "8");
+                TrySetOption("hwdec-software-fallback", "3");
+                TrySetOption("vd-lavc-dr", "yes");
+                TrySetOption("vd-lavc-framedrop", "nonref");
+                TrySetOption("vd-lavc-threads", "0");
+                TrySetOption("vd-queue-enable", "yes");
+                TrySetOption("vd-queue-max-bytes", "96MiB");
+                TrySetOption("vd-queue-max-samples", "12");
+                TrySetOption("vd-queue-max-secs", "1");
+                TrySetOption("ad-queue-enable", "yes");
+                TrySetOption("ad-queue-max-bytes", "16MiB");
+                TrySetOption("ad-queue-max-samples", "24");
+                // D3D11 Composition 三重缓冲与高速缩放着色器：消除高刷屏与 4K HDR 管线气泡。
+                TrySetOption("swapchain-depth", "3");
+                TrySetOption("allow-delayed-peak-detect", "yes");
+                TrySetOption("cscale", "bilinear");
+                TrySetOption("dscale", "mitchell");
+                TrySetOption("video-sync", "audio");
+                TrySetOption("hr-seek-framedrop", "yes");
+                TrySetOption("demuxer-thread", "yes");
+                TrySetOption("audio-pitch-correction", "yes");
+                TrySetOption("gpu-shader-cache", "yes");
+                var shaderCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "cache", "shaders");
+                try
+                {
+                    Directory.CreateDirectory(shaderCacheDir);
+                    TrySetOption("gpu-shader-cache-dir", shaderCacheDir);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
 
             if (localFilesOnly)
             {
@@ -90,22 +102,22 @@ internal sealed class MpvSession : IDisposable
                 Check(Native.SetOption(_handle, "autoload-files", "no"), "离线伴随文件限制");
                 Check(Native.SetOption(_handle, "demuxer-lavf-o", "protocol_whitelist=file"), "离线协议限制");
             }
-            else
+            else if (!lightweight)
             {
-                // 默认启用大内存可跳转前向/后向预缓冲与弱网优化，拖动命中缓存时零延迟瞬跳。
+                // 启用可跳转前向/后向预缓冲与弱网优化；控制默认内存上限避免长时间播放占用过高。
                 TrySetOption("cache", "yes");
                 TrySetOption("cache-on-disk", "no");
                 TrySetOption("demuxer-seekable-cache", "yes");
                 TrySetOption("force-seekable", "yes");
-                TrySetOption("stream-buffer-size", "4MiB");
+                TrySetOption("stream-buffer-size", "2MiB");
                 TrySetOption("demuxer-lavf-buffersize", "262144");
-                TrySetOption("demuxer-max-bytes", "384MiB");
-                TrySetOption("demuxer-max-back-bytes", "160MiB");
-                TrySetOption("demuxer-readahead-secs", "90");
-                TrySetOption("cache-secs", "90");
+                TrySetOption("demuxer-max-bytes", "128MiB");
+                TrySetOption("demuxer-max-back-bytes", "48MiB");
+                TrySetOption("demuxer-readahead-secs", "45");
+                TrySetOption("cache-secs", "45");
                 TrySetOption("cache-pause-initial", "yes");
                 TrySetOption("cache-pause-wait", "1.5");
-                TrySetOption("network-timeout", "25");
+                TrySetOption("network-timeout", "15");
             }
             if (renderingOptions is not null)
             {
@@ -428,6 +440,26 @@ internal sealed class MpvSession : IDisposable
     {
         var handle = Interlocked.Exchange(ref _handle, 0);
         if (handle != 0) Native.Destroy(handle);
+    }
+
+    /// <summary>
+    /// 立即摘除句柄并在后台线程执行 <c>mpv_terminate_destroy</c>，避免在 WinUI UI 线程同步等待网络线程或 D3D11 VO 退出而卡死。
+    /// 调用方须已停止轮询并从 <see cref="SwapChainPanel"/> 解绑交换链。
+    /// </summary>
+    /// <param name="afterDestroy">原生销毁完成后在后台线程执行的清理回调（如删除临时播放列表）。</param>
+    public void DisposeInBackground(Action? afterDestroy = null)
+    {
+        var handle = Interlocked.Exchange(ref _handle, 0);
+        if (handle == 0)
+        {
+            afterDestroy?.Invoke();
+            return;
+        }
+        _ = Task.Run(() =>
+        {
+            try { Native.Destroy(handle); }
+            finally { afterDestroy?.Invoke(); }
+        });
     }
 
     /// <summary>仅从应用目录或 System32 装载 DLL，避免 PATH 搜索引入其他版本。</summary>

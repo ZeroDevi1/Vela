@@ -122,8 +122,8 @@ public sealed class ScrubPreviewer : IDisposable
             workerRunning = _workerRunning;
             ResetCache();
         }
-        // 解码线程正在使用会话时由它在退出前释放；否则这里直接释放。
-        if (!workerRunning) ReleaseSession();
+        // 解码线程正在使用会话时由它在退出前释放；否则在后台线程释放，避免阻塞 UI 线程关闭播放器。
+        if (!workerRunning) ReleaseSession(inBackground: true);
     }
 
     private static int Bucket(double time) => (int)time / BucketSeconds;
@@ -237,7 +237,7 @@ public sealed class ScrubPreviewer : IDisposable
         if (_session is null || _sessionGeneration != generation)
         {
             ReleaseSession();
-            var session = new MpvSession();
+            var session = new MpvSession(lightweight: true);
             _session = session;
             _sessionGeneration = generation;
             // 只为取关键帧：不出声、不要字幕、软解后缩小（硬解的帧在显存里，缩放滤镜用不了），定位只到关键帧。
@@ -290,10 +290,12 @@ public sealed class ScrubPreviewer : IDisposable
         return false;
     }
 
-    private void ReleaseSession()
+    private void ReleaseSession(bool inBackground = false)
     {
-        _session?.Dispose();
-        _session = null;
+        var session = Interlocked.Exchange(ref _session, null);
         _sessionGeneration = -1;
+        if (session is null) return;
+        if (inBackground) session.DisposeInBackground();
+        else session.Dispose();
     }
 }

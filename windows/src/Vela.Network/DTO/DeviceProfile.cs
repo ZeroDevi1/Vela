@@ -64,9 +64,9 @@ public sealed record DeviceProfile
             DirectPlayProfiles =
             [
                 new DirectPlayProfile(
-                    "mp4,m4v,mov,mkv,webm,ts,m2ts,avi", "Video",
-                    "h264,hevc,vp9,av1,mpeg4,mpeg2video,vp8",
-                    "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,alac")
+                    "mp4,m4v,mov,mkv,webm,ts,m2ts,avi,wmv,asf,flv,ogv,rmvb", "Video",
+                    "h264,hevc,vp9,av1,vc1,wmv3,mpeg4,mpeg2video,mpeg1video,vp8,mjpeg,theora,flv1,prores",
+                    "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,alac,wma,wmav2,wmapro,dca")
             ],
             SubtitleProfiles = [.. formats.SelectMany(format => (SubtitleProfile[])[new(format, "Embed"), new(format, "External")])]
         };

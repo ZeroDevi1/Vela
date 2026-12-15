@@ -77,6 +77,8 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     private CancellationTokenSource? _upNextTimer;
     private CancellationTokenSource? _hideTimer;
     private CancellationTokenSource? _hudTimer;
+    /// <summary>上次安排自动隐藏时的系统毫秒计数，用于节流高频 PointerMoved 避免重复分配计时器。</summary>
+    private long _lastAutoHideScheduledTick;
     /// <summary>菜单等弹出层打开期间固定显示控制层（自动隐藏会连带关闭菜单）；计数成对增减。</summary>
     private int _pinCount;
     private double _rateBeforeHold = 1;
@@ -245,9 +247,9 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
 
     public void Shutdown()
     {
-        _hideTimer?.Cancel();
-        _hudTimer?.Cancel();
-        _upNextTimer?.Cancel();
+        CancelAndDispose(ref _hideTimer);
+        CancelAndDispose(ref _hudTimer);
+        CancelAndDispose(ref _upNextTimer);
         OnPlayNext = null;
         OnPlayPrevious = null;
         OnRequestClose = null;
@@ -284,6 +286,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         if (UpNext is not null || _upNextDismissed) return;
         UpNext = info with { Countdown = autoplayAfter };
         if (autoplayAfter is not { } seconds) return;
+        CancelAndDispose(ref _upNextTimer);
         _upNextTimer = new CancellationTokenSource();
         _ = CountDown(seconds, _upNextTimer.Token);
     }
@@ -322,8 +325,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
 
     private void CancelUpNext()
     {
-        _upNextTimer?.Cancel();
-        _upNextTimer = null;
+        CancelAndDispose(ref _upNextTimer);
         UpNext = null;
     }
 
@@ -340,13 +342,16 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     {
         _pinCount = Math.Max(0, _pinCount + (pinned ? 1 : -1));
         if (_pinCount == 0) ScheduleAutoHide();
-        else _hideTimer?.Cancel();
+        else CancelAndDispose(ref _hideTimer);
     }
 
     /// <summary>用户与控制层交互（含移动鼠标）时调用，重新计时自动隐藏。</summary>
     public void TouchControls()
     {
+        var wasVisible = ControlsVisible;
         ControlsVisible = true;
+        var now = Environment.TickCount64;
+        if (wasVisible && _hideTimer is not null && now - _lastAutoHideScheduledTick < 400) return;
         ScheduleAutoHide();
     }
 
@@ -362,11 +367,13 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     /// <param name="delay">隐藏前等待的秒数；null 用偏好里的自动隐藏时间，不大于 0 表示不隐藏。</param>
     private void ScheduleAutoHide(double? delay = null)
     {
-        _hideTimer?.Cancel();
+        CancelAndDispose(ref _hideTimer);
         var seconds = delay ?? Preferences.AutoHideSeconds;
         if (seconds <= 0) return;
-        _hideTimer = new CancellationTokenSource();
-        _ = After(TimeSpan.FromSeconds(seconds), _hideTimer.Token, () =>
+        _lastAutoHideScheduledTick = Environment.TickCount64;
+        var cts = new CancellationTokenSource();
+        _hideTimer = cts;
+        _ = After(TimeSpan.FromSeconds(seconds), cts.Token, () =>
         {
             // 暂停或拖动时保持显示，方便用户继续操作。
             if (Engine.Status.Kind == PlaybackStatusKind.Playing && ScrubTime is null && _pinCount == 0) ControlsVisible = false;
@@ -513,7 +520,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         ScrubOrigin = Engine.PendingSeekPosition ?? Engine.CurrentTime;
         ScrubTime = ScrubOrigin;
         ControlsVisible = true;
-        _hideTimer?.Cancel();
+        CancelAndDispose(ref _hideTimer);
     }
 
     /// <summary>手势拖动：<paramref name="offset"/> 为相对起点的秒数。</summary>
@@ -548,7 +555,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
         if (!_holdingSpeed) _rateBeforeHold = Engine.Rate;
         _holdingSpeed = true;
         Engine.SetRate(rate);
-        _hudTimer?.Cancel();
+        CancelAndDispose(ref _hudTimer);
         Hud = new PlayerHud.Speed(rate);
     }
 
@@ -565,7 +572,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     /// <summary>持续显示亮度 / 音量等级（拖动期间），结束时调用 <see cref="ClearHud"/>。</summary>
     public void ShowLevel(PlayerHud hud)
     {
-        _hudTimer?.Cancel();
+        CancelAndDispose(ref _hudTimer);
         Hud = hud;
     }
 
@@ -576,10 +583,20 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
 
     private void Flash(PlayerHud? value, double seconds = 0.7)
     {
-        _hudTimer?.Cancel();
+        CancelAndDispose(ref _hudTimer);
         if (value is not null) Hud = value;
-        _hudTimer = new CancellationTokenSource();
-        _ = After(TimeSpan.FromSeconds(seconds), _hudTimer.Token, () => Hud = null);
+        var cts = new CancellationTokenSource();
+        _hudTimer = cts;
+        _ = After(TimeSpan.FromSeconds(seconds), cts.Token, () => Hud = null);
+    }
+
+    private static void CancelAndDispose(ref CancellationTokenSource? slot)
+    {
+        if (slot is not { } cts) return;
+        slot = null;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        cts.Dispose();
     }
 
     /// <summary>延时后在当前（UI）同步上下文执行；取消时不执行。</summary>
