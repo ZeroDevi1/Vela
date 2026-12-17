@@ -1,6 +1,6 @@
 cask "vela" do
-  version "1.4.5"
-  sha256 "9558152cf7f4cb725db3955d8fbaf47d47e9897dc36095be06115ecf93e62577"
+  version "1.4.6"
+  sha256 "df26fcc9704fb1984e5d0d00a1447e2126ba8300903efdce3735a5fdea55f5c8"
 
   url "https://github.com/ZeroDevi1/Vela/releases/download/apple-v#{version}/Vela-macOS-universal.dmg"
   name "Vela"
