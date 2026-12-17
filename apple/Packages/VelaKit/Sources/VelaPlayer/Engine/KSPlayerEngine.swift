@@ -584,6 +584,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                         prebufferingTarget: nil
                     )
                 }
+                audioFadeTask?.cancel()
+                audioFadeTask = nil
                 await fadeAudioGain(
                     of: player,
                     to: SeekTransitionPolicy.audioDuckFloor,
@@ -801,6 +803,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 prebufferingTarget: nil
             )
         }
+        audioFadeTask?.cancel()
+        audioFadeTask = nil
         await fadeAudioGain(
             of: oldPlayer,
             to: SeekTransitionPolicy.audioDuckFloor,
@@ -830,7 +834,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         shadow.suppressesDisplayEnqueue = suppressesDisplayEnqueue
         shadow.playbackRate = rate
         shadow.isMuted = isMuted
-        shadow.playbackVolume = isMuted ? 0 : baseVolume * SeekTransitionPolicy.audioDuckFloor
+        shadow.playbackVolume = baseVolume * SeekTransitionPolicy.audioDuckFloor
         shadow.play()
 
         oldPlayer.delegate = nil
@@ -944,9 +948,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     #endif
 
     /// 从当前真实增益 `currentAudioGainFactor` 按起止零斜率余弦 S 曲线渐变至目标增益，消除切点爆音。
+    /// 调用方若需打断正在进行的回升任务，应在调用前取消 `audioFadeTask`，避免回升任务在内部自取消。
     private func fadeAudioGain(of player: KSMEPlayer, to targetFactor: Float, durationMs: Int, revision: UUID) async {
-        audioFadeTask?.cancel()
-        audioFadeTask = nil
+        guard !Task.isCancelled, seekRevision == revision else { return }
         let clampedTarget = min(max(targetFactor, 0), 1)
         let startFactor = min(max(currentAudioGainFactor, 0), 1)
         let baseVolume = savedPlaybackVolume ?? (player.playbackVolume > 0.01 ? player.playbackVolume : 1)
@@ -954,7 +958,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         if isMuted || delta < 0.005 {
             currentAudioGainFactor = clampedTarget
             transitionAudioAttenuated = clampedTarget < 0.995
-            if !isMuted { player.playbackVolume = baseVolume * clampedTarget }
+            player.playbackVolume = baseVolume * clampedTarget
             return
         }
         let stepMs = SeekTransitionPolicy.audioFadeStepMs
@@ -997,6 +1001,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             guard let self, let player else { return }
             await self.fadeAudioGain(of: player, to: 1, durationMs: swellDurationMs, revision: revision)
             guard !Task.isCancelled, self.seekRevision == revision else { return }
+            self.audioFadeTask = nil
             self.savedPlaybackVolume = nil
         }
 
@@ -1609,6 +1614,7 @@ extension KSPlayerEngine: MediaPlayerDelegate {
             status = .failed(error.localizedDescription)
         } else {
             interruptSeekWaiters()
+            restoreTransitionImmediately()
             let time = player.currentPlaybackTime
             if time.isFinite, currentTime != time { currentTime = time }
             if !isLocalMedia, duration > 60, currentTime < duration - 15 {

@@ -199,6 +199,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     private func fallbackToDirectAssetIfNeeded(generation: UUID) {
         guard loadGeneration == generation, !directFallbackAttempted, let source = activeSource else { return }
         directFallbackAttempted = true
+        cancelSeek()
         teardownResourceLoader()
         cancelRebufferHold()
         status = .loading
@@ -297,7 +298,12 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                     : SeekTransitionPolicy.audioDuckOutFastMs,
                 revision: revision
             )
-            guard seekRevision == revision, !Task.isCancelled else { return }
+            guard seekRevision == revision else { return }
+            if Task.isCancelled {
+                pendingSeekPosition = nil
+                restoreTransitionImmediately()
+                return
+            }
 
             if !seekTransitionState.bridgeVisible {
                 bridgeDelayTask = Task { [weak self] in
@@ -362,16 +368,16 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         audioFadeTask = nil
     }
 
+    /// 调用方若需打断正在进行的回升任务，应在调用前取消 `audioFadeTask`，避免回升任务在内部自取消。
     private func fadeAudioGain(to targetFactor: Float, durationMs: Int, revision: UUID) async {
-        audioFadeTask?.cancel()
-        audioFadeTask = nil
+        guard !Task.isCancelled, seekRevision == revision else { return }
         let clampedTarget = min(max(targetFactor, 0), 1)
         let startFactor = min(max(currentAudioGainFactor, 0), 1)
         let delta = abs(clampedTarget - startFactor)
         if isMuted || delta < 0.005 {
             currentAudioGainFactor = clampedTarget
             transitionAudioAttenuated = clampedTarget < 0.995
-            if !isMuted { player.volume = clampedTarget }
+            player.volume = clampedTarget
             return
         }
         let stepMs = SeekTransitionPolicy.audioFadeStepMs
@@ -395,7 +401,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     }
 
     private func scheduleSeekTransitionCompletion(revision: UUID? = nil) {
-        guard settleTask == nil,
+        guard settleTask == nil, audioFadeTask == nil,
               isSeekTransitionActive || seekTransitionState.bridgeVisible || transitionAudioAttenuated || bridgeDelayTask != nil else { return }
         let targetRevision = revision ?? seekRevision
         bridgeDelayTask?.cancel()
@@ -428,6 +434,8 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             self.audioFadeTask = Task { [weak self] in
                 guard let self else { return }
                 await self.fadeAudioGain(to: 1, durationMs: swellDurationMs, revision: targetRevision)
+                guard !Task.isCancelled, self.seekRevision == targetRevision else { return }
+                self.audioFadeTask = nil
             }
 
             if bridgeWasShown, self.seekTransitionState.previewFrame != nil {
@@ -759,6 +767,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             MainActor.assumeIsolated {
                 guard let self, let item, self.player.currentItem === item else { return }
                 if let target = self.pendingSeekPosition, target < self.duration - 0.5 { return }
+                self.restoreTransitionImmediately()
                 self.status = .ended
             }
         }
