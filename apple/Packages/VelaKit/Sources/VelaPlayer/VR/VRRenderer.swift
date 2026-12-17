@@ -198,6 +198,11 @@ final class VRRenderer: NSObject, MTKViewDelegate {
     private var needsRender = true
     private var hasPresentedOnce = false
     private var textureUpdateCount = 0
+    /// 缓存上一帧计算好的反投影 Uniform 与管线状态，视角与尺寸未变时跳过每帧三角函数计算与字典查表。
+    private var cachedUniformKey: (layout: VRLayout, state: VRViewState, width: Int, height: Int, mode: Int32)?
+    private var cachedUniforms: Uniforms?
+    private var cachedPipelineKey: (isFisheye: Bool, pixelMode: Int32)?
+    private var cachedPipeline: MTLRenderPipelineState?
     /// 诊断：开始等待首帧的时刻（挂载来源或开始播放时重置），以及已上报的问题。
     private var waitingSince: CFTimeInterval?
     private var reportedIssue: String?
@@ -374,10 +379,10 @@ final class VRRenderer: NSObject, MTKViewDelegate {
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: descriptor) else { return }
         if let currentFrame,
            let luma = CVMetalTextureGetTexture(currentFrame.luma),
-           let statePipeline = pipeline(isFisheye: layout.projection == .fisheye, pixelMode: Int32(currentFrame.mode.rounded())) {
+           let statePipeline = resolvedPipeline(isFisheye: layout.projection == .fisheye, pixelMode: Int32(currentFrame.mode.rounded())) {
             let chroma = currentFrame.chroma.flatMap(CVMetalTextureGetTexture) ?? luma
             let chromaRed = currentFrame.chromaRed.flatMap(CVMetalTextureGetTexture) ?? chroma
-            var params = uniforms(viewSize: view.drawableSize, mode: currentFrame.mode)
+            var params = resolvedUniforms(viewSize: view.drawableSize, mode: currentFrame.mode)
             encoder.setRenderPipelineState(statePipeline)
             encoder.setVertexBytes(&params, length: MemoryLayout<Uniforms>.stride, index: 0)
             encoder.setFragmentTexture(luma, index: 0)
@@ -537,6 +542,30 @@ final class VRRenderer: NSObject, MTKViewDelegate {
     /// 测试用：与系统内核视频输出相同的像素缓冲区属性。
     nonisolated static var pixelBufferAttributes: [String: Any] { AVPlayerVRFrameSource.attributes }
 
+    private func resolvedPipeline(isFisheye: Bool, pixelMode: Int32) -> MTLRenderPipelineState? {
+        if let cached = cachedPipeline, let key = cachedPipelineKey,
+           key.isFisheye == isFisheye, key.pixelMode == pixelMode {
+            return cached
+        }
+        guard let built = pipeline(isFisheye: isFisheye, pixelMode: pixelMode) else { return nil }
+        cachedPipelineKey = (isFisheye, pixelMode)
+        cachedPipeline = built
+        return built
+    }
+
+    private func resolvedUniforms(viewSize: CGSize, mode: Float) -> Uniforms {
+        let key = (layout: layout, state: state, width: Int(viewSize.width), height: Int(viewSize.height), mode: Int32(mode.rounded()))
+        if let cached = cachedUniforms, let prev = cachedUniformKey,
+           prev.layout == key.layout, prev.state == key.state,
+           prev.width == key.width, prev.height == key.height, prev.mode == key.mode {
+            return cached
+        }
+        let built = uniforms(viewSize: viewSize, mode: mode)
+        cachedUniformKey = key
+        cachedUniforms = built
+        return built
+    }
+
     /// 预计算旋转射线基向量与反投影常量，由顶点着色器插值到像素片元。
     private func uniforms(viewSize: CGSize, mode: Float) -> Uniforms {
         let aspect = Float(viewSize.width / max(viewSize.height, 1))
@@ -666,6 +695,9 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
         /// 「重力感应」开启时跟随设备朝向转视角；随本视图存在（关闭 VR、收起播放页时停止）。
         var motion: VRMotionTracker?
         var lastPausedTime: TimeInterval?
+        var lastLayout: VRLayout?
+        var lastState: VRViewState?
+        var lastPlaying: Bool?
         var delayedRedraws: [Task<Void, Never>] = []
 
         func cancelDelayedRedraws() {
@@ -695,10 +727,15 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
 
     @MainActor
     private func update(_ view: PlayerPlatformView, context: Context) {
+        let layoutChanged = context.coordinator.lastLayout != layout
+        let stateChanged = context.coordinator.lastState != controller.vrState
+        context.coordinator.lastLayout = layout
+        context.coordinator.lastState = controller.vrState
+
         if let renderer = context.coordinator.renderer {
-            renderer.layout = layout
+            if layoutChanged { renderer.layout = layout }
             renderer.setSuppressesPlayerRendering(!controller.isPictureInPictureActive && controller.vrIssue == nil)
-            if renderer.state != controller.vrState {
+            if stateChanged {
                 renderer.state = controller.vrState
                 renderer.noteInteractiveMotion()
             }
@@ -706,7 +743,9 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
         updateMotion(context.coordinator.motion)
         guard let view = view as? MTKView else { return }
         let playing = controller.engine.status == .playing
-        if let renderer = context.coordinator.renderer {
+        let playingChanged = context.coordinator.lastPlaying != playing
+        context.coordinator.lastPlaying = playing
+        if let renderer = context.coordinator.renderer, (playingChanged || layoutChanged || stateChanged) {
             renderer.applyAdaptiveRenderScale(to: view)
             renderer.updatePreferredFrameRate(
                 videoFPS: controller.engine.currentFrameRate(),
@@ -715,17 +754,21 @@ public struct VRVideoView: PlayerPlatformViewRepresentable {
             )
         }
         // 播放中按片源帧率与交互状态动态驱动绘制；暂停 / 缓冲时按需绘制，省掉静止画面 GPU 功耗。
-        view.isPaused = !playing
-        view.enableSetNeedsDisplay = !playing
+        if view.isPaused != !playing { view.isPaused = !playing }
+        if view.enableSetNeedsDisplay != !playing { view.enableSetNeedsDisplay = !playing }
         if playing {
             context.coordinator.cancelDelayedRedraws()
             context.coordinator.lastPausedTime = nil
             return
         }
-        context.coordinator.renderer?.requestRender()
-        Self.redraw(view)
         let current = controller.engine.currentTime
-        if context.coordinator.lastPausedTime == nil || abs(current - (context.coordinator.lastPausedTime ?? 0)) > 0.001 {
+        let timeChanged = context.coordinator.lastPausedTime == nil || abs(current - (context.coordinator.lastPausedTime ?? 0)) > 0.001
+        // 暂停态仅在视角、排布、播放态或时间点确实变化时才触发 Metal 重绘，消除鼠标悬停 / 控制栏显隐导致的冗余 8K 重绘。
+        if layoutChanged || stateChanged || playingChanged || timeChanged {
+            context.coordinator.renderer?.requestRender()
+            Self.redraw(view)
+        }
+        if timeChanged {
             context.coordinator.lastPausedTime = current
             context.coordinator.cancelDelayedRedraws()
             let renderer = context.coordinator.renderer

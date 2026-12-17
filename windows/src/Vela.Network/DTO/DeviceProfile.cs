@@ -15,7 +15,7 @@ public enum DeviceProfileKind
 /// <summary>
 /// 发给服务器的播放能力声明，服务器据此决定直放、转封装（remux）还是转码。属性名即 JSON 字段名。
 /// </summary>
-/// <remarks>编码与容器列表是按内核能力给出的初值；系统解码器实际安装情况待 W5 的能力探测接入后收紧。</remarks>
+/// <remarks>视频编码清单与各编码分辨率上限由设备 CPU / GPU 实测能力动态生成，不再写死固定白名单。</remarks>
 public sealed record DeviceProfile
 {
     public sealed record DirectPlayProfile(string Container, string Type, string? VideoCodec, string? AudioCodec);
@@ -25,7 +25,8 @@ public sealed record DeviceProfile
         string MaxAudioChannels, int MinSegments, bool BreakOnNonKeyFrames);
 
     /// <summary>编解码条件：不满足时服务器不直放 / 不复制视频流，并在转码时按条件缩放（如 <c>Width</c> ≤ 上限）。</summary>
-    public sealed record CodecProfile(string Type, IReadOnlyList<CodecCondition> Conditions);
+    /// <param name="Codec">可选编码名（如 <c>av1</c>、<c>hevc</c>）；null 表示对全部视频编码生效。</param>
+    public sealed record CodecProfile(string Type, IReadOnlyList<CodecCondition> Conditions, string? Codec = null);
 
     public sealed record CodecCondition(string Condition, string Property, string Value, bool IsRequired);
 
@@ -48,8 +49,8 @@ public sealed record DeviceProfile
     };
 
     /// <summary>
-    /// mpv 能力：常见容器都直放原文件。文本与图形字幕都声明 Embed（内核边播边从视频流读取并渲染，
-    /// 不让服务器读完整个文件去提取，也不需要烧录）与 External（外挂字幕文件）。
+    /// mpv 能力：常见容器按本机实测 GPU 硬解 + CPU 软解能力动态决定直连编码与分辨率上限，超限自动交由服务器转码。
+    /// 文本与图形字幕都声明 Embed（内核边播边从视频流读取并渲染，不让服务器读完整个文件去提取，也不需要烧录）与 External。
     /// </summary>
     public static DeviceProfile Mpv(PlaybackCapabilities capabilities)
     {
@@ -58,6 +59,11 @@ public sealed record DeviceProfile
             "srt", "subrip", "ass", "ssa", "vtt", "webvtt", "mov_text", "ttml", "sub", "smi", "microdvd",
             "pgs", "pgssub", "dvdsub", "vobsub"
         ];
+        var resolvedCodecs = ResolveMpvVideoCodecs(capabilities);
+        var videoCodecList = string.Join(',', resolvedCodecs.Select(codec => codec.Codec));
+        var codecProfiles = BuildCodecProfiles(resolvedCodecs, capabilities.MaxVideoWidth);
+        var supportsHevcHardware = resolvedCodecs.Any(c => c.Codec == "hevc" && c.HardwareAccelerated) || capabilities.SupportsHEVC;
+
         return MediaPlayer(capabilities) with
         {
             Name = "Vela mpv",
@@ -65,34 +71,45 @@ public sealed record DeviceProfile
             [
                 new DirectPlayProfile(
                     "mp4,m4v,mov,mkv,webm,ts,m2ts,avi,wmv,asf,flv,ogv,rmvb", "Video",
-                    "h264,hevc,vp9,av1,vc1,wmv3,mpeg4,mpeg2video,mpeg1video,vp8,mjpeg,theora,flv1,prores",
-                    "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,alac,wma,wmav2,wmapro,dca")
+                    videoCodecList,
+                    "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac,wma,wmav2,wmapro,dca")
             ],
-            SubtitleProfiles = [.. formats.SelectMany(format => (SubtitleProfile[])[new(format, "Embed"), new(format, "External")])]
+            TranscodingProfiles =
+            [
+                new TranscodingProfile(
+                    "mp4", "Video",
+                    supportsHevcHardware ? "hevc,h264" : "h264",
+                    capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac",
+                    "Streaming", "hls",
+                    capabilities.MaxAudioChannels.ToString(CultureInfo.InvariantCulture),
+                    MinSegments: 2, BreakOnNonKeyFrames: true)
+            ],
+            SubtitleProfiles = [.. formats.SelectMany(format => (SubtitleProfile[])[new(format, "Embed"), new(format, "External")])],
+            CodecProfiles = codecProfiles
         };
     }
 
-    /// <summary>系统内核能力：MP4 系容器直放，其余转封装为 HLS fMP4。</summary>
+    /// <summary>系统内核能力：MP4 系容器直放，其余转封装为 HLS fMP4；视频编码严格按系统 / GPU 实测解码器动态声明。</summary>
     public static DeviceProfile MediaPlayer(PlaybackCapabilities capabilities)
     {
-        var videoCodecs = new List<string> { "h264" };
-        if (capabilities.SupportsHEVC) videoCodecs.Add("hevc");
-        if (capabilities.SupportsAV1) videoCodecs.Add("av1");
+        var videoCodecs = ResolveMediaPlayerVideoCodecs(capabilities);
+        var videoCodecList = string.Join(',', videoCodecs.Select(codec => codec.Codec));
         var audio = capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac,mp3,opus" : "aac,ac3,alac,flac,mp3,opus";
         string[] textFormats = ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "mov_text", "ttml", "sub"];
+        var supportsHevc = videoCodecs.Any(c => c.Codec == "hevc");
 
         return new DeviceProfile
         {
             Name = "Vela MediaPlayer",
             MaxStreamingBitrate = capabilities.MaxStreamingBitrate,
             MaxStaticBitrate = capabilities.MaxStreamingBitrate,
-            DirectPlayProfiles = [new DirectPlayProfile("mp4,m4v,mov", "Video", string.Join(',', videoCodecs), audio)],
+            DirectPlayProfiles = [new DirectPlayProfile("mp4,m4v,mov", "Video", videoCodecList, audio)],
             TranscodingProfiles =
             [
                 // fMP4 分片才能承载 HEVC / 杜比视界。
                 new TranscodingProfile(
                     "mp4", "Video",
-                    capabilities.SupportsHEVC ? "hevc,h264" : "h264",
+                    supportsHevc ? "hevc,h264" : "h264",
                     capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac",
                     "Streaming", "hls",
                     capabilities.MaxAudioChannels.ToString(CultureInfo.InvariantCulture),
@@ -101,9 +118,77 @@ public sealed record DeviceProfile
             // 文本字幕全部声明为 External：由客户端拉取 WebVTT 自行渲染，直放与转码通用，且不会因字幕触发转码。
             // 图形字幕（PGS / VobSub）不声明，用户选择时服务器会烧录进画面。
             SubtitleProfiles = [.. textFormats.Select(format => new SubtitleProfile(format, "External"))],
-            CodecProfiles = capabilities.MaxVideoWidth is { } width
-                ? [new CodecProfile("Video", [new CodecCondition("LessThanEqual", "Width", width.ToString(CultureInfo.InvariantCulture), true)])]
-                : []
+            CodecProfiles = BuildCodecProfiles(videoCodecs, capabilities.MaxVideoWidth)
         };
+    }
+
+    private static IReadOnlyList<VideoCodecCapability> ResolveMpvVideoCodecs(PlaybackCapabilities capabilities)
+    {
+        if (capabilities.VideoCodecs is { Count: > 0 } probed) return probed;
+
+        // 未传入完整探测表时，按 SupportsHEVC / SupportsAV1 与 CpuTier 动态推导，不盲目声明 4K 软解。
+        var swModernMaxWidth = capabilities.CpuTier switch
+        {
+            CpuDecodeTier.Weak => (int?)null,
+            CpuDecodeTier.Standard => 1920,
+            CpuDecodeTier.Strong => 3840,
+            _ => 1920
+        };
+        var swLegacyMaxWidth = capabilities.CpuTier == CpuDecodeTier.Weak ? 1920 : (int?)null;
+        var list = new List<VideoCodecCapability>
+        {
+            new("h264", HardwareAccelerated: true)
+        };
+        if (capabilities.SupportsHEVC) list.Add(new("hevc", HardwareAccelerated: true));
+        else if (swModernMaxWidth is { } w) list.Add(new("hevc", HardwareAccelerated: false, MaxWidth: w));
+
+        if (capabilities.SupportsAV1) list.Add(new("av1", HardwareAccelerated: true));
+        else if (swModernMaxWidth is { } w) list.Add(new("av1", HardwareAccelerated: false, MaxWidth: Math.Min(w, 2560)));
+
+        if (swModernMaxWidth is { } vp9Width) list.Add(new("vp9", HardwareAccelerated: false, MaxWidth: vp9Width));
+        else list.Add(new("vp9", HardwareAccelerated: false, MaxWidth: 1920));
+
+        string[] legacy = ["mpeg4", "mpeg2video", "mpeg1video", "vp8", "mjpeg", "flv1"];
+        foreach (var codec in legacy) list.Add(new(codec, HardwareAccelerated: false, MaxWidth: swLegacyMaxWidth));
+        if (capabilities.CpuTier != CpuDecodeTier.Weak)
+        {
+            foreach (var codec in new[] { "vc1", "wmv3", "theora", "prores" })
+                list.Add(new(codec, HardwareAccelerated: false, MaxWidth: 3840));
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<VideoCodecCapability> ResolveMediaPlayerVideoCodecs(PlaybackCapabilities capabilities)
+    {
+        if (capabilities.VideoCodecs is { Count: > 0 } probed)
+        {
+            var mp4Compatible = probed.Where(c => c.Codec is "h264" or "hevc" or "av1").ToList();
+            if (mp4Compatible.Count > 0) return mp4Compatible;
+        }
+        var list = new List<VideoCodecCapability> { new("h264", HardwareAccelerated: true) };
+        if (capabilities.SupportsHEVC) list.Add(new("hevc", HardwareAccelerated: true));
+        if (capabilities.SupportsAV1) list.Add(new("av1", HardwareAccelerated: true));
+        return list;
+    }
+
+    private static IReadOnlyList<CodecProfile> BuildCodecProfiles(IReadOnlyList<VideoCodecCapability> codecs, int? globalMaxWidth)
+    {
+        var profiles = new List<CodecProfile>();
+        if (globalMaxWidth is { } globalWidth and > 0)
+        {
+            profiles.Add(new CodecProfile(
+                "Video",
+                [new CodecCondition("LessThanEqual", "Width", globalWidth.ToString(CultureInfo.InvariantCulture), true)]));
+        }
+        foreach (var codec in codecs)
+        {
+            if (codec.MaxWidth is not { } width || width <= 0) continue;
+            if (globalMaxWidth is { } global && global <= width) continue;
+            profiles.Add(new CodecProfile(
+                "Video",
+                [new CodecCondition("LessThanEqual", "Width", width.ToString(CultureInfo.InvariantCulture), true)],
+                Codec: codec.Codec));
+        }
+        return profiles;
     }
 }

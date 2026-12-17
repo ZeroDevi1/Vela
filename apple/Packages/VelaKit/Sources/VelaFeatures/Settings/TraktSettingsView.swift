@@ -33,7 +33,9 @@ struct TraktSettingsView: View {
                 Text("应用凭据")
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(app.trakt.hasCredentials ? "已保存凭据（保存在本机钥匙串）。" : "在 Trakt 创建应用，Redirect URI 填 urn:ietf:wg:oauth:2.0:oob。")
+                    if !app.trakt.hasCredentials {
+                        Text("Redirect URI: urn:ietf:wg:oauth:2.0:oob")
+                    }
                     Link("打开 Trakt 应用管理", destination: URL(string: "https://trakt.tv/oauth/applications")!)
                 }
             }
@@ -63,11 +65,6 @@ struct TraktSettingsView: View {
                 if let message = error ?? app.trakt.lastError {
                     Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
                 }
-            }
-
-            Section {
-            } footer: {
-                Text("只同步带有 TMDB / IMDb / TVDB id 的电影与单集；进度达到 80% 时 Trakt 记为已看。同步失败不影响播放。")
             }
         }
         .formStyle(.grouped)

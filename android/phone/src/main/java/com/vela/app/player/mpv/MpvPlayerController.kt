@@ -82,6 +82,11 @@ class MpvPlayerController(
     @Volatile
     private var released = false
     @Volatile
+    private var mpvInitialized = false
+    private val propertyCacheLock = Any()
+    private val appliedProperties = HashMap<String, String>(48)
+    private var nextMaintenanceAtMs = 0L
+    @Volatile
     private var ready = false
     @Volatile
     private var pausedForCache = false
@@ -269,6 +274,7 @@ class MpvPlayerController(
         MPVLib.create(appContext)
         configureMpv()
         MPVLib.init()
+        mpvInitialized = true
         MPVLib.addObserver(this)
         MPVLib.addLogObserver(ptsLogObserver)
         MPVLib.observeProperty("time-pos", MpvFormat.MPV_FORMAT_DOUBLE)
@@ -312,6 +318,7 @@ class MpvPlayerController(
         positionMs = startPositionMs?.coerceAtLeast(0L) ?: 0L
         cacheAheadMs = 0L
         restartStartedAtMs = SystemClock.elapsedRealtime()
+        nextMaintenanceAtMs = 0L
         playWhenReady = startPlayback
         preferFastSeek = opticalDiscPlayback
         pendingRemoteHttpPlayback = remoteHttpPlayback
@@ -793,7 +800,8 @@ class MpvPlayerController(
         if (!released) {
             applyVrAspect()
             MPVLib.command(arrayOf("change-list", "glsl-shaders", "clr", ""))
-            setMpv("glsl-shader-opts", "")
+            synchronized(propertyCacheLock) { appliedProperties.remove("glsl-shader-opts") }
+            MPVLib.setPropertyString("glsl-shader-opts", "")
             if (!keepVo && vrForcedGpuNext) {
                 vrForcedGpuNext = false
                 if (surfaceAttached) setMpv("vo", videoOutput)
@@ -1050,9 +1058,14 @@ class MpvPlayerController(
             "time-pos" -> {
                 // 回溯期间会读到目标之前的 PTS，不能把它作为续播进度写回服务器。
                 if (ready) positionMs = (value * 1000.0).toLong().coerceAtLeast(0L)
-                evaluatePlaybackHealth()
-                maybeDecayWeakNetworkStallLevel()
-                logPlaybackPerformance()
+                // 60~120fps 下合并健康检查、弱网衰减与性能日志为单次时钟门控，避免每帧多次系统调用与锁检查。
+                val now = SystemClock.elapsedRealtime()
+                if (now >= nextMaintenanceAtMs) {
+                    nextMaintenanceAtMs = now + HEALTH_SAMPLE_INTERVAL_MS
+                    evaluatePlaybackHealth(now)
+                    maybeDecayWeakNetworkStallLevel(now)
+                    logPlaybackPerformance(now)
+                }
             }
             "duration" -> durationMs = (value * 1000.0).toLong().coerceAtLeast(0L)
             "demuxer-cache-duration" -> cacheAheadMs = (value * 1000.0).toLong().coerceAtLeast(0L)
@@ -1083,10 +1096,8 @@ class MpvPlayerController(
         }
     }
 
-    private fun evaluatePlaybackHealth() {
+    private fun evaluatePlaybackHealth(now: Long = SystemClock.elapsedRealtime()) {
         if (released || !ready || !playWhenReady || pausedForCache || !canRepairBrokenPts) return
-        val now = SystemClock.elapsedRealtime()
-        // 60fps 下 time-pos 每秒回调 60 次：先做无锁时间过滤，避免事件线程每秒 60 次抢锁。
         if (now - lastHealthSampleAtMs < HEALTH_SAMPLE_INTERVAL_MS) return
         synchronized(brokenPtsDetector) {
             if (!canRepairBrokenPts || now - lastHealthSampleAtMs < HEALTH_SAMPLE_INTERVAL_MS) return
@@ -1154,9 +1165,8 @@ class MpvPlayerController(
      * 低频诊断：缓存耗尽与有缓存却掉帧是不同瓶颈。计数为累计值，应比较相邻采样的增量。
      * 不记录播放地址、headers、文件名或账号；未知属性保留 null，不能当作没有掉帧。
      */
-    private fun logPlaybackPerformance() {
+    private fun logPlaybackPerformance(now: Long = SystemClock.elapsedRealtime()) {
         if (released) return
-        val now = SystemClock.elapsedRealtime()
         if (now - lastPerformanceLogMs < PERFORMANCE_LOG_INTERVAL_MS) return
         lastPerformanceLogMs = now
         Log.i(
@@ -1296,6 +1306,7 @@ class MpvPlayerController(
                     lastHealthSampleAtMs = 0L
                     healthGuard.onReadyOrSeek(SystemClock.elapsedRealtime())
                 }
+                nextMaintenanceAtMs = 0L
                 listener.onBuffering()
             }
             MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> {
@@ -1311,6 +1322,7 @@ class MpvPlayerController(
                     lastHealthSampleAtMs = 0L
                     healthGuard.onReadyOrSeek(SystemClock.elapsedRealtime())
                 }
+                nextMaintenanceAtMs = 0L
                 if (playWhenReady) {
                     MPVLib.setPropertyBoolean("pause", false)
                 }
@@ -1348,6 +1360,14 @@ class MpvPlayerController(
         MPVLib.setOptionString("load-commands", "no")
         MPVLib.setOptionString("load-select", "no")
         MPVLib.setOptionString("load-positioning", "no")
+        // 关闭客户端完全不使用的内置 OSD、键鼠输入与音频封面流，消除逐帧 OSD 检查与初始化开销（画面效果不变）。
+        MPVLib.setOptionString("osc", "no")
+        MPVLib.setOptionString("osd-bar", "no")
+        MPVLib.setOptionString("osd-level", "0")
+        MPVLib.setOptionString("audio-display", "no")
+        MPVLib.setOptionString("input-default-bindings", "no")
+        MPVLib.setOptionString("input-vo-keyboard", "no")
+        MPVLib.setOptionString("input-cursor", "no")
 
         val startFast = deviceTier == MpvDeviceTier.LOW || thermalThrottled
         val upscaleFilter = if (startFast) MpvRenderLoad.FAST_SCALER else playerPreferences.getMpvUpscaleFilter()
@@ -1356,13 +1376,25 @@ class MpvPlayerController(
 
         MPVLib.setOptionString("profile", "fast")
         MPVLib.setOptionString("terminal", "no")
-        // vo=error：GPU 着色器编译失败只在 vo 层报错，屏蔽后用户 hook 会静默失效；vd=warn 用于捕获硬解异常回退。
-        MPVLib.setOptionString("msg-level", "all=no,cplayer=warn,ffmpeg=error,vd=warn,sub=info,demux=warn,vo=error")
+        // vo=error：GPU 着色器编译失败只在 vo 层报错；vd=warn 用于捕获硬解异常回退；sub 降到 warn 消除每句字幕的 JNI 日志风暴。
+        MPVLib.setOptionString("msg-level", "all=no,cplayer=warn,ffmpeg=error,vd=warn,sub=warn,demux=warn,vo=error")
         MPVLib.setOptionString("vo", "null")
         MPVLib.setOptionString("gpu-api", "opengl")
         MPVLib.setOptionString("gpu-context", "android")
         MPVLib.setOptionString("opengl-es", "yes")
         MPVLib.setOptionString("swapchain-depth", MpvRenderLoad.swapchainDepth(deviceTier).toString())
+        // 延迟 1 帧回读 HDR 峰值，消除 GPU 管线每帧同步等待（画质无损）；软解启用直接渲染减少帧拷贝。
+        MPVLib.setOptionString("allow-delayed-peak-detect", "yes")
+        MPVLib.setOptionString("demuxer-thread", "yes")
+        MPVLib.setOptionString("vd-lavc-dr", "yes")
+        MPVLib.setOptionString(
+            "hwdec-extra-frames",
+            when (deviceTier) {
+                MpvDeviceTier.LOW -> "4"
+                MpvDeviceTier.MID -> "6"
+                MpvDeviceTier.HIGH -> "8"
+            }
+        )
         MPVLib.setOptionString("scale", upscaleFilter)
         MPVLib.setOptionString("dscale", downscaleFilter)
         MPVLib.setOptionString("cscale", MpvRenderLoad.FAST_SCALER)
@@ -1562,10 +1594,9 @@ class MpvPlayerController(
     }
 
     @OptIn(UnstableApi::class)
-    private fun maybeDecayWeakNetworkStallLevel() {
+    private fun maybeDecayWeakNetworkStallLevel(now: Long = SystemClock.elapsedRealtime()) {
         if (released || weakNetworkStallLevel <= 0 || pausedForCache || !ready || !playWhenReady) return
         if (cacheAheadMs < WEAK_NETWORK_RECOVERY_BUFFER_MS) return
-        val now = SystemClock.elapsedRealtime()
         val decayed = synchronized(stallStateLock) {
             if (weakNetworkStallLevel <= 0 || now - lastStallOrRecoveryAtMs < WEAK_NETWORK_RECOVERY_MS) {
                 return
@@ -1636,9 +1667,7 @@ class MpvPlayerController(
         val cacheDir = appContext.cacheDir.resolve("fontconfig").apply { mkdirs() }
         val fallback = installFallbackSubtitleFont(fontsDir)
         val fontsConf = appContext.filesDir.resolve("mpv/fonts.conf")
-        fontsConf.parentFile?.mkdirs()
-        fontsConf.writeText(
-            """
+        val desiredFontsConf = """
             <?xml version="1.0"?>
             <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
             <fontconfig>
@@ -1648,7 +1677,12 @@ class MpvPlayerController(
               <cachedir>${cacheDir.path}</cachedir>
             </fontconfig>
             """.trimIndent()
-        )
+        // 内容未变时不覆写，避免更新文件 mtime 触发 fontconfig 每次起播重建字体缓存。
+        val existingFontsConf = runCatching { if (fontsConf.exists()) fontsConf.readText() else null }.getOrNull()
+        if (existingFontsConf != desiredFontsConf) {
+            fontsConf.parentFile?.mkdirs()
+            fontsConf.writeText(desiredFontsConf)
+        }
         runCatching { Os.setenv("FONTCONFIG_FILE", fontsConf.absolutePath, true) }
         MPVLib.setOptionString("sub-fonts-dir", fontsDir.path)
         MPVLib.setOptionString("osd-fonts-dir", fontsDir.path)
@@ -1730,9 +1764,22 @@ class MpvPlayerController(
         )
     }
 
+    /**
+     * 写入 mpv 选项/属性：初始化前走 setOptionString，初始化后走单次 setPropertyString，
+     * 并通过值缓存跳过幂等重复写入，消除双写造成的冗余 JNI 与核心锁争用及滤镜/字幕重建。
+     */
     private fun setMpv(name: String, value: String) {
-        MPVLib.setOptionString(name, value)
-        MPVLib.setPropertyString(name, value)
+        if (name != "vo" && name != "glsl-shader-opts") {
+            synchronized(propertyCacheLock) {
+                if (appliedProperties[name] == value) return
+                appliedProperties[name] = value
+            }
+        }
+        if (mpvInitialized) {
+            MPVLib.setPropertyString(name, value)
+        } else {
+            MPVLib.setOptionString(name, value)
+        }
     }
 
     private fun mpvColor(color: String, opacityPercent: Int): String {

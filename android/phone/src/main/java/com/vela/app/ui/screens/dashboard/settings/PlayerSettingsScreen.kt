@@ -270,7 +270,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.SkipNext,
                                 title = stringResource(R.string.cache_settings_cache_next_episode),
-                                subtitle = stringResource(R.string.cache_settings_cache_next_episode_summary),
+                                subtitle = "",
                                 checked = uiState.cacheNextEpisodeEnabled,
                                 onCheckedChange = viewModel::setCacheNextEpisodeEnabled,
                                 accentColor = cacheColor
@@ -279,7 +279,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.SkipNext,
                                 title = stringResource(R.string.player_settings_skip_intro),
-                                subtitle = stringResource(R.string.player_settings_skip_intro_summary),
+                                subtitle = "",
                                 checked = uiState.skipIntroEnabled,
                                 onCheckedChange = viewModel::setSkipIntroEnabled,
                                 accentColor = seekingColor
@@ -318,7 +318,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Speed,
                                 title = stringResource(R.string.player_settings_hardware_acceleration),
-                                subtitle = stringResource(R.string.player_settings_hardware_acceleration_summary),
+                                subtitle = "",
                                 checked = uiState.hardwareDecodingEnabled,
                                 onCheckedChange = viewModel::setHardwareDecodingEnabled,
                                 accentColor = decodingColor
@@ -329,7 +329,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.Tune,
                                     title = stringResource(R.string.player_settings_async_mediacodec),
-                                    subtitle = stringResource(R.string.player_settings_async_mediacodec_summary),
+                                    subtitle = "",
                                     checked = uiState.asyncMediaCodecEnabled,
                                     onCheckedChange = viewModel::setAsyncMediaCodecEnabled,
                                     enabled = uiState.hardwareDecodingEnabled,
@@ -485,7 +485,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.SlowMotionVideo,
                                     title = stringResource(R.string.player_settings_mpv_smooth_motion),
-                                    subtitle = stringResource(R.string.player_settings_mpv_smooth_motion_summary),
+                                    subtitle = "",
                                     checked = uiState.mpvSmoothMotion,
                                     onCheckedChange = viewModel::setMpvSmoothMotion,
                                     accentColor = renderingColor
@@ -495,7 +495,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.Gradient,
                                     title = stringResource(R.string.player_settings_mpv_deband),
-                                    subtitle = stringResource(R.string.player_settings_mpv_deband_summary),
+                                    subtitle = "",
                                     checked = uiState.mpvDeband,
                                     onCheckedChange = viewModel::setMpvDeband,
                                     accentColor = renderingColor
@@ -505,7 +505,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.WbSunny,
                                     title = stringResource(R.string.player_settings_mpv_dynamic_brightness),
-                                    subtitle = stringResource(R.string.player_settings_mpv_dynamic_brightness_summary),
+                                    subtitle = "",
                                     checked = uiState.mpvDynamicPeak,
                                     onCheckedChange = viewModel::setMpvDynamicPeak,
                                     enabled = uiState.mpvHdrToSdrTonemapping,
@@ -515,7 +515,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.HdrOn,
                                     title = stringResource(R.string.player_settings_mpv_hdr_to_sdr),
-                                    subtitle = stringResource(R.string.player_settings_mpv_hdr_to_sdr_summary),
+                                    subtitle = "",
                                     checked = uiState.mpvHdrToSdrTonemapping,
                                     onCheckedChange = viewModel::setMpvHdrToSdrTonemapping,
                                     accentColor = renderingColor
@@ -524,7 +524,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.BrightnessHigh,
                                     title = stringResource(R.string.player_settings_dolby_brightness),
-                                    subtitle = stringResource(R.string.player_settings_dolby_brightness_summary),
+                                    subtitle = "",
                                     checked = uiState.dolbyBrightnessEnhancement,
                                     onCheckedChange = viewModel::setDolbyBrightnessEnhancement,
                                     accentColor = renderingColor
@@ -533,7 +533,7 @@ fun PlayerSettingsScreen(
                                 SwitchSettingsItem(
                                     icon = Icons.Rounded.Sync,
                                     title = stringResource(R.string.player_settings_dolby_dv7_to_dv81),
-                                    subtitle = stringResource(R.string.player_settings_dolby_dv7_to_dv81_summary),
+                                    subtitle = "",
                                     checked = uiState.dolbyDv7ToDv81,
                                     onCheckedChange = viewModel::setDolbyDv7ToDv81,
                                     accentColor = renderingColor
@@ -547,7 +547,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.BatteryStd,
                                 title = stringResource(R.string.player_settings_battery_optimization),
-                                subtitle = stringResource(R.string.player_settings_battery_optimization_summary),
+                                subtitle = "",
                                 checked = uiState.batteryOptimizationEnabled,
                                 onCheckedChange = viewModel::setBatteryOptimizationEnabled,
                                 accentColor = performanceColor
@@ -608,7 +608,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Tune,
                                 title = stringResource(R.string.player_settings_gestures),
-                                subtitle = stringResource(R.string.player_settings_gestures_summary),
+                                subtitle = "",
                                 checked = uiState.playerGesturesEnabled,
                                 onCheckedChange = viewModel::setPlayerGesturesEnabled,
                                 accentColor = gesturesColor
@@ -618,7 +618,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Brush,
                                 title = stringResource(R.string.player_settings_volume_brightness_gestures),
-                                subtitle = stringResource(R.string.player_settings_volume_brightness_gestures_summary),
+                                subtitle = "",
                                 checked = uiState.volumeBrightnessGesturesEnabled,
                                 onCheckedChange = viewModel::setVolumeBrightnessGesturesEnabled,
                                 enabled = uiState.playerGesturesEnabled,
@@ -629,7 +629,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.FastForward,
                                 title = stringResource(R.string.player_settings_progress_seek_gesture),
-                                subtitle = stringResource(R.string.player_settings_progress_seek_gesture_summary),
+                                subtitle = "",
                                 checked = uiState.progressSeekGestureEnabled,
                                 onCheckedChange = viewModel::setProgressSeekGestureEnabled,
                                 enabled = uiState.playerGesturesEnabled,
@@ -640,7 +640,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Fullscreen,
                                 title = stringResource(R.string.player_settings_zoom_gesture),
-                                subtitle = stringResource(R.string.player_settings_zoom_gesture_summary),
+                                subtitle = "",
                                 checked = uiState.zoomGestureEnabled,
                                 onCheckedChange = viewModel::setZoomGestureEnabled,
                                 enabled = uiState.playerGesturesEnabled,
@@ -654,7 +654,7 @@ fun PlayerSettingsScreen(
                             SelectionDialogSettingsItem(
                                 icon = Icons.Rounded.Speed,
                                 title = stringResource(R.string.player_settings_long_press_speed),
-                                subtitle = stringResource(R.string.player_settings_long_press_speed_summary),
+                                subtitle = String.format(java.util.Locale.US, "%.1fx", uiState.longPressPlaybackSpeed),
                                 selectedValue = uiState.longPressPlaybackSpeed.toString(),
                                 options = PlayerPreferences.LONG_PRESS_PLAYBACK_SPEED_OPTIONS.map { speed ->
                                     SelectionOption(
@@ -673,7 +673,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Fullscreen,
                                 title = stringResource(R.string.player_settings_long_press_exit),
-                                subtitle = stringResource(R.string.player_settings_long_press_exit_subtitle),
+                                subtitle = "",
                                 checked = uiState.longPressPlayPauseExits,
                                 onCheckedChange = viewModel::setLongPressPlayPauseExits,
                                 accentColor = videoColor
@@ -723,7 +723,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Fullscreen,
                                 title = stringResource(R.string.player_settings_start_maximized),
-                                subtitle = stringResource(R.string.player_settings_start_maximized_summary),
+                                subtitle = "",
                                 checked = uiState.startMaximized,
                                 onCheckedChange = viewModel::setStartMaximized,
                                 accentColor = videoColor
@@ -736,7 +736,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Devices,
                                 title = stringResource(R.string.player_settings_use_device_volume_in_player),
-                                subtitle = stringResource(R.string.player_settings_use_device_volume_in_player_summary),
+                                subtitle = "",
                                 checked = uiState.useDeviceVolumeInPlayer,
                                 onCheckedChange = viewModel::setUseDeviceVolumeInPlayer,
                                 accentColor = videoColor
@@ -745,7 +745,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.DisplaySettings,
                                 title = stringResource(R.string.player_settings_use_device_brightness_in_player),
-                                subtitle = stringResource(R.string.player_settings_use_device_brightness_in_player_summary),
+                                subtitle = "",
                                 checked = uiState.useDeviceBrightnessInPlayer,
                                 onCheckedChange = viewModel::setUseDeviceBrightnessInPlayer,
                                 accentColor = videoColor
@@ -758,7 +758,7 @@ fun PlayerSettingsScreen(
                             SwitchSettingsItem(
                                 icon = Icons.Rounded.Schedule,
                                 title = stringResource(R.string.player_settings_chapter_markers),
-                                subtitle = stringResource(R.string.player_settings_chapter_markers_summary),
+                                subtitle = "",
                                 checked = uiState.chapterMarkersEnabled,
                                 onCheckedChange = viewModel::setChapterMarkersEnabled,
                                 accentColor = seekingColor
@@ -823,7 +823,7 @@ fun SubtitleSettingsScreen(
                     SwitchSettingsItem(
                         icon = Icons.Rounded.ClosedCaption,
                         title = stringResource(R.string.player_subtitle_ass_compatible),
-                        subtitle = stringResource(R.string.player_subtitle_ass_compatible_summary),
+                        subtitle = "",
                         checked = assCompatible,
                         onCheckedChange = { enabled ->
                             assCompatible = enabled
@@ -836,7 +836,7 @@ fun SubtitleSettingsScreen(
                     ValueSliderSettingsItem(
                         icon = Icons.Rounded.Tune,
                         title = stringResource(R.string.player_subtitle_scale),
-                        subtitle = stringResource(R.string.subtitle_settings_text_scale_summary),
+                        subtitle = "",
                         value = textScaleHundredths,
                         defaultValue = (PlayerPreferences.DEFAULT_SUBTITLE_SCALE * 100f).roundToInt(),
                         minValue = (PlayerPreferences.MIN_SUBTITLE_SCALE * 100f).roundToInt(),
@@ -916,7 +916,7 @@ fun SubtitleSettingsScreen(
                     PercentageSliderSettingsItem(
                         icon = Icons.Rounded.SortByAlpha,
                         title = stringResource(R.string.subtitle_settings_text_opacity),
-                        subtitle = stringResource(R.string.subtitle_settings_text_opacity_summary),
+                        subtitle = "",
                         value = textOpacityPercent,
                         defaultValue = PlayerPreferences.DEFAULT_SUBTITLE_TEXT_OPACITY_PERCENT,
                         minValue = 0,
@@ -936,7 +936,7 @@ fun SubtitleSettingsScreen(
                     PercentageSliderSettingsItem(
                         icon = Icons.Rounded.Fullscreen,
                         title = stringResource(R.string.subtitle_settings_bottom_edge_position),
-                        subtitle = stringResource(R.string.subtitle_settings_bottom_edge_position_summary),
+                        subtitle = "",
                         value = bottomEdgePercent,
                         defaultValue = PlayerPreferences.DEFAULT_SUBTITLE_BOTTOM_EDGE_PERCENT,
                         maxValue = PlayerPreferences.MAX_SUBTITLE_EDGE_PERCENT,
@@ -951,7 +951,7 @@ fun SubtitleSettingsScreen(
                     PercentageSliderSettingsItem(
                         icon = Icons.Rounded.Fullscreen,
                         title = stringResource(R.string.subtitle_settings_top_edge_position),
-                        subtitle = stringResource(R.string.subtitle_settings_top_edge_position_summary),
+                        subtitle = "",
                         value = topEdgePercent,
                         defaultValue = PlayerPreferences.DEFAULT_SUBTITLE_TOP_EDGE_PERCENT,
                         maxValue = PlayerPreferences.MAX_SUBTITLE_EDGE_PERCENT,
@@ -1121,11 +1121,13 @@ private fun BaseSettingsItem(
                     else -> MaterialTheme.colorScheme.onSurface
                 }
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                )
+            }
         }
 
         trailing?.invoke()
@@ -1189,11 +1191,13 @@ private fun ValueSliderSettingsItem(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                }
             }
 
             Text(

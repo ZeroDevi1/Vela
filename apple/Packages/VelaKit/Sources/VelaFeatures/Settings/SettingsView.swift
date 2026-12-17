@@ -80,11 +80,21 @@ extension View {
 struct CapabilityRows: View {
     @Environment(AppModel.self) private var app
 
+    private var hardwareCodecsSummary: String {
+        if let codecs = app.capabilities.videoCodecs {
+            let hw = codecs.filter(\.hardwareAccelerated).map { $0.codec.uppercased() }
+            if !hw.isEmpty { return hw.joined(separator: " / ") }
+        }
+        var fallback = ["H264"]
+        if app.capabilities.supportsHEVC { fallback.append("HEVC") }
+        if app.capabilities.supportsAV1 { fallback.append("AV1") }
+        return fallback.joined(separator: " / ")
+    }
+
     var body: some View {
         LabeledContent("播放内核", value: app.playerPreferences.engineMode.title)
-        LabeledContent("杜比视界", value: app.capabilities.supportsDolbyVision ? "支持" : "不支持")
-        LabeledContent("HDR10", value: app.capabilities.supportsHDR10 ? "支持" : "不支持")
-        LabeledContent("AV1 硬件解码", value: app.capabilities.supportsAV1 ? "支持" : "不支持")
+        LabeledContent("硬件解码", value: hardwareCodecsSummary)
+        LabeledContent("杜比视界 / HDR10", value: app.capabilities.supportsDolbyVision ? "支持" : "不支持")
     }
 }
 
@@ -329,8 +339,6 @@ struct ServerEditView: View {
                     LineManagementSection(server: server)
                     Section {
                         NavigationLink("服务器管理") { ServerAdminView(serverID: server.id) }
-                    } footer: {
-                        Text("系统信息、活动会话、计划任务与媒体库扫描，需要管理员账号。")
                     }
                 }
                 Section {

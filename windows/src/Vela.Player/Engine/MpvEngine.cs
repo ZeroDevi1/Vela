@@ -93,10 +93,49 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private DateTime _seekPrebufferStartedAt;
     private double _seekPrebufferTargetSeconds = 2.0;
     private double _seekTarget;
-    /// <summary>慢变属性（分辨率 / 时长 / 轨道）降频轮询计数，减少 UI 线程与 mpv 核心锁争用。</summary>
+    /// <summary>慢变属性（分辨率 / 时长 / 轨道）降频轮询计数，仅作观测前兜底。</summary>
     private int _pollCounter;
     /// <summary>上一轮是否处于 <c>paused-for-cache</c>，用于捕获缓冲停顿上升沿。</summary>
     private bool _wasCachePaused;
+    /// <summary>交换链是否待复核（首帧、VO 重建或尺寸变化时置 true，稳态播放跳过高频 COM 查询）。</summary>
+    private bool _swapChainDirty = true;
+
+    // mpv_observe_property 事件驱动状态缓存：消除 Poll() 期间每帧 10+ 次同步 mpv_get_property 核心锁争用。
+    private const ulong ObsTimePos = 1;
+    private const ulong ObsDuration = 2;
+    private const ulong ObsCacheTime = 3;
+    private const ulong ObsCacheDuration = 4;
+    private const ulong ObsCacheSpeed = 5;
+    private const ulong ObsSeeking = 6;
+    private const ulong ObsEofReached = 7;
+    private const ulong ObsPause = 8;
+    private const ulong ObsPausedForCache = 9;
+    private const ulong ObsSpeed = 10;
+    private const ulong ObsMute = 11;
+    private const ulong ObsDWidth = 12;
+    private const ulong ObsDHeight = 13;
+    private const ulong ObsSid = 14;
+    private const ulong ObsSubVisibility = 15;
+    private const ulong ObsVoConfigured = 16;
+    private const ulong ObsVideoTrackId = 17;
+
+    private double? _obsTimePos;
+    private double? _obsDuration;
+    private double? _obsCacheEnd;
+    private double _obsCacheDur;
+    private double? _obsCacheSpeed;
+    private bool _obsSeeking;
+    private bool _obsEof;
+    private bool _obsPaused;
+    private bool _obsCachePaused;
+    private double? _obsSpeed;
+    private bool? _obsMute;
+    private int _obsDWidth;
+    private int _obsDHeight;
+    private string? _obsSid;
+    private bool? _obsSubVis;
+    private bool? _obsVoConfigured;
+    private bool _obsHasVideoTrack;
 
     /// <summary>应用目录下是否带有 libmpv；缺失时调用方改用系统内核并提示。</summary>
     public static bool IsAvailable => File.Exists(Path.Combine(AppContext.BaseDirectory, "libmpv-2.dll"));
@@ -147,9 +186,28 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         RendererFallback = fallback;
         if (options.AudioPassthrough) _session.TrySetProperty("audio-spdif", "ac3,eac3,dts,dts-hd,truehd");
         _session.TrySetProperty("hwdec", options.HardwareDecoding ? "d3d11va,auto-safe" : "no");
-        if (options.HardwareDecoding) _session.TrySetProperty("hwdec-codecs", "all");
+        if (options.HardwareDecoding) _session.TrySetProperty("hwdec-codecs", PlaybackCapabilityProbe.GpuHwdecCodecs);
         if (options.SoftwareDecodeThreads > 0) _session.TrySetProperty("vd-lavc-threads", Text(options.SoftwareDecodeThreads));
         _session.TrySetProperty("sub-scale", "1");
+
+        // 通过 mpv_observe_property 订阅核心播放状态，将高频同步锁查询转为纯内存事件消费。
+        _session.ObserveProperty(ObsTimePos, "time-pos", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsDuration, "duration", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsCacheTime, "demuxer-cache-time", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsCacheDuration, "demuxer-cache-duration", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsCacheSpeed, "cache-speed", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsSeeking, "seeking", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsEofReached, "eof-reached", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsPause, "pause", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsPausedForCache, "paused-for-cache", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsSpeed, "speed", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsMute, "mute", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsDWidth, "dwidth", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsDHeight, "dheight", MpvEvent.FormatDouble);
+        _session.ObserveProperty(ObsSid, "sid", MpvEvent.FormatString);
+        _session.ObserveProperty(ObsSubVisibility, "sub-visibility", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsVoConfigured, "vo-configured", MpvEvent.FormatFlag);
+        _session.ObserveProperty(ObsVideoTrackId, "current-tracks/video/id", MpvEvent.FormatString);
 
         _resizeTimer = _dispatcher.CreateTimer();
         _resizeTimer.Interval = ResizeDebounceInterval;
@@ -211,7 +269,10 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         get => _stopped ? 0 : (_session.GetDouble("sub-delay") ?? -_offset) + _offset;
         set
         {
-            if (!_stopped) _session.TrySetProperty("sub-delay", Text(value - _offset));
+            if (_stopped) return;
+            var target = value - _offset;
+            if (!_session.TrySetPropertyDoubleAsync("sub-delay", target))
+                _session.TrySetProperty("sub-delay", Text(target));
         }
     }
 
@@ -232,7 +293,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private static MpvSession CreateSession(MpvEngineOptions options, out string? fallback)
     {
         fallback = null;
-        if (options.Renderer == MpvRenderer.Compatible) return new MpvSession();
+        var hwdecCodecs = options.HardwareDecoding ? PlaybackCapabilityProbe.GpuHwdecCodecs : null;
+        if (options.Renderer == MpvRenderer.Compatible) return new MpvSession(hwdecCodecs: hwdecCodecs);
         var rendering = new Dictionary<string, string>
         {
             ["vo"] = "gpu-next,gpu",
@@ -242,12 +304,12 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         };
         try
         {
-            return new MpvSession(rendering);
+            return new MpvSession(rendering, hwdecCodecs: hwdecCodecs);
         }
         catch (InvalidOperationException error)
         {
             fallback = error.Message;
-            return new MpvSession();
+            return new MpvSession(hwdecCodecs: hwdecCodecs);
         }
     }
 
@@ -307,6 +369,20 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _hasPlayedOnce = false;
         _wasCachePaused = false;
         _pollCounter = 0;
+        _swapChainDirty = true;
+        _obsTimePos = null;
+        _obsDuration = null;
+        _obsCacheEnd = null;
+        _obsCacheDur = 0;
+        _obsCacheSpeed = null;
+        _obsSeeking = false;
+        _obsEof = false;
+        _obsPaused = false;
+        _obsCachePaused = false;
+        _obsDWidth = 0;
+        _obsDHeight = 0;
+        _obsVoConfigured = null;
+        _obsHasVideoTrack = false;
         PendingSeekPosition = null;
         IsPrebufferingSeek = false;
         SeekPrebufferProgress = 0;
@@ -403,8 +479,14 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         IsPrebufferingSeek = false;
         SeekPrebufferProgress = 0;
         // keep-open 下播完后停在最后一帧：再次播放从头开始。
-        if (_session.GetFlag("eof-reached") == true) TryCommandAsync("seek", "0", "absolute");
-        _session.TrySetProperty("pause", "no");
+        if (_obsEof || _session.GetFlag("eof-reached") == true)
+        {
+            _obsEof = false;
+            TryCommandAsync("seek", "0", "absolute");
+        }
+        _obsPaused = false;
+        if (!_session.TrySetPropertyFlagAsync("pause", false))
+            _session.TrySetProperty("pause", "no");
         Poll();
     }
 
@@ -416,7 +498,9 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         IsPrebufferingSeek = false;
         SeekPrebufferProgress = 0;
         _timer.Interval = PollInterval;
-        _session.TrySetProperty("pause", "yes");
+        _obsPaused = true;
+        if (!_session.TrySetPropertyFlagAsync("pause", true))
+            _session.TrySetProperty("pause", "yes");
         Poll();
     }
 
@@ -461,6 +545,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         IsPrebufferingSeek = true;
         SeekPrebufferProgress = 0;
         _timer.Interval = FastPollInterval;
+        _obsPaused = true;
         _session.TrySetProperty("pause", "yes");
         TryCommandAsync("seek", Text(mediaTarget), mode);
         Status = PlaybackStatusKind.Buffering;
@@ -488,17 +573,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public void SetRate(double rate)
     {
         if (_stopped) return;
-        _session.TrySetProperty("speed", Text(rate));
+        if (!_session.TrySetPropertyDoubleAsync("speed", rate))
+            _session.TrySetProperty("speed", Text(rate));
         // 高倍速播放或 VR 模式下关闭逐帧峰值计算，防止 4K HDR 2x~4x 掉帧；降回常速自动恢复 auto。
         if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
-            _session.TrySetProperty("hdr-compute-peak", rate > 1.5 || _vr is not null ? "no" : "auto");
+            _session.TrySetPropertyStringAsync("hdr-compute-peak", rate > 1.5 || _vr is not null ? "no" : "auto");
         Rate = rate;
     }
 
     public void SetMuted(bool muted)
     {
         if (_stopped) return;
-        _session.TrySetProperty("mute", muted ? "yes" : "no");
+        if (!_session.TrySetPropertyFlagAsync("mute", muted))
+            _session.TrySetProperty("mute", muted ? "yes" : "no");
         IsMuted = muted;
     }
 
@@ -506,16 +593,23 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     {
         if (_stopped) return;
         volume = Math.Clamp(volume, 0, 1);
-        _session.TrySetProperty("volume", Text(volume * 100));
+        var mpvVolume = volume * 100;
+        if (!_session.TrySetPropertyDoubleAsync("volume", mpvVolume))
+            _session.TrySetProperty("volume", Text(mpvVolume));
         Volume = volume;
     }
 
     /// <summary>当前交给 mpv 的 VR 着色器文件；未开启转平面时为 null。停止时删除。</summary>
     private string? _vrShaderPath;
-    /// <summary>着色器文件名的序号：每次更新换一个文件名，否则 mpv 认为着色器列表没变、不重新加载。</summary>
+    /// <summary>着色器文件名的序号：兼容模式下每次更新换一个文件名，否则 mpv 认为着色器列表没变、不重新加载。</summary>
     private int _vrShaderSerial;
-    /// <summary>当前的 VR 排布与视角；显示区域的宽高比变化时据此重建着色器。未开启时为 null。</summary>
+    /// <summary>当前的 VR 排布与视角；显示区域的宽高比变化时据此更新着色器参数。未开启时为 null。</summary>
     private (VRLayout Layout, VRViewState View)? _vr;
+    /// <summary>当前已加载的 VR 着色器是否使用 gpu-next 动态 uniform（零写盘、零重编译）。</summary>
+    private bool _vrDynamicLook;
+    private VRLayout? _vrActiveLayout;
+    private string? _lastVrShaderOpts;
+    private string? _lastVrShaderSource;
 
     public void SetVrFlatten(VRLayout? layout, VRViewState view)
     {
@@ -524,29 +618,71 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _vr = layout is { } wanted ? (wanted, view) : null;
         if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
         {
-            _session.TrySetProperty("hdr-compute-peak", _vr is not null || Rate > 1.5 ? "no" : "auto");
+            _session.TrySetPropertyStringAsync("hdr-compute-peak", _vr is not null || Rate > 1.5 ? "no" : "auto");
         }
         if (layout is not { } active)
         {
             if (previous is null) return;
             TryCommand("change-list", "glsl-shaders", "clr", "");
+            _session.TrySetPropertyStringAsync("glsl-shader-opts", "");
             _vrShaderPath = null;
+            _vrActiveLayout = null;
+            _vrDynamicLook = false;
+            _lastVrShaderOpts = null;
+            _lastVrShaderSource = null;
             DeleteVrShader(previous);
             // VR 期间曾覆盖 keepaspect，清除变换缓存以确保调用方随后恢复的 SetTransform 生效。
             _appliedVideoTransform = null;
             return;
         }
+        var aspect = _panel.ActualHeight > 0 ? _panel.ActualWidth / _panel.ActualHeight : 0;
+        var canDynamic = _options.Renderer == MpvRenderer.HighQuality
+            && RendererFallback is null
+            && !string.Equals(_session.TryGetText("current-vo"), "gpu", StringComparison.OrdinalIgnoreCase);
+
+        // gpu-next 动态 uniform 快路径：同排布下拖动/缩放/调窗只异步更新 uniform，零写盘、零着色器重编译。
+        if (canDynamic && _vrDynamicLook && _vrShaderPath is not null && _vrActiveLayout == active)
+        {
+            var opts = VRShader.LookShaderOpts(view, aspect);
+            _lastVrAspect = aspect;
+            if (opts == _lastVrShaderOpts) return;
+            _lastVrShaderOpts = opts;
+            if (!_session.TrySetPropertyStringAsync("glsl-shader-opts", opts))
+                _session.TrySetProperty("glsl-shader-opts", opts);
+            return;
+        }
+
+        var source = VRShader.Build(active, view, aspect, dynamicLook: canDynamic);
+        if (!canDynamic && source == _lastVrShaderSource && _vrShaderPath is not null)
+        {
+            _lastVrAspect = aspect;
+            return;
+        }
+
         var directory = Path.Combine(Path.GetTempPath(), "Vela");
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, $"vr-{Environment.ProcessId}-{_vrShaderSerial++ % 2}.glsl");
-        var aspect = _panel.ActualHeight > 0 ? _panel.ActualWidth / _panel.ActualHeight : 0;
         _lastVrAspect = aspect;
-        File.WriteAllText(path, VRShader.Build(active, view, aspect));
+        File.WriteAllText(path, source);
+        if (canDynamic)
+        {
+            // 先写入初始 uniform 参数再装载着色器，确保首帧即按目标视角渲染。
+            var opts = VRShader.LookShaderOpts(view, aspect);
+            _lastVrShaderOpts = opts;
+            _session.TrySetProperty("glsl-shader-opts", opts);
+        }
+        else
+        {
+            _lastVrShaderOpts = null;
+        }
         // 着色器按输出尺寸生成整幅画面，源的宽高比（左右排布为 2:1）不再有意义：关闭保持比例，铺满输出区域。
         _session.TrySetProperty("keepaspect", "no");
         _appliedVideoTransform = null;
         TryCommand("change-list", "glsl-shaders", "set", path);
         _vrShaderPath = path;
+        _vrActiveLayout = active;
+        _vrDynamicLook = canDynamic;
+        _lastVrShaderSource = source;
         if (previous is not null && previous != path) DeleteVrShader(previous);
     }
 
@@ -607,12 +743,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (ordinal is not { } index)
         {
             _session.TrySetProperty("sid", "no");
+            _obsSid = "no";
             HasSubtitle = false;
             return true;
         }
         // 内嵌轨先于后来 sub-add 的外挂轨编号，所以内嵌序号 + 1 即 sid。
         if (!_loaded || index < 0 || index >= CountTracks("sub", embeddedOnly: true)) return false;
-        HasSubtitle = _session.TrySetProperty("sid", Text(index + 1)) && _session.TrySetProperty("sub-visibility", "yes");
+        var sid = Text(index + 1);
+        HasSubtitle = _session.TrySetProperty("sid", sid) && _session.TrySetProperty("sub-visibility", "yes");
+        if (HasSubtitle)
+        {
+            _obsSid = sid;
+            _obsSubVis = true;
+        }
         return HasSubtitle;
     }
 
@@ -638,7 +781,10 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public void SetBrightness(double level)
     {
         // mpv 的 brightness 为 -100...100；两端各留一半余量，避免画面全黑 / 全白。
-        if (!_stopped) _session.TrySetProperty("brightness", Text((Math.Clamp(level, 0, 1) - 0.5) * 100));
+        if (_stopped) return;
+        var value = (Math.Clamp(level, 0, 1) - 0.5) * 100;
+        if (!_session.TrySetPropertyDoubleAsync("brightness", value))
+            _session.TrySetProperty("brightness", Text(value));
     }
 
     public Task<bool> CaptureFrameAsync(string path, double jpegQuality)
@@ -713,12 +859,11 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         });
     }
 
-    /// <summary>消费事件、同步交换链并刷新观察属性。</summary>
+    /// <summary>消费事件、按需同步交换链并从事件驱动缓存刷新状态（稳态播放零同步核心锁轮询）。</summary>
     private void Poll()
     {
         if (_stopped) return;
-        // 消费事件、同步交换链并刷新观察属性；慢变属性降频读取，降低与 mpv 核心线程的锁争用。
-        for (var count = 0; count < 128 && _session.NextEvent() is { } received; count++)
+        for (var count = 0; count < 512 && _session.NextEvent() is { } received; count++)
         {
             switch (received.Id)
             {
@@ -726,10 +871,18 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                     _loading = false;
                     _loaded = true;
                     _pollCounter = 0;
+                    _swapChainDirty = true;
+                    break;
+                case MpvEvent.VideoReconfig:
+                    _swapChainDirty = true;
                     break;
                 case MpvEvent.PlaybackRestart:
                     // 跳转落帧或恢复播放：立即触发一次快状态同步。
                     _pollCounter = 0;
+                    _swapChainDirty = true;
+                    break;
+                case MpvEvent.PropertyChange:
+                    ApplyObservedProperty(received);
                     break;
                 // 被新的 loadfile 替换（原因 2）不是失败；加载中收到的出错事件才属于当前文件。
                 case MpvEvent.EndFile when received.EndFileReason == MpvEvent.ReasonError:
@@ -742,7 +895,10 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                     break;
             }
         }
-        SyncSwapChain();
+        if (_attachedSwapChain == 0 || _swapChainDirty || _transformSyncTimer.IsRunning)
+        {
+            SyncSwapChain();
+        }
 
         if (_failure is not null)
         {
@@ -755,25 +911,22 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             return;
         }
 
-        var rawPos = _session.GetDouble("time-pos");
-        var cacheEnd = _session.GetDouble("demuxer-cache-time");
-        var cacheDur = _session.GetDouble("demuxer-cache-duration") ?? 0;
-        var seeking = _session.GetFlag("seeking") == true;
-        var eof = _session.GetFlag("eof-reached") == true;
-        var paused = _session.GetFlag("pause") == true;
-        var cachePaused = _session.GetFlag("paused-for-cache") == true;
+        var rawPos = _obsTimePos;
+        var cacheEnd = _obsCacheEnd;
+        var cacheDur = _obsCacheDur;
+        var seeking = _obsSeeking;
+        var eof = _obsEof;
+        var paused = _obsPaused;
+        var cachePaused = _obsCachePaused;
 
-        // 慢变元数据（时长、分辨率、字幕与解码健康检查）每秒刷新一次，避免高频率争用 mpv 锁。
+        // 慢变元数据直接由 mpv_observe_property 推送更新，零同步锁查询。
         var refreshSlow = (_pollCounter++ % (_timer.Interval == FastPollInterval ? 12 : 4)) == 0 || Duration <= 0;
-        if (refreshSlow)
-        {
-            Duration = _session.GetDouble("duration") + _offset ?? Duration;
-            Rate = _session.GetDouble("speed") ?? Rate;
-            IsMuted = _session.GetFlag("mute") ?? IsMuted;
-            VideoSize = ((int)(_session.GetDouble("dwidth") ?? 0), (int)(_session.GetDouble("dheight") ?? 0));
-            HasSubtitle = _session.TryGetText("sid") is { } sid && sid != "no" && _session.GetFlag("sub-visibility") != false;
-        }
-        NetworkThroughput = _session.GetDouble("cache-speed") is { } bytesPerSecond ? bytesPerSecond * 8 : null;
+        if (_obsDuration is { } obsDur) Duration = obsDur + _offset;
+        if (_obsSpeed is { } obsSpd) Rate = obsSpd;
+        if (_obsMute is { } obsMute) IsMuted = obsMute;
+        if (_obsDWidth != VideoSize.Width || _obsDHeight != VideoSize.Height) VideoSize = (_obsDWidth, _obsDHeight);
+        HasSubtitle = _obsSid is { } sid && sid != "no" && _obsSubVis != false;
+        NetworkThroughput = _obsCacheSpeed is { } bytesPerSecond ? bytesPerSecond * 8 : null;
 
         // 1. 跳转预缓冲门控状态机：在目标落点蓄满安全跑道后自动放行，彻底消除跳完即卡顿。
         if (IsPrebufferingSeek)
@@ -801,6 +954,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 if (rawPos is { } finalPos) CurrentTime = Math.Max(0, finalPos) + _offset;
                 if (_wantsPlay)
                 {
+                    _obsPaused = false;
                     _session.TrySetProperty("pause", "no");
                     paused = false;
                 }
@@ -883,10 +1037,68 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         // 选中了视频轨、已播放一段时间却始终没有配置好视频输出：解码器打不开该视频流。
         if (refreshSlow)
         {
-            var hasVideoTrack = _session.TryGetText("current-tracks/video/id") is not null;
-            VideoDecodeIssue = hasVideoTrack && CurrentTime - _offset > DecodeIssueGrace && !paused && _session.GetFlag("vo-configured") == false
+            VideoDecodeIssue = _obsHasVideoTrack && CurrentTime - _offset > DecodeIssueGrace && !paused && _obsVoConfigured == false
                 ? "视频解码失败，只有声音。可在「更多」中换用系统内核，或改为服务器转码"
                 : null;
+        }
+    }
+
+    private void ApplyObservedProperty(MpvEvent received)
+    {
+        var hasValue = received.PropertyFormat != MpvEvent.FormatNone;
+        switch (received.ReplyUserdata)
+        {
+            case ObsTimePos:
+                _obsTimePos = hasValue && double.IsFinite(received.DoubleValue) ? received.DoubleValue : null;
+                break;
+            case ObsDuration:
+                _obsDuration = hasValue && double.IsFinite(received.DoubleValue) ? received.DoubleValue : null;
+                break;
+            case ObsCacheTime:
+                _obsCacheEnd = hasValue && double.IsFinite(received.DoubleValue) ? received.DoubleValue : null;
+                break;
+            case ObsCacheDuration:
+                _obsCacheDur = hasValue && double.IsFinite(received.DoubleValue) ? received.DoubleValue : 0;
+                break;
+            case ObsCacheSpeed:
+                _obsCacheSpeed = hasValue && double.IsFinite(received.DoubleValue) ? received.DoubleValue : null;
+                break;
+            case ObsSeeking:
+                _obsSeeking = hasValue && received.BoolValue;
+                break;
+            case ObsEofReached:
+                _obsEof = hasValue && received.BoolValue;
+                break;
+            case ObsPause:
+                _obsPaused = hasValue && received.BoolValue;
+                break;
+            case ObsPausedForCache:
+                _obsCachePaused = hasValue && received.BoolValue;
+                break;
+            case ObsSpeed:
+                _obsSpeed = hasValue && double.IsFinite(received.DoubleValue) ? received.DoubleValue : null;
+                break;
+            case ObsMute:
+                _obsMute = hasValue ? received.BoolValue : null;
+                break;
+            case ObsDWidth:
+                _obsDWidth = hasValue && double.IsFinite(received.DoubleValue) ? (int)received.DoubleValue : 0;
+                break;
+            case ObsDHeight:
+                _obsDHeight = hasValue && double.IsFinite(received.DoubleValue) ? (int)received.DoubleValue : 0;
+                break;
+            case ObsSid:
+                _obsSid = hasValue ? received.StringValue : null;
+                break;
+            case ObsSubVisibility:
+                _obsSubVis = hasValue ? received.BoolValue : null;
+                break;
+            case ObsVoConfigured:
+                _obsVoConfigured = hasValue ? received.BoolValue : null;
+                break;
+            case ObsVideoTrackId:
+                _obsHasVideoTrack = hasValue && !string.IsNullOrEmpty(received.StringValue);
+                break;
         }
     }
 
@@ -898,8 +1110,10 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         catch (MpvException) { return; }
         if (current == _attachedSwapChain)
         {
-            // 定期核对交换链实际尺寸与面板尺寸，确保 VO 延迟重建缓冲区后及时恢复 1:1 清晰矩阵。
-            if (current != 0 && !_resizeTimer.IsRunning) ApplySwapChainTransform();
+            if (current != 0 && !_resizeTimer.IsRunning && ApplySwapChainTransform())
+            {
+                _swapChainDirty = false;
+            }
             return;
         }
         try
@@ -991,6 +1205,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         else
         {
             _transformSyncTimer.Stop();
+            if (_attachedSwapChain != 0) _swapChainDirty = false;
         }
 
         // VR 着色器里的宽高比来自显示区域；仅比例明显变化时才重建，避免同比例放大缩小反复重写着色器。

@@ -55,8 +55,6 @@ struct DownloadOptionsSheet: View {
                                 Text(stream.displayTitle ?? stream.codec?.uppercased() ?? "音轨 \(stream.index)").tag(Int?.some(stream.index))
                             }
                         }
-                    } footer: {
-                        Text("限定码率时由服务器转码，只保留所选音轨；原画下载包含全部音轨。")
                     }
                 }
                 DownloadSpaceSection(required: estimate)
@@ -159,19 +157,15 @@ struct SeasonDownloadSheet: View {
             Picker("画质", selection: $quality) {
                 ForEach(DownloadQuality.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            if quality.maxBitrate != nil, !languages(all).isEmpty {
-                Picker("音轨语言", selection: $audioLanguage) {
-                    Text("服务器默认").tag(String?.none)
-                    ForEach(languages(all), id: \.self) { code in
-                        Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(String?.some(code))
+                if quality.maxBitrate != nil, !languages(all).isEmpty {
+                    Picker("音轨语言", selection: $audioLanguage) {
+                        Text("服务器默认").tag(String?.none)
+                        ForEach(languages(all), id: \.self) { code in
+                            Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(String?.some(code))
+                        }
                     }
                 }
             }
-        } footer: {
-            if quality.maxBitrate != nil {
-                Text("限定码率时由服务器转码，只保留所选语言的音轨；没有该语言的单集使用服务器默认音轨。")
-            }
-        }
         Section {
             ForEach(all) { entry in
                 let downloaded = isDownloaded(entry)

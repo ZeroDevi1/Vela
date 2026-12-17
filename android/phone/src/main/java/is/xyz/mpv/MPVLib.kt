@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import android.view.Surface
 import androidx.annotation.Keep
+import java.util.concurrent.CopyOnWriteArrayList
 
 @Suppress("unused")
 @Keep
@@ -54,25 +55,20 @@ object MPVLib {
             level <= 30 -> Log.w(tag, message)
             else -> Log.i(tag, message)
         }
-        synchronized(logObservers) {
-            for (observer in logObservers) observer.logMessage(prefix, level, message)
-        }
+        for (observer in logObservers) observer.logMessage(prefix, level, message)
     }
 
-    private val logObservers = mutableListOf<LogObserver>()
+    // 使用 CopyOnWriteArrayList：60~120Hz time-pos 与日志回调在 mpv 事件线程热路径上完全无锁读取。
+    private val logObservers = CopyOnWriteArrayList<LogObserver>()
 
     @JvmStatic
     fun addLogObserver(o: LogObserver) {
-        synchronized(logObservers) {
-            logObservers.add(o)
-        }
+        logObservers.add(o)
     }
 
     @JvmStatic
     fun removeLogObserver(o: LogObserver) {
-        synchronized(logObservers) {
-            logObservers.remove(o)
-        }
+        logObservers.remove(o)
     }
 
     /** 接收 mpv 日志（已去掉首尾空白，仅 warn 及以上与 info）。在 mpv 事件线程回调。 */
@@ -80,62 +76,46 @@ object MPVLib {
         fun logMessage(prefix: String, level: Int, text: String)
     }
 
-    private val observers = mutableListOf<EventObserver>()
+    private val observers = CopyOnWriteArrayList<EventObserver>()
 
     @JvmStatic
     fun addObserver(o: EventObserver) {
-        synchronized(observers) {
-            observers.add(o)
-        }
+        observers.add(o)
     }
 
     @JvmStatic
     fun removeObserver(o: EventObserver) {
-        synchronized(observers) {
-            observers.remove(o)
-        }
+        observers.remove(o)
     }
 
     @JvmStatic
     fun eventProperty(property: String, value: Long) {
-        synchronized(observers) {
-            for (observer in observers) observer.eventProperty(property, value)
-        }
+        for (observer in observers) observer.eventProperty(property, value)
     }
 
     @JvmStatic
     fun eventProperty(property: String, value: Boolean) {
-        synchronized(observers) {
-            for (observer in observers) observer.eventProperty(property, value)
-        }
+        for (observer in observers) observer.eventProperty(property, value)
     }
 
     @JvmStatic
     fun eventProperty(property: String, value: Double) {
-        synchronized(observers) {
-            for (observer in observers) observer.eventProperty(property, value)
-        }
+        for (observer in observers) observer.eventProperty(property, value)
     }
 
     @JvmStatic
     fun eventProperty(property: String, value: String) {
-        synchronized(observers) {
-            for (observer in observers) observer.eventProperty(property, value)
-        }
+        for (observer in observers) observer.eventProperty(property, value)
     }
 
     @JvmStatic
     fun eventProperty(property: String) {
-        synchronized(observers) {
-            for (observer in observers) observer.eventProperty(property)
-        }
+        for (observer in observers) observer.eventProperty(property)
     }
 
     @JvmStatic
     fun event(eventId: Int) {
-        synchronized(observers) {
-            for (observer in observers) observer.event(eventId)
-        }
+        for (observer in observers) observer.event(eventId)
     }
 
     interface EventObserver {

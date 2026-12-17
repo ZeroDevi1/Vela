@@ -251,9 +251,10 @@ public sealed class ScrubPreviewer : IDisposable
             {
                 session.SetProperty(name, value);
             }
-            // 快速软解关键帧提取，减少预览帧延迟与 CPU 占用。
+            // 快速软解关键帧提取：仅解关键帧、跳环路滤波，最大化降低拖动预览延迟与 CPU 占用。
             session.TrySetProperty("vd-lavc-fast", "yes");
             session.TrySetProperty("vd-lavc-skiploopfilter", "nonkey");
+            session.TrySetProperty("vd-lavc-skipframe", "nonkey");
             session.TrySetProperty("vd-lavc-threads", "2");
             session.Command("loadfile", source.IsFile ? source.LocalPath : source.AbsoluteUri);
             if (!WaitFor(session, MpvEvent.FileLoaded, OpenTimeout, generation)) throw new InvalidOperationException("预览片源打开超时。");

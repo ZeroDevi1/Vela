@@ -157,11 +157,11 @@ internal sealed class SettingsScreen : Screen
             await new AddServerDialog(App) { XamlRoot = XamlRoot, RequestedTheme = App.Theme }.ShowAsync();
             Refresh();
         };
-        rows.Add(SettingsUi.Card("\uE710", "添加服务器", "连接新的 Jellyfin 或 Emby 服务器。", add));
+        rows.Add(SettingsUi.Card("\uE710", "添加服务器", null, add));
 
         if (_isAdmin && App.Servers.ActiveServer is { } adminServer)
         {
-            rows.Add(SettingsUi.NavCard("\uE7EF", "服务器管理", $"管理「{adminServer.DisplayName}」的系统信息、会话、计划任务与活动日志。",
+            rows.Add(SettingsUi.NavCard("\uE7EF", "服务器管理", adminServer.DisplayName,
                 () => Open(new ServerAdminScreen(adminServer.Id))));
         }
         return [.. rows];
@@ -171,28 +171,26 @@ internal sealed class SettingsScreen : Screen
     {
         var decoders = PlaybackCapabilityProbe.Decoders;
         var hdr = App.WindowHandle != 0 && PlaybackCapabilityProbe.IsHdrDisplay(Microsoft.UI.Win32Interop.GetWindowIdFromWindow(App.WindowHandle));
-        var engineSummary = MpvEngine.IsAvailable ? "libmpv 主内核可用" : "仅系统内核（缺少 libmpv）";
-        var hdrSummary = hdr ? "显示器已开启 HDR" : "显示器 SDR";
-        var hevcSummary = decoders is null ? "HEVC 检测中" : decoders.Hevc ? "HEVC 已安装" : "HEVC 未安装";
-        var av1Summary = decoders is null ? "AV1 检测中" : decoders.Av1 ? "AV1 已安装" : "AV1 未安装";
-        var audioSummary = PlaybackCapabilityProbe.MaxAudioChannels is { } ch ? $"音频输出 {ch} 声道" : "音频输出默认";
+        var engineSummary = MpvEngine.IsAvailable ? "mpv 可用" : "仅系统内核";
+        var hdrSummary = hdr ? "HDR" : "SDR";
+        var audioSummary = PlaybackCapabilityProbe.MaxAudioChannels is { } ch ? $"{ch} 声道" : "默认音频";
 
         return
         [
-            SettingsUi.Section("\uE7F4", "本机播放能力（只读）", $"{engineSummary} · {hdrSummary} · {hevcSummary} · {av1Summary} · {audioSummary}",
-                SettingsUi.Row(null, "mpv 内核", MpvEngine.IsAvailable ? "可用：直放常见容器与内嵌字幕，高质量渲染器支持 HDR / 杜比视界映射。" : "缺少 libmpv-2.dll，仅可使用系统内核。", null),
-                SettingsUi.Row(null, "显示器 HDR", hdr ? "已开启：mpv 高质量渲染器自动输出 HDR 信号。" : "未开启：HDR 片源由 libplacebo 动态色调映射为 SDR。", null),
-                SettingsUi.Row(null, "系统 HEVC 解码器", decoders is null ? "检测中…" : decoders.Hevc ? "已安装：系统内核可直接解码 HEVC。" : "未安装：系统内核播放 HEVC 将由服务器转码。", null),
-                SettingsUi.Row(null, "系统 AV1 解码器", decoders is null ? "检测中…" : decoders.Av1 ? "已安装：系统内核可直接解码 AV1。" : "未安装：系统内核播放 AV1 将由服务器转码。", null),
+            SettingsUi.Section("\uE7F4", "本机播放能力", $"{engineSummary} · {hdrSummary} · {audioSummary}",
+                SettingsUi.Row(null, "mpv 内核", MpvEngine.IsAvailable ? "可用" : "缺少 libmpv-2.dll", null),
+                SettingsUi.Row(null, "GPU / CPU 解码能力", PlaybackCapabilityProbe.HardwareDecodeSummary(), null),
+                SettingsUi.Row(null, "显示器 HDR", hdr ? "已开启" : "SDR", null),
+                SettingsUi.Row(null, "系统 HEVC / AV1 解码器", decoders is null ? "检测中…" : $"HEVC {(decoders.Hevc ? "已安装" : "未安装")} · AV1 {(decoders.Av1 ? "已安装" : "未安装")}", null),
                 SettingsUi.Row(null, "默认音频端点", PlaybackCapabilityProbe.AudioEndpointSummary(), null)),
             // 按 specs/ia-and-settings.md §2.3 固定顺序排列 7 个子入口：
-            SettingsUi.NavCard("\uE768", "播放设置", "播放内核、续播、自动跳过片头、预缓冲与预加载下一集。", () => Open(new PlaybackSettingsScreen())),
-            SettingsUi.NavCard("\uE714", "视频设置", "硬/软解、mpv 渲染器、HDR 输出与截图格式。", () => Open(new VideoSettingsScreen())),
-            SettingsUi.NavCard("\uE8D6", "音频设置", "音轨记忆、首选语言、杜比全景声与音频直通。", () => Open(new AudioSettingsScreen())),
-            SettingsUi.NavCard("\uED1E", "字幕设置", "字幕记忆、首选语言、字号与底部距离。", () => Open(new SubtitleSettingsScreen())),
-            SettingsUi.NavCard("\uE962", "键鼠与触控手势", "鼠标点击动作、方向键长按倍速、数字键倍速与触屏手势。", () => Open(new InputSettingsScreen())),
-            SettingsUi.NavCard("\uE771", "界面偏好", "控制栏自动隐藏、进度预览、独立亮度、OSD 与自定义按钮。", () => Open(new InterfaceSettingsScreen())),
-            SettingsUi.NavCard("\uE8A9", "媒体库配置", "首页展台、继续观看、版本合并、海报角标与详情页分区。", () => Open(new LibrarySettingsScreen()))
+            SettingsUi.NavCard("\uE768", "播放设置", null, () => Open(new PlaybackSettingsScreen())),
+            SettingsUi.NavCard("\uE714", "视频设置", null, () => Open(new VideoSettingsScreen())),
+            SettingsUi.NavCard("\uE8D6", "音频设置", null, () => Open(new AudioSettingsScreen())),
+            SettingsUi.NavCard("\uED1E", "字幕设置", null, () => Open(new SubtitleSettingsScreen())),
+            SettingsUi.NavCard("\uE962", "键鼠与触控手势", null, () => Open(new InputSettingsScreen())),
+            SettingsUi.NavCard("\uE771", "界面偏好", null, () => Open(new InterfaceSettingsScreen())),
+            SettingsUi.NavCard("\uE8A9", "媒体库配置", null, () => Open(new LibrarySettingsScreen()))
         ];
     }
 
@@ -201,22 +199,22 @@ internal sealed class SettingsScreen : Screen
         var activeSeerr = App.Seerr.Connection(App.Servers.ActiveServer?.Id);
         return
         [
-            ConnectionCard("\uE774", "TMDB", "发现页、获奖作品与目录详情。",
+            ConnectionCard("\uE774", "TMDB", null,
                 App.Catalog.IsConfigured ? "已配置" : "未配置", App.Catalog.IsConfigured,
                 async () => { if (XamlRoot is not null && await ConnectionDialogs.EditTmdbAsync(App, XamlRoot)) Refresh(); }),
-            ConnectionCard("\uE8A4", "MoviePilot", App.Subscriptions.IsConnected ? App.Subscriptions.Url : "订阅与订阅日历（未连接时显示 Bangumi）。",
+            ConnectionCard("\uE8A4", "MoviePilot", App.Subscriptions.IsConnected ? App.Subscriptions.Url : null,
                 App.Subscriptions.IsConnected ? "已连接" : "未连接", App.Subscriptions.IsConnected,
                 () => { Open(new MoviePilotSettingsScreen()); return Task.CompletedTask; }),
-            ConnectionCard("\uE724", "Seerr", activeSeerr is not null ? activeSeerr.Url : "按媒体服务器单独连接，提交求片请求。",
+            ConnectionCard("\uE724", "Seerr", activeSeerr?.Url,
                 activeSeerr is not null ? "已连接" : "未连接", activeSeerr is not null,
                 () => { Open(new SeerrSettingsScreen()); return Task.CompletedTask; }),
-            ConnectionCard("\uE895", "Trakt", "播放时自动同步观看进度与记录。",
+            ConnectionCard("\uE895", "Trakt", null,
                 App.Trakt.IsConnected ? "已连接" : "未连接", App.Trakt.IsConnected,
                 () => { Open(new TraktSettingsScreen()); return Task.CompletedTask; })
         ];
     }
 
-    private static Border ConnectionCard(string glyph, string title, string description, string status, bool connected, Func<Task> open)
+    private static Border ConnectionCard(string glyph, string title, string? description, string status, bool connected, Func<Task> open)
     {
         var badge = new Border
         {
@@ -276,7 +274,7 @@ internal sealed class SettingsScreen : Screen
         return
         [
             SettingsUi.NavCard("\uE896", "离线下载", downloadSubtitle, () => Open(new DownloadsScreen())),
-            SettingsUi.Card("\uE701", "仅 Wi-Fi / 非计费网络下载", "处于计费网络或移动热点时自动暂停下载，切回非计费网络后恢复。",
+            SettingsUi.Card("\uE701", "仅非计费网络下载", null,
                 SettingsUi.Toggle(App.WifiOnlyDownloads, value => App.WifiOnlyDownloads = value, "仅非计费网络下载")),
             SettingsUi.Card("\uEB9F", "图片缓存", usageText, cacheControls)
         ];
@@ -287,14 +285,14 @@ internal sealed class SettingsScreen : Screen
         var timeoutOptions = AppModel.TimeoutOptions.Select(seconds => (seconds, $"{seconds} 秒")).ToList();
         return
         [
-            SettingsUi.Card("\uE790", "外观主题", "播放器窗口恒为深色，保证观影对比度。", SettingsUi.Choice(
+            SettingsUi.Card("\uE790", "外观主题", null, SettingsUi.Choice(
                 [(ElementTheme.Default, "跟随系统"), (ElementTheme.Light, "浅色"), (ElementTheme.Dark, "深色")],
                 App.Theme, value => App.Theme = value, "外观主题")),
-            SettingsUi.Card("\uE771", "跟随 Windows 系统强调色", "关闭时使用 Vela 品牌蓝（#1565C0 / #64B5F6），开启后跟随 Windows 个性化颜色。",
+            SettingsUi.Card("\uE771", "跟随系统强调色", null,
                 SettingsUi.Toggle(App.FollowSystemAccent, value => App.FollowSystemAccent = value, "跟随系统强调色")),
-            SettingsUi.Card("\uE823", "网络请求超时", "覆盖弱网或网盘挂载盘慢响应场景，默认 30 秒。",
+            SettingsUi.Card("\uE823", "网络请求超时", null,
                 SettingsUi.Choice(timeoutOptions, App.RequestTimeoutSeconds, value => App.RequestTimeoutSeconds = value, "网络请求超时")),
-            SettingsUi.Card("\uF2B7", "应用语言", "当前为简体中文（zh-CN），后续随资源包扩展多语言支持。", null)
+            SettingsUi.Card("\uF2B7", "应用语言", "简体中文", null)
         ];
     }
 
@@ -308,9 +306,9 @@ internal sealed class SettingsScreen : Screen
             Refresh();
         };
         var desc = unlocked > 0
-            ? $"当前有 {unlocked} 台私密服务器在内存中已解锁；锁定后需重新通过 Windows Hello 或账户密码验证。"
-            : "私密服务器仅在进程内存解锁，窗口失活自动遮挡，且永不参与跨服聚合。";
-        return [SettingsUi.Card("\uE72E", "私密服务器锁定", desc, lockButton)];
+            ? $"已解锁 {unlocked} 台，锁定后需重新验证"
+            : "已全部锁定";
+        return [SettingsUi.Card("\uE72E", "私密服务器", desc, lockButton)];
     }
 
     private UIElement[] BuildAboutRows()

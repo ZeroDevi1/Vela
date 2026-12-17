@@ -329,7 +329,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         } else if position.isNumeric {
             currentTime = position.seconds
         }
-        updateBufferedMetrics(from: item, at: position.isNumeric ? position : time)
+        updateBufferedMetrics(from: item, at: position.isNumeric ? position : time, force: true)
         if status == .ended, duration <= 0 || currentTime < duration - 0.5 {
             status = .paused
         }
@@ -461,14 +461,27 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         player.currentItem?.cancelPendingSeeks()
     }
 
-    private func updateBufferedMetrics(from item: AVPlayerItem, at time: CMTime) {
+    private func updateBufferedMetrics(from item: AVPlayerItem, at time: CMTime, force: Bool = false) {
+        let now = CACurrentMediaTime()
+        if !force, now - lastBufferMetricsUpdateAt < 0.25 { return }
+        lastBufferMetricsUpdateAt = now
         let ranges = Self.mergedBufferedRanges(in: item)
-        if bufferedRanges != ranges { bufferedRanges = ranges }
+        if !Self.rangesApproximatelyEqual(bufferedRanges, ranges) { bufferedRanges = ranges }
         if let end = Self.bufferEnd(in: ranges, at: time.seconds), end.isFinite {
             if abs(bufferedTime - end) >= 0.1 { bufferedTime = end }
         } else if time.isNumeric, time.seconds.isFinite {
             if abs(bufferedTime - time.seconds) >= 0.1 { bufferedTime = time.seconds }
         }
+    }
+
+    private static func rangesApproximatelyEqual(_ lhs: [ClosedRange<TimeInterval>], _ rhs: [ClosedRange<TimeInterval>]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if abs(a.lowerBound - b.lowerBound) >= 0.15 || abs(a.upperBound - b.upperBound) >= 0.15 {
+                return false
+            }
+        }
+        return true
     }
 
     private static func mergedBufferedRanges(in item: AVPlayerItem) -> [ClosedRange<TimeInterval>] {
@@ -634,17 +647,25 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                       self.pendingSeekPosition == nil || self.isPrebufferingSeek else { return }
                 let seconds = time.seconds
                 guard seconds.isFinite else { return }
-                if self.currentTime != seconds { self.currentTime = seconds }
-                // 拖动或 HLS 切换后可能存在不连续的缓冲，同时上报完整缓冲区间与连续终点。
+                if abs(self.currentTime - seconds) >= 0.05 { self.currentTime = seconds }
+                // 与 loadedTimeRanges KVO 共用 0.25s 节流，避免两路重复转换并排序 loadedTimeRanges。
                 self.updateBufferedMetrics(from: item, at: time)
                 self.throughputTick += 1
                 if self.throughputTick % 4 == 0 {
                     if let proxyThroughput = self.resourceLoader?.measuredThroughputBps, proxyThroughput > 0 {
-                        if self.networkThroughput != proxyThroughput { self.networkThroughput = proxyThroughput }
+                        if let prev = self.networkThroughput {
+                            if abs(prev - proxyThroughput) >= max(prev * 0.05, 100_000) { self.networkThroughput = proxyThroughput }
+                        } else {
+                            self.networkThroughput = proxyThroughput
+                        }
                     } else if self.throughputTick % 8 == 0,
                               let observed = item.accessLog()?.events.last?.observedBitrate,
-                              observed > 0, self.networkThroughput != observed {
-                        self.networkThroughput = observed
+                              observed > 0 {
+                        if let prev = self.networkThroughput {
+                            if abs(prev - observed) >= max(prev * 0.05, 100_000) { self.networkThroughput = observed }
+                        } else {
+                            self.networkThroughput = observed
+                        }
                     }
                 }
                 if self.status == .playing && self.pendingSeekPosition == nil && player.timeControlStatus == .playing {
@@ -682,9 +703,6 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
             Task { @MainActor in
                 guard let self, self.player.currentItem === item,
                       item.status == .readyToPlay else { return }
-                let now = CACurrentMediaTime()
-                guard now - self.lastBufferMetricsUpdateAt >= 0.25 else { return }
-                self.lastBufferMetricsUpdateAt = now
                 let time = self.player.currentTime()
                 guard time.isNumeric else { return }
                 self.updateBufferedMetrics(from: item, at: time)

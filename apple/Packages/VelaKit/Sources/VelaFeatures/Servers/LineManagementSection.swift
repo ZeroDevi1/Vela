@@ -42,10 +42,6 @@ struct LineManagementSection: View {
             Button("添加线路", systemImage: "plus") { isAdding = true }
         } header: {
             Text("线路")
-        } footer: {
-            Text(server.autoRouteEnabled
-                 ? "已开启自动切换：Wi-Fi / 有线网络下优先局域网线路，蜂窝网络下使用公网线路；当前线路连接失败时自动换用其他可达线路。手动选择的线路会在下次网络变化时重新评估。"
-                 : "自动切换已关闭，始终使用所选线路。")
         }
         .sheet(isPresented: $isAdding) {
             AddLineSheet(server: server)
@@ -149,8 +145,6 @@ private struct AddLineSheet: View {
                         #endif
                         .autocorrectionDisabled()
                     TextField("名称（可选）", text: $name)
-                } footer: {
-                    Text("未写协议时自动尝试 https / http；Emby 自动补全 /emby。会核对是否为同一台服务器。")
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)

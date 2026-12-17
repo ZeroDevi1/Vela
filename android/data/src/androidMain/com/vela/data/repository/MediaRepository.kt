@@ -2357,7 +2357,8 @@ class MediaRepository(private val context: Context) {
             val deviceProfile = PlaybackDeviceProfileFactory.create(
                 maxStreamingBitrate = maxStreamingBitrate?.toLong(),
                 audioTranscodeMode = audioTranscodeMode,
-                maxVideoWidth = maxVideoWidth
+                maxVideoWidth = maxVideoWidth,
+                capabilities = DeviceDecodeCapabilityProbe.probe(context)
             )
             // POST 携带 DeviceProfile，是字幕交付方式与直播放能力的唯一事实源；GET 仅用于旧服务端回退。
             val playbackInfoRequest = PlaybackInfoRequest(

@@ -10,19 +10,23 @@ import com.vela.data.model.TranscodingProfile
 
 internal object PlaybackDeviceProfileFactory {
     private const val DIRECT_PLAY_VIDEO_CONTAINERS = "mp4,mkv,webm,ts,m2ts,mov,avi,wmv,asf,ogv,rmvb"
-    private const val DIRECT_PLAY_VIDEO_CODECS = "h264,hevc,vp9,av1,vc1,wmv3,mpeg4,mpeg2video,mpeg1video,vp8,mjpeg,theora,flv1,prores"
     private const val DIRECT_PLAY_AUDIO_CODECS = "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac,wma,wmav2,wmapro,dca"
 
     /**
-     * 按本 profile 的 DirectPlayProfile 判断源文件能否直放（与服务端直放判定同口径：容器 + 音视频编码）。
+     * 按本机实测解码能力判断源文件能否直放（与服务端直放判定同口径：容器 + 音视频编码 + 单编码分辨率上限）。
      * 服务端的 VideoCodecNotSupported 可能来自"转码时能否复制视频流"的评估，不代表直放不支持，
      * 因此码率超限回退直放前用本地口径复核。[container] 可为逗号列表（如 Jellyfin 的 "mov,mp4,m4a"）。
      */
-    fun supportsVideoDirectPlay(container: String?, videoCodec: String?, audioCodec: String?): Boolean {
+    fun supportsVideoDirectPlay(
+        container: String?,
+        videoCodec: String?,
+        audioCodec: String?,
+        videoWidth: Int? = null,
+        capabilities: DeviceDecodeCapabilities = DeviceDecodeCapabilityProbe.current()
+    ): Boolean {
         val containers = tokens(container)
         if (containers.isEmpty() || containers.none { it in tokens(DIRECT_PLAY_VIDEO_CONTAINERS) }) return false
-        val video = videoCodec?.trim()?.lowercase()
-        if (video.isNullOrEmpty() || video !in tokens(DIRECT_PLAY_VIDEO_CODECS)) return false
+        if (!capabilities.supportsDirectPlay(videoCodec = videoCodec, videoWidth = videoWidth)) return false
         val audio = audioCodec?.trim()?.lowercase()
         return audio.isNullOrEmpty() || audio in tokens(DIRECT_PLAY_AUDIO_CODECS)
     }
@@ -32,17 +36,25 @@ internal object PlaybackDeviceProfileFactory {
     }
 
     /**
-     * @param maxVideoWidth 视频宽度上限；非 null 时声明 `Width ≤ 上限` 的必需条件，超过的片源由服务器缩放重编码。
-     * 用于本机解码器打不开的超高分辨率片源（如 8192 宽的 8K VR）的「服务器转码为 4K」。
+     * 根据本机 CPU/GPU 实测解码能力动态生成发给服务器的 DeviceProfile：
+     * - DirectPlayProfiles 的视频编码清单不再写死白名单，而是由 [capabilities] 动态生成；
+     * - 每个带有硬件或软件宽度上限的编码会写入按 Codec 生效的 `CodecProfile`（`Width ≤ 上限`），超限流自动交由服务器转码；
+     * - @param maxVideoWidth 全局视频宽度上限；非 null 时额外声明全局 `Width ≤ 上限`（如 8K VR 的「服务器转码为 4K」）。
      */
     fun create(
         maxStreamingBitrate: Long? = null,
         audioTranscodeMode: AudioTranscodeMode = AudioTranscodeMode.AUTO,
-        maxVideoWidth: Int? = null
+        maxVideoWidth: Int? = null,
+        capabilities: DeviceDecodeCapabilities = DeviceDecodeCapabilityProbe.current()
     ): DeviceProfile {
         val bitrate = maxStreamingBitrate?.takeIf { it > 0L }
         val maxAudioChannels = audioTranscodeMode.maxAudioChannels
         val videoTranscodeAudioCodecs = videoTranscodeAudioCodecs(audioTranscodeMode)
+        val directPlayVideoCodecs = capabilities.videoCodecs
+            .joinToString(",") { it.codec }
+            .ifBlank { "h264" }
+        val mp4TranscodeVideoCodec = if (capabilities.supportsHardwareHevc()) "hevc,h264" else "h264"
+        val codecProfiles = buildCodecProfiles(capabilities, maxVideoWidth)
 
         return DeviceProfile(
             name = "Vela Android",
@@ -53,7 +65,7 @@ internal object PlaybackDeviceProfileFactory {
                 DirectPlayProfile(
                     type = "Video",
                     container = DIRECT_PLAY_VIDEO_CONTAINERS,
-                    videoCodec = DIRECT_PLAY_VIDEO_CODECS,
+                    videoCodec = directPlayVideoCodecs,
                     audioCodec = DIRECT_PLAY_AUDIO_CODECS
                 ),
                 DirectPlayProfile(
@@ -78,7 +90,7 @@ internal object PlaybackDeviceProfileFactory {
                     context = "Streaming",
                     protocol = "hls",
                     container = "mp4",
-                    videoCodec = "h264",
+                    videoCodec = mp4TranscodeVideoCodec,
                     audioCodec = videoTranscodeAudioCodecs,
                     enableSubtitlesInManifest = true,
                     maxAudioChannels = maxAudioChannels
@@ -93,17 +105,40 @@ internal object PlaybackDeviceProfileFactory {
                 )
             ),
             subtitleProfiles = subtitleProfiles(),
-            codecProfiles = maxVideoWidth?.takeIf { it > 0 }?.let { width ->
-                listOf(
+            codecProfiles = codecProfiles.takeIf { it.isNotEmpty() }
+        )
+    }
+
+    private fun buildCodecProfiles(
+        capabilities: DeviceDecodeCapabilities,
+        globalMaxVideoWidth: Int?
+    ): List<CodecProfile> {
+        val globalWidth = globalMaxVideoWidth?.takeIf { it > 0 }
+        return buildList {
+            if (globalWidth != null) {
+                add(
                     CodecProfile(
                         type = "Video",
                         conditions = listOf(
-                            ProfileCondition(condition = "LessThanEqual", property = "Width", value = width.toString())
+                            ProfileCondition(condition = "LessThanEqual", property = "Width", value = globalWidth.toString())
                         )
                     )
                 )
             }
-        )
+            for (codecCap in capabilities.videoCodecs) {
+                val limit = codecCap.maxWidth?.takeIf { it > 0 } ?: continue
+                if (globalWidth != null && globalWidth <= limit) continue
+                add(
+                    CodecProfile(
+                        type = "Video",
+                        codec = codecCap.codec,
+                        conditions = listOf(
+                            ProfileCondition(condition = "LessThanEqual", property = "Width", value = limit.toString())
+                        )
+                    )
+                )
+            }
+        }
     }
 
     private fun videoTranscodeAudioCodecs(audioTranscodeMode: AudioTranscodeMode): String {

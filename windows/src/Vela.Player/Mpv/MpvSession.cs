@@ -13,13 +13,29 @@ internal sealed class MpvException(int errorCode, string operation) : InvalidOpe
 /// <summary>mpv 事件的必要字段（编号见 libmpv <c>client.h</c> 的 <c>mpv_event_id</c>）。</summary>
 /// <param name="EndFileReason"><see cref="EndFile"/> 事件的结束原因：0 播完、2 被停止或替换、3 退出、4 出错、5 重定向。</param>
 /// <param name="Error"><see cref="EndFile"/> 且原因为出错时的 mpv 错误码（负数）。</param>
-internal readonly record struct MpvEvent(int Id, int EndFileReason, int Error)
+internal readonly record struct MpvEvent(
+    int Id,
+    int EndFileReason,
+    int Error,
+    ulong ReplyUserdata = 0,
+    int PropertyFormat = 0,
+    double DoubleValue = 0,
+    bool BoolValue = false,
+    string? StringValue = null)
 {
     public const int EndFile = 7;
     public const int FileLoaded = 8;
+    public const int VideoReconfig = 17;
     public const int Seek = 20;
     public const int PlaybackRestart = 21;
+    public const int PropertyChange = 22;
     public const int ReasonError = 4;
+
+    public const int FormatNone = 0;
+    public const int FormatString = 1;
+    public const int FormatFlag = 3;
+    public const int FormatInt64 = 4;
+    public const int FormatDouble = 5;
 }
 
 /// <summary>客户端 libmpv 会话；调用方串行访问，并在销毁前从 XAML 面板解绑。</summary>
@@ -31,27 +47,58 @@ internal sealed class MpvSession : IDisposable
     /// <summary>创建 D3D11 composition 会话；缺 DLL、选项不支持或初始化失败时抛异常。</summary>
     /// <param name="renderingOptions">可选的可信渲染配置；仅允许固定色彩输出选项，null 沿用默认配置。</param>
     /// <param name="localFilesOnly">离线会话禁用外部引用、自动伴随文件及 FFmpeg 网络协议；调用方仍须只传已校验的本地绝对路径。</param>
-    /// <param name="lightweight">轻量模式（如进度条关键帧预览）：关闭异步解码队列与大缓存，显著降低常驻内存。</param>
-    public MpvSession(IReadOnlyDictionary<string, string>? renderingOptions = null, bool localFilesOnly = false, bool lightweight = false)
+    /// <param name="lightweight">轻量模式（如进度条关键帧预览）：关闭异步解码队列、音频与高阶着色器，显著降低延迟与常驻内存。</param>
+    /// <param name="hwdecCodecs">可选 GPU 实测硬解编码列表；null 时回退 <c>all</c>。</param>
+    public MpvSession(
+        IReadOnlyDictionary<string, string>? renderingOptions = null,
+        bool localFilesOnly = false,
+        bool lightweight = false,
+        string? hwdecCodecs = null)
     {
         _handle = Native.Create();
         if (_handle == 0) throw new InvalidOperationException("mpv_create 返回空句柄。");
         try
         {
-            // 禁用用户配置和脚本，避免机器上的播放器偏好覆盖应用设置。
+            // 禁用用户配置、内置脚本、OSD 与终端/键鼠输入子系统，消除无关初始化与逐帧开销（画面效果完全不变）。
             foreach (var option in new Dictionary<string, string>
             {
                 ["config"] = "no", ["load-scripts"] = "no", ["ytdl"] = "no",
                 ["vo"] = "gpu", ["gpu-api"] = "d3d11", ["gpu-context"] = "d3d11",
-                ["d3d11-output-mode"] = "composition", ["d3d11-composition-size"] = "640x360",
+                ["d3d11-output-mode"] = "composition", ["d3d11-composition-size"] = lightweight ? "480x270" : "640x360",
                 ["hwdec"] = "d3d11va,auto-safe", ["keep-open"] = "yes", ["idle"] = "yes",
                 // 沿用源字幕缩放默认值；已保存的用户样式在加载时覆盖，不套用 Android 横竖屏补偿。
                 ["sub-scale"] = "1.5"
             })
                 Check(Native.SetOption(_handle, option.Key, option.Value), option.Key);
 
+            // 关闭无界面需求的内置组件与日志格式化，减少 libmpv 内部锁与字符串开销。
+            TrySetOption("terminal", "no");
+            TrySetOption("msg-level", "all=no");
+            TrySetOption("osc", "no");
+            TrySetOption("osd-bar", "no");
+            TrySetOption("osd-level", "0");
+            TrySetOption("audio-display", "no");
+            TrySetOption("input-default-bindings", "no");
+            TrySetOption("input-vo-keyboard", "no");
+            TrySetOption("input-cursor", "no");
+            TrySetOption("load-auto-profiles", "no");
+            TrySetOption("load-stats-overlay", "no");
+            TrySetOption("load-console", "no");
+            TrySetOption("load-commands", "no");
+            TrySetOption("load-select", "no");
+            TrySetOption("load-positioning", "no");
+            TrySetOption("d3d11-warp", "no");
+
             if (lightweight)
             {
+                // 预览会话只抓关键帧缩略图：跳过音频、字幕与非关键帧解码，关闭多余中间纹理与高阶滤镜。
+                TrySetOption("ao", "null");
+                TrySetOption("audio", "no");
+                TrySetOption("sub", "no");
+                TrySetOption("gpu-dumb-mode", "yes");
+                TrySetOption("vd-lavc-skipframe", "nonkey");
+                TrySetOption("demuxer-lavf-probesize", "262144");
+                TrySetOption("demuxer-lavf-analyzeduration", "1");
                 TrySetOption("vd-queue-enable", "no");
                 TrySetOption("ad-queue-enable", "no");
                 TrySetOption("cache", "no");
@@ -63,7 +110,7 @@ internal sealed class MpvSession : IDisposable
             {
                 // 零拷贝 D3D11VA + 节制内存上限的异步解码队列 + 三重缓冲交换链，平衡高刷/4K 流畅度与长时间播放内存占用。
                 // 所有增强选项均走 TrySetOption，旧版 libmpv 不支持时静默忽略，不阻塞初始化。
-                TrySetOption("hwdec-codecs", "all");
+                TrySetOption("hwdec-codecs", string.IsNullOrWhiteSpace(hwdecCodecs) ? "all" : hwdecCodecs);
                 TrySetOption("hwdec-extra-frames", "8");
                 TrySetOption("hwdec-software-fallback", "3");
                 TrySetOption("vd-lavc-dr", "yes");
@@ -79,6 +126,7 @@ internal sealed class MpvSession : IDisposable
                 // D3D11 Composition 三重缓冲与高速缩放着色器：消除高刷屏与 4K HDR 管线气泡。
                 TrySetOption("swapchain-depth", "3");
                 TrySetOption("allow-delayed-peak-detect", "yes");
+                TrySetOption("framedrop", "vo");
                 TrySetOption("cscale", "bilinear");
                 TrySetOption("dscale", "mitchell");
                 TrySetOption("video-sync", "audio");
@@ -240,34 +288,59 @@ internal sealed class MpvSession : IDisposable
     public bool TrySetPropertyDoubleAsync(string name, double value)
     {
         if (_handle == 0 || !double.IsFinite(value)) return false;
-        return Native.SetPropertyDoubleAsync(_handle, 0, name, 5, ref value) >= 0;
+        return Native.SetPropertyDoubleAsync(_handle, 0, name, MpvEvent.FormatDouble, ref value) >= 0;
     }
+
+    /// <summary>异步设置布尔属性（<c>mpv_set_property_async</c>）：零字符串分配、不阻塞 UI 线程。</summary>
+    public bool TrySetPropertyFlagAsync(string name, bool value)
+    {
+        if (_handle == 0) return false;
+        var flag = value ? 1 : 0;
+        return Native.SetPropertyFlagAsync(_handle, 0, name, MpvEvent.FormatFlag, ref flag) >= 0;
+    }
+
+    /// <summary>异步设置字符串属性（<c>mpv_set_property_async</c>）：libmpv 立即拷贝字符串后返回，不等待核心锁（用于 VR 动态 uniform 等）。</summary>
+    public bool TrySetPropertyStringAsync(string name, string value)
+    {
+        if (_handle == 0) return false;
+        var utf8 = Marshal.StringToCoTaskMemUTF8(value);
+        try
+        {
+            var pointer = utf8;
+            return Native.SetPropertyStringAsync(_handle, 0, name, MpvEvent.FormatString, ref pointer) >= 0;
+        }
+        finally { Marshal.FreeCoTaskMem(utf8); }
+    }
+
+    /// <summary>注册属性变更推送（<c>mpv_observe_property</c>），通过事件队列零锁读取状态，替代高频同步轮询。</summary>
+    public bool ObserveProperty(ulong replyUserdata, string name, int format) =>
+        _handle != 0 && Native.ObserveProperty(_handle, replyUserdata, name, format) >= 0;
 
     /// <summary>读取数值属性；属性当前不可用（媒体未加载、无视频等）或读取失败时为 null。</summary>
     public double? GetDouble(string name)
     {
         if (_handle == 0) return null;
-        return Native.GetDouble(_handle, name, 5, out var value) >= 0 && double.IsFinite(value) ? value : null;
+        return Native.GetDouble(_handle, name, MpvEvent.FormatDouble, out var value) >= 0 && double.IsFinite(value) ? value : null;
     }
 
-    /// <summary>读取开关属性；不可用时为 null。</summary>
+    /// <summary>读取开关属性（走原生 <c>MPV_FORMAT_FLAG</c>，零字符串分配）；不可用时为 null。</summary>
     public bool? GetFlag(string name)
     {
-        if (_handle == 0 || Native.GetString(_handle, name, 1, out var pointer) < 0) return null;
-        try { return Marshal.PtrToStringUTF8(pointer) == "yes"; }
-        finally { Native.Free(pointer); }
+        if (_handle == 0) return null;
+        return Native.GetFlag(_handle, name, MpvEvent.FormatFlag, out var value) >= 0 ? value != 0 : null;
     }
 
     /// <summary>读取文本属性；不可用或读取失败时为 null（不抛出，供轮询使用）。</summary>
     public string? TryGetText(string name)
     {
-        if (_handle == 0 || Native.GetString(_handle, name, 1, out var pointer) < 0) return null;
+        if (_handle == 0 || Native.GetString(_handle, name, MpvEvent.FormatString, out var pointer) < 0) return null;
         try { return Marshal.PtrToStringUTF8(pointer); }
         finally { Native.Free(pointer); }
     }
 
     /// <summary>
     /// 非阻塞取下一个事件，不把媒体错误转成异常（由调用方按 <see cref="MpvEvent.Error"/> 决定状态）。
+    /// 支持解析 <see cref="MpvEvent.PropertyChange"/>，供事件驱动状态机直接消费。
     /// </summary>
     /// <returns>队列为空时为 null。</returns>
     public MpvEvent? NextEvent()
@@ -276,10 +349,34 @@ internal sealed class MpvSession : IDisposable
         var pointer = Native.WaitEvent(_handle, 0);
         var id = Marshal.ReadInt32(pointer);
         if (id == 0) return null;
-        if (id != MpvEvent.EndFile) return new MpvEvent(id, 0, 0);
-        // x64 上 mpv_event.data 位于偏移 16；mpv_event_end_file 依次为 reason、error。
-        var data = Marshal.ReadIntPtr(pointer, 16);
-        return data == 0 ? new MpvEvent(id, 0, 0) : new MpvEvent(id, Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+        if (id == MpvEvent.EndFile)
+        {
+            // x64 上 mpv_event.data 位于偏移 16；mpv_event_end_file 依次为 reason、error。
+            var data = Marshal.ReadIntPtr(pointer, 16);
+            return data == 0 ? new MpvEvent(id, 0, 0) : new MpvEvent(id, Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4));
+        }
+        if (id == MpvEvent.PropertyChange)
+        {
+            // x64 上 mpv_event.reply_userdata 位于偏移 8，data 位于偏移 16；
+            // mpv_event_property 依次为 name(0)、format(8)、data(16)。
+            var userdata = (ulong)Marshal.ReadInt64(pointer, 8);
+            var prop = Marshal.ReadIntPtr(pointer, 16);
+            if (prop == 0) return new MpvEvent(id, 0, 0, userdata, MpvEvent.FormatNone);
+            var format = Marshal.ReadInt32(prop, 8);
+            var propData = Marshal.ReadIntPtr(prop, 16);
+            if (propData == 0 || format == MpvEvent.FormatNone)
+                return new MpvEvent(id, 0, 0, userdata, MpvEvent.FormatNone);
+            return format switch
+            {
+                MpvEvent.FormatDouble => new MpvEvent(id, 0, 0, userdata, format, DoubleValue: BitConverter.Int64BitsToDouble(Marshal.ReadInt64(propData))),
+                MpvEvent.FormatFlag => new MpvEvent(id, 0, 0, userdata, format, BoolValue: Marshal.ReadInt32(propData) != 0),
+                MpvEvent.FormatInt64 => new MpvEvent(id, 0, 0, userdata, format, DoubleValue: Marshal.ReadInt64(propData)),
+                MpvEvent.FormatString => new MpvEvent(id, 0, 0, userdata, format,
+                    StringValue: Marshal.ReadIntPtr(propData) is var str && str != 0 ? Marshal.PtrToStringUTF8(str) : null),
+                _ => new MpvEvent(id, 0, 0, userdata, MpvEvent.FormatNone)
+            };
+        }
+        return new MpvEvent(id, 0, 0);
     }
 
     /// <summary>记录编码、解码路径和引擎输出参数；不将其推断为显示器/音响实际输出。</summary>
@@ -487,6 +584,18 @@ internal sealed class MpvSession : IDisposable
         /// <summary>异步更新浮点属性；libmpv 立即拷贝值并返回，避免阻塞 UI 线程。</summary>
         [DllImport(Library, EntryPoint = "mpv_set_property_async", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int SetPropertyDoubleAsync(nint handle, ulong replyUserdata, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, ref double data);
+        /// <summary>异步更新布尔属性（MPV_FORMAT_FLAG=3）。</summary>
+        [DllImport(Library, EntryPoint = "mpv_set_property_async", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int SetPropertyFlagAsync(nint handle, ulong replyUserdata, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, ref int data);
+        /// <summary>异步更新字符串属性（MPV_FORMAT_STRING=1）；libmpv 立即拷贝 UTF-8 文本后返回。</summary>
+        [DllImport(Library, EntryPoint = "mpv_set_property_async", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int SetPropertyStringAsync(nint handle, ulong replyUserdata, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, ref nint data);
+        /// <summary>订阅属性变更推送，通过事件队列接收变化，避免高频同步锁竞争。</summary>
+        [DllImport(Library, EntryPoint = "mpv_observe_property", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int ObserveProperty(nint handle, ulong replyUserdata, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format);
+        /// <summary>读取布尔属性（MPV_FORMAT_FLAG=3）。</summary>
+        [DllImport(Library, EntryPoint = "mpv_get_property", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int GetFlag(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, out int value);
         /// <summary>读取 int64 属性。</summary><param name="handle">客户端。</param><param name="name">属性名。</param><param name="format">固定为 MPV_FORMAT_INT64=4。</param><param name="value">成功时的属性值，失败时不可使用。</param><returns>mpv 状态码。</returns>
         [DllImport(Library, EntryPoint = "mpv_get_property", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int GetInt64(nint handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, out long value);

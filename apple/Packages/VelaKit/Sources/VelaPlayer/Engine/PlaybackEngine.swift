@@ -157,7 +157,7 @@ public protocol EmbeddedSubtitleProviding: PlaybackEngine {
 }
 
 /// 位图与左上角坐标；坐标系是字幕自己的画布，4K 视频的 PGS 常使用 1920×1080 画布。
-public struct EmbeddedSubtitleImage {
+public struct EmbeddedSubtitleImage: Sendable {
     public let image: CGImage
     public let origin: CGPoint
     public let canvasSize: CGSize

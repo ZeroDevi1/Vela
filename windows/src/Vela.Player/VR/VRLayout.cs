@@ -99,17 +99,43 @@ public static class VRShader
 
     /// <summary>填好参数的着色器源码。参数均为数值，按不变区域性格式化为 GLSL 浮点字面量。</summary>
     /// <param name="aspect">输出画面的宽高比（宽 / 高）；非正数或非有限值时按 16:9。</param>
-    public static string Build(VRLayout layout, VRViewState view, double aspect)
+    /// <param name="dynamicLook">
+    /// true 时生成 <c>vo=gpu-next</c> 的 <c>//!PARAM ... DYNAMIC</c> 变体：视角与宽高比通过 <see cref="LookShaderOpts"/>
+    /// 热更新 uniform，拖动与缩放全程零写盘、零着色器重编译；false 为 <c>vo=gpu</c> 烘焙 <c>#define</c> 变体。
+    /// </param>
+    public static string Build(VRLayout layout, VRViewState view, double aspect, bool dynamicLook = false)
     {
-        if (!double.IsFinite(aspect) || aspect <= 0) aspect = 16.0 / 9;
-        static string Number(double value) => value.ToString("0.0###", CultureInfo.InvariantCulture);
+        aspect = SanitizeAspect(aspect);
+        var fov = Math.Clamp(view.OutputFov, VRViewport.MinOutputFov, VRViewport.MaxOutputFov);
+        var lookParams = dynamicLook
+            ? DynamicParam("YAW", view.Yaw, -360, 360)
+              + DynamicParam("PITCH", view.Pitch, -90, 90)
+              + DynamicParam("D_FOV", fov, VRViewport.MinOutputFov, VRViewport.MaxOutputFov)
+              + DynamicParam("ASPECT", aspect, 0.1, 10)
+            : "";
+        var lookDefines = dynamicLook
+            ? ""
+            : $"#define YAW {Number(view.Yaw)}\n#define PITCH {Number(view.Pitch)}\n#define D_FOV {Number(fov)}\n#define ASPECT {Number(aspect)}";
+
         return Template.Value
-            .Replace("__YAW__", Number(view.Yaw))
-            .Replace("__PITCH__", Number(view.Pitch))
-            .Replace("__D_FOV__", Number(Math.Clamp(view.OutputFov, VRViewport.MinOutputFov, VRViewport.MaxOutputFov)))
-            .Replace("__ASPECT__", Number(aspect))
+            .Replace("__LOOK_PARAMS__", lookParams)
+            .Replace("__LOOK_DEFINES__", lookDefines)
             .Replace("__ID_FOV__", Number(layout.InputFov))
             .Replace("__PROJ_MODE__", Number(layout.Projection switch { VRProjectionKind.HalfEquirect => 0, VRProjectionKind.Equirect => 1, _ => 2 }))
             .Replace("__STEREO_MODE__", Number(layout.Stereo switch { VRStereo.Mono => 0, VRStereo.SideBySide => 1, _ => 2 }));
     }
+
+    /// <summary>生成 <c>gpu-next</c> 动态参数的 <c>glsl-shader-opts</c> 文本；仅更新 GPU uniform，不触发着色器重编译。</summary>
+    public static string LookShaderOpts(VRViewState view, double aspect)
+    {
+        var fov = Math.Clamp(view.OutputFov, VRViewport.MinOutputFov, VRViewport.MaxOutputFov);
+        return $"YAW={Number(view.Yaw)},PITCH={Number(view.Pitch)},D_FOV={Number(fov)},ASPECT={Number(SanitizeAspect(aspect))}";
+    }
+
+    private static double SanitizeAspect(double aspect) => !double.IsFinite(aspect) || aspect <= 0 ? 16.0 / 9 : Math.Clamp(aspect, 0.1, 10);
+
+    private static string Number(double value) => value.ToString("0.0###", CultureInfo.InvariantCulture);
+
+    private static string DynamicParam(string name, double value, double min, double max) =>
+        $"//!PARAM {name}\n//!TYPE DYNAMIC float\n//!MINIMUM {Number(min)}\n//!MAXIMUM {Number(max)}\n{Number(value)}\n";
 }

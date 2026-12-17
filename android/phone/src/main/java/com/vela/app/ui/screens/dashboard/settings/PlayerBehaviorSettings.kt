@@ -89,13 +89,13 @@ internal fun LazyListScope.playbackBehaviorItems() {
         var autoSkip by remember { mutableStateOf(prefs.autoSkipIntro) }
         SettingsSection {
             BehaviorSwitch(Icons.Rounded.History, stringResource(R.string.pb_resume_playback),
-                stringResource(R.string.pb_resume_playback_summary), prefs.resumePlayback) { prefs.resumePlayback = it }
+                initial = prefs.resumePlayback) { prefs.resumePlayback = it }
             SettingsDivider()
             BehaviorSwitch(Icons.Rounded.SkipNext, stringResource(R.string.pb_auto_play_next),
                 initial = prefs.autoPlayNext) { prefs.autoPlayNext = it }
             SettingsDivider()
             BehaviorSwitch(Icons.Rounded.GpsFixed, stringResource(R.string.pb_precise_seek),
-                stringResource(R.string.pb_precise_seek_summary), prefs.preciseSeek) { prefs.preciseSeek = it }
+                initial = prefs.preciseSeek) { prefs.preciseSeek = it }
             SettingsDivider()
             BehaviorSwitch(Icons.Rounded.FastForward, stringResource(R.string.pb_auto_skip_intro),
                 initial = autoSkip) { autoSkip = it; prefs.autoSkipIntro = it }
@@ -145,7 +145,7 @@ internal fun LazyListScope.audioTrackBehaviorItems() {
         val prefs = rememberBehaviorPreferences()
         SettingsSection {
             BehaviorSwitch(Icons.Rounded.Audiotrack, stringResource(R.string.pb_remember_audio_track),
-                stringResource(R.string.pb_remember_audio_track_summary), prefs.rememberAudioTrack) { prefs.rememberAudioTrack = it }
+                initial = prefs.rememberAudioTrack) { prefs.rememberAudioTrack = it }
         }
     }
 }
@@ -157,7 +157,7 @@ internal fun LazyListScope.subtitleTrackBehaviorItems() {
         val prefs = rememberBehaviorPreferences()
         SettingsSection {
             BehaviorSwitch(Icons.Rounded.Subtitles, stringResource(R.string.pb_remember_subtitle_track),
-                stringResource(R.string.pb_remember_subtitle_track_summary), prefs.rememberSubtitleTrack) { prefs.rememberSubtitleTrack = it }
+                initial = prefs.rememberSubtitleTrack) { prefs.rememberSubtitleTrack = it }
         }
     }
 }
@@ -213,7 +213,7 @@ internal fun LazyListScope.interfaceBehaviorItems(onOpenPage: (PlayerSettingsPag
             ClickableSettingsItem(
                 icon = Icons.Rounded.Info,
                 title = stringResource(R.string.pb_osd),
-                subtitle = stringResource(R.string.pb_osd_entry_summary),
+                subtitle = "",
                 onClick = { onOpenPage(PlayerSettingsPage.OSD) },
                 accentColor = behaviorColor
             )
@@ -221,7 +221,7 @@ internal fun LazyListScope.interfaceBehaviorItems(onOpenPage: (PlayerSettingsPag
             ClickableSettingsItem(
                 icon = Icons.Rounded.SmartButton,
                 title = stringResource(R.string.pb_buttons),
-                subtitle = stringResource(R.string.pb_buttons_entry_summary),
+                subtitle = "",
                 onClick = { onOpenPage(PlayerSettingsPage.BUTTONS) },
                 accentColor = behaviorColor
             )
@@ -275,7 +275,7 @@ internal fun LazyListScope.osdBehaviorItems() {
             BehaviorSwitch(Icons.Rounded.SwapHoriz, stringResource(R.string.pb_osd_hug_edges), initial = osd.hugEdges) { v -> update { it.copy(hugEdges = v) } }
             SettingsDivider()
             BehaviorSwitch(Icons.Rounded.ScreenRotation, stringResource(R.string.pb_osd_landscape_only),
-                stringResource(R.string.pb_osd_summary), osd.landscapeOnly) { v -> update { it.copy(landscapeOnly = v) } }
+                initial = osd.landscapeOnly) { v -> update { it.copy(landscapeOnly = v) } }
         }
     }
 }

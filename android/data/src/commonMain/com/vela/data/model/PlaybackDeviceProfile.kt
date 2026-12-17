@@ -31,6 +31,8 @@ data class DeviceProfile(
 data class CodecProfile(
     @SerialName("Type")
     val type: String? = null,
+    @SerialName("Codec")
+    val codec: String? = null,
     @SerialName("Conditions")
     val conditions: List<ProfileCondition>? = null
 )

@@ -49,9 +49,10 @@ public struct DeviceProfile: Encodable, Sendable {
         }
 
         var type: String
+        var codec: String?
         var conditions: [Condition]
 
-        enum CodingKeys: String, CodingKey { case type = "Type", conditions = "Conditions" }
+        enum CodingKeys: String, CodingKey { case type = "Type", codec = "Codec", conditions = "Conditions" }
     }
 
     struct SubtitleProfile: Encodable, Sendable {
@@ -107,17 +108,19 @@ public struct DeviceProfile: Encodable, Sendable {
         }
     }
 
-    /// KSPlayer 能力，容器与编码列表与 Android 版（MPV / ExoPlayer）一致：常见容器都直放原文件，
+    /// KSPlayer 能力：按本机实测 VideoToolbox 硬解与 CPU 软解能力动态决定直连视频编码与分辨率上限，超限自动转码。
     /// 文本字幕声明 Embed（播放器边播边从视频流读取，不让服务器读完整个文件去提取）与 External（外挂字幕文件）。
     /// 内嵌 PGS 由本地位图层渲染，其余图形字幕保留服务器烧录。
     public static func ksPlayer(_ caps: PlaybackCapabilities) -> DeviceProfile {
         var profile = avFoundation(caps)
+        let resolvedCodecs = resolveKSPlayerVideoCodecs(caps)
+        let videoCodecList = resolvedCodecs.map(\.codec).joined(separator: ",")
         profile.name = "Vela KSPlayer"
         profile.directPlayProfiles = [
             DirectPlayProfile(
                 container: "mp4,m4v,mov,mkv,webm,ts,m2ts,avi,wmv,asf,flv,ogv,rmvb",
                 type: "Video",
-                videoCodec: "h264,hevc,vp9,av1,vc1,wmv3,mpeg4,mpeg2video,mpeg1video,vp8,mjpeg,theora,flv1,prores",
+                videoCodec: videoCodecList,
                 // Emby 按具体 PCM 编码匹配；只写 pcm 会把 pcm_s16le 音轨误判为需要转码。
                 audioCodec: "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac,wma,wmav2,wmapro,dca"
             )
@@ -127,16 +130,16 @@ public struct DeviceProfile: Encodable, Sendable {
             [SubtitleProfile(format: $0, method: "Embed"), SubtitleProfile(format: $0, method: "External")]
         } + ["pgs", "pgssub", "hdmv_pgs_subtitle"].map { SubtitleProfile(format: $0, method: "Embed") }
             + ["pgs", "pgssub", "hdmv_pgs_subtitle", "dvdsub", "vobsub"].map { SubtitleProfile(format: $0, method: "Encode") }
+        profile.codecProfiles = buildCodecProfiles(codecs: resolvedCodecs, globalMaxWidth: caps.maxVideoWidth)
         return profile
     }
 
     /// AVPlayer 原生能力。
     public static func avFoundation(_ caps: PlaybackCapabilities) -> DeviceProfile {
-        var videoCodecs = ["h264"]
-        if caps.supportsHEVC { videoCodecs.append("hevc") }
-        if caps.supportsAV1 { videoCodecs.append("av1") }
-        let video = videoCodecs.joined(separator: ",")
+        let videoCodecs = resolveAVFoundationVideoCodecs(caps)
+        let video = videoCodecs.map(\.codec).joined(separator: ",")
         let audio = caps.supportsEAC3 ? "aac,ac3,eac3,alac,flac,mp3,opus" : "aac,ac3,alac,flac,mp3,opus"
+        let supportsHEVC = videoCodecs.contains { $0.codec == "hevc" }
 
         return DeviceProfile(
             name: "Vela AVFoundation",
@@ -150,7 +153,7 @@ public struct DeviceProfile: Encodable, Sendable {
                 TranscodingProfile(
                     container: "mp4",
                     type: "Video",
-                    videoCodec: caps.supportsHEVC ? "hevc,h264" : "h264",
+                    videoCodec: supportsHEVC ? "hevc,h264" : "h264",
                     audioCodec: caps.supportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac",
                     context: "Streaming",
                     protocol: "hls",
@@ -164,11 +167,73 @@ public struct DeviceProfile: Encodable, Sendable {
             subtitleProfiles: ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "mov_text", "ttml", "sub"].map {
                 SubtitleProfile(format: $0, method: "External")
             },
-            codecProfiles: caps.maxVideoWidth.map { width in
-                [CodecProfile(type: "Video", conditions: [
-                    CodecProfile.Condition(condition: "LessThanEqual", property: "Width", value: String(width), isRequired: true)
-                ])]
-            } ?? []
+            codecProfiles: buildCodecProfiles(codecs: videoCodecs, globalMaxWidth: caps.maxVideoWidth)
         )
+    }
+
+    private static func resolveKSPlayerVideoCodecs(_ caps: PlaybackCapabilities) -> [VideoCodecCapability] {
+        if let probed = caps.videoCodecs, !probed.isEmpty { return probed }
+
+        let modernSWCap: Int? = switch caps.cpuTier {
+        case .weak: nil
+        case .standard: 1920
+        case .strong: 3840
+        }
+        var list: [VideoCodecCapability] = [VideoCodecCapability(codec: "h264", hardwareAccelerated: true)]
+        if caps.supportsHEVC {
+            list.append(VideoCodecCapability(codec: "hevc", hardwareAccelerated: true))
+        } else if let cap = modernSWCap {
+            list.append(VideoCodecCapability(codec: "hevc", hardwareAccelerated: false, maxWidth: cap))
+        }
+        if caps.supportsAV1 {
+            list.append(VideoCodecCapability(codec: "av1", hardwareAccelerated: true))
+        } else if let cap = modernSWCap {
+            list.append(VideoCodecCapability(codec: "av1", hardwareAccelerated: false, maxWidth: min(cap, 2560)))
+        }
+        list.append(VideoCodecCapability(codec: "vp9", hardwareAccelerated: false, maxWidth: modernSWCap ?? 1920))
+        let legacyCap: Int? = caps.cpuTier == .weak ? 1920 : 3840
+        for codec in ["mpeg4", "mpeg2video", "mpeg1video", "vp8", "mjpeg", "flv1"] {
+            list.append(VideoCodecCapability(codec: codec, hardwareAccelerated: false, maxWidth: legacyCap))
+        }
+        if caps.cpuTier != .weak {
+            for codec in ["vc1", "wmv3", "theora", "prores"] {
+                list.append(VideoCodecCapability(codec: codec, hardwareAccelerated: false, maxWidth: 3840))
+            }
+        }
+        return list
+    }
+
+    private static func resolveAVFoundationVideoCodecs(_ caps: PlaybackCapabilities) -> [VideoCodecCapability] {
+        if let probed = caps.videoCodecs, !probed.isEmpty {
+            let compatible = probed.filter {
+                $0.hardwareAccelerated && ($0.codec == "h264" || $0.codec == "hevc" || $0.codec == "av1")
+            }
+            if !compatible.isEmpty { return compatible }
+        }
+        var list = [VideoCodecCapability(codec: "h264", hardwareAccelerated: true)]
+        if caps.supportsHEVC { list.append(VideoCodecCapability(codec: "hevc", hardwareAccelerated: true)) }
+        if caps.supportsAV1 { list.append(VideoCodecCapability(codec: "av1", hardwareAccelerated: true)) }
+        return list
+    }
+
+    private static func buildCodecProfiles(codecs: [VideoCodecCapability], globalMaxWidth: Int?) -> [CodecProfile] {
+        var profiles: [CodecProfile] = []
+        if let width = globalMaxWidth, width > 0 {
+            profiles.append(
+                CodecProfile(type: "Video", codec: nil, conditions: [
+                    CodecProfile.Condition(condition: "LessThanEqual", property: "Width", value: String(width), isRequired: true)
+                ])
+            )
+        }
+        for cap in codecs {
+            guard let width = cap.maxWidth, width > 0 else { continue }
+            if let global = globalMaxWidth, global > 0, global <= width { continue }
+            profiles.append(
+                CodecProfile(type: "Video", codec: cap.codec, conditions: [
+                    CodecProfile.Condition(condition: "LessThanEqual", property: "Width", value: String(width), isRequired: true)
+                ])
+            )
+        }
+        return profiles
     }
 }

@@ -218,17 +218,19 @@ internal object PlaybackUrlBuilder {
                 selectedAudioStream = selectedAudioStream
             )
 
-            // 原画且无需音频转码时，若只是码率上限挡住了本可直放的源，改为直放原始流；
+            val primaryVideoStream = mediaSource.mediaStreams
+                ?.firstOrNull { it.type.equals("Video", ignoreCase = true) }
+            // 原画且无需音频转码时，若只是码率上限挡住了本可直放的源，且实测本机 CPU/GPU 能解码该编码与分辨率，改为直放原始流；
             // 用户选了画质上限则尊重服务端转码。
             val bypassBitrateOnlyTranscode = !hasQualityCap &&
                 !needsAudioTranscoding &&
                 mediaSource.hasBitrateTranscodeReason() &&
                 PlaybackDeviceProfileFactory.supportsVideoDirectPlay(
                     container = mediaSource.container,
-                    videoCodec = mediaSource.mediaStreams
-                        ?.firstOrNull { it.type.equals("Video", ignoreCase = true) }
-                        ?.codec,
-                    audioCodec = selectedAudioStream?.codec
+                    videoCodec = primaryVideoStream?.codec,
+                    audioCodec = selectedAudioStream?.codec,
+                    videoWidth = primaryVideoStream?.width,
+                    capabilities = com.vela.data.repository.DeviceDecodeCapabilityProbe.probe(context)
                 )
             val serverTranscodingUrl = !mediaSource.transcodingUrl.isNullOrBlank() &&
                 !bypassBitrateOnlyTranscode &&

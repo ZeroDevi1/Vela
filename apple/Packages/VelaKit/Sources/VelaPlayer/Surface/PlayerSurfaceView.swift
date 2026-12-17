@@ -116,6 +116,9 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
     /// 画中画期间按 10 Hz 更新要画进画面的字幕文字。
     private var subtitleTimer: Timer?
     private var lastToggleRequest: Int
+    private var lastAppliedGravity: PlayerController.VideoGravity?
+    private var lastSuppressedDisplay: Bool?
+    private var lastPlayingState: Bool?
     private var isStartingPictureInPicture = false
     private var isVideoDetached = false
     private var isInvalidated = false
@@ -240,6 +243,34 @@ final class PlayerSurfaceHost: NSObject, @preconcurrency AVPictureInPictureContr
 
     func stopPictureInPicture() {
         activePictureInPicture?.stopPictureInPicture()
+    }
+
+    /// 仅在播放态真正变化时通知带字幕小窗刷新按钮，避免每次 SwiftUI 视图更新触发冗余 PiP 重算。
+    func syncPlaybackState(isPlaying: Bool) {
+        guard lastPlayingState != isPlaying else { return }
+        lastPlayingState = isPlaying
+        updateAutomaticPictureInPicture()
+        subtitleSource?.invalidatePlaybackState()
+    }
+
+    func syncGravity(_ gravity: PlayerController.VideoGravity, engine: any PlaybackEngine) {
+        guard lastAppliedGravity != gravity else { return }
+        lastAppliedGravity = gravity
+        let target: AVLayerVideoGravity = switch gravity {
+        case .fit: .resizeAspect
+        case .fill: .resizeAspectFill
+        case .stretch: .resize
+        }
+        if view.activeLayer.videoGravity != target {
+            view.activeLayer.videoGravity = target
+        }
+        (engine as? any VideoGravityAdjustable)?.setGravity(gravity)
+    }
+
+    func syncDisplayEnqueueSuppressed(_ suppressed: Bool, engine: any PlaybackEngine) {
+        guard lastSuppressedDisplay != suppressed else { return }
+        lastSuppressedDisplay = suppressed
+        (engine as? any VRDisplaySuppressing)?.setDisplayEnqueueSuppressed(suppressed)
     }
 
     /// 播放状态变化时让带字幕的小窗刷新播放 / 暂停按钮（原生画中画由系统自行跟踪）。
@@ -398,25 +429,18 @@ public struct PlayerSurface: PlayerPlatformViewRepresentable {
     @MainActor
     private func updateView(_ view: PlayerLayerView) {
         guard !controller.isShutDown else { return }
-        view.activeLayer.videoGravity = switch controller.videoGravity {
-        case .fit: .resizeAspect
-        case .fill: .resizeAspectFill
-        case .stretch: .resize
-        }
         let host = controller.surfaceHost()
-        (controller.engine as? any VideoGravityAdjustable)?.setGravity(controller.videoGravity)
+        host.syncGravity(controller.videoGravity, engine: controller.engine)
         let suppressDisplay = controller.vrEnabled && controller.vrIssue == nil && !controller.isPictureInPictureActive
-        (controller.engine as? any VRDisplaySuppressing)?.setDisplayEnqueueSuppressed(suppressDisplay)
+        host.syncDisplayEnqueueSuppressed(suppressDisplay, engine: controller.engine)
         if let engine = controller.engine as? any EnginePictureInPictureProviding {
             // 读取状态以便起播（readyToPlay）后再次更新，此时内核的画中画控制器已创建，可以接管。
             if engine.status != .loading { host.adoptEnginePictureInPicture() }
         }
         // 读取字幕状态：开 / 关字幕时切换系统内核的画中画内容源。
         host.refreshPictureInPictureSource(subtitlesActive: controller.hasActiveSubtitle)
-        // 读取播放状态：暂停 / 播放后刷新带字幕小窗的按钮，并同步是否允许切后台自动画中画。
-        _ = controller.isPlaying
-        host.updateAutomaticPictureInPicture()
-        host.invalidatePlaybackState()
+        // 仅在播放状态变化时同步自动画中画与带字幕小窗状态，避免冗余 CoreAnimation / PiP 更新。
+        host.syncPlaybackState(isPlaying: controller.isPlaying)
         host.handleToggle(controller.pictureInPictureToggleRequest)
     }
 

@@ -50,7 +50,7 @@ struct AddServerView: View {
                         Text("Navidrome").tag(true)
                     }
                     .onChange(of: isNavidrome) { errorMessage = nil }
-                    TextField("服务器地址", text: $address, prompt: Text(isNavidrome ? "例如 https://example.com/music" : "例如 192.168.1.2:8096"))
+                    TextField("服务器地址", text: $address, prompt: Text(isNavidrome ? "https://example.com/music" : "192.168.1.2:8096"))
                         .textContentType(.URL)
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -60,9 +60,6 @@ struct AddServerView: View {
                         .focused($focus, equals: .address)
                         .submitLabel(.next)
                         .onSubmit { focus = isNavidrome && useAPIKey ? .password : .username }
-                } footer: {
-                    Text(isNavidrome ? "省略协议时使用 HTTPS。若服务器只提供 HTTP，请填写完整的 http:// 地址。" :
-                                       "未填写协议时自动尝试 HTTPS / HTTP。")
                 }
 
                 Section("账号") {
@@ -95,9 +92,7 @@ struct AddServerView: View {
                         .focused($focus, equals: .note)
                         .submitLabel(.done)
                         .onSubmit(submit)
-                    Toggle("私密服务器", isOn: $isPrivate)
-                } footer: {
-                    Text("私密服务器每次启动应用后需通过面容 ID / 触控 ID / 密码验证，且不参与未解锁时的聚合搜索。")
+                    Toggle("私密服务器（需解锁）", isOn: $isPrivate)
                 }
 
                 if let errorMessage {

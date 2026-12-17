@@ -1,8 +1,25 @@
 namespace Vela.Core;
 
+/// <summary>本机 CPU 软件解码性能档位，用于决定无 GPU 硬解的视频编码是按上限软解直连还是交由服务器转码。</summary>
+public enum CpuDecodeTier
+{
+    /// <summary>低性能 CPU（≤ 4 逻辑核心或低内存）：重负载现代编码无硬解时不声明直连，由服务器转码。</summary>
+    Weak,
+    /// <summary>主流 CPU（5–11 逻辑核心）：无硬解的现代编码限 1080p 直连，4K 及以上由服务器转码。</summary>
+    Standard,
+    /// <summary>高性能多核 CPU（≥ 12 逻辑核心且 ≥ 8 GB 内存）：支持更高分辨率软件直连，超高分辨率仍交由服务器转码。</summary>
+    Strong
+}
+
+/// <summary>单个视频编码在本机的解码能力（来源于 GPU 硬件解码探测与 CPU 软解档位评估）。</summary>
+/// <param name="Codec">服务端标准编码名（如 <c>h264</c>、<c>hevc</c>、<c>vp9</c>、<c>av1</c>）。</param>
+/// <param name="HardwareAccelerated">是否由 GPU / 专用视频解码单元硬件加速。</param>
+/// <param name="MaxWidth">该编码允许直连的最大视频宽度（像素）；null 表示不额外限制。</param>
+public sealed record VideoCodecCapability(string Codec, bool HardwareAccelerated, int? MaxWidth = null);
+
 /// <summary>
 /// 当前设备与播放内核的解码能力，用于生成发给服务器的 DeviceProfile。
-/// 由 Vela.Player 按设备实测生成，网络层只消费，不自行猜测设备型号。
+/// 由 Vela.Player 按设备 CPU / GPU 实测生成，网络层只消费，不自行猜测设备型号。
 /// </summary>
 public sealed record PlaybackCapabilities
 {
@@ -23,4 +40,11 @@ public sealed record PlaybackCapabilities
     /// 用于本机解码器打不开的超高分辨率片源（如 8192 宽的 8K VR）。
     /// </summary>
     public int? MaxVideoWidth { get; init; }
+    /// <summary>
+    /// 按本机 GPU 硬件解码与 CPU 软解能力动态生成的视频编码清单；非空时替代静态白名单构造 DeviceProfile，
+    /// 并为有宽度上限的编码附加按 Codec 生效的 <c>CodecProfile</c> 条件，使超限片源自动转码。
+    /// </summary>
+    public IReadOnlyList<VideoCodecCapability>? VideoCodecs { get; init; }
+    /// <summary>本机 CPU 软件解码性能档位；在未提供 <see cref="VideoCodecs"/> 时用于推导保守的软件直连边界。</summary>
+    public CpuDecodeTier CpuTier { get; init; } = CpuDecodeTier.Standard;
 }

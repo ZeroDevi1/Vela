@@ -169,8 +169,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_feature_carousel),
-                                subtitle = stringResource(R.string.interface_feature_carousel_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.ViewCarousel,
                                 trailing = {
                                     Switch(
@@ -207,8 +205,6 @@ fun InterfaceSettingsScreen(
                             add {
                                 SettingsRow(
                                     title = stringResource(R.string.interface_feature_carousel_autoplay_trailers),
-                                    subtitle = stringResource(R.string.interface_feature_carousel_autoplay_trailers_subtitle),
-                                    subtitleMaxLines = 2,
                                     trailing = {
                                         Switch(
                                             checked = autoplayTrailersEnabled,
@@ -221,8 +217,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_show_my_media_on_home),
-                                subtitle = stringResource(R.string.interface_show_my_media_on_home_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.VideoLibrary,
                                 trailing = {
                                     Switch(
@@ -235,8 +229,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_continue_watching),
-                                subtitle = stringResource(R.string.interface_continue_watching_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.Schedule,
                                 trailing = {
                                     Switch(
@@ -249,8 +241,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_next_up),
-                                subtitle = stringResource(R.string.interface_next_up_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.SkipNext,
                                 trailing = {
                                     Switch(
@@ -263,8 +253,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_hide_watched),
-                                subtitle = stringResource(R.string.interface_hide_watched_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.VisibilityOff,
                                 trailing = {
                                     Switch(
@@ -277,8 +265,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_use_episode_images),
-                                subtitle = stringResource(R.string.interface_use_episode_images_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.Image,
                                 trailing = {
                                     Switch(
@@ -291,8 +277,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_show_continue_play_button),
-                                subtitle = stringResource(R.string.interface_show_continue_play_button_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.Rounded.PlayCircle,
                                 trailing = {
                                     Switch(
@@ -314,8 +298,6 @@ fun InterfaceSettingsScreen(
                         add {
                             SettingsRow(
                                 title = stringResource(R.string.interface_merge_versions),
-                                subtitle = stringResource(R.string.interface_merge_versions_subtitle),
-                                subtitleMaxLines = 2,
                                 icon = Icons.AutoMirrored.Rounded.MergeType,
                                 trailing = {
                                     Switch(
@@ -335,8 +317,6 @@ fun InterfaceSettingsScreen(
                             add {
                                 SettingsRow(
                                     title = stringResource(R.string.interface_emby_poster_overlays),
-                                    subtitle = stringResource(R.string.interface_emby_poster_overlays_subtitle),
-                                    subtitleMaxLines = 2,
                                     icon = Icons.Rounded.AutoFixHigh,
                                     trailing = {
                                         Switch(

@@ -105,6 +105,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored private var seenSubtitlePartIDs: Set<ObjectIdentifier> = []
     @ObservationIgnored private var isImageSubtitle = false
     @ObservationIgnored private var subtitleImageCache: [ObjectIdentifier: CGImage] = [:]
+    /// 内嵌字幕当前有效时间窗缓存：12.5Hz 字幕轮询在同一条字幕存续期内 O(1) 命中，跳过重复检索与字符串拼接。
+    @ObservationIgnored private var cachedSubtitleTextWindow: (start: TimeInterval, end: TimeInterval, text: String?)?
+    @ObservationIgnored private var cachedSubtitleImageWindow: (start: TimeInterval, end: TimeInterval, images: [EmbeddedSubtitleImage])?
+    /// 缓冲区间上次刷新时间戳，节流高频率数组分配与 SwiftUI 进度条 diff。
+    @ObservationIgnored private var lastBufferedRangesUpdateAt: CFTimeInterval = 0
     /// 起播前选择的字幕序号：轨道在 `readyToPlay` 后才可用，届时再应用。
     @ObservationIgnored private var pendingSubtitleOrdinal: Int?
     /// 用户选择的内嵌字幕序号；重新加载（切换码流）后自动重新选中。
@@ -166,6 +171,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         activeSubtitleParts = []
         seenSubtitlePartIDs = []
         subtitleImageCache = [:]
+        cachedSubtitleTextWindow = nil
+        cachedSubtitleImageWindow = nil
+        lastBufferedRangesUpdateAt = 0
         pendingSubtitleOrdinal = selectedSubtitleOrdinal
         activateAudioSession()
 
@@ -612,6 +620,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 seenSubtitlePartIDs = []
                 subtitleImageCache = [:]
             }
+            cachedSubtitleTextWindow = nil
+            cachedSubtitleImageWindow = nil
             let seekStartedAt = ContinuousClock.now
             let finished = await withCheckedContinuation { continuation in
                 let attempt = SeekAttempt(continuation: continuation)
@@ -1121,6 +1131,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         activeSubtitleParts = []
         seenSubtitlePartIDs = []
         subtitleImageCache = [:]
+        cachedSubtitleTextWindow = nil
+        cachedSubtitleImageWindow = nil
         isImageSubtitle = false
         guard let ordinal, tracks.indices.contains(ordinal) else {
             if ordinal != nil { Log.player.error("KSPlayer 内嵌字幕：找不到第 \(ordinal ?? -1) 条（共 \(tracks.count) 条）") }
@@ -1132,10 +1144,12 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         Log.player.info("KSPlayer 内嵌字幕：选中第 \(ordinal) 条 \(tracks[ordinal].name, privacy: .public)")
     }
 
-    private func subtitleParts(at time: TimeInterval) -> [SubtitlePart] {
-        guard let embeddedSubtitle else { return [] }
+    private func subtitleParts(at time: TimeInterval) -> (parts: [SubtitlePart], validStart: TimeInterval, validEnd: TimeInterval) {
+        guard let embeddedSubtitle else { return ([], -.infinity, .infinity) }
         let found = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
         if !found.isEmpty {
+            cachedSubtitleTextWindow = nil
+            cachedSubtitleImageWindow = nil
             let needsSort = (activeSubtitleParts.last?.start ?? -.infinity) > (found.first?.start ?? .infinity) || found.count > 1
             activeSubtitleParts.append(contentsOf: found)
             if needsSort {
@@ -1150,9 +1164,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 subtitleImageCache = subtitleImageCache.filter { ids.contains($0.key) }
             }
         }
-        guard !activeSubtitleParts.isEmpty else { return [] }
+        guard !activeSubtitleParts.isEmpty else { return ([], time, time) }
         if isImageSubtitle {
-            return activeSubtitleParts.filter { $0 == time }
+            let matching = activeSubtitleParts.filter { $0 == time }
+            let endBound = matching.map(\.end).min() ?? time
+            return (matching, time, min(endBound, time + 0.25))
         }
         // 二分查找起点不晚于 `time` 的位置，最多回看 12 条（兼容重叠多行字幕），避免长片主线程 O(N) 全表扫描。
         var low = 0
@@ -1162,26 +1178,68 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             if activeSubtitleParts[mid].start <= time { low = mid + 1 } else { high = mid }
         }
         var active: [SubtitlePart] = []
+        var validStart: TimeInterval = -.infinity
+        var validEnd: TimeInterval = low < activeSubtitleParts.count ? activeSubtitleParts[low].start : (time + 0.25)
         var index = low - 1
         while index >= 0, low - index <= 12 {
             let part = activeSubtitleParts[index]
-            if part == time { active.insert(part, at: 0) }
+            if part == time {
+                active.insert(part, at: 0)
+                validStart = max(validStart, part.start)
+                validEnd = min(validEnd, part.end)
+            } else if part.end <= time {
+                validStart = max(validStart, part.end)
+            }
             index -= 1
         }
-        return active
+        return (active, validStart, validEnd)
     }
 
     public func embeddedSubtitleText(at time: TimeInterval) -> String? {
-        let text = subtitleParts(at: time)
+        guard let embeddedSubtitle else { return nil }
+        if let cached = cachedSubtitleTextWindow, time >= cached.start, time < cached.end {
+            // 仅确认解码队列是否有新到达的字幕包；无新包时直接 O(1) 返回缓存文本。
+            let newlyArrived = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
+            if newlyArrived.isEmpty {
+                return cached.text
+            }
+            // 有新包则并入表并失效缓存。
+            let needsSort = (activeSubtitleParts.last?.start ?? -.infinity) > (newlyArrived.first?.start ?? .infinity) || newlyArrived.count > 1
+            activeSubtitleParts.append(contentsOf: newlyArrived)
+            if needsSort { activeSubtitleParts.sort { $0.start < $1.start } }
+            cachedSubtitleTextWindow = nil
+        }
+        let result = subtitleParts(at: time)
+        let text = result.parts
             .compactMap { $0.text?.string }
             .joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
+        let resolved = text.isEmpty ? nil : text
+        if result.validEnd > result.validStart {
+            cachedSubtitleTextWindow = (result.validStart, result.validEnd, resolved)
+        }
+        return resolved
     }
 
     public func embeddedSubtitleImages(at time: TimeInterval) -> [EmbeddedSubtitleImage] {
-        guard isImageSubtitle else { return [] }
-        return subtitleParts(at: time).compactMap { part in
+        guard isImageSubtitle, let embeddedSubtitle else { return [] }
+        if let cached = cachedSubtitleImageWindow, time >= cached.start, time < cached.end {
+            let newlyArrived = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
+            if newlyArrived.isEmpty {
+                return cached.images
+            }
+            activeSubtitleParts.append(contentsOf: newlyArrived)
+            activeSubtitleParts.sort { $0.start < $1.start }
+            if let latest = activeSubtitleParts.last?.start {
+                activeSubtitleParts.removeAll { $0.start < latest }
+                let ids = Set(activeSubtitleParts.map(ObjectIdentifier.init))
+                seenSubtitlePartIDs = ids
+                subtitleImageCache = subtitleImageCache.filter { ids.contains($0.key) }
+            }
+            cachedSubtitleImageWindow = nil
+        }
+        let result = subtitleParts(at: time)
+        let images: [EmbeddedSubtitleImage] = result.parts.compactMap { part in
             guard let bitmap = part.image else { return nil }
             let id = ObjectIdentifier(part)
             let image: CGImage?
@@ -1199,6 +1257,10 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             guard let image, part.imageCanvasSize.width > 0, part.imageCanvasSize.height > 0 else { return nil }
             return EmbeddedSubtitleImage(image: image, origin: part.origin, canvasSize: part.imageCanvasSize)
         }
+        if result.validEnd > result.validStart {
+            cachedSubtitleImageWindow = (result.validStart, result.validEnd, images)
+        }
+        return images
     }
 
     private func embeddedSubtitleTracks(_ player: KSMEPlayer) -> [any MediaPlayerTrack] {
@@ -1278,6 +1340,8 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         activeSubtitleParts = []
         seenSubtitlePartIDs = []
         subtitleImageCache = [:]
+        cachedSubtitleTextWindow = nil
+        cachedSubtitleImageWindow = nil
         hasEmbeddedSubtitle = false
         mediaInfo = nil
         bufferingProgress = nil
@@ -1366,12 +1430,17 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         guard let player, player.isReadyToPlay else { return }
         let time = player.currentPlaybackTime
         if pendingSeekPosition == nil || isPrebufferingSeek {
-            if time.isFinite, player.playbackState != .seeking, currentTime != time { currentTime = time }
+            if time.isFinite, player.playbackState != .seeking, abs(currentTime - time) >= 0.05 { currentTime = time }
             let playable = player.playableTime
-            if playable.isFinite, bufferedTime != playable { bufferedTime = playable }
+            // 对齐 AVPlayerEngine 0.1s 阈值：消除浮点微小抖动触发的 4Hz 全量 SwiftUI 重绘。
+            if playable.isFinite, abs(bufferedTime - playable) >= 0.1 { bufferedTime = playable }
         }
-        let ranges = player.bufferedTimeRanges
-        if bufferedRanges != ranges { bufferedRanges = ranges }
+        let now = CACurrentMediaTime()
+        if now - lastBufferedRangesUpdateAt >= 0.5 || bufferedRanges.isEmpty {
+            lastBufferedRangesUpdateAt = now
+            let ranges = player.bufferedTimeRanges
+            if !Self.rangesApproximatelyEqual(bufferedRanges, ranges) { bufferedRanges = ranges }
+        }
         // 部分片源打开时还不知道画面尺寸，首帧解码后才有。
         if videoSize == .zero, player.naturalSize != .zero { videoSize = player.naturalSize }
         pollTick += 1
@@ -1380,22 +1449,35 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             Log.player.info("KSPlayer HDR 元数据：\(metadata.summary, privacy: .public)")
         }
         if pollTick % ticksPerSecond == 0, let bytes = player.dynamicInfo?.bytesRead {
-            let now = CACurrentMediaTime()
             if let last = lastBytesRead, now > last.at, bytes >= last.bytes {
                 let throughput = Double(bytes - last.bytes) * 8 / (now - last.at)
-                if networkThroughput != throughput { networkThroughput = throughput }
+                if let prev = networkThroughput {
+                    if abs(prev - throughput) >= max(prev * 0.05, 100_000) { networkThroughput = throughput }
+                } else {
+                    networkThroughput = throughput
+                }
             }
             lastBytesRead = (bytes, now)
         }
         if pollTick % (5 * ticksPerSecond) == 0 {
             let ahead = max(0, bufferedTime - currentTime)
             if status == .playing, !isLocalMedia,
-               let relaxed = weakNetworkPolicy.recordSmoothPlayback(at: CACurrentMediaTime(), ahead: ahead) {
+               let relaxed = weakNetworkPolicy.recordSmoothPlayback(at: now, ahead: ahead) {
                 options?.preferredForwardBufferDuration = relaxed
                 Log.player.info("KSPlayer 弱网恢复流畅：缓冲恢复门槛回落至 \(relaxed)s")
             }
             Log.player.info("KSPlayer 供流：time=\(self.currentTime)s ahead=\(ahead)s inputMbps=\((self.networkThroughput ?? 0) / 1_000_000) status=\(String(describing: self.status), privacy: .public) dropped=\(player.dynamicInfo?.droppedVideoFrameCount ?? 0)")
         }
+    }
+
+    private static func rangesApproximatelyEqual(_ lhs: [ClosedRange<TimeInterval>], _ rhs: [ClosedRange<TimeInterval>]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (a, b) in zip(lhs, rhs) {
+            if abs(a.lowerBound - b.lowerBound) >= 0.15 || abs(a.upperBound - b.upperBound) >= 0.15 {
+                return false
+            }
+        }
+        return true
     }
 
     private func updateStatus() {

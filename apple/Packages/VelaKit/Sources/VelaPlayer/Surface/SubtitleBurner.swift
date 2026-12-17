@@ -15,10 +15,11 @@ final class SubtitleBurner: @unchecked Sendable {
 
     private let lock = NSLock()
     private var text: String?
-    /// 渲染好的字幕：CoreImage 路径用 `image`，CPU 混合路径用 `pixels`（RGBA 预乘 alpha，行序自上而下）。
+    /// 渲染好的字幕：CoreImage 路径用 `image`，CPU 混合路径按需提取 `pixels`（RGBA 预乘 alpha，行序自上而下）。
     private struct Overlay {
         var image: CIImage
-        var pixels: [UInt8]
+        var cgImage: CGImage
+        var pixels: [UInt8]?
         var bytesPerRow: Int
         var width: Int
         var height: Int
@@ -27,18 +28,25 @@ final class SubtitleBurner: @unchecked Sendable {
         var top: Int
     }
 
+    /// 进程级共享 Metal CIContext，避免每次播放会话/换内核重复编译 CoreImage 管线与占用显存。
+    private static let sharedContext = CIContext(options: [.cacheIntermediates: false])
+    private static let sharedOutputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
     /// 上次渲染的字幕（文字或尺寸不变时复用，字幕通常持续数秒）。
     private var overlayCache: (text: String, width: Int, height: Int, overlay: Overlay)?
     private var pool: CVPixelBufferPool?
     private var poolSize: (width: Int, height: Int, format: OSType) = (0, 0, 0)
-    private let context = CIContext(options: [.cacheIntermediates: false])
-    private let outputColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private var context: CIContext { Self.sharedContext }
+    private var outputColorSpace: CGColorSpace { Self.sharedOutputColorSpace }
 
     /// 字号相对输出高度的比例，与播放页默认字号在小窗中的观感接近。
     var relativeFontSize: CGFloat = 0.058
 
     func setText(_ text: String?) {
-        lock.withLock { self.text = text?.isEmpty == true ? nil : text }
+        let normalized = text?.isEmpty == true ? nil : text
+        lock.withLock {
+            if self.text != normalized { self.text = normalized }
+        }
     }
 
     var hasText: Bool {
@@ -61,7 +69,7 @@ final class SubtitleBurner: @unchecked Sendable {
         let format = CVPixelBufferGetPixelFormatType(source)
         let usesCoreImage = Self.coreImageFormats.contains(format)
         guard width > 0, height > 0, usesCoreImage || Self.planarFormats.contains(format),
-              let overlay = overlay(for: text, width: width, height: height),
+              let overlay = overlay(for: text, width: width, height: height, needsCPUPixels: !usesCoreImage),
               let output = makeBuffer(width: width, height: height, format: format) else { return nil }
         CVBufferPropagateAttachments(source, output)
         if usesCoreImage {
@@ -118,7 +126,8 @@ final class SubtitleBurner: @unchecked Sendable {
         let height = CVPixelBufferGetHeight(output)
         let lumaOffset: Double = fullRange ? 0 : 16
         let lumaRange: Double = fullRange ? 255 : 219
-        overlay.pixels.withUnsafeBufferPointer { pixels in
+        guard let overlayPixels = overlay.pixels else { return false }
+        overlayPixels.withUnsafeBufferPointer { pixels in
             for row in 0..<overlay.height {
                 let y = overlay.top + row
                 guard y >= 0, y < height else { continue }
@@ -170,7 +179,7 @@ final class SubtitleBurner: @unchecked Sendable {
                 y: CGFloat(height) / CGFloat(sourceHeight)
             ))
         }
-        if let text, let overlay = overlay(for: text, width: width, height: height) {
+        if let text, let overlay = overlay(for: text, width: width, height: height, needsCPUPixels: false) {
             image = overlay.image.composited(over: image)
         }
         context.render(image, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: outputColorSpace)
@@ -199,10 +208,12 @@ final class SubtitleBurner: @unchecked Sendable {
         return buffer
     }
 
-    /// 白字黑边、底部居中的字幕（CoreImage 坐标原点在左下）。
-    private func overlay(for text: String, width: Int, height: Int) -> Overlay? {
+    /// 白字黑边、底部居中的字幕（CoreImage 坐标原点在左下）。仅在三平面 CPU 混合路径才拷贝像素数组，避免常规 GPU 路径冗余分配。
+    private func overlay(for text: String, width: Int, height: Int, needsCPUPixels: Bool) -> Overlay? {
         if let cache = lock.withLock({ overlayCache }), cache.text == text, cache.width == width, cache.height == height {
-            return cache.overlay
+            if !needsCPUPixels || cache.overlay.pixels != nil {
+                return cache.overlay
+            }
         }
         let fontSize = max(12, CGFloat(height) * relativeFontSize)
         let font = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
@@ -240,14 +251,16 @@ final class SubtitleBurner: @unchecked Sendable {
         let path = CGPath(rect: CGRect(x: padding, y: padding, width: maxTextWidth, height: fitted.height), transform: nil)
         CTFrameDraw(CTFramesetterCreateFrame(stroke, CFRange(), path, nil), context)
         CTFrameDraw(CTFramesetterCreateFrame(fill, CFRange(), path, nil), context)
-        guard let cgImage = context.makeImage(), let data = context.data else { return nil }
+        guard let cgImage = context.makeImage() else { return nil }
         let left = (width - canvasWidth) / 2
         let bottom = Int(CGFloat(height) * 0.05)
         let image = CIImage(cgImage: cgImage).transformed(by: CGAffineTransform(translationX: CGFloat(left), y: CGFloat(bottom)))
-        // 位图内存的第 0 行是图像顶部。
-        let pixels = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * canvasHeight))
+        // 位图内存的第 0 行是图像顶部；CoreImage GPU 路径无需拷贝到 Swift 数组。
+        let pixels: [UInt8]? = needsCPUPixels
+            ? context.data.map { Array(UnsafeBufferPointer(start: $0.assumingMemoryBound(to: UInt8.self), count: context.bytesPerRow * canvasHeight)) }
+            : nil
         let overlay = Overlay(
-            image: image, pixels: pixels, bytesPerRow: context.bytesPerRow,
+            image: image, cgImage: cgImage, pixels: pixels, bytesPerRow: context.bytesPerRow,
             width: canvasWidth, height: canvasHeight, left: left, top: height - bottom - canvasHeight
         )
         lock.withLock { overlayCache = (text, width, height, overlay) }

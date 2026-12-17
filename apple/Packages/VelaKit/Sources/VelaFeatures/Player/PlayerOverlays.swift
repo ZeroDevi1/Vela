@@ -46,7 +46,14 @@ struct SubtitleOverlay: View {
                     let time = pausedTime ?? controller.engine.preciseCurrentTime
                     let images = track == nil ? embedded?.embeddedSubtitleImages(at: time) ?? [] : []
                     if !images.isEmpty {
-                        pictureSubtitles(images, in: proxy.size)
+                        RenderedPictureSubtitles(
+                            images: images,
+                            containerSize: proxy.size,
+                            videoSize: controller.engine.videoSize,
+                            videoGravity: controller.videoGravity,
+                            quarterTurns: controller.quarterTurns
+                        )
+                        .equatable()
                     } else {
                         let text = track?.text(at: time) ?? embedded?.embeddedSubtitleText(at: time)
                         RenderedSubtitleText(
@@ -89,31 +96,52 @@ struct SubtitleOverlay: View {
         }
     }
 
-    /// PGS 保留排版及特效位置，使用字幕画布映射到视频显示矩形，不按文本字号缩放或抬高。
-    private func pictureSubtitles(_ images: [EmbeddedSubtitleImage], in size: CGSize) -> some View {
-        let rotated = controller.quarterTurns % 2 != 0
-        let bounds = rotated ? CGSize(width: size.height, height: size.width) : size
-        let video = controller.engine.videoSize
-        let factor = video.width > 0 && video.height > 0
-            ? (controller.videoGravity == .fill ? max(bounds.width / video.width, bounds.height / video.height)
-               : min(bounds.width / video.width, bounds.height / video.height)) : 1
-        let display = controller.videoGravity == .stretch ? bounds : CGSize(width: video.width * factor, height: video.height * factor)
-        return ZStack(alignment: .topLeading) {
-            ForEach(images.indices, id: \.self) { index in
-                let part = images[index]
-                let sx = display.width / part.canvasSize.width
-                let sy = display.height / part.canvasSize.height
-                Image(decorative: part.image, scale: 1)
-                    .resizable()
-                    .frame(width: CGFloat(part.image.width) * sx, height: CGFloat(part.image.height) * sy)
-                    .offset(x: (bounds.width - display.width) / 2 + part.origin.x * sx,
-                            y: (bounds.height - display.height) / 2 + part.origin.y * sy)
+    /// PGS 位图字幕按帧身份与布局参数做值比较，同一字幕帧存续期间跳过 12.5Hz SwiftUI 视图树重建与缩放排版。
+    private struct RenderedPictureSubtitles: View, Equatable {
+        let images: [EmbeddedSubtitleImage]
+        let containerSize: CGSize
+        let videoSize: CGSize
+        let videoGravity: PlayerController.VideoGravity
+        let quarterTurns: Int
+
+        nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.containerSize == rhs.containerSize,
+                  lhs.videoSize == rhs.videoSize,
+                  lhs.videoGravity == rhs.videoGravity,
+                  lhs.quarterTurns == rhs.quarterTurns,
+                  lhs.images.count == rhs.images.count else { return false }
+            for (a, b) in zip(lhs.images, rhs.images) {
+                if a.image !== b.image || a.origin != b.origin || a.canvasSize != b.canvasSize {
+                    return false
+                }
             }
+            return true
         }
-        .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
-        .rotationEffect(.degrees(Double(controller.quarterTurns) * 90))
-        .frame(width: size.width, height: size.height)
-        .clipped()
+
+        var body: some View {
+            let rotated = quarterTurns % 2 != 0
+            let bounds = rotated ? CGSize(width: containerSize.height, height: containerSize.width) : containerSize
+            let factor = videoSize.width > 0 && videoSize.height > 0
+                ? (videoGravity == .fill ? max(bounds.width / videoSize.width, bounds.height / videoSize.height)
+                   : min(bounds.width / videoSize.width, bounds.height / videoSize.height)) : 1
+            let display = videoGravity == .stretch ? bounds : CGSize(width: videoSize.width * factor, height: videoSize.height * factor)
+            ZStack(alignment: .topLeading) {
+                ForEach(images.indices, id: \.self) { index in
+                    let part = images[index]
+                    let sx = display.width / part.canvasSize.width
+                    let sy = display.height / part.canvasSize.height
+                    Image(decorative: part.image, scale: 1)
+                        .resizable()
+                        .frame(width: CGFloat(part.image.width) * sx, height: CGFloat(part.image.height) * sy)
+                        .offset(x: (bounds.width - display.width) / 2 + part.origin.x * sx,
+                                y: (bounds.height - display.height) / 2 + part.origin.y * sy)
+                }
+            }
+            .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
+            .rotationEffect(.degrees(Double(quarterTurns) * 90))
+            .frame(width: containerSize.width, height: containerSize.height)
+            .clipped()
+        }
     }
 
     private func bottomPadding(in proxy: GeometryProxy, scale: CGFloat) -> CGFloat {

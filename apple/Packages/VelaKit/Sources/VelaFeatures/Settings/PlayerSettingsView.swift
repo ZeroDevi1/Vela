@@ -49,36 +49,30 @@ private struct EngineOptionRow: View {
 }
 
 private extension PlaybackEngineMode {
-    /// 与能力矩阵一致的简要说明；矩阵变化时同步修改。
     var summary: String {
         switch self {
         case .ksPlayer:
-            "默认，推荐。基于 FFmpeg 直放原文件，格式与字幕兼容性更好，支持硬件解码、画中画、VR 转平面、HDR10 / HDR10+ 元数据；开启「杜比全景声」时杜比视界 P5 / P8 与杜比音频交给系统解码（全景声只输出 5.1 声道）。蓝光原盘与服务器转码流自动回退 AVPlayer。"
+            "默认 · 原文件直放，格式与字幕兼容性最佳"
         case .auto:
-            "优先 AVPlayer 内核（硬件解码、最省电），MKV 等格式由服务器转封装；需要读取内嵌字幕时自动改用 KSPlayer，但杜比全景声、蓝光原盘等 AVPlayer 更合适的片源保持 AVPlayer。AVPlayer 播放失败时自动或手动改用 KSPlayer。"
+            "优先原生 AVPlayer，按需自动切换 KSPlayer"
         case .system:
-            "始终使用 AVPlayer：原生 HDR / 杜比视界、空间音频、画中画、AirPlay 与 VR 转平面。不能直放的格式交给服务器处理。"
+            "原生 AVPlayer，能耗最低"
         }
     }
 }
 
-/// 内核、续播、前后台行为、定位、预览、缓存与剧集。修改即时保存，多数选项在播放中即时生效。
 struct PlayerSettingsView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
         @Bindable var prefs = app.playerPreferences
         Form {
-            Section {
+            Section("播放内核") {
                 ForEach(PlaybackEngineMode.allCases, id: \.self) { mode in
                     EngineOptionRow(mode: mode, isSelected: prefs.engineMode == mode) {
                         prefs.engineMode = mode
                     }
                 }
-            } header: {
-                Text("播放内核")
-            } footer: {
-                Text("切换后重新进入播放器生效；播放中可在「更多 → 切换内核」立即换用。")
             }
 
             Section {
@@ -87,55 +81,32 @@ struct PlayerSettingsView: View {
                 Toggle("切后台继续播放音频", isOn: $prefs.backgroundAudio)
                 Toggle("回到前台自动播放", isOn: $prefs.resumeOnForeground)
                 Toggle("暂停后自动锁屏", isOn: $prefs.lockWhenPaused)
+                Toggle("后台自动画中画", isOn: $prefs.autoPictureInPicture)
                 #endif
             }
 
-            #if os(iOS)
-            Section {
-                Toggle("后台自动画中画", isOn: $prefs.autoPictureInPicture)
-            } footer: {
-                Text("需先在系统「设置 → 通用 → 画中画」中开启「自动开启画中画」。下次进入播放器生效。")
-            }
-            #endif
-
             Section {
                 Toggle("精准定位进度", isOn: $prefs.preciseSeek)
-            } footer: {
-                Text("可提高调节进度的时间准确度，但可能影响定位的速度（需要从关键帧开始解码）。")
-            }
-
-            Section {
                 Picker("快退时间", selection: $prefs.seekBackwardSeconds) {
                     ForEach(PlayerPreferences.seekIntervals, id: \.self) { Text("\($0) 秒").tag($0) }
                 }
                 Picker("快进时间", selection: $prefs.seekForwardSeconds) {
                     ForEach(PlayerPreferences.seekIntervals, id: \.self) { Text("\($0) 秒").tag($0) }
                 }
-            } footer: {
-                Text("对所有用到「快退快进」的功能均生效。")
-            }
-
-            Section {
                 Picker("进度跳转预览", selection: $prefs.scrubPreview) {
                     ForEach(ScrubPreviewMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-            } footer: {
-                Text("拖动底部进度条、在屏幕中间横向滑动进度以及快进/快退跳转时显示画面预览。")
             }
 
-            Section {
+            Section("播放缓存") {
                 Picker("预缓冲时长", selection: $prefs.forwardBufferSeconds) {
                     ForEach(PlayerPreferences.forwardBufferOptions, id: \.self) { seconds in
                         Text(Self.bufferOptionLabel(seconds)).tag(seconds)
                     }
                 }
-            } header: {
-                Text("播放缓存")
-            } footer: {
-                Text("自动：Wi-Fi 下尽可能利用可用临时磁盘与安全内存进行连续预读，蜂窝或低数据模式下限制流量。选择「尽可能多」时始终按最大安全空间预读。下次起播生效。")
             }
 
-            Section {
+            Section("剧集") {
                 Picker("预加载下一集", selection: $prefs.preloadNextPercent) {
                     ForEach(PlayerPreferences.preloadOptions, id: \.self) { percent in
                         Text(percent == 0 ? "禁用" : "播放到 \(percent)%").tag(percent)
@@ -143,10 +114,6 @@ struct PlayerSettingsView: View {
                 }
                 Toggle("自动跳过片头", isOn: $prefs.autoSkipIntro)
                 Toggle("自动播放下一集", isOn: $prefs.autoPlayNext)
-            } header: {
-                Text("剧集")
-            } footer: {
-                Text("预加载：播放到指定进度后提前向服务器请求下一集，让服务器提前打开文件或开始转码；成功后「下一集」按钮旁显示闪电标记。片头片尾数据来自服务器（Jellyfin 10.10+ 媒体片段或 Emby 章节标记）。")
             }
         }
         .formStyle(.grouped)
@@ -172,18 +139,15 @@ struct VideoSettingsView: View {
     var body: some View {
         @Bindable var prefs = app.playerPreferences
         Form {
-            Section {
+            Section("解码（KSPlayer）") {
                 Picker("首选解码模式", selection: $prefs.decodeMode) {
                     ForEach(DecodeMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                Picker("软件解码线程", selection: $prefs.softwareDecodeThreads) {
-                    ForEach(PlayerPreferences.decodeThreadOptions, id: \.self) { Text($0 == 0 ? "自动" : "\($0)").tag($0) }
+                if prefs.decodeMode != .hardware {
+                    Picker("软件解码线程", selection: $prefs.softwareDecodeThreads) {
+                        ForEach(PlayerPreferences.decodeThreadOptions, id: \.self) { Text($0 == 0 ? "自动" : "\($0)").tag($0) }
+                    }
                 }
-                .disabled(prefs.decodeMode == .hardware)
-            } header: {
-                Text("解码（KSPlayer）")
-            } footer: {
-                Text("硬解码：高效省电，基本不发热，能否硬解取决于你的设备及系统。\n软解码：兼容性强，解码稳定，但播放大文件容易发热且耗电量高。\n除非无法正常播放，否则不要使用软解码！AVPlayer 内核始终使用硬件解码。")
             }
 
             Section("视频截图") {
@@ -216,18 +180,10 @@ struct AudioSettingsView: View {
             Section {
                 Toggle("记住所选音轨", isOn: $prefs.rememberAudioTrack)
                 LanguagePicker(title: "音频首选语言", selection: $prefs.preferredAudioLanguage)
-            } footer: {
-                Text("记住：在某部剧或电影中手动切换音轨后，下次播放同一作品时优先选择同一语言。")
             }
-            Section {
+            Section("多声道") {
                 Toggle("杜比全景声", isOn: $prefs.enableAtmos)
-            } footer: {
-                Text("杜比音频（AC3 / E-AC3，含 E-AC3 Atmos）原样交给系统解码，保留全景声与多声道；KSPlayer 下同时把杜比视界 P5 / P8 交给系统解码（全景声只输出 5.1 声道）。关闭后系统内核由服务器转换为 AC3 / AAC，KSPlayer 自行解码为 PCM，杜比视界只显示基础层。下次起播生效。")
-            }
-            Section {
-                Toggle("原生音频", isOn: $prefs.nativeAudio)
-            } footer: {
-                Text("多声道原样输出，获得最佳的多声道及空间音频效果；关闭后由服务器下混为立体声。下次起播生效。")
+                Toggle("原生多声道音频", isOn: $prefs.nativeAudio)
             }
         }
         .formStyle(.grouped)
@@ -246,11 +202,9 @@ struct SubtitleSettingsView: View {
             Section {
                 Toggle("记住所选字幕", isOn: $prefs.rememberSubtitle)
                 LanguagePicker(title: "字幕首选语言", selection: $prefs.preferredSubtitleLanguage)
-            } footer: {
-                Text("记住：手动选择的字幕语言（包括「关闭」）在同一作品的后续播放中沿用。图形字幕需要服务器烧录，不会自动开启。")
             }
 
-            Section {
+            Section("样式") {
                 LabeledContent("字号") {
                     Slider(value: $prefs.subtitleScale, in: 0.6...2.0, step: 0.1) {
                         Text("字号")
@@ -272,10 +226,6 @@ struct SubtitleSettingsView: View {
                     .frame(maxWidth: .infinity, minHeight: 80)
                     .background(.black.gradient, in: .rect(cornerRadius: 12))
                     .accessibilityHidden(true)
-            } header: {
-                Text("样式")
-            } footer: {
-                Text("播放时也可在字幕面板中实时调整。")
             }
         }
         .formStyle(.grouped)
@@ -305,37 +255,24 @@ struct GestureSettingsView: View {
         Form {
             Section {
                 Toggle("双指缩放画面", isOn: $prefs.pinchToZoom)
-                Toggle("记住缩放大小", isOn: $prefs.rememberZoom)
-                    .disabled(!prefs.pinchToZoom)
+                if prefs.pinchToZoom {
+                    Toggle("记住缩放大小", isOn: $prefs.rememberZoom)
+                }
                 Toggle("双指移动画面", isOn: $prefs.twoFingerPan)
                 Toggle("双指单击重置画面", isOn: $prefs.twoFingerTapReset)
-            } footer: {
-                Text("关闭「双指缩放画面」时，捏合在适应与填充之间切换。")
             }
 
             Section {
                 Toggle("水平滑动调节进度", isOn: $prefs.enableSwipeSeek)
+                Toggle("左侧上下滑动调亮度", isOn: $prefs.enableBrightnessSwipe)
+                Toggle("右侧上下滑动调音量", isOn: $prefs.enableVolumeSwipe)
+                Toggle("中间上下滑动切集", isOn: $prefs.enableSwipeSwitchMedia)
+                Toggle("长按播放/暂停键退出", isOn: $prefs.longPressPlayPauseExits)
             }
 
-            Section {
-                Toggle("左边垂直滑动调节亮度", isOn: $prefs.enableBrightnessSwipe)
-                Toggle("右边垂直滑动调节音量", isOn: $prefs.enableVolumeSwipe)
-                Toggle("中间垂直滑动切换媒体", isOn: $prefs.enableSwipeSwitchMedia)
-            } footer: {
-                Text("切换媒体：在屏幕中间上滑播放下一集，下滑播放上一集。")
-            }
-
-            Section {
-                Toggle("长按播放暂停键退出播放器", isOn: $prefs.longPressPlayPauseExits)
-            }
-
-            Section {
-                SpeedPicker(title: "长按/双击 左边屏幕倍速", selection: $prefs.leadingSpeed)
-                SpeedPicker(title: "长按/双击 右边屏幕倍速", selection: $prefs.trailingSpeed)
-            } header: {
-                Text("倍速播放速度设置")
-            } footer: {
-                Text("对长按屏幕倍速和双击手势「倍速播放」生效。")
+            Section("倍速手势") {
+                SpeedPicker(title: "左侧长按/双击倍速", selection: $prefs.leadingSpeed)
+                SpeedPicker(title: "右侧长按/双击倍速", selection: $prefs.trailingSpeed)
             }
 
             Section("单击手势") {
@@ -399,12 +336,8 @@ struct InterfaceSettingsView: View {
             #endif
 
             #if os(iOS)
-            Section {
+            Section("亮度") {
                 Toggle("播放器独立亮度", isOn: $prefs.independentBrightness)
-            } header: {
-                Text("亮度")
-            } footer: {
-                Text("开启后播放器内调节的亮度单独记住，退出播放器时恢复系统亮度。")
             }
             #endif
 
@@ -481,17 +414,13 @@ private struct OSDSections: View {
                 Toggle("设备电量", isOn: $prefs.osd.battery)
                 #endif
             }
-            Section {
+            Section("显示样式") {
                 Toggle("文字背景", isOn: $prefs.osd.textBackground)
                 Picker("文字大小", selection: $prefs.osd.textSize) {
                     ForEach(OSDTextSize.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 Toggle("紧贴两侧显示", isOn: $prefs.osd.hugEdges)
                 Toggle("仅横屏显示", isOn: $prefs.osd.landscapeOnly)
-            } header: {
-                Text("高级设置")
-            } footer: {
-                Text("设置 OSD 过多可能遮挡画面；CPU 占用为本应用所有线程之和。")
             }
         }
     }
@@ -534,18 +463,14 @@ struct MacGestureSettingsView: View {
     var body: some View {
         @Bindable var prefs = app.playerPreferences
         Form {
-            Section {
-                Picker("长按左方向键倍速", selection: $prefs.keyHoldLeftSpeed) {
+            Section("键盘") {
+                Picker("长按 ← 倍速", selection: $prefs.keyHoldLeftSpeed) {
                     ForEach(PlayerPreferences.keyHoldSpeedOptions, id: \.self) { Text(String(format: "%.2f X", $0)).tag($0) }
                 }
-                Picker("长按右方向键倍速", selection: $prefs.keyHoldRightSpeed) {
+                Picker("长按 → 倍速", selection: $prefs.keyHoldRightSpeed) {
                     ForEach(PlayerPreferences.keyHoldSpeedOptions, id: \.self) { Text(String(format: "%.2f X", $0)).tag($0) }
                 }
-                Toggle("数字键切换倍速", isOn: $prefs.digitKeysSetSpeed)
-            } header: {
-                Text("键盘")
-            } footer: {
-                Text("短按方向键快退 / 快进，按住时临时倍速播放，松开恢复。数字键：0 为 0.5×，1–4 为对应倍速。")
+                Toggle("数字键 0–4 切换倍速", isOn: $prefs.digitKeysSetSpeed)
             }
 
             Section("鼠标") {

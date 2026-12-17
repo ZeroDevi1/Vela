@@ -3,16 +3,9 @@
 //!DESC VR flatten to rectilinear 2D
 //!WIDTH OUTPUT.w
 //!HEIGHT OUTPUT.h
-
-// 源自 JellyCine vr_flatten.glsl，保留投影数学；以下参数由宿主校验后写入。
-// 水平朝向（度）。
-#define YAW __YAW__
-// 垂直朝向（度）。
-#define PITCH __PITCH__
-// 输出视场角（50–150 度），沿画面长边计。
-#define D_FOV __D_FOV__
-// 输出画面宽高比（宽 / 高）。由宿主按显示区域给出：mpv 的 target_size 在部分输出配置下为 0，不能依赖。
-#define ASPECT __ASPECT__
+__LOOK_PARAMS__
+// 源自 JellyCine vr_flatten.glsl，保留投影数学；gpu-next 走 DYNAMIC uniform（零重编译），gpu 回退 #define。
+__LOOK_DEFINES__
 // 输入视场角（180/360 或鱼眼 190/200/220 度）。
 #define ID_FOV __ID_FOV__
 // 投影类型：0 半球、1 全球、2 鱼眼。

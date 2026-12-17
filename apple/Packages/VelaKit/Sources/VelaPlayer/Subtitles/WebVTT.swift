@@ -55,15 +55,25 @@ public enum WebVTTParser {
     private static let tagPattern = try! NSRegularExpression(pattern: #"<[^>]*>|\{\\[^}]*\}"#)
 
     static func stripMarkup(_ line: String) -> String {
-        let range = NSRange(line.startIndex..., in: line)
-        let stripped = tagPattern.stringByReplacingMatches(in: line, range: range, withTemplate: "")
-        return stripped
-            .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&nbsp;", with: " ")
-            .replacingOccurrences(of: "\\N", with: "\n")
-            .trimmingCharacters(in: .whitespaces)
+        let stripped: String
+        if line.contains("<") || line.contains("{") {
+            let range = NSRange(line.startIndex..., in: line)
+            stripped = tagPattern.stringByReplacingMatches(in: line, range: range, withTemplate: "")
+        } else {
+            stripped = line
+        }
+        var result = stripped
+        if result.contains("&") {
+            result = result
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+        }
+        if result.contains("\\N") {
+            result = result.replacingOccurrences(of: "\\N", with: "\n")
+        }
+        return result.trimmingCharacters(in: .whitespaces)
     }
 }
 
