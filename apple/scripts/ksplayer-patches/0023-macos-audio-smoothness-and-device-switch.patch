@@ -1,0 +1,753 @@
+Vela：修复 macOS 音频播放卡顿与切换音频输出设备后无声问题。
+
+- AudioRendererPlayer：空队列遇 isReadyForMoreMediaData == true 时在 serializationQueue 上短退避重试，避免永久停喂导致周期性断音；
+  对非直通 PCM 帧做采样级连续 PTS 平滑并对齐 1/sampleRate 时长，消除 MKV 毫秒取整抖动；
+  串行化 flush()/volume/isMuted 并从实际 CMSampleBuffer 格式读取声道数（修正 macOS 多声道直通算法）；
+  监听 AVSampleBufferAudioRendererWasFlushedAutomatically 与 macOS kAudioHardwarePropertyDefaultOutputDevice，
+  在自动 flush、设备切换或 renderer.status == .failed 时原地替换挂在 synchronizer 上的渲染器并恢复播放。
+- AudioEnginePlayer：监听 AVAudioEngineConfigurationChange，在 macOS 切换音频输出设备后重建音频图并重启引擎；
+  保留 volume，补充 macOS outputLatency 补偿，并节流实时音频回调的主线程时钟派发至 30ms。
+- Model：修复 AudioFrame(array:) 按实际有效采样字节拷贝而非上界 dataSize；toCMSampleBuffer 支持传入采样对齐 PTS。
+- KSOptions：audioFrameMaxCount 保证至少约 2 秒解码音频缓冲，避免 macOS 固定 2 声道下音频队列过小导致饥饿。
+
+diff --git a/Sources/KSPlayer/AVPlayer/KSOptions.swift b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+index 04a57e4..cc43b20 100644
+--- a/Sources/KSPlayer/AVPlayer/KSOptions.swift
++++ b/Sources/KSPlayer/AVPlayer/KSOptions.swift
+@@ -277,7 +277,11 @@ open class KSOptions {
+     }
+ 
+     open func audioFrameMaxCount(fps: Float, channelCount: Int) -> UInt8 {
+-        let count = (Int(fps) * channelCount) >> 2
++        let base = (Int(fps) * channelCount) >> 2
++        // Keep ~2 seconds of decoded audio buffered so AVSampleBufferAudioRenderer (especially on
++        // macOS where channelCount is fixed to 2) does not starve between decoder wakeups.
++        let minForTwoSeconds = Int(ceil(max(fps, 1) * 2))
++        let count = max(base, minForTwoSeconds, 16)
+         if count >= UInt8.max {
+             return UInt8.max
+         } else {
+diff --git a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift b/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
+index e477c76..2dece4c 100644
+--- a/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/AudioEnginePlayer.swift
+@@ -104,6 +104,10 @@ public class AudioEnginePlayer: AudioOutput {
+     public let engine = AVAudioEngine()
+     private var sourceNode: AVAudioSourceNode?
+     private var sourceNodeAudioFormat: AVAudioFormat?
++    private var configChangeObserver: NSObjectProtocol?
++    private var desiredVolume: Float = 1
++    private var wantsPlay = false
++    private var lastAudioClockUpdateAt: CFTimeInterval = 0
+ 
+ //    private let reverb = AVAudioUnitReverb()
+ //    private let nbandEQ = AVAudioUnitEQ()
+@@ -133,9 +137,10 @@ public class AudioEnginePlayer: AudioOutput {
+ 
+     public var volume: Float {
+         get {
+-            sourceNode?.volume ?? 1
++            sourceNode?.volume ?? desiredVolume
+         }
+         set {
++            desiredVolume = newValue
+             sourceNode?.volume = newValue
+         }
+     }
+@@ -154,9 +159,38 @@ public class AudioEnginePlayer: AudioOutput {
+         if let audioUnit = engine.outputNode.audioUnit {
+             addRenderNotify(audioUnit: audioUnit)
+         }
+-        #if !os(macOS)
++        #if os(macOS)
++        outputLatency = engine.outputNode.presentationLatency
++        #else
+         outputLatency = AVAudioSession.sharedInstance().outputLatency
+         #endif
++        configChangeObserver = NotificationCenter.default.addObserver(
++            forName: .AVAudioEngineConfigurationChange,
++            object: engine,
++            queue: .main
++        ) { [weak self] _ in
++            self?.handleConfigurationChange()
++        }
++    }
++
++    deinit {
++        if let configChangeObserver {
++            NotificationCenter.default.removeObserver(configChangeObserver)
++        }
++    }
++
++    private func handleConfigurationChange() {
++        KSLog("[audio] AVAudioEngineConfigurationChange, wantsPlay=\(wantsPlay)")
++        #if os(macOS)
++        outputLatency = engine.outputNode.presentationLatency
++        #else
++        outputLatency = AVAudioSession.sharedInstance().outputLatency
++        #endif
++        if let format = sourceNodeAudioFormat {
++            rebuildGraph(audioFormat: format, shouldStart: wantsPlay)
++        } else if wantsPlay, !engine.isRunning {
++            try? engine.start()
++        }
+     }
+ 
+     public func prepare(audioFormat: AVAudioFormat) {
+@@ -172,8 +206,15 @@ public class AudioEnginePlayer: AudioOutput {
+         if let channelLayout = audioFormat.channelLayout {
+             KSLog("[audio] outputFormat channelLayout \(channelLayout.channelDescriptions)")
+         }
+-        let isRunning = engine.isRunning
++        rebuildGraph(audioFormat: audioFormat, shouldStart: engine.isRunning || wantsPlay)
++    }
++
++    private func rebuildGraph(audioFormat: AVAudioFormat, shouldStart: Bool) {
+         engine.stop()
++        if let oldSourceNode = sourceNode {
++            engine.detach(oldSourceNode)
++            sourceNode = nil
++        }
+         engine.reset()
+         sourceNode = AVAudioSourceNode(format: audioFormat) { [weak self] _, timestamp, frameCount, audioBufferList in
+             if timestamp.pointee.mSampleTime == 0 {
+@@ -185,6 +226,7 @@ public class AudioEnginePlayer: AudioOutput {
+         guard let sourceNode else {
+             return
+         }
++        sourceNode.volume = desiredVolume
+         KSLog("[audio] new sourceNode inputFormat: \(sourceNode.inputFormat(forBus: 0))")
+         sampleSize = audioFormat.sampleSize
+         engine.attach(sourceNode)
+@@ -196,11 +238,15 @@ public class AudioEnginePlayer: AudioOutput {
+         // 一定要传入format，这样多音轨音响才不会有问题。
+         engine.connect(nodes: nodes, format: audioFormat)
+         engine.prepare()
+-        if isRunning {
++        #if os(macOS)
++        outputLatency = engine.outputNode.presentationLatency
++        #endif
++        if shouldStart {
+             try? engine.start()
+             // 从多声道切换到2声道马上调用start会不生效。需要异步主线程才可以
+             DispatchQueue.main.async { [weak self] in
+-                self?.play()
++                guard let self, self.wantsPlay, !self.engine.isRunning else { return }
++                try? self.engine.start()
+             }
+         }
+     }
+@@ -210,16 +256,21 @@ public class AudioEnginePlayer: AudioOutput {
+     }
+ 
+     public func play() {
++        wantsPlay = true
+         if !engine.isRunning {
+             do {
+                 try engine.start()
+             } catch {
+                 KSLog(error)
++                if let format = sourceNodeAudioFormat {
++                    rebuildGraph(audioFormat: format, shouldStart: true)
++                }
+             }
+         }
+     }
+ 
+     public func pause() {
++        wantsPlay = false
+         if engine.isRunning {
+             engine.pause()
+         }
+@@ -227,7 +278,10 @@ public class AudioEnginePlayer: AudioOutput {
+ 
+     public func flush() {
+         currentRender = nil
+-        #if !os(macOS)
++        lastAudioClockUpdateAt = 0
++        #if os(macOS)
++        outputLatency = engine.outputNode.presentationLatency
++        #else
+         // 这个要在主线程执行，如果在音频的线程，那就会有中断杂音
+         outputLatency = AVAudioSession.sharedInstance().outputLatency
+         #endif
+@@ -311,9 +365,12 @@ public class AudioEnginePlayer: AudioOutput {
+     }
+ 
+     private func audioPlayerDidRenderSample(sampleTimestamp _: AudioTimeStamp) {
++        let now = ProcessInfo.processInfo.systemUptime
++        guard now - lastAudioClockUpdateAt >= 0.03 else { return }
+         if let currentRender {
+             let currentPreparePosition = currentRender.timestamp + currentRender.duration * Int64(currentRenderReadOffset) / Int64(currentRender.numberOfSamples)
+             if currentPreparePosition > 0 {
++                lastAudioClockUpdateAt = now
+                 var time = currentRender.timebase.cmtime(for: currentPreparePosition)
+                 if outputLatency != 0 {
+                     /// AVSampleBufferAudioRenderer不需要处理outputLatency。其他音频输出的都要处理。
+diff --git a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift b/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
+index 2db959f..274398a 100644
+--- a/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/AudioRendererPlayer.swift
+@@ -6,44 +6,76 @@
+ //
+ 
+ import AVFoundation
++#if os(macOS)
++import CoreAudio
++#endif
+ import Foundation
+ 
+ public class AudioRendererPlayer: AudioOutput {
+-    public var playbackRate: Float = 1 {
+-        didSet {
++    private let stateLock = NSLock()
++    private var _playbackRate: Float = 1
++    private var _volume: Float = 1
++    private var _isMuted = false
++
++    public var playbackRate: Float {
++        get {
++            stateLock.withLock { _playbackRate }
++        }
++        set {
++            stateLock.withLock { _playbackRate = newValue }
+             if !isPaused {
+-                synchronizer.rate = playbackRate
++                synchronizer.rate = newValue
+             }
+         }
+     }
+ 
+     public var volume: Float {
+         get {
+-            renderer.volume
++            stateLock.withLock { _volume }
+         }
+         set {
+-            renderer.volume = newValue
++            stateLock.withLock { _volume = newValue }
++            serializationQueue.async { [weak self] in
++                self?.renderer.volume = newValue
++            }
+         }
+     }
+ 
+     public var isMuted: Bool {
+         get {
+-            renderer.isMuted
++            stateLock.withLock { _isMuted }
+         }
+         set {
+-            renderer.isMuted = newValue
++            stateLock.withLock { _isMuted = newValue }
++            serializationQueue.async { [weak self] in
++                self?.renderer.isMuted = newValue
++            }
+         }
+     }
+ 
+     public weak var renderSource: OutputRenderSourceDelegate?
+     private var periodicTimeObserver: Any?
+-    private let renderer = AVSampleBufferAudioRenderer()
++    private var renderer = AVSampleBufferAudioRenderer()
+     private let synchronizer = AVSampleBufferRenderSynchronizer()
+-    private let serializationQueue = DispatchQueue(label: "ks.player.serialization.queue")
++    private let serializationQueue = DispatchQueue(label: "ks.player.serialization.queue", qos: .userInteractive)
+     /// Vela: audio was enqueued since the last flush. An empty renderer reports sufficient media data,
+     /// which must not make `play()` keep the synchronizer's stale time (video-only passthrough).
+     private var hasEnqueuedAudio = false
++    private var isPlaybackActive = false
+     private var lastConfiguredChannels: AVAudioChannelCount = 0
++    /// Vela: sample-accurate timeline for decoded PCM frames so container millisecond rounding (e.g. MKV)
++    /// does not create sub-millisecond overlaps/gaps that glitch AVSampleBufferAudioRenderer.
++    private var expectedPCMTime: CMTime?
++    private var lastPCMFormat: AVAudioFormat?
++    private var retryWorkItem: DispatchWorkItem?
++    private var consecutiveEmptyReads = 0
++    private var consecutiveFailures = 0
++    private var lastRebuildAt: CFTimeInterval = 0
++    private var automaticFlushObserver: NSObjectProtocol?
++    #if os(macOS)
++    private var deviceListenerBlock: AudioObjectPropertyListenerBlock?
++    private var deviceChangeWorkItem: DispatchWorkItem?
++    #endif
+     var isPaused: Bool {
+         synchronizer.rate == 0
+     }
+@@ -62,10 +94,45 @@ public class AudioRendererPlayer: AudioOutput {
+         if #available(tvOS 15.0, iOS 15.0, macOS 12.0, *) {
+             renderer.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
+         }
++        observeAutomaticFlush(of: renderer)
++        #if os(macOS)
++        registerDefaultOutputDeviceListener()
++        #endif
++    }
++
++    deinit {
++        if let automaticFlushObserver {
++            NotificationCenter.default.removeObserver(automaticFlushObserver)
++        }
++        if let periodicTimeObserver {
++            synchronizer.removeTimeObserver(periodicTimeObserver)
++        }
++        retryWorkItem?.cancel()
++        #if os(macOS)
++        deviceChangeWorkItem?.cancel()
++        if let deviceListenerBlock {
++            var address = AudioObjectPropertyAddress(
++                mSelector: kAudioHardwarePropertyDefaultOutputDevice,
++                mScope: kAudioObjectPropertyScopeGlobal,
++                mElement: AudioObjectPropertyElement(0)
++            )
++            AudioObjectRemovePropertyListenerBlock(
++                AudioObjectID(kAudioObjectSystemObject),
++                &address,
++                serializationQueue,
++                deviceListenerBlock
++            )
++        }
++        #endif
++        renderer.stopRequestingMediaData()
+     }
+ 
+     public func prepare(audioFormat: AVAudioFormat) {
+-        lastConfiguredChannels = 0
++        serializationQueue.sync {
++            lastConfiguredChannels = 0
++            expectedPCMTime = nil
++            lastPCMFormat = nil
++        }
+         #if !os(macOS)
+         try? AVAudioSession.sharedInstance().setPreferredOutputNumberOfChannels(Int(audioFormat.channelCount))
+         KSLog("[audio] set preferredOutputNumberOfChannels: \(audioFormat.channelCount)")
+@@ -73,14 +140,18 @@ public class AudioRendererPlayer: AudioOutput {
+     }
+ 
+     public func play() {
+-        // Vela: `play()` can be called again without a `pause()` in between (e.g. loop playback);
+-        // stop requesting before priming the initial frame so `serializationQueue` has no concurrent enqueue.
+-        renderer.stopRequestingMediaData()
+         if let periodicTimeObserver {
+             synchronizer.removeTimeObserver(periodicTimeObserver)
+             self.periodicTimeObserver = nil
+         }
++        // Vela: `play()` can be called again without a `pause()` in between (e.g. loop playback);
++        // stop requesting before priming the initial frame so `serializationQueue` has no concurrent enqueue.
+         let time: CMTime = serializationQueue.sync {
++            cancelRetryOnQueue()
++            renderer.stopRequestingMediaData()
++            if renderer.status == .failed {
++                replaceRendererOnQueue()
++            }
+             if #available(macOS 11.3, iOS 14.5, tvOS 14.5, *) {
+                 // 判断是否有足够的缓存，有的话就用当前的时间。seek的话，需要清空缓存，这样才能取到最新的时间。
+                 if renderer.hasSufficientMediaDataForReliablePlaybackStart, hasEnqueuedAudio {
+@@ -88,10 +159,12 @@ public class AudioRendererPlayer: AudioOutput {
+                 }
+             }
+             if let currentRender = renderSource?.getAudioOutputRender() {
+-                let startTime = currentRender.cmtime
++                expectedPCMTime = nil
++                lastPCMFormat = nil
++                let startTime = resolvedStartTimeOnQueue(for: currentRender)
+                 // Prime the renderer with the first aligned audio frame instead of discarding it,
+                 // eliminating the post-seek audio pop and ensuring sample data is ready at rate start.
+-                enqueue(frame: currentRender)
++                enqueueOnQueue(frame: currentRender)
+                 return startTime
+             }
+             // Vela: no audio (video-only stream): start at the playback clock instead of 0, otherwise
+@@ -101,11 +174,10 @@ public class AudioRendererPlayer: AudioOutput {
+         synchronizer.setRate(playbackRate, time: time)
+         // 要手动的调用下，这样才能及时的更新音频的时间
+         renderSource?.setAudio(time: time, position: -1)
+-        renderer.requestMediaDataWhenReady(on: serializationQueue) { [weak self] in
+-            guard let self else {
+-                return
+-            }
+-            self.request()
++        serializationQueue.sync {
++            isPlaybackActive = true
++            consecutiveEmptyReads = 0
++            startRequestingMediaDataOnQueue()
+         }
+         periodicTimeObserver = synchronizer.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.03), queue: .main) { [weak self] time in
+             guard let self else {
+@@ -117,7 +189,11 @@ public class AudioRendererPlayer: AudioOutput {
+ 
+     public func pause() {
+         synchronizer.rate = 0
+-        renderer.stopRequestingMediaData()
++        serializationQueue.sync {
++            isPlaybackActive = false
++            cancelRetryOnQueue()
++            renderer.stopRequestingMediaData()
++        }
+         if let periodicTimeObserver {
+             synchronizer.removeTimeObserver(periodicTimeObserver)
+             self.periodicTimeObserver = nil
+@@ -125,38 +201,152 @@ public class AudioRendererPlayer: AudioOutput {
+     }
+ 
+     public func flush() {
+-        renderer.flush()
+-        hasEnqueuedAudio = false
++        serializationQueue.sync {
++            cancelRetryOnQueue()
++            renderer.flush()
++            hasEnqueuedAudio = false
++            expectedPCMTime = nil
++            lastPCMFormat = nil
++        }
+     }
+ 
+-    private func request() {
+-        while renderer.isReadyForMoreMediaData, !isPaused {
++    private func startRequestingMediaDataOnQueue() {
++        renderer.requestMediaDataWhenReady(on: serializationQueue) { [weak self] in
++            self?.requestOnQueue()
++        }
++    }
++
++    private func cancelRetryOnQueue() {
++        retryWorkItem?.cancel()
++        retryWorkItem = nil
++    }
++
++    private func scheduleRetryOnQueue() {
++        guard retryWorkItem == nil, isPlaybackActive, !isPaused else { return }
++        consecutiveEmptyReads += 1
++        // Back off gently from 10ms to 60ms so freshly decoded frames refill the renderer before
++        // hardware underrun while staying cheap if audio reaches EOF ahead of video.
++        let delayMs = min(60, consecutiveEmptyReads <= 2 ? 10 : (consecutiveEmptyReads <= 5 ? 20 : 40))
++        let item = DispatchWorkItem { [weak self] in
++            guard let self else { return }
++            self.retryWorkItem = nil
++            self.requestOnQueue()
++        }
++        retryWorkItem = item
++        serializationQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: item)
++    }
++
++    private func requestOnQueue() {
++        cancelRetryOnQueue()
++        guard isPlaybackActive, !isPaused else { return }
++        if renderer.status == .failed {
++            recoverAfterFailureOnQueue()
++            return
++        }
++        var starved = false
++        while renderer.isReadyForMoreMediaData, isPlaybackActive, !isPaused {
+             guard var render = renderSource?.getAudioOutputRender() else {
++                starved = true
+                 break
+             }
++            consecutiveEmptyReads = 0
+             var array = [render]
+-            let loopCount = Int32(render.audioFormat.sampleRate) / 20 / Int32(max(render.numberOfSamples, 1)) - 2
++            let targetSamples = Int32(render.audioFormat.sampleRate) / 20
++            let frameSamples = Int32(max(render.numberOfSamples, 1))
++            let loopCount = targetSamples / frameSamples - 1
+             // Vela: compressed (passthrough) frames are enqueued one packet at a time, never merged.
+             if loopCount > 0, render.compressedSampleBuffer == nil {
++                let sampleRate = render.audioFormat.sampleRate
++                var expectedNextEnd = render.seconds + Double(render.numberOfSamples) / max(sampleRate, 1)
+                 for _ in 0 ..< loopCount {
+-                    if let render = renderSource?.getAudioOutputRender() {
+-                        array.append(render)
++                    guard let next = renderSource?.getAudioOutputRender() else { break }
++                    let isContiguous = next.compressedSampleBuffer == nil
++                        && next.audioFormat == render.audioFormat
++                        && next.seconds.isFinite
++                        && expectedNextEnd.isFinite
++                        && abs(next.seconds - expectedNextEnd) < 0.025
++                    if isContiguous {
++                        array.append(next)
++                        expectedNextEnd = next.seconds + Double(next.numberOfSamples) / max(sampleRate, 1)
++                    } else {
++                        if array.count > 1 {
++                            render = AudioFrame(array: array)
++                        }
++                        if !enqueueOnQueue(frame: render) {
++                            return
++                        }
++                        array = [next]
++                        render = next
++                        break
+                     }
+                 }
+             }
+             if array.count > 1 {
+                 render = AudioFrame(array: array)
+             }
+-            if !enqueue(frame: render) {
+-                break
++            if !enqueueOnQueue(frame: render) {
++                return
+             }
+         }
++        // AVSampleBufferAudioRenderer only re-invokes `requestMediaDataWhenReady` on a false->true
++        // transition of `isReadyForMoreMediaData`. If the decode queue momentarily ran dry while
++        // `isReadyForMoreMediaData` is still true, schedule a brief retry to avoid underrun stutters.
++        if starved, isPlaybackActive, !isPaused, renderer.isReadyForMoreMediaData {
++            scheduleRetryOnQueue()
++        }
++    }
++
++    private func resolvedStartTimeOnQueue(for render: AudioFrame) -> CMTime {
++        if let sampleBuffer = render.compressedSampleBuffer {
++            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
++            if pts.isValid, !pts.isIndefinite {
++                return pts
++            }
++        }
++        let sampleRate = CMTimeScale(render.audioFormat.sampleRate.rounded())
++        if sampleRate > 0, render.cmtime.isValid, !render.cmtime.isIndefinite {
++            return CMTimeConvertScale(render.cmtime, timescale: sampleRate, method: .roundHalfAwayFromZero)
++        }
++        return render.cmtime
+     }
+ 
+     @discardableResult
+-    private func enqueue(frame render: AudioFrame) -> Bool {
+-        guard let sampleBuffer = render.toCMSampleBuffer() else { return true }
+-        let channelCount = render.audioFormat.channelCount
++    private func enqueueOnQueue(frame render: AudioFrame) -> Bool {
++        let sampleBuffer: CMSampleBuffer?
++        if render.compressedSampleBuffer != nil {
++            expectedPCMTime = nil
++            lastPCMFormat = nil
++            sampleBuffer = render.toCMSampleBuffer()
++        } else {
++            let sampleRate = CMTimeScale(render.audioFormat.sampleRate.rounded())
++            if sampleRate > 0, render.numberOfSamples > 0 {
++                let frameDuration = CMTime(value: CMTimeValue(render.numberOfSamples), timescale: sampleRate)
++                var time = CMTimeConvertScale(render.cmtime, timescale: sampleRate, method: .roundHalfAwayFromZero)
++                if let expected = expectedPCMTime, lastPCMFormat == render.audioFormat {
++                    let drift = (time - expected).seconds
++                    let tolerance = max(0.025, frameDuration.seconds * 0.5)
++                    if drift.isFinite, abs(drift) < tolerance {
++                        time = expected
++                    }
++                }
++                expectedPCMTime = time + frameDuration
++                lastPCMFormat = render.audioFormat
++                sampleBuffer = render.toCMSampleBuffer(presentationTimeStamp: time)
++            } else {
++                expectedPCMTime = nil
++                lastPCMFormat = nil
++                sampleBuffer = render.toCMSampleBuffer()
++            }
++        }
++        guard let sampleBuffer else { return true }
++        let channelCount: AVAudioChannelCount
++        if let desc = CMSampleBufferGetFormatDescription(sampleBuffer),
++           let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
++           asbd.mChannelsPerFrame > 0 {
++            channelCount = AVAudioChannelCount(asbd.mChannelsPerFrame)
++        } else {
++            channelCount = render.audioFormat.channelCount
++        }
+         if channelCount != lastConfiguredChannels {
+             lastConfiguredChannels = channelCount
+             renderer.audioTimePitchAlgorithm = channelCount > 2 ? .spectral : .timeDomain
+@@ -168,11 +358,131 @@ public class AudioRendererPlayer: AudioOutput {
+         }
+         renderer.enqueue(sampleBuffer)
+         hasEnqueuedAudio = true
+-        // Vela: a failed renderer stays silent while the synchronizer clock keeps running; surface it.
++        // Vela: a failed renderer stays silent while the synchronizer clock keeps running; recover it.
+         if renderer.status == .failed {
+             KSLog("[audio] AVSampleBufferAudioRenderer failed: \(String(describing: renderer.error))")
++            recoverAfterFailureOnQueue()
+             return false
+         }
++        consecutiveFailures = 0
+         return true
+     }
++
++    private func observeAutomaticFlush(of targetRenderer: AVSampleBufferAudioRenderer) {
++        if let automaticFlushObserver {
++            NotificationCenter.default.removeObserver(automaticFlushObserver)
++        }
++        automaticFlushObserver = NotificationCenter.default.addObserver(
++            forName: .AVSampleBufferAudioRendererWasFlushedAutomatically,
++            object: targetRenderer,
++            queue: nil
++        ) { [weak self, weak targetRenderer] _ in
++            self?.serializationQueue.async { [weak self, weak targetRenderer] in
++                guard let self, let targetRenderer, self.renderer === targetRenderer else { return }
++                KSLog("[audio] AVSampleBufferAudioRenderer was flushed automatically")
++                self.hasEnqueuedAudio = false
++                self.expectedPCMTime = nil
++                self.lastPCMFormat = nil
++                if self.renderer.status == .failed {
++                    self.recoverRendererOnQueue(reason: "automatic flush with failed renderer")
++                } else if self.isPlaybackActive, !self.isPaused {
++                    self.cancelRetryOnQueue()
++                    self.renderer.stopRequestingMediaData()
++                    self.startRequestingMediaDataOnQueue()
++                }
++            }
++        }
++    }
++
++    private func replaceRendererOnQueue() {
++        let oldRenderer = renderer
++        if let automaticFlushObserver {
++            NotificationCenter.default.removeObserver(automaticFlushObserver)
++            self.automaticFlushObserver = nil
++        }
++        oldRenderer.stopRequestingMediaData()
++        oldRenderer.flush()
++        synchronizer.removeRenderer(oldRenderer, at: .invalid)
++
++        let newRenderer = AVSampleBufferAudioRenderer()
++        if #available(tvOS 15.0, iOS 15.0, macOS 12.0, *) {
++            newRenderer.allowedAudioSpatializationFormats = .monoStereoAndMultichannel
++        }
++        let (vol, muted) = stateLock.withLock { (_volume, _isMuted) }
++        newRenderer.volume = vol
++        newRenderer.isMuted = muted
++        renderer = newRenderer
++        hasEnqueuedAudio = false
++        lastConfiguredChannels = 0
++        expectedPCMTime = nil
++        lastPCMFormat = nil
++
++        synchronizer.addRenderer(newRenderer)
++        observeAutomaticFlush(of: newRenderer)
++    }
++
++    private func recoverAfterFailureOnQueue() {
++        let now = ProcessInfo.processInfo.systemUptime
++        guard consecutiveFailures < 5, now - lastRebuildAt >= 0.5 else { return }
++        consecutiveFailures += 1
++        lastRebuildAt = now
++        recoverRendererOnQueue(reason: "renderer status failed (attempt \(consecutiveFailures))")
++    }
++
++    private func recoverRendererOnQueue(reason: String) {
++        KSLog("[audio] rebuilding AVSampleBufferAudioRenderer: \(reason)")
++        cancelRetryOnQueue()
++        let wasActive = isPlaybackActive && !isPaused
++        let currentTime = synchronizer.currentTime()
++        let targetRate = playbackRate
++        replaceRendererOnQueue()
++        guard wasActive else { return }
++        var resumeTime = currentTime
++        if !resumeTime.isValid || resumeTime.isIndefinite {
++            resumeTime = renderSource?.currentClockTime() ?? .zero
++        }
++        if let currentRender = renderSource?.getAudioOutputRender() {
++            if !resumeTime.isValid || resumeTime.isIndefinite {
++                resumeTime = resolvedStartTimeOnQueue(for: currentRender)
++            }
++            enqueueOnQueue(frame: currentRender)
++        }
++        synchronizer.setRate(targetRate, time: resumeTime)
++        consecutiveEmptyReads = 0
++        startRequestingMediaDataOnQueue()
++    }
++
++    #if os(macOS)
++    private func registerDefaultOutputDeviceListener() {
++        var address = AudioObjectPropertyAddress(
++            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
++            mScope: kAudioObjectPropertyScopeGlobal,
++            mElement: AudioObjectPropertyElement(0)
++        )
++        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
++            guard let self else { return }
++            self.deviceChangeWorkItem?.cancel()
++            let work = DispatchWorkItem { [weak self] in
++                guard let self else { return }
++                self.deviceChangeWorkItem = nil
++                self.consecutiveFailures = 0
++                self.recoverRendererOnQueue(reason: "macOS default output device changed")
++            }
++            self.deviceChangeWorkItem = work
++            // Debounce rapid route transitions (e.g. Bluetooth A2DP/HFP profile handoff).
++            self.serializationQueue.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
++        }
++        let status = AudioObjectAddPropertyListenerBlock(
++            AudioObjectID(kAudioObjectSystemObject),
++            &address,
++            serializationQueue,
++            block
++        )
++        if status == noErr {
++            deviceListenerBlock = block
++        } else {
++            KSLog("[audio] failed to register macOS default output device listener: \(status)")
++        }
++    }
++    #endif
+ }
+diff --git a/Sources/KSPlayer/MEPlayer/Model.swift b/Sources/KSPlayer/MEPlayer/Model.swift
+index a7c8a15..094c8a7 100644
+--- a/Sources/KSPlayer/MEPlayer/Model.swift
++++ b/Sources/KSPlayer/MEPlayer/Model.swift
+@@ -277,24 +277,28 @@ public final class AudioFrame: MEFrame {
+         timebase = array[0].timebase
+         timestamp = array[0].timestamp
+         position = array[0].position
+-        var dataSize = 0
++        let sampleSize = Int(audioFormat.sampleSize)
++        var totalDataSize = 0
+         for frame in array {
+             duration += frame.duration
+-            dataSize += frame.dataSize
++            let validBytes = min(frame.dataSize, Int(frame.numberOfSamples) * sampleSize)
++            totalDataSize += validBytes
+             size += frame.size
+             numberOfSamples += frame.numberOfSamples
+         }
+-        self.dataSize = dataSize
++        dataSize = totalDataSize
+         let count = audioFormat.isInterleaved ? 1 : audioFormat.channelCount
+         data = (0 ..< count).map { _ in
+-            UnsafeMutablePointer<UInt8>.allocate(capacity: dataSize)
++            UnsafeMutablePointer<UInt8>.allocate(capacity: totalDataSize)
+         }
+         var offset = 0
+         for frame in array {
++            let validBytes = min(frame.dataSize, Int(frame.numberOfSamples) * sampleSize)
++            guard validBytes > 0 else { continue }
+             for i in 0 ..< data.count {
+-                data[i]?.advanced(by: offset).initialize(from: frame.data[i]!, count: frame.dataSize)
++                data[i]?.advanced(by: offset).initialize(from: frame.data[i]!, count: validBytes)
+             }
+-            offset += frame.dataSize
++            offset += validBytes
+         }
+     }
+ 
+@@ -369,7 +373,7 @@ public final class AudioFrame: MEFrame {
+         return pcmBuffer
+     }
+ 
+-    public func toCMSampleBuffer() -> CMSampleBuffer? {
++    public func toCMSampleBuffer(presentationTimeStamp: CMTime? = nil) -> CMSampleBuffer? {
+         if let compressedSampleBuffer {
+             return compressedSampleBuffer
+         }
+@@ -414,10 +418,13 @@ public final class AudioFrame: MEFrame {
+             }
+         }
+         var sampleBuffer: CMSampleBuffer?
+-        // 因为sampleRate跟timescale没有对齐，所以导致杂音。所以要让duration为invalid
+-//        let duration = CMTime(value: CMTimeValue(sampleCount), timescale: CMTimeScale(audioFormat.sampleRate))
+-        let duration = CMTime.invalid
+-        let timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: cmtime, decodeTimeStamp: .invalid)
++        let pts = presentationTimeStamp ?? cmtime
++        let sampleRate = CMTimeScale(audioFormat.sampleRate.rounded())
++        // Per-sample duration is 1/sampleRate (not sampleCount/sampleRate) when PTS is sample-aligned.
++        let duration = (presentationTimeStamp != nil && sampleRate > 0)
++            ? CMTime(value: 1, timescale: sampleRate)
++            : CMTime.invalid
++        let timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+         let sampleSizeEntryCount: CMItemCount
+         let sampleSizeArray: [Int]?
+         if audioFormat.isInterleaved {
