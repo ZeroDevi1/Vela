@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml.Controls;
+using Vela.Core;
 using WinRT;
 
 namespace Vela.Player;
