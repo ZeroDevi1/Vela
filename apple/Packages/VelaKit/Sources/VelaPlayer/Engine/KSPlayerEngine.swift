@@ -276,7 +276,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         }
         if source.forwardBufferDuration > 0 {
             let effectiveMaxBuffer = source.packetBufferByteLimit > 0
-                ? max(source.forwardBufferDuration, source.isMetered ? 300 : 1200)
+                ? max(source.forwardBufferDuration, 2400)
                 : source.forwardBufferDuration
             options.maxBufferDuration = max(effectiveMaxBuffer, options.preferredForwardBufferDuration)
             let rebuffer = PlayerPreferences.rebufferDuration(
@@ -312,7 +312,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 // 容纳前向预读和此前读过的一段内容，由临时文件保存以免扩大解码内存占用。
                 let bytesPerSecond = Double(max(1, source.bitrate ?? PlayerPreferences.assumedBitrate)) / 8
                 let bytes = 2 * options.maxBufferDuration * bytesPerSecond
-                options.httpSeekCacheSize = Int(min(max(bytes, 128 * 1_048_576), 2 * 1_073_741_824))
+                options.httpSeekCacheSize = Int(min(max(bytes, 512 * 1_048_576), 4 * 1_073_741_824))
             }
             options.httpPrefetchEnabled = source.allowsBackgroundPrefetch && options.httpSeekCacheSize >= 64 * 1_048_576
         }

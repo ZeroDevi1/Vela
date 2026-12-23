@@ -292,31 +292,26 @@ public final class PlayerPreferences {
                                    physicalMemory: ProcessInfo.processInfo.physicalMemory)
     }
 
-    /// 预读同时受时长与体积限制：自动时计费网络最多 5 分钟、256 MB（预读的流量在退出播放时会浪费），
-    /// Wi-Fi 等不计费网络最多 10 分钟、物理内存的 1/8（不超过 1 GB）。KSPlayer 把预读的数据包放在内存里，
-    /// 体积上限防止高码率片源被系统因内存过高回收；手动选择的时长只受内存上限约束。
-    /// 换算后不少于 30 秒（KSPlayer 默认值），避免 8K 等超高码率片源预读过短反而频繁卡顿。
+    /// 预读同时受时长与内存预算约束：自动时默认预缓冲 30 分钟、物理内存的 1/6（不超过 2 GB），
+    /// 不再对 5G/蜂窝网络做保守降档；手动选择的时长与「尽可能多」同样仅受内存上限保护。
+    /// 换算后不少于 60 秒，避免 4K/8K 高码率片源预读过短。
     nonisolated static func forwardBufferDuration(seconds: Int, bitrate: Int?, isMetered: Bool,
                                                   physicalMemory: UInt64) -> TimeInterval {
-        let memoryBudget = min(Double(physicalMemory) / 8, 1_073_741_824)
+        let memoryBudget = min(Double(physicalMemory) / 6, 2_147_483_648)
         let duration: TimeInterval
-        let byteBudget: Double
         if seconds > 0 {
             duration = TimeInterval(seconds)
-            byteBudget = memoryBudget
         } else if seconds < 0 {
             duration = 3600
-            byteBudget = memoryBudget
         } else {
-            duration = isMetered ? 300 : 600
-            byteBudget = isMetered ? min(memoryBudget, 268_435_456) : memoryBudget
+            duration = 1800
         }
         let bytesPerSecond = Double(bitrate.flatMap { $0 > 0 ? $0 : nil } ?? assumedBitrate) / 8
-        return min(duration, max(30, byteBudget / bytesPerSecond))
+        return min(duration, max(60, memoryBudget / bytesPerSecond))
     }
 
-    /// AVPlayer 使用苹果原生流式缓冲区（磁盘与系统管理）。设置合理的明确时长（如 300s/600s）
-    /// 比传极大值更稳定，能促使 AVPlayer 在 Wi-Fi 下更积极地持续前向预读。
+    /// AVPlayer 使用苹果原生流式缓冲区（磁盘与系统管理）。设置充裕的明确时长（默认 900s，
+    /// 尽可能多 1800s），不再因蜂窝网络收紧，促使 AVPlayer 持续积极前向预读。
     public func avPlayerForwardBufferDuration(isMetered: Bool) -> TimeInterval {
         Self.avPlayerForwardBufferDuration(seconds: forwardBufferSeconds, isMetered: isMetered)
     }
@@ -324,14 +319,14 @@ public final class PlayerPreferences {
     nonisolated static func avPlayerForwardBufferDuration(seconds: Int, isMetered: Bool) -> TimeInterval {
         let profile = DevicePerformanceProfile.current
         if seconds < 0 {
-            return profile.isConstrained ? 120 : 600
+            return profile.isPowerOrThermalConstrained ? 300 : 1800
         }
         if seconds == 0 {
-            if profile.isPowerOrThermalConstrained { return 45 }
-            if profile.isLowMemoryDevice { return isMetered ? 45 : 90 }
-            return isMetered ? 120 : 300
+            if profile.isPowerOrThermalConstrained { return 180 }
+            if profile.isLowMemoryDevice { return 300 }
+            return 900
         }
-        return profile.isLowMemoryDevice ? min(TimeInterval(seconds), 120) : TimeInterval(seconds)
+        return profile.isLowMemoryDevice ? min(TimeInterval(seconds), 600) : TimeInterval(seconds)
     }
 
     /// KSPlayer 未解码包队列内存预算（防止大缓存触发 Jetsam OOM）。
@@ -341,22 +336,20 @@ public final class PlayerPreferences {
     }
 
     nonisolated static func packetBufferByteLimit(seconds: Int, isMetered: Bool, physicalMemory: UInt64) -> Int {
-        // 大体量持续前向预读由临时磁盘缓存（CachedHTTPInput）承担，未解码内存包队列保持安全水位以防低端机 Jetsam 杀进程。
+        // 大体量持续前向预读由临时磁盘缓存（CachedHTTPInput）承担，未解码内存包队列在不触发 Jetsam 的前提下尽量放宽。
         #if os(macOS)
-        let cap = Int(min(physicalMemory / 8, 1_073_741_824))
+        return Int(min(physicalMemory / 6, 2_147_483_648))
         #else
-        let cap: Int
         if physicalMemory <= 4 * 1_073_741_824 {
-            // 3–4 GB 内存机型为解码表面与系统留足余量，未解码包队列收紧至 ≤ 128 MB（仍由磁盘缓存保障流畅预读）。
-            cap = min(Int(physicalMemory / 24), 134_217_728)
+            // 3–4 GB 内存机型留足解码与系统余量，未解码包队列上限 256 MB（磁盘缓存继续提供多 GB 预读）。
+            return min(Int(physicalMemory / 14), 268_435_456)
         } else {
-            cap = Int(min(physicalMemory / 10, 536_870_912))
+            return Int(min(physicalMemory / 8, 805_306_368))
         }
         #endif
-        return (seconds == 0 && isMetered) ? min(cap, 268_435_456) : cap
     }
 
-    /// KSPlayer 临时磁盘缓存上限（字节），保留至少 2 GB 可用空间以免挤爆存储。
+    /// KSPlayer / AVPlayer 临时磁盘缓存上限（字节），保留至少 1.5 GB 可用空间以免挤爆存储。
     public func diskCacheByteLimit(bitrate: Int?, isMetered: Bool) -> Int {
         let values = try? FileManager.default.temporaryDirectory.resourceValues(
             forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
@@ -371,28 +364,25 @@ public final class PlayerPreferences {
     nonisolated static func diskCacheByteLimit(seconds: Int, bitrate: Int?, isMetered: Bool,
                                                availableDiskBytes: Int64) -> Int {
         #if os(macOS)
-        let platformMax: Int64 = 8 * 1_073_741_824
+        let platformMax: Int64 = 12 * 1_073_741_824
         #else
-        let platformMax: Int64 = 4 * 1_073_741_824
+        let platformMax: Int64 = 6 * 1_073_741_824
         #endif
         let reserve: Int64 = 1_536 * 1_048_576
         let usable = max(Int64(0), availableDiskBytes - reserve)
         let safeMax = Int(min(usable * 3 / 5, platformMax))
         guard safeMax >= 64 * 1_048_576 else { return 0 }
-        if seconds == 0 && isMetered {
-            return min(safeMax, 268_435_456)
-        }
         if seconds <= 0 {
             return safeMax
         }
         let bytesPerSecond = Double(bitrate.flatMap { $0 > 0 ? $0 : nil } ?? assumedBitrate) / 8
-        let targetBytes = max(268_435_456, 2 * TimeInterval(seconds) * bytesPerSecond)
+        let targetBytes = max(536_870_912, 2 * TimeInterval(seconds) * bytesPerSecond)
         return Int(min(Double(safeMax), targetBytes))
     }
 
-    /// 非计费网络或显式选择「尽可能多」时允许 KSPlayer 开启单连接后台磁盘预读。
+    /// 所有网络环境下均允许后台并发磁盘预读，提升快进与弱网抗抖动能力。
     public func allowsBackgroundPrefetch(isMetered: Bool) -> Bool {
-        forwardBufferSeconds < 0 || !isMetered
+        true
     }
 
     /// 服务器未给出码率时的估算值（bps）：按 4K 片源偏高估计，宁可预读短一些也不占用过多内存。

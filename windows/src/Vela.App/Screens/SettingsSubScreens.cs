@@ -18,7 +18,7 @@ internal sealed class PlaybackSettingsScreen : Screen
                 SettingsUi.Card("\uE950", "播放内核", null,
                     SettingsUi.Choice(SettingsUi.Titled<PlaybackEngineMode>(v => v.Title()), player.EngineMode, v => player.EngineMode = v, "播放内核")),
                 SettingsUi.Card("\uE823", "预缓冲时长", null,
-                    SettingsUi.Choice(PlayerPreferences.ForwardBufferOptions.Select(s => (s, s == 0 ? "自动" : $"{s} 秒")),
+                    SettingsUi.Choice(PlayerPreferences.ForwardBufferOptions.Select(s => (s, FormatBufferOption(s))),
                         player.ForwardBufferSeconds, v => player.ForwardBufferSeconds = v, "预缓冲时长")),
                 SettingsUi.Card("\uE896", "预加载下一集", null,
                     SettingsUi.Choice(PlayerPreferences.PreloadOptions.Select(p => (p, p == 0 ? "禁用" : $"{p}%")),
@@ -39,6 +39,15 @@ internal sealed class PlaybackSettingsScreen : Screen
                 SettingsUi.Card("\uE8B0", "精准定位", null,
                     SettingsUi.Toggle(player.PreciseSeek, v => player.PreciseSeek = v, "精准定位"))));
     }
+
+    private static string FormatBufferOption(int seconds) => seconds switch
+    {
+        0 => "自动",
+        < 0 => "尽可能多",
+        >= 3600 when seconds % 3600 == 0 => $"{seconds / 3600} 小时",
+        >= 60 when seconds % 60 == 0 => $"{seconds / 60} 分钟",
+        _ => $"{seconds} 秒"
+    };
 }
 
 /// <summary>设置 → 视频设置。</summary>

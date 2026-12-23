@@ -44,6 +44,12 @@ internal sealed class MpvSession : IDisposable
     /// <summary>独占原生客户端句柄；零表示已释放。</summary>
     private nint _handle;
 
+    /// <summary>当前会话是否成功启用了 mpv 磁盘解复用缓存（用于长时段与高码率大体积缓存）。</summary>
+    public bool DiskCacheEnabled { get; }
+
+    /// <summary>mpv 磁盘缓存目录路径；未启用磁盘缓存时为 null。</summary>
+    public string? DiskCacheDirectory { get; }
+
     /// <summary>创建 D3D11 composition 会话；缺 DLL、选项不支持或初始化失败时抛异常。</summary>
     /// <param name="renderingOptions">可选的可信渲染配置；仅允许固定色彩输出选项，null 沿用默认配置。</param>
     /// <param name="localFilesOnly">离线会话禁用外部引用、自动伴随文件及 FFmpeg 网络协议；调用方仍须只传已校验的本地绝对路径。</param>
@@ -152,17 +158,27 @@ internal sealed class MpvSession : IDisposable
             }
             else if (!lightweight)
             {
-                // 启用可跳转前向/后向预缓冲与弱网优化；控制默认内存上限避免长时间播放占用过高。
+                // 启用可跳转前向/后向大缓存与弱网优化；磁盘空间充裕时开启 cache-on-disk，支持数百 MiB 至数 GiB 连续缓存而不挤压内存。
                 TrySetOption("cache", "yes");
-                TrySetOption("cache-on-disk", "no");
+                var demuxerCacheDir = PrepareDemuxerCacheDirectory();
+                if (demuxerCacheDir is not null)
+                {
+                    DiskCacheDirectory = demuxerCacheDir;
+                    DiskCacheEnabled = TrySetOption("demuxer-cache-dir", demuxerCacheDir)
+                        && TrySetOption("cache-on-disk", "yes");
+                }
+                if (!DiskCacheEnabled)
+                {
+                    TrySetOption("cache-on-disk", "no");
+                }
                 TrySetOption("demuxer-seekable-cache", "yes");
                 TrySetOption("force-seekable", "yes");
-                TrySetOption("stream-buffer-size", "2MiB");
-                TrySetOption("demuxer-lavf-buffersize", "262144");
-                TrySetOption("demuxer-max-bytes", "128MiB");
-                TrySetOption("demuxer-max-back-bytes", "48MiB");
-                TrySetOption("demuxer-readahead-secs", "45");
-                TrySetOption("cache-secs", "45");
+                TrySetOption("stream-buffer-size", "4MiB");
+                TrySetOption("demuxer-lavf-buffersize", "1048576");
+                TrySetOption("demuxer-max-bytes", DiskCacheEnabled ? "1024MiB" : "512MiB");
+                TrySetOption("demuxer-max-back-bytes", DiskCacheEnabled ? "512MiB" : "256MiB");
+                TrySetOption("demuxer-readahead-secs", "600");
+                TrySetOption("cache-secs", "600");
                 TrySetOption("cache-pause-initial", "yes");
                 TrySetOption("cache-pause-wait", "1.5");
                 TrySetOption("network-timeout", "15");
@@ -519,9 +535,35 @@ internal sealed class MpvSession : IDisposable
     private delegate int SetSwapChain(nint self, nint swapChain);
 
     /// <summary>初始化前尝试设置非关键优化选项；旧版 libmpv 不支持时静默忽略。</summary>
-    private void TrySetOption(string name, string value)
+    private bool TrySetOption(string name, string value) =>
+        _handle != 0 && Native.SetOption(_handle, name, value) >= 0;
+
+    /// <summary>准备 mpv 磁盘解复用缓存目录并清理异常退出遗留的临时缓存文件；磁盘可用空间不足 4 GiB 或不可写时返回 null，回退纯内存缓存。</summary>
+    private static string? PrepareDemuxerCacheDirectory()
     {
-        if (_handle != 0) _ = Native.SetOption(_handle, name, value);
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "cache", "demuxer");
+        try
+        {
+            Directory.CreateDirectory(dir);
+            foreach (var file in Directory.EnumerateFiles(dir, "mpv-cache-*"))
+            {
+                try { File.Delete(file); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            var root = Path.GetPathRoot(dir);
+            if (!string.IsNullOrEmpty(root))
+            {
+                var drive = new DriveInfo(root);
+                if (drive.IsReady && drive.AvailableFreeSpace < 4L * 1024 * 1024 * 1024)
+                {
+                    return null;
+                }
+            }
+            return dir;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>将 mpv 负错误码转换为可见异常，不记录可能包含敏感信息的媒体路径。</summary>

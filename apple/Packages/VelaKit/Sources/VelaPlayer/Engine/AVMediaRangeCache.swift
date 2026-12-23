@@ -25,8 +25,8 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
     static let pageSize: Int = 1_048_576 // 1 MB
     static let maxParallelWorkers: Int = 4
     private static let minSlots: Int = 64
-    private static let maxAllowedSlots: Int = 8_192 // 8 GB 上限
-    private static let defaultSlots: Int = 512 // 512 MB 默认值
+    private static let maxAllowedSlots: Int = 12_288 // 12 GB 上限
+    private static let defaultSlots: Int = 1_024 // 1 GB 默认值
     private static let maxPageRetries: Int = 4
 
     struct ProbeMetadata: Sendable {

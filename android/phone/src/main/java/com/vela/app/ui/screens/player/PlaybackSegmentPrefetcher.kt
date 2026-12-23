@@ -611,13 +611,14 @@ internal class PlaybackSegmentPrefetcher(
             (bps.toLong() / 8L) * budget.cacheTimeSeconds.toLong()
         } ?: DEFAULT_ESTIMATED_HORIZON_BYTES
 
-        return if (unmetered && !batterySaving) {
+        return if (!batterySaving) {
             val maxByDisk = (diskBudgetBytes * 75L) / 100L
-            estimatedByBitrate.coerceIn(MIN_WIFI_HORIZON_BYTES, maxOf(MIN_WIFI_HORIZON_BYTES, maxByDisk))
+            val minHorizon = if (unmetered) MIN_WIFI_HORIZON_BYTES else MIN_METERED_HORIZON_BYTES
+            estimatedByBitrate.coerceIn(minHorizon, maxOf(minHorizon, maxByDisk))
         } else {
             val userBytes = preferences.getPlayerCacheSizeMb().toLong() * MEBIBYTE
-            val maxMetered = minOf((userBytes * 60L) / 100L, MAX_METERED_HORIZON_BYTES)
-            estimatedByBitrate.coerceIn(MIN_METERED_HORIZON_BYTES, maxOf(MIN_METERED_HORIZON_BYTES, maxMetered))
+            val maxBattery = minOf((userBytes * 60L) / 100L, MAX_METERED_HORIZON_BYTES)
+            estimatedByBitrate.coerceIn(MIN_METERED_HORIZON_BYTES, maxOf(MIN_METERED_HORIZON_BYTES, maxBattery))
         }
     }
 
@@ -653,10 +654,10 @@ internal class PlaybackSegmentPrefetcher(
         private const val MAIN_PLAYER_SAFE_BUFFER_HIGH_BITRATE_MS = 20_000L
         private const val THERMAL_SAFE_BUFFER_MS = 12_000L
         private const val END_OF_FILE_MARGIN_MS = 3_000L
-        private const val MIN_WIFI_HORIZON_BYTES = 384L * MEBIBYTE
-        private const val DEFAULT_ESTIMATED_HORIZON_BYTES = 768L * MEBIBYTE
-        private const val MIN_METERED_HORIZON_BYTES = 48L * MEBIBYTE
-        private const val MAX_METERED_HORIZON_BYTES = 192L * MEBIBYTE
+        private const val MIN_WIFI_HORIZON_BYTES = 1024L * MEBIBYTE
+        private const val DEFAULT_ESTIMATED_HORIZON_BYTES = 2048L * MEBIBYTE
+        private const val MIN_METERED_HORIZON_BYTES = 512L * MEBIBYTE
+        private const val MAX_METERED_HORIZON_BYTES = 2048L * MEBIBYTE
         private const val DEFAULT_FALLBACK_BITRATE_BPS = 12_000_000L
         /** 精确索引命中的前后保护垫片：覆盖容器头、交织音频与帧尾数据。 */
         private const val SEEK_INDEX_PRE_PADDING_BYTES = 1L * MEBIBYTE

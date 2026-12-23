@@ -95,9 +95,9 @@ internal object MpvPlaybackTuning {
      */
     fun demuxerBackCacheMb(forwardCacheMb: Int, hasDiskCache: Boolean): Int {
         return if (hasDiskCache) {
-            (forwardCacheMb / 4).coerceIn(24, 64)
+            (forwardCacheMb / 3).coerceIn(64, 256)
         } else {
-            (forwardCacheMb / 3).coerceIn(32, 128)
+            (forwardCacheMb / 2).coerceIn(128, 512)
         }
     }
 

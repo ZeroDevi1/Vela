@@ -180,11 +180,11 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         // 预缓冲时长（秒）；低内存/低电量/高热时自动收紧上限，避免 AVPlayer 在低端机缓存膨胀引发卡顿或 OOM。
         let profile = DevicePerformanceProfile.current
         if source.forwardBufferDuration > 0, profile.isPowerOrThermalConstrained {
-            item.preferredForwardBufferDuration = min(source.forwardBufferDuration, 45)
+            item.preferredForwardBufferDuration = min(source.forwardBufferDuration, 180)
         } else {
             item.preferredForwardBufferDuration = source.forwardBufferDuration
         }
-        baseAllowsPausedNetworking = !source.isMetered && !profile.isPowerOrThermalConstrained
+        baseAllowsPausedNetworking = !profile.isPowerOrThermalConstrained
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = baseAllowsPausedNetworking
         observeItem(item)
         player.replaceCurrentItem(with: item)

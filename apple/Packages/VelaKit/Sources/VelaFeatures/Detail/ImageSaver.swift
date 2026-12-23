@@ -69,7 +69,7 @@ public enum ImageSaver {
     }
 
     /// 检测图片原始字节的 `UTType`；无法识别时回退 JPEG。
-    private static func detectImageType(from data: Data) -> UTType {
+    nonisolated private static func detectImageType(from data: Data) -> UTType {
         if let source = CGImageSourceCreateWithData(data as CFData, nil),
            let identifier = CGImageSourceGetType(source) as String?,
            let type = UTType(identifier),
@@ -79,14 +79,14 @@ public enum ImageSaver {
         return .jpeg
     }
 
-    private static func fileExtension(for type: UTType) -> String {
+    nonisolated private static func fileExtension(for type: UTType) -> String {
         if let preferred = type.preferredFilenameExtension, !preferred.isEmpty {
             return preferred == "jpeg" ? "jpg" : preferred
         }
         return "jpg"
     }
 
-    private static func sanitizedBaseName(_ suggestedName: String?) -> String {
+    nonisolated private static func sanitizedBaseName(_ suggestedName: String?) -> String {
         let raw = suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let invalid = CharacterSet(charactersIn: "/:\\?%*|\"<>").union(.newlines)
         let cleaned = raw
@@ -104,9 +104,11 @@ public enum ImageSaver {
 
     #if os(iOS)
     /// Photos 图库原生支持无损直存的图片格式。
-    private static let photosNativeTypes: Set<UTType> = [.jpeg, .png, .heic, .gif, .tiff]
+    nonisolated private static let photosNativeTypes: Set<UTType> = [.jpeg, .png, .heic, .gif, .tiff]
 
-    private static func saveToPhotos(_ rawData: Data) async -> ImageSaveOutcome {
+    /// 显式脱离 `@MainActor`：Photos 在内部后台队列执行 `performChanges` 变更闭包，
+    /// Swift 6 下若在 `@MainActor` 方法内直接构建该闭包，会插入主线程隔离断言导致保存时立即闪退。
+    nonisolated private static func saveToPhotos(_ rawData: Data) async -> ImageSaveOutcome {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             return .permissionDenied
@@ -139,7 +141,7 @@ public enum ImageSaver {
     }
 
     /// 将 WebP 等非相册原生格式转为 PNG（含透明通道）或高质量 JPEG。
-    private static func transcodeForPhotos(_ data: Data) -> (data: Data, type: UTType)? {
+    nonisolated private static func transcodeForPhotos(_ data: Data) -> (data: Data, type: UTType)? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         let hasAlpha: Bool = switch cgImage.alphaInfo {

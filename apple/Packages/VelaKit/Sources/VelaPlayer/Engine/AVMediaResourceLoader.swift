@@ -63,7 +63,7 @@ final class AVMediaResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         let forwardPrefetchBytes: Int64
         if source.forwardBufferDuration > 0 {
             let bps = Double(source.bitrate.flatMap { $0 > 0 ? $0 : nil } ?? PlayerPreferences.assumedBitrate)
-            forwardPrefetchBytes = Int64(max(32 * 1_048_576, source.forwardBufferDuration * bps / 8.0))
+            forwardPrefetchBytes = Int64(max(256 * 1_048_576, source.forwardBufferDuration * bps / 8.0))
         } else {
             forwardPrefetchBytes = 0
         }

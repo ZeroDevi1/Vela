@@ -400,21 +400,19 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
             if (source.Url.IsFile)
             {
-                // 本地文件零等待起播，保留适量回看缓存兼顾快退瞬时响应与内存控制。
+                // 本地文件零等待起播，保留充裕前后向缓存保障快进快退瞬时响应。
                 _session.TrySetProperty("cache", "yes");
                 _session.TrySetProperty("cache-pause-initial", "no");
-                _session.TrySetProperty("demuxer-readahead-secs", "20");
-                _session.TrySetProperty("demuxer-max-bytes", "96MiB");
-                _session.TrySetProperty("demuxer-max-back-bytes", "48MiB");
+                _session.TrySetProperty("demuxer-readahead-secs", "60");
+                _session.TrySetProperty("demuxer-max-bytes", "256MiB");
+                _session.TrySetProperty("demuxer-max-back-bytes", "128MiB");
                 _session.TrySetProperty("stream-lavf-o", "");
             }
             else
             {
-                // 网络流启用适度可跳转前向/后向内存缓存与完整 HTTP 重连策略；
+                // 网络流启用充裕的可跳转前向/后向缓存与完整 HTTP 重连策略；
                 // 不开启 multiple_requests=1，避免反代/媒体服务器/302 直链空闲断连后返回静默提前 EOF。
-                var ahead = source.ForwardBufferSeconds > 0 ? source.ForwardBufferSeconds : 45;
-                var maxMiB = Math.Clamp(ahead * 3, 96, 256);
-                var backMiB = Math.Clamp(maxMiB / 3, 32, 96);
+                var (ahead, maxMiB, backMiB) = ComputeNetworkCacheBudget(source, _session.DiskCacheEnabled, _session.DiskCacheDirectory);
                 _bufferPolicy.Reset(baseRebufferSeconds: 1.5, maxBufferSeconds: ahead, bitrate: source.Bitrate, maxBufferBytes: (long)maxMiB * 1024 * 1024, isVr: source.VrLayout is not null);
                 _session.TrySetProperty("cache", "yes");
                 _session.TrySetProperty("demuxer-seekable-cache", "yes");
@@ -1313,4 +1311,60 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     };
 
     private static string Text(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// 按用户预缓冲设置、片源码率与当前主机磁盘/内存余量计算 mpv 网络流缓存预算（秒、前向 MiB、后向 MiB）。
+    /// 启用磁盘缓存时默认自动蓄水 10 分钟（1–3 GiB，尽可能多最高 4 GiB）；未启用磁盘缓存时按主机内存自动扩容。
+    /// </summary>
+    private static (int AheadSeconds, int MaxMiB, int BackMiB) ComputeNetworkCacheBudget(
+        PlaybackSource source,
+        bool diskCacheEnabled,
+        string? diskCacheDirectory)
+    {
+        var ahead = source.ForwardBufferSeconds switch
+        {
+            < 0 => 3600,
+            0 => 600,
+            var manual => manual
+        };
+        var assumedBitrate = source.Bitrate is > 0 ? source.Bitrate.Value : 40_000_000;
+        var estimatedMiB = (long)Math.Ceiling(ahead * Math.Max(assumedBitrate, 12_000_000) / 8.0 / (1024.0 * 1024.0));
+
+        if (diskCacheEnabled)
+        {
+            long diskCapMiB = 4096;
+            try
+            {
+                var root = string.IsNullOrEmpty(diskCacheDirectory) ? null : Path.GetPathRoot(diskCacheDirectory);
+                if (!string.IsNullOrEmpty(root))
+                {
+                    var drive = new DriveInfo(root);
+                    if (drive.IsReady)
+                    {
+                        var usableMiB = Math.Max(0L, (drive.AvailableFreeSpace - 2L * 1024 * 1024 * 1024) / (1024 * 1024));
+                        diskCapMiB = Math.Clamp((long)(usableMiB * 0.30), 512, 6144);
+                    }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+
+            int maxMiB = source.ForwardBufferSeconds switch
+            {
+                < 0 => (int)Math.Min(4096, diskCapMiB),
+                0 => (int)Math.Clamp(Math.Max(estimatedMiB, 1024), 512, Math.Min(3072, diskCapMiB)),
+                _ => (int)Math.Clamp(Math.Max(estimatedMiB, 512), 256, Math.Min(4096, diskCapMiB))
+            };
+            var backMiB = source.ForwardBufferSeconds < 0
+                ? Math.Clamp(maxMiB / 3, 256, 1024)
+                : Math.Clamp(maxMiB / 3, 256, 768);
+            return (ahead, maxMiB, backMiB);
+        }
+
+        var ramMiB = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024 * 1024);
+        var ramCapMiB = Math.Clamp(ramMiB / 6, 512, 1536);
+        var memMaxMiB = (int)Math.Clamp(Math.Max(estimatedMiB, 512), 384, ramCapMiB);
+        var memBackMiB = Math.Clamp(memMaxMiB / 3, 128, 512);
+        return (ahead, memMaxMiB, memBackMiB);
+    }
 }

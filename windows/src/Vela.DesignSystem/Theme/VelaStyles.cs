@@ -32,6 +32,8 @@ public static class VelaStyles
     public static Style PlayerIconButton => Get("VelaPlayerIconButtonStyle");
     /// <summary>播放器 Fluent 胶囊内的 34 DIP 紧凑图标按钮。</summary>
     public static Style PlayerCapsuleItemButton => Get("VelaPlayerCapsuleItemButtonStyle");
+    /// <summary>播放器顶栏无边框原生标题栏按钮（与系统三键协调对齐）。</summary>
+    public static Style PlayerTitleBarButton => Get("VelaPlayerTitleBarButtonStyle");
     /// <summary>播放器 Fluent 2 Acrylic 轻透胶囊容器。</summary>
     public static Style PlayerCapsule => Get("VelaPlayerCapsuleStyle");
     /// <summary>播放器锚定 Popover 的 Fluent 2 深色影院 Presenter 样式。</summary>

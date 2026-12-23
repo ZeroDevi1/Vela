@@ -33,7 +33,7 @@
   - **平台原生抽离**：
     - **Apple（iOS / iPadOS / macOS）**：轻透暗底（`Black 36%` + `0.5pt White 14%` 细描边）胶囊与 Liquid Glass 预览卡，遵循 HIG 窗口红绿灯与原生状态栏。
     - **Android（手机 / 平板 & TV Leanback）**：播放浮层统一采用 Vela 轻透暗底胶囊、直线品牌蓝进度条与固定品牌蓝激活态，保留按压弹簧形变（Shape Morphing）与预测性返回；TV 端保留 10-foot 遥控器焦点放大、聚焦光环与方向键寻址。
-    - **Windows（WinUI 3 / Fluent 2）**：顶栏、辅助、媒体 3 组胶囊容器使用轻透暗色 Acrylic（`TintOpacity 0.40` + 细描边，兼顾 4K 零掉帧）；保留原生窗口标题栏拖动区与系统三键、桌面内联音量滑块、键鼠悬停预览与锚定式 Fluent Popover。
+    - **Windows（WinUI 3 / Fluent 2）**：底栏辅助与媒体胶囊容器使用克制的轻透暗色 Acrylic（`#0B0E16` 底 + 细描边，兼顾 4K 零掉帧）；顶栏右侧工具改为无边框原生标题栏按钮组（与系统三键垂直对齐并以细竖线分隔），保留原生窗口标题栏拖动区与系统三键、桌面内联音量滑块、键鼠悬停预览与锚定式 Fluent Popover。
   - 单选面板在手机竖屏从底部弹出，在手机横屏/平板从右侧滑入，在桌面端（macOS / Windows）优先采用锚定 Popover 或侧边抽屉。
 
 ---

@@ -99,8 +99,8 @@ public sealed class PlayerPreferences(IPreferenceStore store) : ObservableObject
     public static IReadOnlyList<double> SpeedOptions { get; } = [1.25, 1.5, 2, 2.5, 3];
     /// <summary>长按方向键的可选倍速（左键常用于慢放，含小于 1 的值）。</summary>
     public static IReadOnlyList<double> KeyHoldSpeedOptions { get; } = [0.25, 0.5, 0.75, 1.25, 1.5, 2, 2.5, 3];
-    /// <summary>可选的前向缓冲时长（秒）；0 为自动。</summary>
-    public static IReadOnlyList<int> ForwardBufferOptions { get; } = [0, 15, 30, 60, 120];
+    /// <summary>可选的前向缓冲时长（秒）；0 为自动，-1 为尽可能多。</summary>
+    public static IReadOnlyList<int> ForwardBufferOptions { get; } = [0, 15, 30, 60, 120, 300, 600, 1800, 3600, -1];
     /// <summary>软件解码线程数；0 为自动（按 CPU 核心数）。</summary>
     public static IReadOnlyList<int> DecodeThreadOptions { get; } = [0, 1, 2, 4, 6, 8];
     /// <summary>控制栏自动隐藏秒数；0 为不自动隐藏。</summary>

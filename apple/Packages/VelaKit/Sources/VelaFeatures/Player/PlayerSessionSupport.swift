@@ -63,8 +63,8 @@ enum ScreenshotSaver {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
-    /// 保存到相册：只申请「仅添加」权限，不读取用户照片。
-    static func saveToPhotos(_ data: Data) async -> Bool {
+    /// 保存到相册：只申请「仅添加」权限，不读取用户照片。显式 `nonisolated` 避免 Swift 6 变更闭包携带主线程断言。
+    nonisolated static func saveToPhotos(_ data: Data) async -> Bool {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { return false }
         do {

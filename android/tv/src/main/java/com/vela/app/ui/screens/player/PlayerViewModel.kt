@@ -626,7 +626,7 @@ class PlayerViewModel @Inject constructor(
             sourceBitrate != null && sourceBitrate > 0 -> sourceBitrate.toLong()
             else -> 8_000_000L
         }.coerceAtLeast(2_000_000L)
-        val prefetchWindowSeconds = minOf(playerPreferences.getPlayerCacheTimeSeconds(), 45)
+        val prefetchWindowSeconds = minOf(playerPreferences.getPlayerCacheTimeSeconds(), 180)
         val desiredBytes = bitrateBitsPerSecond
             .times(prefetchWindowSeconds.toLong())
             .div(8L)

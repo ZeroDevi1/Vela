@@ -29,25 +29,25 @@ import com.vela.player.preferences.PlayerPreferences
 @UnstableApi
 object PlayerUtils {
     private const val MEBIBYTE = 1024 * 1024
-    private const val MAX_PLAYBACK_BUFFER_MS = 180_000
-    private const val WIFI_MAX_PLAYBACK_BUFFER_MS = 300_000
-    private const val WIFI_LOW_RAM_CACHE_TIME_SECONDS = 900
-    private const val WIFI_MID_RAM_CACHE_TIME_SECONDS = 1_800
-    private const val WIFI_HIGH_RAM_CACHE_TIME_SECONDS = 2_400
-    private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 160
-    private const val WIFI_MID_RAM_CACHE_SIZE_MB = 320
-    private const val WIFI_HIGH_RAM_CACHE_SIZE_MB = 512
-    private const val WIFI_DISK_CACHE_FLOOR_MB = 1536
+    private const val MAX_PLAYBACK_BUFFER_MS = 600_000
+    private const val WIFI_MAX_PLAYBACK_BUFFER_MS = 900_000
+    private const val WIFI_LOW_RAM_CACHE_TIME_SECONDS = 1_800
+    private const val WIFI_MID_RAM_CACHE_TIME_SECONDS = 2_400
+    private const val WIFI_HIGH_RAM_CACHE_TIME_SECONDS = 3_600
+    private const val WIFI_LOW_RAM_CACHE_SIZE_MB = 256
+    private const val WIFI_MID_RAM_CACHE_SIZE_MB = 512
+    private const val WIFI_HIGH_RAM_CACHE_SIZE_MB = 1_024
+    private const val WIFI_DISK_CACHE_FLOOR_MB = 4096
     private const val LOW_RAM_TOTAL_BYTES = 4L * 1024L * 1024L * 1024L
     private const val MID_RAM_TOTAL_BYTES = 8L * 1024L * 1024L * 1024L
-    private const val ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS = 60_000
-    private const val BATTERY_MAX_PLAYBACK_BUFFER_MS = 45_000
-    private const val BATTERY_MIN_PLAYBACK_BUFFER_MS = 15_000
-    private const val LOW_RAM_TARGET_BUFFER_BYTES = 64 * MEBIBYTE
-    private const val MID_RAM_TARGET_BUFFER_BYTES = 160 * MEBIBYTE
-    private const val HIGH_RAM_TARGET_BUFFER_BYTES = 256 * MEBIBYTE
-    private const val DEFAULT_MIN_PLAYBACK_BUFFER_MS = 30_000
-    private const val EXO_BACK_BUFFER_MS = 30_000
+    private const val ASYNC_LOW_RAM_MAX_PLAYBACK_BUFFER_MS = 180_000
+    private const val BATTERY_MAX_PLAYBACK_BUFFER_MS = 120_000
+    private const val BATTERY_MIN_PLAYBACK_BUFFER_MS = 30_000
+    private const val LOW_RAM_TARGET_BUFFER_BYTES = 128 * MEBIBYTE
+    private const val MID_RAM_TARGET_BUFFER_BYTES = 320 * MEBIBYTE
+    private const val HIGH_RAM_TARGET_BUFFER_BYTES = 512 * MEBIBYTE
+    private const val DEFAULT_MIN_PLAYBACK_BUFFER_MS = 60_000
+    private const val EXO_BACK_BUFFER_MS = 120_000
     private const val BUFFER_FOR_PLAYBACK_MS = 400
     private const val HIGH_BITRATE_BUFFER_FOR_PLAYBACK_MS = 1_500
     private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
@@ -153,29 +153,23 @@ object PlayerUtils {
         context: Context,
         playerPreferences: PlayerPreferences = PlayerPreferences(context)
     ): PlaybackCacheBudget {
-        if (isUnmeteredNetwork(context)) {
-            val totalRam = context.deviceTotalMemoryBytes()
-            val (cacheTimeSeconds, cacheSizeMb) = when {
-                context.isLowRamDevice() || (totalRam in 1L..LOW_RAM_TOTAL_BYTES) -> {
-                    WIFI_LOW_RAM_CACHE_TIME_SECONDS to WIFI_LOW_RAM_CACHE_SIZE_MB
-                }
-                totalRam == 0L || totalRam <= MID_RAM_TOTAL_BYTES -> {
-                    WIFI_MID_RAM_CACHE_TIME_SECONDS to WIFI_MID_RAM_CACHE_SIZE_MB
-                }
-                else -> {
-                    WIFI_HIGH_RAM_CACHE_TIME_SECONDS to WIFI_HIGH_RAM_CACHE_SIZE_MB
-                }
+        val totalRam = context.deviceTotalMemoryBytes()
+        val (ramTierSeconds, ramTierSizeMb) = when {
+            context.isLowRamDevice() || (totalRam in 1L..LOW_RAM_TOTAL_BYTES) -> {
+                WIFI_LOW_RAM_CACHE_TIME_SECONDS to WIFI_LOW_RAM_CACHE_SIZE_MB
             }
-            return PlaybackCacheBudget(
-                cacheTimeSeconds = cacheTimeSeconds,
-                cacheSizeMb = cacheSizeMb,
-                unconstrained = true
-            )
+            totalRam == 0L || totalRam <= MID_RAM_TOTAL_BYTES -> {
+                WIFI_MID_RAM_CACHE_TIME_SECONDS to WIFI_MID_RAM_CACHE_SIZE_MB
+            }
+            else -> {
+                WIFI_HIGH_RAM_CACHE_TIME_SECONDS to WIFI_HIGH_RAM_CACHE_SIZE_MB
+            }
         }
+        // 不再对蜂窝网络保守降档：全网络统一按设备内存档位提供充裕缓冲，同时尊重用户更大的时长配置。
         return PlaybackCacheBudget(
-            cacheTimeSeconds = playerPreferences.getPlayerCacheTimeSeconds(),
-            cacheSizeMb = playerPreferences.getPlayerCacheSizeMb(),
-            unconstrained = false
+            cacheTimeSeconds = maxOf(ramTierSeconds, playerPreferences.getPlayerCacheTimeSeconds()),
+            cacheSizeMb = ramTierSizeMb,
+            unconstrained = true
         )
     }
     
@@ -203,15 +197,11 @@ object PlayerUtils {
     ): Int {
         val appContext = context.applicationContext
         val userMb = playerPreferences.getPlayerCacheSizeMb()
-        val desiredMb = if (isUnmeteredNetwork(appContext)) {
-            maxOf(userMb, WIFI_DISK_CACHE_FLOOR_MB)
-        } else {
-            userMb
-        }
+        val desiredMb = maxOf(userMb, WIFI_DISK_CACHE_FLOOR_MB)
         val usableMb = runCatching {
             (appContext.cacheDir.usableSpace / (1024L * 1024L)).toInt()
         }.getOrDefault(0)
-        val storageCapMb = if (usableMb > 0) (usableMb / 5).coerceAtLeast(PlayerPreferences.MIN_PLAYER_CACHE_SIZE_MB) else desiredMb
+        val storageCapMb = if (usableMb > 0) (usableMb / 3).coerceAtLeast(PlayerPreferences.MIN_PLAYER_CACHE_SIZE_MB) else desiredMb
         return minOf(desiredMb, storageCapMb).coerceIn(
             PlayerPreferences.MIN_PLAYER_CACHE_SIZE_MB,
             PlayerPreferences.MAX_PLAYER_CACHE_SIZE_MB

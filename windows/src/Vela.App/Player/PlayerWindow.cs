@@ -45,6 +45,7 @@ public sealed class PlayerWindow : Window
     /// <summary>内容区窄于 <see cref="CompactWidth"/>；由尺寸变化更新，刷新时据此隐藏次要按钮。</summary>
     private bool _compactControls;
     private double _lastCaptionRightInset = -1;
+    private double _lastCaptionTopInset = -1;
     private double _lastBottomHorizontal = -1;
     private double _lastBottomInset = -1;
     private DateTime _lastSizeChangedUtc;
@@ -91,8 +92,9 @@ public sealed class PlayerWindow : Window
     private StackPanel _bottomSection = null!;
     private Grid _bottomHeaderRow = null!;
     private Border _utilityPill = null!;
+    private Border _captionDivider = null!;
     private Button _closeButton = null!;
-    /// <summary>顶行：返回圆钮 + 剧集 Logo + 标题栏拖动区 + Fluent Acrylic 工具胶囊。右边距随系统标题按钮宽度更新。</summary>
+    /// <summary>顶行：返回圆钮 + 剧集 Logo + 标题栏拖动区 + 与系统三键对齐的无边框工具按钮组。右边距随系统标题按钮宽度更新。</summary>
     private readonly Grid _topRow = new() { Height = TopRowHeight, VerticalAlignment = VerticalAlignment.Top, ColumnSpacing = 8 };
     /// <summary>窗口的拖动区（交给 <c>SetTitleBar</c>），保持透明让出窗口拖拽与双击最大化能力。</summary>
     private readonly Grid _dragRegion = new() { Background = new SolidColorBrush(Colors.Transparent) };
@@ -392,9 +394,9 @@ public sealed class PlayerWindow : Window
         _seekForwardLabel = new TextBlock { FontSize = 11, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
 
         _episodesButton = CapsulePopoverButton("\uE8FD", "选集", "本季剧集", BuildEpisodesPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "点击切换当前季剧集");
-        _chaptersButton = CapsulePopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover, FlyoutPlacementMode.BottomEdgeAlignedRight, "选择章节快速跳转");
+        _chaptersButton = CapsulePopoverButton("\uE82D", "章节", "章节", BuildChaptersPopover, FlyoutPlacementMode.BottomEdgeAlignedRight, "选择章节快速跳转", VelaStyles.PlayerTitleBarButton);
         _partsButton = CapsulePopoverButton("\uE8F1", "分段", "影片分段", BuildPartsPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "切换多段影片");
-        _aspectButton = CapsuleIconButton("\uE799", "画面比例", () => _controller.CycleGravity());
+        _aspectButton = CapsuleIconButton("\uE799", "画面比例", () => _controller.CycleGravity(), style: VelaStyles.PlayerTitleBarButton);
         _audioButton = CapsulePopoverButton("\uE8D6", "音轨", "音轨", BuildAudioPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "选择首选播放曲目");
         _subtitleButton = CapsulePopoverButton("\uED1E", "字幕", "字幕", BuildSubtitlePopover, FlyoutPlacementMode.TopEdgeAlignedRight, "切换字幕或调整样式");
         _qualityBadgeText = new TextBlock
@@ -416,8 +418,8 @@ public sealed class PlayerWindow : Window
         _qualityButton = CapsuleContentPopoverButton(_qualityBadgeBorder, "串流画质", "串流画质", BuildQualityPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "选择视频码率上限");
         _fullScreenButton = CapsuleIconButton("\uE740", "全屏（F）", ToggleFullScreen);
 
-        _pinButton = CapsuleIconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop);
-        _pipButton = CapsuleIconButton("\uE8A7", "画中画（Ctrl+Alt+Shift+P）", TogglePictureInPicture);
+        _pinButton = CapsuleIconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop, style: VelaStyles.PlayerTitleBarButton);
+        _pipButton = CapsuleIconButton("\uE8A7", "画中画（Ctrl+Alt+Shift+P）", TogglePictureInPicture, style: VelaStyles.PlayerTitleBarButton);
         _screenshotButton = CapsuleIconButton("\uE722", "截图（Ctrl+Shift+S）", () => _ = CaptureAsync());
         _previewDeltaText.Foreground = _brushAccentLight;
         _previewDeltaPill = new Border
@@ -826,9 +828,9 @@ public sealed class PlayerWindow : Window
         return button;
     }
 
-    private static Button CapsuleIconButton(string glyph, string tooltip, Action click, bool isTabStop = false)
+    private static Button CapsuleIconButton(string glyph, string tooltip, Action click, bool isTabStop = false, Style? style = null)
     {
-        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 14.5 }, Style = VelaStyles.PlayerCapsuleItemButton, IsTabStop = isTabStop };
+        var button = new Button { Content = new FontIcon { Glyph = glyph, FontSize = 14.5 }, Style = style ?? VelaStyles.PlayerCapsuleItemButton, IsTabStop = isTabStop };
         ToolTipService.SetToolTip(button, tooltip);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
         button.Click += (_, _) => click();
@@ -858,8 +860,9 @@ public sealed class PlayerWindow : Window
         string header,
         Func<Flyout, UIElement> build,
         FlyoutPlacementMode placement = FlyoutPlacementMode.TopEdgeAlignedRight,
-        string? subtitle = null) =>
-        CapsuleContentPopoverButton(new FontIcon { Glyph = glyph, FontSize = 14.5 }, tooltip, header, build, placement, subtitle);
+        string? subtitle = null,
+        Style? style = null) =>
+        CapsuleContentPopoverButton(new FontIcon { Glyph = glyph, FontSize = 14.5 }, tooltip, header, build, placement, subtitle, style);
 
     private Button CapsuleContentPopoverButton(
         UIElement content,
@@ -867,12 +870,13 @@ public sealed class PlayerWindow : Window
         string header,
         Func<Flyout, UIElement> build,
         FlyoutPlacementMode placement = FlyoutPlacementMode.TopEdgeAlignedRight,
-        string? subtitle = null)
+        string? subtitle = null,
+        Style? style = null)
     {
         var button = new Button
         {
             Content = content,
-            Style = VelaStyles.PlayerCapsuleItemButton,
+            Style = style ?? VelaStyles.PlayerCapsuleItemButton,
             IsTabStop = false
         };
         ToolTipService.SetToolTip(button, tooltip);
@@ -988,10 +992,10 @@ public sealed class PlayerWindow : Window
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto
     };
 
-    /// <summary>带菜单的胶囊按钮：菜单内容每次打开时重建；打开期间固定显示控制层。</summary>
-    private Button CapsuleMenuButton(string glyph, string tooltip, Action<MenuFlyout> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Bottom)
+    /// <summary>带菜单的工具按钮：菜单内容每次打开时重建；打开期间固定显示控制层。</summary>
+    private Button CapsuleMenuButton(string glyph, string tooltip, Action<MenuFlyout> build, FlyoutPlacementMode placement = FlyoutPlacementMode.Bottom, Style? style = null)
     {
-        var button = CapsuleIconButton(glyph, tooltip, () => { });
+        var button = CapsuleIconButton(glyph, tooltip, () => { }, style: style);
         var flyout = new MenuFlyout { Placement = placement };
         flyout.Opening += (_, _) =>
         {
@@ -1059,17 +1063,34 @@ public sealed class PlayerWindow : Window
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_closeButton, "关闭播放器（Esc）");
         _closeButton.Click += (_, _) => Close();
 
-        _infoButton = CapsulePopoverButton("\uE946", "媒体信息", "媒体信息", BuildInfoPopover, FlyoutPlacementMode.BottomEdgeAlignedRight, "当前码流与解码参数");
-        var moreButton = CapsuleMenuButton("\uE712", "更多选项", BuildMoreMenu, FlyoutPlacementMode.BottomEdgeAlignedRight);
-        var topToolsPill = FluentCapsule(
-            spacing: 2,
-            _pinButton,
-            _pipButton,
-            _infoButton,
-            _aspectButton,
-            _chaptersButton,
-            moreButton
-        );
+        _infoButton = CapsulePopoverButton("\uE946", "媒体信息", "媒体信息", BuildInfoPopover, FlyoutPlacementMode.BottomEdgeAlignedRight, "当前码流与解码参数", VelaStyles.PlayerTitleBarButton);
+        var moreButton = CapsuleMenuButton("\uE712", "更多选项", BuildMoreMenu, FlyoutPlacementMode.BottomEdgeAlignedRight, VelaStyles.PlayerTitleBarButton);
+        _captionDivider = new Border
+        {
+            Width = 1,
+            Height = 16,
+            CornerRadius = new CornerRadius(0.5),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x33, 0xFF, 0xFF, 0xFF)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(6, 0, 2, 0),
+            IsHitTestVisible = false
+        };
+        var topToolsBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                _pinButton,
+                _pipButton,
+                _infoButton,
+                _aspectButton,
+                _chaptersButton,
+                moreButton,
+                _captionDivider
+            }
+        };
 
         _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1078,12 +1099,12 @@ public sealed class PlayerWindow : Window
         Grid.SetColumn(_closeButton, 0);
         Grid.SetColumn(_topLogo, 1);
         Grid.SetColumn(_dragRegion, 2);
-        Grid.SetColumn(topToolsPill, 3);
+        Grid.SetColumn(topToolsBar, 3);
         _topRow.Children.Add(_closeButton);
         _topRow.Children.Add(_topLogo);
         _topRow.Children.Add(_dragRegion);
-        _topRow.Children.Add(topToolsPill);
-        _topRow.Margin = new Thickness(16, 8, CaptionInsetFallback, 0);
+        _topRow.Children.Add(topToolsBar);
+        _topRow.Margin = new Thickness(16, 0, CaptionInsetFallback, 0);
         _controls.Children.Add(_topRow);
         _controls.Children.Add(_vrStatusPill);
 
@@ -1283,16 +1304,20 @@ public sealed class PlayerWindow : Window
         titleBar.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 64, 64, 64);
     }
 
-    /// <summary>按系统标题按钮的实际宽度更新顶行右边距。<c>RightInset</c> 为物理像素，换算为 DIP；全屏时系统按钮隐藏，右侧留 16 DIP。</summary>
+    /// <summary>按系统标题按钮的实际宽度更新顶行边距。<c>RightInset</c> 为物理像素，换算为 DIP；窗口模式顶边距 0 与高标题栏三键水平对齐，全屏时系统按钮隐藏，右侧留 16 DIP。</summary>
     private void UpdateCaptionInset()
     {
         if (_closing) return;
         var scale = (Content as FrameworkElement)?.XamlRoot?.RasterizationScale ?? 1;
         var captionWidth = AppWindow.TitleBar.RightInset / scale;
-        var rightInset = Math.Round(captionWidth > 0 ? captionWidth + 8 : 16);
-        if (Math.Abs(rightInset - _lastCaptionRightInset) < 0.5) return;
+        var hasCaptionButtons = captionWidth > 0;
+        var topInset = hasCaptionButtons ? 0.0 : 6.0;
+        var rightInset = Math.Round(hasCaptionButtons ? captionWidth + 4 : 16);
+        _captionDivider.Visibility = hasCaptionButtons ? Visibility.Visible : Visibility.Collapsed;
+        if (Math.Abs(rightInset - _lastCaptionRightInset) < 0.5 && Math.Abs(topInset - _lastCaptionTopInset) < 0.5) return;
         _lastCaptionRightInset = rightInset;
-        _topRow.Margin = new Thickness(16, 8, rightInset, 0);
+        _lastCaptionTopInset = topInset;
+        _topRow.Margin = new Thickness(16, topInset, rightInset, 0);
     }
 
     private Border BuildUpNextCard()
@@ -2246,7 +2271,7 @@ public sealed class PlayerWindow : Window
         var pinIcon = (FontIcon)_pinButton.Content;
         var pinGlyph = pinned ? "\uE840" : "\uE718";
         if (pinIcon.Glyph != pinGlyph) pinIcon.Glyph = pinGlyph;
-        var pinBrush = pinned ? _brushAccentLight : _brushWhite;
+        var pinBrush = pinned ? _brushAccentLight : _brushWhite84;
         if (!ReferenceEquals(pinIcon.Foreground, pinBrush)) pinIcon.Foreground = pinBrush;
         _pinButton.Visibility = AppWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2254,7 +2279,7 @@ public sealed class PlayerWindow : Window
         var pipIcon = (FontIcon)_pipButton.Content;
         var pipGlyph = inPip ? "\uE944" : "\uE8A7";
         if (pipIcon.Glyph != pipGlyph) pipIcon.Glyph = pipGlyph;
-        var pipBrush = inPip ? _brushAccentLight : _brushWhite;
+        var pipBrush = inPip ? _brushAccentLight : _brushWhite84;
         if (!ReferenceEquals(pipIcon.Foreground, pipBrush)) pipIcon.Foreground = pipBrush;
         _pipButton.Visibility = _preferences.ButtonPictureInPicture ? Visibility.Visible : Visibility.Collapsed;
 
