@@ -111,11 +111,11 @@ public static class PlaybackCapabilityProbe
     {
         var list = new List<VideoCodecCapability>();
 
-        void AddModern(string codec, int swStandardMaxWidth, int swStrongMaxWidth)
+        void AddModern(string codec, int swStandardMaxWidth, int swStrongMaxWidth, bool hwSupports10Bit = true)
         {
             if (gpu?.MaxWidth(codec) is { } hwMaxWidth)
             {
-                list.Add(new VideoCodecCapability(codec, HardwareAccelerated: true, MaxWidth: hwMaxWidth));
+                list.Add(new VideoCodecCapability(codec, HardwareAccelerated: true, MaxWidth: hwMaxWidth, Supports10Bit: hwSupports10Bit));
                 return;
             }
             // 无 GPU 硬解：按 CPU 档位决定是否声明直连及分辨率上限（超限自动服务端转码）。
@@ -148,8 +148,8 @@ public static class PlaybackCapabilityProbe
         }
         else
         {
-            AddModern("hevc", swStandardMaxWidth: 1920, swStrongMaxWidth: 3840);
-            AddModern("vp9", swStandardMaxWidth: 1920, swStrongMaxWidth: 3840);
+            AddModern("hevc", swStandardMaxWidth: 1920, swStrongMaxWidth: 3840, hwSupports10Bit: gpu.SupportsHevc10Bit);
+            AddModern("vp9", swStandardMaxWidth: 1920, swStrongMaxWidth: 3840, hwSupports10Bit: gpu.SupportsVp910Bit);
             AddModern("av1", swStandardMaxWidth: 1920, swStrongMaxWidth: 2560);
         }
 
@@ -167,7 +167,7 @@ public static class PlaybackCapabilityProbe
         }
 
         var legacyLimit = cpuTier == CpuDecodeTier.Weak ? 1920 : 3840;
-        foreach (var codec in new[] { "mpeg4", "mpeg1video", "mjpeg", "flv1" })
+        foreach (var codec in new[] { "mpeg4", "mpeg1video", "mjpeg", "flv1", "msmpeg4v3", "msmpeg4v2", "wmv2", "wmv1", "rv40", "rv30", "h263", "dvvideo" })
         {
             list.Add(new VideoCodecCapability(codec, HardwareAccelerated: false, MaxWidth: legacyLimit));
         }
@@ -176,7 +176,7 @@ public static class PlaybackCapabilityProbe
         {
             foreach (var codec in new[] { "wmv3", "theora", "prores" })
             {
-                list.Add(new VideoCodecCapability(codec, HardwareAccelerated: false, MaxWidth: 3840));
+                list.Add(new VideoCodecCapability(codec, HardwareAccelerated: false, MaxWidth: cpuTier == CpuDecodeTier.Strong ? 3840 : 1920));
             }
         }
 

@@ -177,18 +177,19 @@ internal object DeviceDecodeCapabilityProbe {
             }
         }
 
-        for (codec in listOf("mpeg1video", "mjpeg", "flv1")) {
+        for (codec in listOf("mpeg1video", "mjpeg", "flv1", "msmpeg4v3", "msmpeg4v2", "wmv2", "wmv1", "rv40", "rv30", "h263", "dvvideo")) {
             list.add(VideoCodecCapability(codec = codec, hardwareAccelerated = false, maxWidth = legacySwCap))
         }
 
         if (cpuTier != CpuDecodeTier.WEAK) {
-            list.add(VideoCodecCapability(codec = "wmv3", hardwareAccelerated = false, maxWidth = 3840))
-            list.add(VideoCodecCapability(codec = "theora", hardwareAccelerated = false, maxWidth = 3840))
+            val midCap = if (cpuTier == CpuDecodeTier.STRONG) 3840 else 1920
+            list.add(VideoCodecCapability(codec = "wmv3", hardwareAccelerated = false, maxWidth = midCap))
+            list.add(VideoCodecCapability(codec = "theora", hardwareAccelerated = false, maxWidth = midCap))
             list.add(
                 VideoCodecCapability(
                     codec = "prores",
                     hardwareAccelerated = false,
-                    maxWidth = if (cpuTier == CpuDecodeTier.STRONG) 3840 else 1920
+                    maxWidth = midCap
                 )
             )
         }

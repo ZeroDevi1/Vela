@@ -61,7 +61,7 @@ public sealed record DeviceProfile
         ];
         var resolvedCodecs = ResolveMpvVideoCodecs(capabilities);
         var videoCodecList = string.Join(',', resolvedCodecs.Select(codec => codec.Codec));
-        var codecProfiles = BuildCodecProfiles(resolvedCodecs, capabilities.MaxVideoWidth);
+        var codecProfiles = BuildCodecProfiles(resolvedCodecs, capabilities.MaxVideoWidth, capabilities.CpuTier);
         var supportsHevcHardware = resolvedCodecs.Any(c => c.Codec == "hevc" && c.HardwareAccelerated) || capabilities.SupportsHEVC;
 
         return MediaPlayer(capabilities) with
@@ -70,9 +70,9 @@ public sealed record DeviceProfile
             DirectPlayProfiles =
             [
                 new DirectPlayProfile(
-                    "mp4,m4v,mov,mkv,webm,ts,m2ts,avi,wmv,asf,flv,ogv,rmvb", "Video",
+                    "mp4,m4v,mov,mkv,webm,ts,m2ts,mts,vob,mpg,mpeg,avi,wmv,asf,flv,f4v,3gp,mxf,ogv,rmvb", "Video",
                     videoCodecList,
-                    "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac,wma,wmav2,wmapro,dca")
+                    "aac,aac_latm,mp3,mp2,mp1,ac3,eac3,dts,dts-hd,dtshd,dca,flac,opus,vorbis,truehd,mlp,pcm,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_bluray,pcm_dvd,alac,wma,wmav2,wmapro,ape,tta,wv,amr_nb,amr_wb")
             ],
             TranscodingProfiles =
             [
@@ -118,7 +118,7 @@ public sealed record DeviceProfile
             // 文本字幕全部声明为 External：由客户端拉取 WebVTT 自行渲染，直放与转码通用，且不会因字幕触发转码。
             // 图形字幕（PGS / VobSub）不声明，用户选择时服务器会烧录进画面。
             SubtitleProfiles = [.. textFormats.Select(format => new SubtitleProfile(format, "External"))],
-            CodecProfiles = BuildCodecProfiles(videoCodecs, capabilities.MaxVideoWidth)
+            CodecProfiles = BuildCodecProfiles(videoCodecs, capabilities.MaxVideoWidth, capabilities.CpuTier)
         };
     }
 
@@ -171,7 +171,10 @@ public sealed record DeviceProfile
         return list;
     }
 
-    private static IReadOnlyList<CodecProfile> BuildCodecProfiles(IReadOnlyList<VideoCodecCapability> codecs, int? globalMaxWidth)
+    private static IReadOnlyList<CodecProfile> BuildCodecProfiles(
+        IReadOnlyList<VideoCodecCapability> codecs,
+        int? globalMaxWidth,
+        CpuDecodeTier cpuTier)
     {
         var profiles = new List<CodecProfile>();
         if (globalMaxWidth is { } globalWidth and > 0)
@@ -182,12 +185,20 @@ public sealed record DeviceProfile
         }
         foreach (var codec in codecs)
         {
-            if (codec.MaxWidth is not { } width || width <= 0) continue;
-            if (globalMaxWidth is { } global && global <= width) continue;
-            profiles.Add(new CodecProfile(
-                "Video",
-                [new CodecCondition("LessThanEqual", "Width", width.ToString(CultureInfo.InvariantCulture), true)],
-                Codec: codec.Codec));
+            var conditions = new List<CodecCondition>();
+            if (codec.MaxWidth is { } width and > 0 && !(globalMaxWidth is { } global && global <= width))
+            {
+                conditions.Add(new CodecCondition("LessThanEqual", "Width", width.ToString(CultureInfo.InvariantCulture), true));
+            }
+            // 低性能 CPU 且 GPU 仅支持 8-bit 硬解时，限制 10-bit 蓝光编码由服务端转码，避免回退 CPU 软解严重掉帧。
+            if (cpuTier == CpuDecodeTier.Weak && codec.HardwareAccelerated && !codec.Supports10Bit)
+            {
+                conditions.Add(new CodecCondition("LessThanEqual", "VideoBitDepth", "8", true));
+            }
+            if (conditions.Count > 0)
+            {
+                profiles.Add(new CodecProfile("Video", conditions, Codec: codec.Codec));
+            }
         }
         return profiles;
     }

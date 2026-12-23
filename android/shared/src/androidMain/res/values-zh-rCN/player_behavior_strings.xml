@@ -7,6 +7,7 @@
     <string name="pb_auto_play_next">自动播放下一集</string>
     <string name="pb_precise_seek">精准定位</string>
     <string name="pb_precise_seek_summary">跳转到准确的帧（较慢）；关闭时跳到最近的关键帧</string>
+    <string name="pb_prebuffer_seek">预缓冲切换</string>
     <string name="pb_auto_skip_intro">自动跳过片头</string>
     <string name="pb_hint_before_skip">即将跳过片头时提示</string>
     <string name="player_auto_skip_intro_hint">即将跳过片头</string>

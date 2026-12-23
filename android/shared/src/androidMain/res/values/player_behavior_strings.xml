@@ -7,6 +7,7 @@
     <string name="pb_auto_play_next">Auto play next episode</string>
     <string name="pb_precise_seek">Precise seeking</string>
     <string name="pb_precise_seek_summary">Seek to the exact frame (slower); when off, seek to the nearest keyframe</string>
+    <string name="pb_prebuffer_seek">Prebuffer before seek</string>
     <string name="pb_auto_skip_intro">Auto skip intro</string>
     <string name="pb_hint_before_skip">Notify before skipping intro</string>
     <string name="player_auto_skip_intro_hint">Skipping intro…</string>

@@ -82,13 +82,15 @@ internal object MpvRenderLoad {
         highThroughputSource: Boolean,
         mediaStreams: List<MediaStream>?,
         videoFps: Double,
-        speed: Double
+        speed: Double,
+        sourceBitrate: Int? = null
     ): Boolean {
         if (tier == MpvDeviceTier.LOW) return true
         if (heavySource || highThroughputSource) return true
         if (speed >= FAST_RENDER_SPEED_THRESHOLD) return true
         if (needsFastRender(heavySource, videoFps, speed)) return true
         if (tier == MpvDeviceTier.MID) {
+            if ((sourceBitrate ?: 0) >= HIGH_BITRATE_OPERATING_RATE_THRESHOLD) return true
             val video = videoStream(mediaStreams)
             val pixels = (video?.width?.toLong() ?: 0L) * (video?.height?.toLong() ?: 0L)
             val effectiveFps = videoFps.takeIf { it > 0.0 } ?: (video?.let(::frameRate)?.toDouble() ?: 0.0)

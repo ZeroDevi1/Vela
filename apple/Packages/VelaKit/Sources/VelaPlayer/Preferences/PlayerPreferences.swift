@@ -188,6 +188,8 @@ public final class PlayerPreferences {
     public var autoPictureInPicture: Bool { didSet { save(autoPictureInPicture, "player.autoPiP") } }
     /// 精准定位：跳转到确切的帧；关闭时跳到最近的关键帧，远程片源明显更快。
     public var preciseSeek: Bool { didSet { save(preciseSeek, "player.preciseSeek") } }
+    /// 跳转前后台预缓冲切换：开启后跳转到未缓存位置时保持原画面续播并先预缓冲目标位置再切换；弱网下建议关闭以获得更快的直接响应。
+    public var prebufferSeek: Bool { didSet { save(prebufferSeek, "player.prebufferSeek") } }
     public var seekBackwardSeconds: Int { didSet { save(seekBackwardSeconds, "player.seekBackwardSeconds") } }
     public var seekForwardSeconds: Int { didSet { save(seekForwardSeconds, "player.seekForwardSeconds") } }
     public var scrubPreview: ScrubPreviewMode { didSet { save(scrubPreview.rawValue, "player.scrubPreview") } }
@@ -275,6 +277,7 @@ public final class PlayerPreferences {
         lockWhenPaused = value("player.lockWhenPaused", true)
         autoPictureInPicture = value("player.autoPiP", true)
         preciseSeek = value("player.preciseSeek", false)
+        prebufferSeek = value("player.prebufferSeek", false)
         seekBackwardSeconds = value("player.seekBackwardSeconds", 10)
         seekForwardSeconds = value("player.seekForwardSeconds", 10)
         scrubPreview = raw("player.scrubPreview", .window)

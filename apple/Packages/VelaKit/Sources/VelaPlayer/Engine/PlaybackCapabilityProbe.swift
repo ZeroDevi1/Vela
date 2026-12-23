@@ -86,12 +86,12 @@ public enum PlaybackCapabilityProbe {
             list.append(VideoCodecCapability(codec: "prores", hardwareAccelerated: false, maxWidth: cpuTier == .strong ? 3840 : 1920))
         }
 
-        for codec in ["mpeg1video", "vp8", "mjpeg", "flv1"] {
+        for codec in ["mpeg1video", "vp8", "mjpeg", "flv1", "msmpeg4v3", "msmpeg4v2", "wmv2", "wmv1", "rv40", "rv30", "h263", "dvvideo"] {
             list.append(VideoCodecCapability(codec: codec, hardwareAccelerated: false, maxWidth: legacyCap))
         }
         if cpuTier != .weak {
             for codec in ["vc1", "wmv3", "theora"] {
-                list.append(VideoCodecCapability(codec: codec, hardwareAccelerated: false, maxWidth: 3840))
+                list.append(VideoCodecCapability(codec: codec, hardwareAccelerated: false, maxWidth: cpuTier == .strong ? 3840 : 1920))
             }
         }
         return list

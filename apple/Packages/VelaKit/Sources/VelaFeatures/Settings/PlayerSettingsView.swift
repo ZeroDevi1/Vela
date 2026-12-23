@@ -87,6 +87,7 @@ struct PlayerSettingsView: View {
 
             Section {
                 Toggle("精准定位进度", isOn: $prefs.preciseSeek)
+                Toggle("预缓冲切换", isOn: $prefs.prebufferSeek)
                 Picker("快退时间", selection: $prefs.seekBackwardSeconds) {
                     ForEach(PlayerPreferences.seekIntervals, id: \.self) { Text("\($0) 秒").tag($0) }
                 }

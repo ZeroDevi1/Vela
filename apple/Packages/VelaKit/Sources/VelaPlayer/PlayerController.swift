@@ -208,6 +208,7 @@ public final class PlayerController {
             upNextDismissed = false
         }
         engine.preciseSeeking = preferences.preciseSeek
+        engine.prebufferSeeking = preferences.prebufferSeek
         if let player = engine as? KSPlayerEngine, preferences.scrubPreview != .off {
             // 低内存 / 低电量 / 高热机型不在内存中常驻压缩预览视频包，省下几十 MB 内存优先保障主播放。
             player.cachesVideoPreviewPackets = !DevicePerformanceProfile.current.isConstrained
@@ -309,6 +310,8 @@ public final class PlayerController {
 
     public func skip(_ segment: PlaybackSegment) {
         guard let end = segment.end else { return }
+        engine.preciseSeeking = preferences.preciseSeek
+        engine.prebufferSeeking = preferences.prebufferSeek
         Task { await engine.seek(to: end) }
     }
 
@@ -441,6 +444,8 @@ public final class PlayerController {
         let duration = engine.duration
         let rawTarget = origin + seconds
         let target = duration > 0 ? min(max(0, rawTarget), duration) : max(0, rawTarget)
+        engine.preciseSeeking = preferences.preciseSeek
+        engine.prebufferSeeking = preferences.prebufferSeek
         Task { await engine.seek(to: target) }
 
         if preferences.scrubPreview != .off, scrubPreview.isEnabled, duration > 0 {
@@ -665,6 +670,8 @@ public final class PlayerController {
         cancelUpNext()
         scrubSeekTask?.cancel()
         let engine = engine
+        engine.preciseSeeking = preferences.preciseSeek
+        engine.prebufferSeeking = preferences.prebufferSeek
         scrubSeekTask = Task {
             guard !Task.isCancelled else { return }
             await engine.seek(to: target)

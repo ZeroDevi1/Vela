@@ -114,17 +114,25 @@ internal sealed class MpvSession : IDisposable
             }
             else
             {
-                // 零拷贝 D3D11VA + 节制内存上限的异步解码队列 + 三重缓冲交换链，平衡高刷/4K 流畅度与长时间播放内存占用。
+                // 零拷贝 D3D11VA + 按 CPU 档位分级的异步解码队列 + 三重缓冲交换链，兼顾高刷/4K 蓝光吞吐与低端机流畅度。
                 // 所有增强选项均走 TrySetOption，旧版 libmpv 不支持时静默忽略，不阻塞初始化。
+                var isWeakCpu = PlaybackCapabilityProbe.CpuTier == CpuDecodeTier.Weak;
                 TrySetOption("hwdec-codecs", string.IsNullOrWhiteSpace(hwdecCodecs) ? "all" : hwdecCodecs);
-                TrySetOption("hwdec-extra-frames", "8");
+                TrySetOption("hwdec-extra-frames", isWeakCpu ? "6" : "8");
                 TrySetOption("hwdec-software-fallback", "3");
+                TrySetOption("vd-lavc-check-hw-profile", "yes");
                 TrySetOption("vd-lavc-dr", "yes");
                 TrySetOption("vd-lavc-framedrop", "nonref");
                 TrySetOption("vd-lavc-threads", "0");
+                if (isWeakCpu)
+                {
+                    TrySetOption("vd-lavc-fast", "yes");
+                    TrySetOption("dither-depth", "no");
+                    TrySetOption("deband", "no");
+                }
                 TrySetOption("vd-queue-enable", "yes");
-                TrySetOption("vd-queue-max-bytes", "96MiB");
-                TrySetOption("vd-queue-max-samples", "12");
+                TrySetOption("vd-queue-max-bytes", isWeakCpu ? "64MiB" : "128MiB");
+                TrySetOption("vd-queue-max-samples", isWeakCpu ? "8" : "16");
                 TrySetOption("vd-queue-max-secs", "1");
                 TrySetOption("ad-queue-enable", "yes");
                 TrySetOption("ad-queue-max-bytes", "16MiB");
@@ -134,10 +142,16 @@ internal sealed class MpvSession : IDisposable
                 TrySetOption("allow-delayed-peak-detect", "yes");
                 TrySetOption("framedrop", "vo");
                 TrySetOption("cscale", "bilinear");
-                TrySetOption("dscale", "mitchell");
+                TrySetOption("dscale", isWeakCpu ? "bilinear" : "mitchell");
                 TrySetOption("video-sync", "audio");
                 TrySetOption("hr-seek-framedrop", "yes");
                 TrySetOption("demuxer-thread", "yes");
+                // 跳过远程蓝光 MKV 的尾部时长/起始时间二次探测，大幅压低弱网高 RTT 起播与跳转延迟。
+                TrySetOption("demuxer-mkv-probe-start-time", "no");
+                TrySetOption("demuxer-mkv-probe-video-duration", "no");
+                TrySetOption("demuxer-mkv-subtitle-preroll", "index");
+                TrySetOption("demuxer-lavf-probesize", "4MiB");
+                TrySetOption("demuxer-lavf-analyzeduration", "5");
                 TrySetOption("audio-pitch-correction", "yes");
                 TrySetOption("gpu-shader-cache", "yes");
                 var shaderCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Vela", "cache", "shaders");
@@ -181,7 +195,7 @@ internal sealed class MpvSession : IDisposable
                 TrySetOption("cache-secs", "600");
                 TrySetOption("cache-pause-initial", "yes");
                 TrySetOption("cache-pause-wait", "1.5");
-                TrySetOption("network-timeout", "15");
+                TrySetOption("network-timeout", "30");
             }
             if (renderingOptions is not null)
             {

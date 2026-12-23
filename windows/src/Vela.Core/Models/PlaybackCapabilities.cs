@@ -15,7 +15,8 @@ public enum CpuDecodeTier
 /// <param name="Codec">服务端标准编码名（如 <c>h264</c>、<c>hevc</c>、<c>vp9</c>、<c>av1</c>）。</param>
 /// <param name="HardwareAccelerated">是否由 GPU / 专用视频解码单元硬件加速。</param>
 /// <param name="MaxWidth">该编码允许直连的最大视频宽度（像素）；null 表示不额外限制。</param>
-public sealed record VideoCodecCapability(string Codec, bool HardwareAccelerated, int? MaxWidth = null);
+/// <param name="Supports10Bit">硬件解码器是否支持 10-bit 色深（如 HEVC Main 10 / VP9 Profile 2）。</param>
+public sealed record VideoCodecCapability(string Codec, bool HardwareAccelerated, int? MaxWidth = null, bool Supports10Bit = true);
 
 /// <summary>
 /// 当前设备与播放内核的解码能力，用于生成发给服务器的 DeviceProfile。

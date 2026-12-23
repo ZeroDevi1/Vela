@@ -117,6 +117,8 @@ public protocol PlaybackEngine: AnyObject {
 
     /// 精准定位：跳到确切的帧（需从关键帧解码，较慢）；false 时跳到附近关键帧。
     var preciseSeeking: Bool { get set }
+    /// 跳转前预缓冲切换：true 时跳转到未缓存位置先预缓冲再切换；false 时立即跳转。
+    var prebufferSeeking: Bool { get set }
 
     /// 当前实际渲染帧率；未知时为 nil。按需读取（OSD 每秒一次），不做观察。
     func currentFrameRate() -> Double?
@@ -277,6 +279,10 @@ extension PlaybackEngine {
     }
     public var pendingSeekPosition: TimeInterval? { nil }
     public var isPrebufferingSeek: Bool { false }
+    public var prebufferSeeking: Bool {
+        get { false }
+        set {}
+    }
     public var seekTransitionState: SeekTransitionState { SeekTransitionState() }
     public var isSeekTransitionActive: Bool { false }
     public var seekBridgeFrameProvider: (@MainActor (TimeInterval) -> CGImage?)? {

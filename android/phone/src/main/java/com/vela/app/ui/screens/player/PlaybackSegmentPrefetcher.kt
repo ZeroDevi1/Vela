@@ -667,14 +667,14 @@ internal class PlaybackSegmentPrefetcher(
         private const val MIN_SEEK_LEAD_IN_BYTES = 2L * MEBIBYTE
         private const val MAX_SEEK_LEAD_IN_BYTES = 8L * MEBIBYTE
         private const val MIN_BUFFERED_SEEK_DURATION_MS = 5_000L
-        /** 跳转预缓冲目标时长（5.5 秒），确保起跳后有 5 秒以上连续自然帧播放余量。 */
-        private const val PRIORITY_SEEK_WINDOW_MS = 5_500L
+        /** 跳转预缓冲目标时长（3 秒），开启预缓冲切换时平衡流畅度与弱网等待时间。 */
+        private const val PRIORITY_SEEK_WINDOW_MS = 3_000L
         private const val MIN_CHECK_BYTES = 2L * MEBIBYTE
         private const val MAX_CHECK_BYTES = 12L * MEBIBYTE
         private const val MIN_PRIORITY_SEEK_BYTES = 2L * MEBIBYTE
         private const val MAX_PRIORITY_SEEK_WIFI_BYTES = 48L * MEBIBYTE
         private const val MAX_PRIORITY_SEEK_METERED_BYTES = 24L * MEBIBYTE
-        private const val PRIORITY_SEEK_TIMEOUT_MS = 12_000L
+        private const val PRIORITY_SEEK_TIMEOUT_MS = 5_000L
         private const val PRIORITY_SEEK_NETWORK_TIMEOUT_MS = 15_000
         private const val TRAILER_FILTER_MAX_BYTES = 6L * MEBIBYTE
         private const val MERGE_TIME_GAP_MS = 1_500L

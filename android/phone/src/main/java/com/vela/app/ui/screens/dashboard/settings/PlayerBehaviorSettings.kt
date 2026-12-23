@@ -97,6 +97,9 @@ internal fun LazyListScope.playbackBehaviorItems() {
             BehaviorSwitch(Icons.Rounded.GpsFixed, stringResource(R.string.pb_precise_seek),
                 initial = prefs.preciseSeek) { prefs.preciseSeek = it }
             SettingsDivider()
+            BehaviorSwitch(Icons.Rounded.HourglassTop, stringResource(R.string.pb_prebuffer_seek),
+                initial = prefs.prebufferSeek) { prefs.prebufferSeek = it }
+            SettingsDivider()
             BehaviorSwitch(Icons.Rounded.FastForward, stringResource(R.string.pb_auto_skip_intro),
                 initial = autoSkip) { autoSkip = it; prefs.autoSkipIntro = it }
         }

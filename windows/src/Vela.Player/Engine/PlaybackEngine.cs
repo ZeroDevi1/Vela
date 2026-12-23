@@ -107,6 +107,8 @@ public interface IPlaybackEngine : INotifyPropertyChanged
     FrameworkElement Surface { get; }
     /// <summary>精准定位：跳到确切的帧（较慢）；false 时跳到附近关键帧。</summary>
     bool PreciseSeeking { get; set; }
+    /// <summary>跳转前预缓冲切换：true 时跨缓存跳转先预缓冲再切换；false 时立即跳转。</summary>
+    bool PrebufferSeeking { get => false; set { } }
 
     /// <summary>当前实际渲染帧率；未知时为 null。按需读取。</summary>
     double? CurrentFrameRate();

@@ -276,6 +276,8 @@ public sealed class PlayerPreferences(IPreferenceStore store) : ObservableObject
     public bool ResumePlayback { get => store.Get("player.resume", true); set => Set("player.resume", value); }
     /// <summary>精准定位：跳转到确切的帧；关闭时跳到最近的关键帧，远程片源明显更快。</summary>
     public bool PreciseSeek { get => store.Get("player.preciseSeek", false); set => Set("player.preciseSeek", value); }
+    /// <summary>跳转前预缓冲切换：开启后跳转到未缓存位置先蓄水再恢复播放；弱网下建议关闭以加快响应。</summary>
+    public bool PrebufferSeek { get => store.Get("player.prebufferSeek", false); set => Set("player.prebufferSeek", value); }
     public int SeekBackwardSeconds { get => store.Get("player.seekBackwardSeconds", 10); set => Set("player.seekBackwardSeconds", value); }
     public int SeekForwardSeconds { get => store.Get("player.seekForwardSeconds", 10); set => Set("player.seekForwardSeconds", value); }
     public ScrubPreviewMode ScrubPreview { get => Choice("player.scrubPreview", ScrubPreviewMode.Window); set => SetChoice("player.scrubPreview", value); }

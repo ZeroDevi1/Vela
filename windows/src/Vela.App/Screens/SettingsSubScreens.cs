@@ -37,7 +37,9 @@ internal sealed class PlaybackSettingsScreen : Screen
                 SettingsUi.Card("\uED3D", "快进秒数", null,
                     SettingsUi.Choice(PlayerPreferences.SeekIntervals.Select(s => (s, $"{s} 秒")), player.SeekForwardSeconds, v => player.SeekForwardSeconds = v, "快进秒数")),
                 SettingsUi.Card("\uE8B0", "精准定位", null,
-                    SettingsUi.Toggle(player.PreciseSeek, v => player.PreciseSeek = v, "精准定位"))));
+                    SettingsUi.Toggle(player.PreciseSeek, v => player.PreciseSeek = v, "精准定位")),
+                SettingsUi.Card("\uE8AB", "预缓冲切换", null,
+                    SettingsUi.Toggle(player.PrebufferSeek, v => player.PrebufferSeek = v, "预缓冲切换"))));
     }
 
     private static string FormatBufferOption(int seconds) => seconds switch

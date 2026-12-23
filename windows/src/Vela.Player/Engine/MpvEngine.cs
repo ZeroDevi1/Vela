@@ -245,6 +245,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     public PlaybackEngineKind Kind => PlaybackEngineKind.Mpv;
     public FrameworkElement Surface => _panel;
     public bool PreciseSeeking { get; set; }
+    public bool PrebufferSeeking { get; set; }
 
     public PlaybackStatus Status { get; private set => SetProperty(ref field, value); } = PlaybackStatus.Idle;
     public double CurrentTime { get; private set => SetProperty(ref field, value); }
@@ -422,13 +423,20 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 _session.TrySetProperty("demuxer-readahead-secs", Text(ahead));
                 _session.TrySetProperty("demuxer-max-bytes", $"{maxMiB}MiB");
                 _session.TrySetProperty("demuxer-max-back-bytes", $"{backMiB}MiB");
-                _session.TrySetProperty("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=4");
+                _session.TrySetProperty("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=8");
             }
-            // VR 片源与高倍速关闭逐帧 HDR 峰值计算，把全部 GPU 算力留给高帧率反投影与解码输出。
+            // 低端设备、大码率蓝光、VR 片源与高倍速切入轻量渲染与快速软解兜底，释放 GPU/CPU 算力防掉帧。
+            var isWeakCpu = PlaybackCapabilityProbe.CpuTier == CpuDecodeTier.Weak;
+            var isHeavyBluRay = (source.Bitrate ?? 0) >= 40_000_000;
+            var fastRender = isWeakCpu || source.VrLayout is not null || Rate > 1.5
+                || (isHeavyBluRay && PlaybackCapabilityProbe.CpuTier != CpuDecodeTier.Strong);
             if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
             {
-                _session.TrySetProperty("hdr-compute-peak", source.VrLayout is not null || Rate > 1.5 ? "no" : "auto");
+                _session.TrySetProperty("hdr-compute-peak", fastRender ? "no" : "auto");
             }
+            _session.TrySetProperty("dscale", fastRender ? "bilinear" : "mitchell");
+            _session.TrySetProperty("vd-lavc-fast", (isWeakCpu || !_options.HardwareDecoding || isHeavyBluRay || Rate >= 1.5) ? "yes" : "no");
+            _session.TrySetProperty("vd-lavc-skiploopfilter", (Rate >= 2.0 || (isWeakCpu && !_options.HardwareDecoding)) ? "nonkey" : "default");
             // 确保换片 / 预选静音时保留用户的静音与音量状态。
             _session.TrySetProperty("mute", IsMuted ? "yes" : "no");
             _session.TrySetProperty("volume", Text(Volume * 100));
@@ -451,7 +459,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             }
             else
             {
-                _session.SetProperty("demuxer-lavf-o", "");
+                // 跳过损坏包并自动补全缺失 PTS，提升老旧 TS/M2TS/AVI/RMVB 等多封装格式的兼容性。
+                _session.SetProperty("demuxer-lavf-o", "fflags=+discardcorrupt+genpts");
             }
             _session.CommandAsync("loadfile", location, "replace");
         }
@@ -516,9 +525,9 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _seekTarget = target;
 
         var hitRamCache = !_isNetworkStream || IsTargetCachedInRam(mediaTarget);
-        if (hitRamCache || !_wantsPlay)
+        if (!PrebufferSeeking || hitRamCache || !_wantsPlay)
         {
-            // 命中内存缓存或处于暂停态：零延迟直接异步跳转，绝不额外停顿。
+            // 未开启「预缓冲切换」、命中缓存或处于暂停态：零延迟直接异步跳转，弱网下不额外干等。
             if (_internalPrebufferPause)
             {
                 _internalPrebufferPause = false;
@@ -531,13 +540,16 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             return;
         }
 
-        // 未命中内存缓存且处于网络流播放中：启动真·跳转预缓冲门控。
-        // 先内部暂停（不改变用户播放意图），等目标落点拉取并蓄满安全跑道后再一次性平滑放行，彻底根治「跳完播 0.2s 就卡死」的锯齿卡顿。
+        // 已开启「预缓冲切换」且未命中缓存：先内部暂停蓄足短跑道后再平滑放行，弱网下自动压缩跑道时长防久等。
         var remaining = Duration > 0 ? Math.Max(0, Duration - target) : 60.0;
-        var baseRunway = _bufferPolicy.IsHeavyStream
-            ? Math.Max(2.8, _bufferPolicy.CurrentRebufferSeconds)
-            : Math.Max(2.0, _bufferPolicy.CurrentRebufferSeconds);
-        _seekPrebufferTargetSeconds = Math.Clamp(baseRunway, 0.5, Math.Max(0.5, Math.Min(5.5, remaining - 0.8)));
+        var isWeakLink = _bufferPolicy.IsElevated
+            || (NetworkThroughput is > 0 and var bps && bps < _bufferPolicy.Bitrate * 0.75);
+        var baseRunway = isWeakLink
+            ? 1.8
+            : (_bufferPolicy.IsHeavyStream
+                ? Math.Max(2.5, _bufferPolicy.CurrentRebufferSeconds)
+                : Math.Max(1.8, _bufferPolicy.CurrentRebufferSeconds));
+        _seekPrebufferTargetSeconds = Math.Clamp(baseRunway, 0.5, Math.Max(0.5, Math.Min(isWeakLink ? 2.5 : 4.5, remaining - 0.8)));
         _seekPrebufferStartedAt = DateTime.UtcNow;
         _internalPrebufferPause = true;
         IsPrebufferingSeek = true;
@@ -573,9 +585,13 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         if (_stopped) return;
         if (!_session.TrySetPropertyDoubleAsync("speed", rate))
             _session.TrySetProperty("speed", Text(rate));
-        // 高倍速播放或 VR 模式下关闭逐帧峰值计算，防止 4K HDR 2x~4x 掉帧；降回常速自动恢复 auto。
+        // 高倍速播放、低端设备或 VR 模式下切入轻量渲染与软解跳过非关键环路滤波，防 4K HDR / 蓝光倍速掉帧。
+        var isWeakCpu = PlaybackCapabilityProbe.CpuTier == CpuDecodeTier.Weak;
+        var fast = isWeakCpu || rate > 1.5 || _vr is not null;
         if (_options.Renderer == MpvRenderer.HighQuality && RendererFallback is null)
-            _session.TrySetPropertyStringAsync("hdr-compute-peak", rate > 1.5 || _vr is not null ? "no" : "auto");
+            _session.TrySetPropertyStringAsync("hdr-compute-peak", fast ? "no" : "auto");
+        _session.TrySetPropertyStringAsync("vd-lavc-fast", (isWeakCpu || !_options.HardwareDecoding || rate >= 1.5) ? "yes" : "no");
+        _session.TrySetPropertyStringAsync("vd-lavc-skiploopfilter", (rate >= 2.0 || (isWeakCpu && !_options.HardwareDecoding)) ? "nonkey" : "default");
         Rate = rate;
     }
 
@@ -941,7 +957,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
                 : Math.Clamp(elapsed / 2.5 * 0.3, 0, 0.3);
             BufferedTime = Math.Max(_seekTarget, _seekTarget + ahead);
 
-            var ready = (landed && (ahead >= _seekPrebufferTargetSeconds || eof)) || elapsed >= 4.5;
+            var ready = (landed && (ahead >= _seekPrebufferTargetSeconds || eof)) || elapsed >= 3.5;
             if (ready)
             {
                 IsPrebufferingSeek = false;

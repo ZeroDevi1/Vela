@@ -219,6 +219,7 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
             _upNextDismissed = false;
         }
         Engine.PreciseSeeking = Preferences.PreciseSeek;
+        Engine.PrebufferSeeking = Preferences.PrebufferSeek;
         Engine.SetTransform(Transform);
         Engine.Load(source);
         if (resetMetadata)
@@ -261,6 +262,8 @@ public sealed partial class PlayerController(IPlaybackEngine engine, PlayerPrefe
     /// <summary>跳到影片的某一位置（秒）；界面上所有定位都经过这里。</summary>
     public void Seek(double seconds)
     {
+        Engine.PreciseSeeking = Preferences.PreciseSeek;
+        Engine.PrebufferSeeking = Preferences.PrebufferSeek;
         if (SeekInterceptor?.Invoke(seconds) == true) return;
         Engine.Seek(seconds);
     }

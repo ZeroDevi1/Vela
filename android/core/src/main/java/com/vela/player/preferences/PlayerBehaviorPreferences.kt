@@ -30,6 +30,11 @@ class PlayerBehaviorPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_PRECISE_SEEK, true)
         set(value) = prefs.edit().putBoolean(KEY_PRECISE_SEEK, value).apply()
 
+    /** 跳转前预缓冲切换：开启后跳转到未缓存位置保持原画面续播并先预缓冲再切换；默认关闭，弱网下响应更快。 */
+    var prebufferSeek: Boolean
+        get() = prefs.getBoolean(KEY_PREBUFFER_SEEK, false)
+        set(value) = prefs.edit().putBoolean(KEY_PREBUFFER_SEEK, value).apply()
+
     /**
      * 记住音轨 / 字幕：按条目与剧集沿用上次的选择（剧集按语言等特征匹配到其它集）。默认开启，保持 Android 原有行为；
      * 关闭后起播不再读取记忆，只用服务器默认或本次明确传入的选择。记忆本身不删除，重新开启后恢复使用。
@@ -143,6 +148,7 @@ class PlayerBehaviorPreferences(context: Context) {
         private const val KEY_RESUME_PLAYBACK = "resume_playback"
         private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
         private const val KEY_PRECISE_SEEK = "precise_seek"
+        private const val KEY_PREBUFFER_SEEK = "prebuffer_seek"
         private const val KEY_AUTO_SKIP_INTRO = "auto_skip_intro"
         private const val KEY_HINT_BEFORE_SKIP = "hint_before_skip"
         private const val KEY_REMEMBER_AUDIO_TRACK = "remember_audio_track"

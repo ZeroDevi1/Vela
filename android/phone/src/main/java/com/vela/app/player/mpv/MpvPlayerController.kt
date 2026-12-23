@@ -605,7 +605,8 @@ class MpvPlayerController(
                 highThroughputSource = highThroughputSource,
                 mediaStreams = colorPolicyStreams,
                 videoFps = videoFps,
-                speed = currentSpeed
+                speed = currentSpeed,
+                sourceBitrate = sourceBitrate
             )
             if (!force && fast == fastRenderApplied) return
             val wasFast = fastRenderApplied == true
@@ -1445,7 +1446,8 @@ class MpvPlayerController(
         // 音轨/字幕轨选择依赖完整流信息，不能用 nostreams 牺牲正确性换取少量探测速度。
         MPVLib.setOptionString("demuxer-lavf-probe-info", "yes")
         MPVLib.setOptionString("demuxer-lavf-probesize", "5MiB")
-        MPVLib.setOptionString("demuxer-lavf-analyzeduration", "10")
+        MPVLib.setOptionString("demuxer-lavf-analyzeduration", "5")
+        MPVLib.setOptionString("demuxer-lavf-o", "fflags=+discardcorrupt+genpts")
         MPVLib.setOptionString("sub-ass", if (playerPreferences.isSubtitleAssCompatible()) "yes" else "no")
         MPVLib.setOptionString("embeddedfonts", "yes")
         MPVLib.setOptionString("sub-ass-use-video-data", "aspect-ratio")
@@ -1473,7 +1475,7 @@ class MpvPlayerController(
     private fun applyRemoteStreamOptions(remoteHttpPlayback: Boolean) {
         if (remoteHttpPlayback) {
             setMpv("demuxer-lavf-probesize", "5MiB")
-            setMpv("demuxer-lavf-analyzeduration", "10")
+            setMpv("demuxer-lavf-analyzeduration", "5")
             setMpv("demuxer-lavf-probe-info", "yes")
             MPVLib.setPropertyString("cache", "yes")
             MPVLib.setPropertyString("force-seekable", "yes")
@@ -1481,7 +1483,7 @@ class MpvPlayerController(
         } else {
             // 服务端静态流同样是 HTTP，MKV 的字幕轨/字体附件可能超过 64KiB 探测窗口。
             setMpv("demuxer-lavf-probesize", "5MiB")
-            setMpv("demuxer-lavf-analyzeduration", "10")
+            setMpv("demuxer-lavf-analyzeduration", "5")
             setMpv("demuxer-lavf-probe-info", "yes")
         }
     }
@@ -1858,11 +1860,21 @@ class MpvPlayerController(
         val interpolation = MpvPlaybackTuning.interpolation(smoothMotion, speed)
         val videoSync = MpvPlaybackTuning.videoSync(smoothMotion, speed)
         val framedrop = MpvPlaybackTuning.FRAMEDROP
-        val skipLoopFilter = MpvPlaybackTuning.skipLoopFilter(speed)
+        val isSoftware = effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_NONE
+        val isLowEnd = deviceTier == MpvDeviceTier.LOW
+        val isHighBitrate = (sourceBitrate ?: 0) >= 40_000_000
+        val skipLoopFilter = MpvPlaybackTuning.skipLoopFilter(
+            speed = speed,
+            isSoftwareDecoding = isSoftware,
+            lowEndDevice = isLowEnd,
+            highBitrate = isHighBitrate
+        )
         val fastSoftwareDecode = MpvPlaybackTuning.useFastSoftwareDecode(
             speed = speed,
             heavySource = heavySource,
-            isSoftwareDecoding = effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_NONE
+            isSoftwareDecoding = isSoftware,
+            lowEndDevice = isLowEnd,
+            highBitrate = isHighBitrate
         )
         val skipLoopValue = if (skipLoopFilter) "nonkey" else "default"
         val fastDecodeValue = if (fastSoftwareDecode) "yes" else "no"

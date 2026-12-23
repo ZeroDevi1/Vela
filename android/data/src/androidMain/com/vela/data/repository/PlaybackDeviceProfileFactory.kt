@@ -9,8 +9,10 @@ import com.vela.data.model.SubtitleProfile
 import com.vela.data.model.TranscodingProfile
 
 internal object PlaybackDeviceProfileFactory {
-    private const val DIRECT_PLAY_VIDEO_CONTAINERS = "mp4,mkv,webm,ts,m2ts,mov,avi,wmv,asf,ogv,rmvb"
-    private const val DIRECT_PLAY_AUDIO_CODECS = "aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm,pcm_s16le,alac,wma,wmav2,wmapro,dca"
+    private const val DIRECT_PLAY_VIDEO_CONTAINERS =
+        "mp4,m4v,mkv,webm,ts,m2ts,mts,vob,mpg,mpeg,mov,avi,wmv,asf,flv,f4v,3gp,mxf,ogv,rmvb"
+    private const val DIRECT_PLAY_AUDIO_CODECS =
+        "aac,aac_latm,mp3,mp2,mp1,ac3,eac3,dts,dts-hd,dtshd,dca,flac,opus,vorbis,truehd,mlp,pcm,pcm_s16le,pcm_s24le,pcm_s32le,pcm_u8,pcm_bluray,pcm_dvd,alac,wma,wmav2,wmapro,ape,tta,wv,amr_nb,amr_wb"
 
     /**
      * 按本机实测解码能力判断源文件能否直放（与服务端直放判定同口径：容器 + 音视频编码 + 单编码分辨率上限）。
@@ -126,17 +128,34 @@ internal object PlaybackDeviceProfileFactory {
                 )
             }
             for (codecCap in capabilities.videoCodecs) {
-                val limit = codecCap.maxWidth?.takeIf { it > 0 } ?: continue
-                if (globalWidth != null && globalWidth <= limit) continue
-                add(
-                    CodecProfile(
-                        type = "Video",
-                        codec = codecCap.codec,
-                        conditions = listOf(
-                            ProfileCondition(condition = "LessThanEqual", property = "Width", value = limit.toString())
+                val conditions = mutableListOf<ProfileCondition>()
+                val limit = codecCap.maxWidth?.takeIf { it > 0 }
+                if (limit != null && (globalWidth == null || globalWidth > limit)) {
+                    conditions.add(
+                        ProfileCondition(condition = "LessThanEqual", property = "Width", value = limit.toString())
+                    )
+                }
+                // 低端 SoC 且硬解仅支持 8-bit（如老旧 HEVC/VP9 8-bit 硬解）时，限制 10-bit 蓝光由服务端转码，避免回退 CPU 软解严重掉帧。
+                if (
+                    capabilities.hardwareProbed &&
+                    capabilities.cpuTier == CpuDecodeTier.WEAK &&
+                    codecCap.hardwareAccelerated &&
+                    !codecCap.supports10Bit &&
+                    (codecCap.codec == "hevc" || codecCap.codec == "vp9")
+                ) {
+                    conditions.add(
+                        ProfileCondition(condition = "LessThanEqual", property = "VideoBitDepth", value = "8")
+                    )
+                }
+                if (conditions.isNotEmpty()) {
+                    add(
+                        CodecProfile(
+                            type = "Video",
+                            codec = codecCap.codec,
+                            conditions = conditions
                         )
                     )
-                )
+                }
             }
         }
     }

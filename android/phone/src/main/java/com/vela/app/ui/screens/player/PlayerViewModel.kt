@@ -1382,7 +1382,8 @@ class PlayerViewModel @Inject constructor(
         val currentPos = getCurrentPosition()
         val jumpDistanceMs = kotlin.math.abs(target - currentPos)
         val playingOrTransitioning = isPlayingNow() || alreadyTransitioning
-        val shouldPrebufferBeforeJump = prefetcher != null &&
+        val shouldPrebufferBeforeJump = isPrebufferSeekEnabled() &&
+            prefetcher != null &&
             playingOrTransitioning &&
             duration > 0L &&
             jumpDistanceMs > SEEK_PREBUFFER_MIN_JUMP_MS &&
@@ -1739,6 +1740,9 @@ class PlayerViewModel @Inject constructor(
     /** 「精准定位」设置：用户拖动 / 快进快退的跳转是否对准帧（起播与恢复位置始终精确）。 */
     private fun isPreciseSeekEnabled(): Boolean =
         playerContext?.let { PlayerBehaviorPreferences(it).preciseSeek } ?: true
+
+    private fun isPrebufferSeekEnabled(): Boolean =
+        playerContext?.let { PlayerBehaviorPreferences(it).prebufferSeek } ?: false
 
     fun seekBy(deltaMs: Long) {
         val currentPosition = getCurrentPosition()
