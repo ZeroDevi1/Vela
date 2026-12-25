@@ -79,6 +79,10 @@ internal fun TrackSection(
         else -> 360.dp
     }
 
+    val videoLabel = stringResource(R.string.detail_video_fallback)
+    val audioLabel = stringResource(R.string.detail_audio_fallback)
+    val subtitleLabel = stringResource(R.string.detail_subtitle_fallback)
+
     if (isWidescreenLayout) {
         if (hasVideoSection || hasAudioSection || hasSubtitleSection) {
             Row(
@@ -94,7 +98,7 @@ internal fun TrackSection(
                         } else {
                             Modifier.fillMaxWidth()
                         },
-                        label = "Video",
+                        label = videoLabel,
                         selectedOption = displayedSelectedVideo,
                         options = videoOptions,
                         inlineMetaText = videoInlineMetaText,
@@ -111,7 +115,7 @@ internal fun TrackSection(
                         } else {
                             Modifier.fillMaxWidth()
                         },
-                        label = "Audio",
+                        label = audioLabel,
                         selectedOption = selectedAudio,
                         options = audioOptions,
                         singleValueFillWidth = !sharesRow,
@@ -127,7 +131,7 @@ internal fun TrackSection(
                         } else {
                             Modifier.fillMaxWidth()
                         },
-                        label = "Subtitles",
+                        label = subtitleLabel,
                         selectedOption = selectedSubtitle,
                         options = subtitleOptions,
                         singleValueFillWidth = !sharesRow,
@@ -141,7 +145,7 @@ internal fun TrackSection(
     } else {
         if (hasVideoSection) {
             TrackField(
-                label = "Video",
+                label = videoLabel,
                 selectedOption = displayedSelectedVideo,
                 options = videoOptions,
                 inlineMetaText = videoInlineMetaText,
@@ -155,7 +159,7 @@ internal fun TrackSection(
 
         if (hasAudioSection) {
             TrackField(
-                label = "Audio",
+                label = audioLabel,
                 selectedOption = selectedAudio,
                 options = audioOptions,
                 onOptionSelected = onAudioOptionSelected
@@ -165,7 +169,7 @@ internal fun TrackSection(
         if (hasSubtitleSection) {
             Spacer(modifier = Modifier.height(4.dp))
             TrackField(
-                label = "Subtitles",
+                label = subtitleLabel,
                 selectedOption = selectedSubtitle,
                 options = subtitleOptions,
                 onOptionSelected = onSubtitleOptionSelected
@@ -224,10 +228,11 @@ internal fun TrackField(
                 onOptionSelected = onOptionSelected
             )
         } else {
+            val formattedFirst = TrackDetails.singleLineOption(localizedTrackOption(options.first()))
             val value = if (!inlineMetaText.isNullOrBlank()) {
-                "${options.first()} / $inlineMetaText"
+                "$formattedFirst / $inlineMetaText"
             } else {
-                options.first()
+                formattedFirst
             }
             DetailInfoRow(
                 label = label,
@@ -306,7 +311,11 @@ internal fun OptionSelectorRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val displayText = buildString {
-                    append(localizedTrackOption(selectedOption.ifBlank { options.firstOrNull().orEmpty() }))
+                    append(
+                        TrackDetails.singleLineOption(
+                            localizedTrackOption(selectedOption.ifBlank { options.firstOrNull().orEmpty() })
+                        )
+                    )
                     if (!inlineMetaText.isNullOrBlank()) append(" / $inlineMetaText")
                 }
                 Text(
@@ -377,15 +386,31 @@ internal fun OptionSelectorRow(
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = localizedTrackOption(option),
-                                    fontSize = 13.sp,
-                                    color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.85f),
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                val (primary, secondary) = TrackDetails.splitOptionLines(localizedTrackOption(option))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = primary,
+                                        fontSize = 13.sp,
+                                        color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.85f),
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (!secondary.isNullOrBlank()) {
+                                        Text(
+                                            text = secondary,
+                                            fontSize = 11.sp,
+                                            color = if (isSelected) {
+                                                scheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                            } else {
+                                                scheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                }
                                 badges.forEach { badge ->
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Box(
@@ -444,10 +469,10 @@ internal fun defaultAudioOption(streams: List<MediaStream>): String {
 
 @Composable
 internal fun localizedTrackOption(option: String): String {
-    return if (option == TrackDetails.AUDIO_MUTE_OPTION) {
-        stringResource(R.string.player_audio_mute)
-    } else {
-        option
+    return when (option) {
+        TrackDetails.AUDIO_MUTE_OPTION -> stringResource(R.string.player_audio_mute)
+        TrackDetails.SUBTITLE_OFF_OPTION -> stringResource(R.string.player_subtitle_off)
+        else -> option
     }
 }
 

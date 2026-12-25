@@ -103,6 +103,7 @@ fun SubtitleTrackSelectionDialog(
 ) {
     if (!isVisible) return
 
+    val offLabel = stringResource(R.string.player_subtitle_off)
     TvSidePanel(
         title = stringResource(R.string.player_dialog_subtitles_title),
         icon = Icons.Rounded.ClosedCaption,
@@ -112,7 +113,11 @@ fun SubtitleTrackSelectionDialog(
     ) {
         itemsIndexed(subtitleTracks, key = { _, t -> t.id }) { index, track ->
             val isSelected = track.id == currentSubtitleTrack?.id
-            val lines = TrackDetails.subtitleDialogLines(track)
+            val lines = if (TrackDetails.isSubtitleOff(track)) {
+                Triple(offLabel, "", "")
+            } else {
+                TrackDetails.subtitleDialogLines(track)
+            }
             TvTrackItem(
                 title = lines.first.ifBlank { "Track ${index + 1}" },
                 subtitle = lines.second,

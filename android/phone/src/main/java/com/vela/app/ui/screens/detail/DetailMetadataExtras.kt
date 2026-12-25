@@ -73,6 +73,7 @@ import com.vela.data.model.ExternalUrl
 import com.vela.data.model.MediaSourceInfo
 import com.vela.data.model.MediaStream
 import com.vela.data.repository.MediaRepository
+import com.vela.player.core.TrackDetails
 import com.vela.shared.R
 import com.vela.shared.util.image.JellyfinPosterImage
 import com.vela.shared.util.image.rememberImageUrl
@@ -206,10 +207,16 @@ internal fun SourceTrackSection(
                 }
             }
             if (showAudio) {
+                val localizedAudio = localizedTrackOption(audioLabel.ifBlank { selectedVideo })
+                val (audioTitle, audioDetail) = TrackDetails.splitOptionLines(localizedAudio)
+                val audioSubtitle = listOfNotNull(
+                    stringResource(R.string.detail_audio_fallback),
+                    audioDetail
+                ).joinToString(" · ")
                 SourceTrackRow(
                     icon = Icons.Rounded.MusicNote,
-                    title = localizedTrackOption(audioLabel.ifBlank { selectedVideo }),
-                    subtitle = null,
+                    title = audioTitle,
+                    subtitle = audioSubtitle,
                     showChevron = audioOptions.size > 1,
                     onClick = {
                         if (audioOptions.size > 1) picker = TrackPicker.Audio
@@ -223,10 +230,16 @@ internal fun SourceTrackSection(
                 }
             }
             if (showSubtitle) {
+                val localizedSubtitle = localizedTrackOption(subtitleLabel)
+                val (subtitleTitle, subtitleDetail) = TrackDetails.splitOptionLines(localizedSubtitle)
+                val subtitleMeta = listOfNotNull(
+                    stringResource(R.string.detail_subtitle_fallback),
+                    subtitleDetail
+                ).joinToString(" · ")
                 SourceTrackRow(
                     icon = Icons.Rounded.Subtitles,
-                    title = subtitleLabel,
-                    subtitle = null,
+                    title = subtitleTitle,
+                    subtitle = subtitleMeta,
                     showChevron = true,
                     onClick = { picker = TrackPicker.Subtitle }
                 )
@@ -364,6 +377,7 @@ private fun TrackOptionDialog(
                 ) {
                     options.forEach { option ->
                         val isSelected = option == selected
+                        val (primary, secondary) = TrackDetails.splitOptionLines(localizedTrackOption(option))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -379,13 +393,26 @@ private fun TrackOptionDialog(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = localizedTrackOption(option),
-                                color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.85f),
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                fontSize = 14.sp,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = primary,
+                                    color = if (isSelected) scheme.onSecondaryContainer else scheme.onSurface.copy(alpha = 0.85f),
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 14.sp
+                                )
+                                if (!secondary.isNullOrBlank()) {
+                                    Text(
+                                        text = secondary,
+                                        color = if (isSelected) {
+                                            scheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                        } else {
+                                            scheme.onSurfaceVariant
+                                        },
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                            }
                             if (isSelected) {
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
@@ -901,6 +928,12 @@ private fun audioStreamRows(stream: MediaStream): List<Pair<String, String>> {
         stream.displayTitle?.takeIf { it.isNotBlank() }?.let {
             stringResource(R.string.detail_media_display_title) to it
         },
+        stream.title?.takeIf { it.isNotBlank() }?.let {
+            stringResource(R.string.detail_media_title) to it
+        },
+        TrackDetails.externalFileName(stream)?.let {
+            stringResource(R.string.detail_media_file_name) to it
+        },
         stream.language?.takeIf { it.isNotBlank() }?.let {
             stringResource(R.string.detail_media_language) to it
         },
@@ -934,6 +967,12 @@ private fun subtitleStreamRows(stream: MediaStream): List<Pair<String, String>> 
         stream.index?.let { stringResource(R.string.detail_media_index) to it.toString() },
         stream.displayTitle?.takeIf { it.isNotBlank() }?.let {
             stringResource(R.string.detail_media_display_title) to it
+        },
+        stream.title?.takeIf { it.isNotBlank() }?.let {
+            stringResource(R.string.detail_media_title) to it
+        },
+        TrackDetails.externalFileName(stream)?.let {
+            stringResource(R.string.detail_media_file_name) to it
         },
         stream.language?.takeIf { it.isNotBlank() }?.let {
             stringResource(R.string.detail_media_language) to it

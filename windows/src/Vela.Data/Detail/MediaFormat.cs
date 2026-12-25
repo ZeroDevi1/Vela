@@ -185,8 +185,8 @@ public static class MediaFormat
 
     /// <summary>
     /// 音轨 / 字幕菜单项的两行文字，尽量用中文表达。
-    /// 主标题：中文语言名；语言未知时用封装内的轨道标题，音轨再退到「编码 + 声道」（如「FLAC 立体声」），字幕退到服务器标题。
-    /// 副标题：含中文等非 ASCII 字符的轨道标题（如「简日双语」；英文标题多半只是语言名，与主标题重复，不再列出）、
+    /// 主标题：中文语言名；语言未知时用封装内的轨道标题或外挂字幕文件名，音轨再退到「编码 + 声道」（如「FLAC 立体声」），字幕退到服务器标题。
+    /// 副标题：非纯语言名的轨道标题/外挂字幕文件名（如「简日双语」「Director's Commentary」）、
     /// 编码与声道 / 字幕格式、采样率与码率、默认 / 强制 / 外挂标记；图形字幕注明由谁渲染（<paramref name="imageSubtitleNote"/>）。
     /// </summary>
     public static (string Primary, string Secondary) StreamTexts(MediaStreamInfo stream, string imageSubtitleNote = "图形字幕")
@@ -196,13 +196,24 @@ public static class MediaFormat
         var technical = isAudio
             ? string.Join(" ", ((string?[])[CodecName(stream.Codec), ChannelName(stream.Channels)]).OfType<string>())
             : CodecName(stream.Codec) ?? "";
-        var title = string.IsNullOrWhiteSpace(stream.Title) ? null : stream.Title.Trim();
+        var fileName = TrackLabelFormatter.ExternalFileName(
+            stream.Path,
+            stream.IsExternal == true || (stream.Type == "Subtitle" && TrackLabelFormatter.HasSubtitleExtension(stream.Path)));
+        var title = string.IsNullOrWhiteSpace(stream.Title) ? fileName : stream.Title.Trim();
         var primary = label.LanguageName ?? title ?? (isAudio && technical.Length > 0 ? technical : label.Title);
 
         var secondary = new List<string>();
-        if (title is not null && title != primary && title.Any(character => character > 0x7F)) secondary.Add(title);
+        if (title is not null
+            && !string.Equals(title, primary, StringComparison.OrdinalIgnoreCase)
+            && !TrackLabelFormatter.IsRedundantLanguageTitle(title, label.LanguageName))
+        {
+            secondary.Add(title);
+        }
         if (technical.Length > 0 && technical != primary) secondary.Add(technical);
-        secondary.AddRange(label.Details);
+        foreach (var detail in label.Details)
+        {
+            if (!secondary.Contains(detail, StringComparer.OrdinalIgnoreCase)) secondary.Add(detail);
+        }
         if (stream.Type == "Subtitle" && !stream.IsTextSubtitle) secondary.Add(imageSubtitleNote);
         secondary.AddRange(label.Flags.Select(TrackLabelFormatter.FlagTitle));
         return (primary, string.Join(" · ", secondary));
@@ -246,6 +257,7 @@ public static class MediaFormat
         {
             ("标题", stream.DisplayTitle),
             ("内嵌标题", stream.Title),
+            ("文件名", TrackLabelFormatter.ExternalFileName(stream.Path, stream.IsExternal == true)),
             ("语言", stream.Language),
             ("编码", stream.Codec is null ? null : string.Join(" / ", new[] { stream.Codec, stream.CodecTag }.OfType<string>()))
         };

@@ -162,23 +162,30 @@ struct TrackSelectionMenu: View {
     private var current: (primary: String, secondary: String?) {
         guard let selection, selection != offValue,
               let stream = streams.first(where: { $0.index == selection }) else {
-            return (offValue != nil ? offTitle : "默认", nil)
+            return (offValue != nil ? offTitle : "默认", title)
         }
         let text = Self.texts(for: stream)
-        return (text.primary, text.secondary)
+        return (text.primary, text.secondary.isEmpty ? title : text.secondary)
     }
 
     private func binding(for value: Int) -> Binding<Bool> {
         Binding(get: { selection == value }, set: { if $0 { selection = value } })
     }
 
-    /// 主标题：中文语言名（无法识别时用原始标题）；副标题：原始标题、参数、标记，图形字幕注明需转码。
+    /// 主标题：中文语言名（无法识别时优先轨道名/文件名，其次原始标题）；副标题：轨道名、原始标题、参数、标记，图形字幕注明需转码。
     static func texts(for stream: MediaStreamInfo) -> (primary: String, secondary: String) {
         let label = stream.trackLabel ?? TrackLabel(title: "轨道 \(stream.index)")
-        var secondary = [label.title] + label.details + label.flags.map(\.rawValue)
-        if label.languageName == nil { secondary.removeFirst() }
+        let primary = label.languageName ?? label.trackTitle ?? label.title
+        var secondary: [String] = []
+        if let trackTitle = label.trackTitle, trackTitle != primary {
+            secondary.append(trackTitle)
+        }
+        if label.title != primary {
+            secondary.append(label.title)
+        }
+        secondary += label.details + label.flags.map(\.rawValue)
         if stream.type == "Subtitle", !stream.isTextSubtitle { secondary.append(stream.isEmbeddedPGS ? "图形字幕" : "需转码") }
-        return (label.languageName ?? label.title, secondary.joined(separator: " · "))
+        return (primary, secondary.joined(separator: " · "))
     }
 }
 
@@ -1092,6 +1099,7 @@ struct StreamCard: View {
         var rows: [(String, String?)] = [
             ("标题", stream.displayTitle),
             ("内嵌标题", stream.title),
+            ("文件名", TrackLabelFormatter.externalFileName(path: stream.path, isExternal: stream.isExternal == true)),
             ("语言", stream.language),
             ("编码", stream.codec.map { [$0, stream.codecTag].compactMap { $0 }.joined(separator: " / ") })
         ]

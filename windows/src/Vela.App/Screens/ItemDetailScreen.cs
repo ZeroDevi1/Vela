@@ -1642,10 +1642,8 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
         }
         var textStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 240 };
         textStack.Children.Add(new TextBlock { Text = primary, Style = VelaStyles.BodyStrong, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
-        if (!string.IsNullOrEmpty(secondary))
-        {
-            textStack.Children.Add(new TextBlock { Text = secondary, Style = VelaStyles.CaptionSecondary, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
-        }
+        var subtitleLine = string.IsNullOrEmpty(secondary) ? name : secondary;
+        textStack.Children.Add(new TextBlock { Text = subtitleLine, Style = VelaStyles.CaptionSecondary, TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
         var content = new StackPanel
         {
             Orientation = Orientation.Horizontal,

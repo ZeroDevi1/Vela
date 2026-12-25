@@ -63,6 +63,10 @@ internal fun TrackSection(
     val hasAudioSection = audioOptions.isNotEmpty()
     val hasSubtitleSection = subtitleOptions.size > 1
 
+    val videoLabel = stringResource(R.string.detail_video_fallback)
+    val audioLabel = stringResource(R.string.detail_audio_fallback)
+    val subtitleLabel = stringResource(R.string.detail_subtitle_fallback)
+
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -71,7 +75,7 @@ internal fun TrackSection(
         if (hasVideoSection) {
             TrackField(
                 modifier = Modifier.weight(1.2f),
-                label = "Video",
+                label = videoLabel,
                 selectedOption = displayedSelectedVideo,
                 options = videoOptions,
                 inlineMetaText = videoInlineMetaText,
@@ -82,7 +86,7 @@ internal fun TrackSection(
         if (hasAudioSection) {
             TrackField(
                 modifier = Modifier.weight(1f),
-                label = "Audio",
+                label = audioLabel,
                 selectedOption = selectedAudio,
                 options = audioOptions,
                 onOptionSelected = onAudioOptionSelected
@@ -92,7 +96,7 @@ internal fun TrackSection(
         if (hasSubtitleSection) {
             TrackField(
                 modifier = Modifier.weight(0.8f),
-                label = "Subtitles",
+                label = subtitleLabel,
                 selectedOption = selectedSubtitle,
                 options = subtitleOptions,
                 onOptionSelected = onSubtitleOptionSelected
@@ -122,10 +126,11 @@ internal fun TrackField(
             onOptionSelected = onOptionSelected
         )
     } else {
+        val formattedFirst = TrackDetails.singleLineOption(localizedTrackOption(options.first()))
         val value = if (!inlineMetaText.isNullOrBlank()) {
-            "${localizedTrackOption(options.first())} / $inlineMetaText"
+            "$formattedFirst / $inlineMetaText"
         } else {
-            localizedTrackOption(options.first())
+            formattedFirst
         }
         Row(
             modifier = modifier,
@@ -208,7 +213,11 @@ internal fun OptionSelectorRow(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val displayText = buildString {
-                        append(localizedTrackOption(selectedOption.ifBlank { options.firstOrNull().orEmpty() }))
+                        append(
+                            TrackDetails.singleLineOption(
+                                localizedTrackOption(selectedOption.ifBlank { options.firstOrNull().orEmpty() })
+                            )
+                        )
                         if (!inlineMetaText.isNullOrBlank()) {
                             append(" / ")
                             append(inlineMetaText)
@@ -276,10 +285,10 @@ internal fun defaultAudioOption(streams: List<MediaStream>): String {
 
 @Composable
 private fun localizedTrackOption(option: String): String {
-    return if (option == TrackDetails.AUDIO_MUTE_OPTION) {
-        stringResource(R.string.player_audio_mute)
-    } else {
-        option
+    return when (option) {
+        TrackDetails.AUDIO_MUTE_OPTION -> stringResource(R.string.player_audio_mute)
+        TrackDetails.SUBTITLE_OFF_OPTION -> stringResource(R.string.player_subtitle_off)
+        else -> option
     }
 }
 

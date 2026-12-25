@@ -153,6 +153,7 @@ fun SubtitleTrackSelectionDialog(
             PanelAction(stringResource(R.string.player_subtitle_time_offset), Icons.Rounded.Schedule, it)
         }
     )
+    val offLabel = stringResource(R.string.player_subtitle_off)
     TrackSelectionDialog(
         actions = actions,
         title = stringResource(R.string.player_dialog_subtitles_title),
@@ -164,12 +165,20 @@ fun SubtitleTrackSelectionDialog(
         trackKey = { track -> track.id },
         isTrackSelected = { track, selected -> track.id == selected?.id },
         trackDisplayInfo = { track ->
-            val lines = TrackDetails.subtitleDialogLines(track)
-            TrackDisplayInfo(
-                title = lines.first,
-                subtitle = lines.second,
-                description = lines.third
-            )
+            if (TrackDetails.isSubtitleOff(track)) {
+                TrackDisplayInfo(
+                    title = offLabel,
+                    subtitle = "",
+                    description = ""
+                )
+            } else {
+                val lines = TrackDetails.subtitleDialogLines(track)
+                TrackDisplayInfo(
+                    title = lines.first,
+                    subtitle = lines.second,
+                    description = lines.third
+                )
+            }
         }
     )
 }

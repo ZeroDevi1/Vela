@@ -13,20 +13,29 @@ public struct TrackLabel: Hashable, Sendable {
     public var title: String
     /// 中文语言名，例如「日语」「国语」「简体中文」；无法识别时为 nil。
     public var languageName: String?
+    /// 未包含在 `title` 中的轨道名称或外挂字幕文件名（例如「华创上视国语简体中文」「Director's Commentary」）。
+    public var trackTitle: String?
     /// 补充参数，例如「48 kHz」「192 kbps」「5.1」。
     public var details: [String]
     public var flags: [Flag]
 
-    public init(title: String, languageName: String? = nil, details: [String] = [], flags: [Flag] = []) {
+    public init(
+        title: String,
+        languageName: String? = nil,
+        trackTitle: String? = nil,
+        details: [String] = [],
+        flags: [Flag] = []
+    ) {
         self.title = title
         self.languageName = languageName
+        self.trackTitle = trackTitle
         self.details = details
         self.flags = flags
     }
 
-    /// 第二行文字：语言名、参数与标记，以「 · 」连接；全部为空时为 nil。
+    /// 第二行文字：语言名、独立轨道名、参数与标记，以「 · 」连接；全部为空时为 nil。
     public var detailLine: String? {
-        let parts = [languageName].compactMap { $0 } + details + flags.map(\.rawValue)
+        let parts = [languageName, trackTitle].compactMap { $0 } + details + flags.map(\.rawValue)
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
@@ -53,6 +62,8 @@ public struct TrackAttributes: Sendable {
     public var isDefault: Bool
     public var isForced: Bool
     public var isExternal: Bool
+    /// 外挂字幕等流的文件路径，用于在标题缺失时回退为文件名。
+    public var path: String?
 
     public init(
         kind: Kind,
@@ -67,7 +78,8 @@ public struct TrackAttributes: Sendable {
         bitRate: Int? = nil,
         isDefault: Bool = false,
         isForced: Bool = false,
-        isExternal: Bool = false
+        isExternal: Bool = false,
+        path: String? = nil
     ) {
         self.kind = kind
         self.index = index
@@ -82,20 +94,35 @@ public struct TrackAttributes: Sendable {
         self.isDefault = isDefault
         self.isForced = isForced
         self.isExternal = isExternal
+        self.path = path
     }
 }
 
 public enum TrackLabelFormatter {
     public static func label(for track: TrackAttributes) -> TrackLabel {
         let fallback = track.kind == .audio ? "音轨 \(track.index)" : "字幕 \(track.index)"
-        let rawTitle = track.displayTitle ?? track.title ?? track.language ?? fallback
+        let fileName = externalFileName(
+            path: track.path,
+            isExternal: track.isExternal || (track.kind == .subtitle && hasSubtitleExtension(track.path))
+        )
+        let explicitName = nonEmptyTrimmed(track.title) ?? fileName
+        let rawDisplay = nonEmptyTrimmed(track.displayTitle)
+        let rawTitle = rawDisplay ?? explicitName ?? nonEmptyTrimmed(track.language) ?? fallback
         var title = stripFlagSuffixes(rawTitle)
-        // Emby 对没有标题的字幕给出「(SUBRIP)」这类只有编码名的显示标题，改成常见写法（SRT）。
-        if track.kind == .subtitle, let format = subtitleFormatName(title.trimmingCharacters(in: CharacterSet(charactersIn: "()[] "))) {
-            title = format
-        }
 
         var details: [String] = []
+        // Emby 对没有标题的字幕给出「(SUBRIP)」这类只有编码名的显示标题；有轨道名/文件名时优先用名称，否则改成常见写法（SRT）。
+        if track.kind == .subtitle, let format = subtitleFormatName(title.trimmingCharacters(in: CharacterSet(charactersIn: "()[] "))) {
+            if let explicitName {
+                title = explicitName
+                if !explicitName.localizedCaseInsensitiveContains(format) {
+                    details.append(format)
+                }
+            } else {
+                title = format
+            }
+        }
+
         if track.kind == .audio {
             if let rate = track.sampleRate, rate > 0 {
                 let khz = Double(rate) / 1000
@@ -113,9 +140,82 @@ public enum TrackLabelFormatter {
         if track.isForced { flags.append(.forced) }
         if track.isExternal { flags.append(.external) }
 
-        let name = languageName(code: track.language, hints: [track.title, track.displayTitle].compactMap { $0 }, kind: track.kind)
-        return TrackLabel(title: title.isEmpty ? fallback : title, languageName: name, details: details, flags: flags)
+        let name = languageName(
+            code: track.language,
+            hints: [track.title, track.displayTitle, fileName].compactMap { $0 },
+            kind: track.kind
+        )
+        let resolvedTitle = title.isEmpty ? fallback : title
+        let extraTrackTitle: String? = if let explicitName,
+            !resolvedTitle.localizedCaseInsensitiveContains(explicitName),
+            !isRedundantLanguageTitle(explicitName, languageName: name)
+        {
+            explicitName
+        } else {
+            nil
+        }
+        return TrackLabel(
+            title: resolvedTitle,
+            languageName: name,
+            trackTitle: extraTrackTitle,
+            details: details,
+            flags: flags
+        )
     }
+
+    /// 提取外挂流路径的文件名（不含目录和扩展名）。
+    public static func externalFileName(path: String?, isExternal: Bool) -> String? {
+        guard isExternal, let raw = nonEmptyTrimmed(path) else { return nil }
+        let cleaned = raw.split(separator: "?", maxSplits: 1).first
+            .flatMap { $0.split(separator: "#", maxSplits: 1).first }
+            .map(String.init) ?? raw
+        let last = cleaned.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? cleaned
+        let trimmed = last.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let dot = trimmed.lastIndex(of: "."), dot > trimmed.startIndex {
+            let stem = String(trimmed[..<dot]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return stem.isEmpty ? trimmed : stem
+        }
+        return trimmed
+    }
+
+    /// 判断标题是否只是与 `languageName` 重复的纯语言名称（如「Chinese Simplified」与「简体中文」）。
+    public static func isRedundantLanguageTitle(_ title: String, languageName: String?) -> Bool {
+        guard let languageName else { return false }
+        let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+        if normalized == languageName.lowercased() { return true }
+        return redundantLanguageAliases.contains(normalized)
+    }
+
+    private static func nonEmptyTrimmed(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static let subtitleExtensions: Set<String> = [
+        "srt", "ass", "ssa", "vtt", "sup", "sub", "idx", "smi", "lrc", "ttml"
+    ]
+
+    private static func hasSubtitleExtension(_ path: String?) -> Bool {
+        guard let raw = nonEmptyTrimmed(path) else { return false }
+        let cleaned = raw.split(separator: "?", maxSplits: 1).first
+            .flatMap { $0.split(separator: "#", maxSplits: 1).first }
+            .map(String.init) ?? raw
+        guard let dot = cleaned.lastIndex(of: ".") else { return false }
+        let ext = cleaned[cleaned.index(after: dot)...].lowercased()
+        return subtitleExtensions.contains(ext)
+    }
+
+    private static let redundantLanguageAliases: Set<String> = [
+        "chinese", "chinese simplified", "chinese traditional", "simplified chinese", "traditional chinese",
+        "mandarin", "cantonese", "english", "japanese", "korean", "french", "german", "spanish",
+        "italian", "portuguese", "russian", "thai", "vietnamese", "indonesian", "malay", "arabic",
+        "hindi", "dutch", "polish", "turkish", "swedish", "danish", "norwegian", "finnish",
+        "ukrainian", "hebrew", "greek", "czech", "hungarian", "und", "unknown", "undefined"
+    ]
 
     /// 中文语言名。中文音轨区分「国语 / 粤语」，中文字幕区分「简体 / 繁体」，依据语言代码与轨道标题中的关键词。
     public static func languageName(code: String?, hints: [String] = [], kind: TrackAttributes.Kind) -> String? {

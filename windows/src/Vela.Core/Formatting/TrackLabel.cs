@@ -14,15 +14,23 @@ public enum TrackKind { Audio, Subtitle }
 /// <param name="Title">服务器给出的标题，去掉了与 <paramref name="Flags"/> 重复的「Default / Forced / External」后缀。</param>
 /// <param name="LanguageName">中文语言名，例如「日语」「国语」「简体中文」；无法识别时为 null。</param>
 /// <param name="Details">补充参数，例如「48 kHz」「192 kbps」。</param>
-public sealed record TrackLabel(string Title, string? LanguageName, IReadOnlyList<string> Details, IReadOnlyList<TrackFlag> Flags)
+/// <param name="Flags">默认 / 强制 / 外挂标记。</param>
+/// <param name="TrackTitle">未包含在 <paramref name="Title"/> 中的独立轨道名称或外挂字幕文件名。</param>
+public sealed record TrackLabel(
+    string Title,
+    string? LanguageName,
+    IReadOnlyList<string> Details,
+    IReadOnlyList<TrackFlag> Flags,
+    string? TrackTitle = null)
 {
-    /// <summary>第二行文字：语言名、参数与标记，以「 · 」连接；全部为空时为 null。</summary>
+    /// <summary>第二行文字：语言名、独立轨道名、参数与标记，以「 · 」连接；全部为空时为 null。</summary>
     public string? DetailLine
     {
         get
         {
             var parts = new List<string>();
             if (LanguageName is not null) parts.Add(LanguageName);
+            if (TrackTitle is not null) parts.Add(TrackTitle);
             parts.AddRange(Details);
             parts.AddRange(Flags.Select(TrackLabelFormatter.FlagTitle));
             return parts.Count == 0 ? null : string.Join(" · ", parts);
@@ -51,6 +59,8 @@ public sealed record TrackAttributes
     public bool IsDefault { get; init; }
     public bool IsForced { get; init; }
     public bool IsExternal { get; init; }
+    /// <summary>外挂字幕等流的文件路径，用于在标题缺失时回退为文件名。</summary>
+    public string? Path { get; init; }
 }
 
 public static partial class TrackLabelFormatter
@@ -66,14 +76,31 @@ public static partial class TrackLabelFormatter
     public static TrackLabel Label(TrackAttributes track)
     {
         var fallback = track.Kind == TrackKind.Audio ? $"音轨 {track.Index}" : $"字幕 {track.Index}";
-        var title = StripFlagSuffixes(track.DisplayTitle ?? track.Title ?? track.Language ?? fallback);
-        // Emby 对没有标题的字幕给出「(SUBRIP)」这类只有编码名的显示标题，改成常见写法（SRT）。
-        if (track.Kind == TrackKind.Subtitle && SubtitleFormatName(title.Trim('(', ')', '[', ']', ' ')) is { } format)
-        {
-            title = format;
-        }
+        var fileName = ExternalFileName(
+            track.Path,
+            track.IsExternal || (track.Kind == TrackKind.Subtitle && HasSubtitleExtension(track.Path)));
+        var explicitName = NonEmptyTrimmed(track.Title) ?? fileName;
+        var rawDisplay = NonEmptyTrimmed(track.DisplayTitle);
+        var title = StripFlagSuffixes(rawDisplay ?? explicitName ?? NonEmptyTrimmed(track.Language) ?? fallback);
 
         var details = new List<string>();
+        // Emby 对没有标题的字幕给出「(SUBRIP)」这类只有编码名的显示标题；有轨道名/文件名时优先用名称，否则改成常见写法（SRT）。
+        if (track.Kind == TrackKind.Subtitle && SubtitleFormatName(title.Trim('(', ')', '[', ']', ' ')) is { } format)
+        {
+            if (explicitName is not null)
+            {
+                title = explicitName;
+                if (!explicitName.Contains(format, StringComparison.OrdinalIgnoreCase))
+                {
+                    details.Add(format);
+                }
+            }
+            else
+            {
+                title = format;
+            }
+        }
+
         if (track.Kind == TrackKind.Audio)
         {
             if (track.SampleRate is > 0 and var rate)
@@ -94,9 +121,69 @@ public static partial class TrackLabelFormatter
         if (track.IsForced) flags.Add(TrackFlag.Forced);
         if (track.IsExternal) flags.Add(TrackFlag.External);
 
-        string[] hints = [.. new[] { track.Title, track.DisplayTitle }.OfType<string>()];
-        return new TrackLabel(title.Length == 0 ? fallback : title, LanguageName(track.Language, track.Kind, hints), details, flags);
+        string[] hints = [.. new[] { track.Title, track.DisplayTitle, fileName }.OfType<string>()];
+        var languageName = LanguageName(track.Language, track.Kind, hints);
+        var resolvedTitle = title.Length == 0 ? fallback : title;
+        var extraTrackTitle = explicitName is not null
+            && !resolvedTitle.Contains(explicitName, StringComparison.OrdinalIgnoreCase)
+            && !IsRedundantLanguageTitle(explicitName, languageName)
+            ? explicitName
+            : null;
+        return new TrackLabel(resolvedTitle, languageName, details, flags, extraTrackTitle);
     }
+
+    /// <summary>提取外挂流路径的文件名（不含目录和扩展名）。</summary>
+    public static string? ExternalFileName(string? path, bool isExternal)
+    {
+        if (!isExternal || NonEmptyTrimmed(path) is not { } raw) return null;
+        var queryIndex = raw.IndexOfAny(['?', '#']);
+        var cleaned = queryIndex >= 0 ? raw[..queryIndex] : raw;
+        var slashIndex = cleaned.LastIndexOfAny(['/', '\\']);
+        var lastName = (slashIndex >= 0 ? cleaned[(slashIndex + 1)..] : cleaned).Trim();
+        if (lastName.Length == 0) return null;
+        var dotIndex = lastName.LastIndexOf('.');
+        var stem = dotIndex > 0 ? lastName[..dotIndex].Trim() : lastName;
+        return stem.Length == 0 ? lastName : stem;
+    }
+
+    /// <summary>判断路径是否带有常见字幕扩展名。</summary>
+    public static bool HasSubtitleExtension(string? path)
+    {
+        if (NonEmptyTrimmed(path) is not { } raw) return false;
+        var queryIndex = raw.IndexOfAny(['?', '#']);
+        var cleaned = queryIndex >= 0 ? raw[..queryIndex] : raw;
+        var dotIndex = cleaned.LastIndexOf('.');
+        if (dotIndex < 0 || dotIndex == cleaned.Length - 1) return false;
+        return SubtitleExtensions.Contains(cleaned[(dotIndex + 1)..].ToLowerInvariant());
+    }
+
+    /// <summary>判断标题是否只是与 <paramref name="languageName"/> 重复的纯语言名称（如「Chinese Simplified」与「简体中文」）。</summary>
+    public static bool IsRedundantLanguageTitle(string title, string? languageName)
+    {
+        if (languageName is null) return false;
+        var normalized = title.Trim().ToLowerInvariant();
+        if (normalized.Length == 0) return false;
+        if (string.Equals(normalized, languageName, StringComparison.OrdinalIgnoreCase)) return true;
+        return RedundantLanguageAliases.Contains(normalized);
+    }
+
+    private static string? NonEmptyTrimmed(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        return value.Trim();
+    }
+
+    private static readonly HashSet<string> SubtitleExtensions =
+        ["srt", "ass", "ssa", "vtt", "sup", "sub", "idx", "smi", "lrc", "ttml"];
+
+    private static readonly HashSet<string> RedundantLanguageAliases =
+    [
+        "chinese", "chinese simplified", "chinese traditional", "simplified chinese", "traditional chinese",
+        "mandarin", "cantonese", "english", "japanese", "korean", "french", "german", "spanish",
+        "italian", "portuguese", "russian", "thai", "vietnamese", "indonesian", "malay", "arabic",
+        "hindi", "dutch", "polish", "turkish", "swedish", "danish", "norwegian", "finnish",
+        "ukrainian", "hebrew", "greek", "czech", "hungarian", "und", "unknown", "undefined"
+    ];
 
     /// <summary>
     /// 中文语言名。中文音轨区分「国语 / 粤语」，中文字幕区分「简体 / 繁体」，依据语言代码与轨道标题中的关键词。

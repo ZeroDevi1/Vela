@@ -182,6 +182,8 @@ public struct MediaStreamInfo: Decodable, Sendable, Hashable {
     public var isDefault: Bool?
     public var isExternal: Bool?
     public var isForced: Bool?
+    /// 外挂字幕等流的文件路径。
+    public var path: String?
     /// 服务器判定的文本字幕（可转 WebVTT）；图形字幕（PGS / VobSub）只能烧录。
     public var isTextSubtitleStream: Bool?
 
@@ -215,6 +217,7 @@ public struct MediaStreamInfo: Decodable, Sendable, Hashable {
         case isDefault = "IsDefault"
         case isExternal = "IsExternal"
         case isForced = "IsForced"
+        case path = "Path"
         case isTextSubtitleStream = "IsTextSubtitleStream"
     }
 
@@ -303,7 +306,8 @@ extension MediaStreamInfo {
             bitRate: bitRate,
             isDefault: isDefault ?? false,
             isForced: isForced ?? false,
-            isExternal: isExternal ?? false
+            isExternal: isExternal ?? false,
+            path: path
         ))
     }
 }

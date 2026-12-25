@@ -117,6 +117,8 @@ public sealed record MediaStreamInfo
     public bool? IsDefault { get; init; }
     public bool? IsExternal { get; init; }
     public bool? IsForced { get; init; }
+    /// <summary>外挂字幕等流的文件路径。</summary>
+    public string? Path { get; init; }
     /// <summary>服务器判定的文本字幕（可转 WebVTT）；图形字幕（PGS / VobSub）只能烧录或由内核渲染。</summary>
     public bool? IsTextSubtitleStream { get; init; }
 
@@ -160,7 +162,7 @@ public sealed record MediaStreamInfo
             {
                 Kind = kind, Index = Index, Language = Language, Title = Title, DisplayTitle = DisplayTitle, Codec = Codec,
                 Channels = Channels, ChannelLayout = ChannelLayout, SampleRate = SampleRate, BitRate = BitRate,
-                IsDefault = IsDefault ?? false, IsForced = IsForced ?? false, IsExternal = IsExternal ?? false
+                IsDefault = IsDefault ?? false, IsForced = IsForced ?? false, IsExternal = IsExternal ?? false, Path = Path
             });
         }
     }
