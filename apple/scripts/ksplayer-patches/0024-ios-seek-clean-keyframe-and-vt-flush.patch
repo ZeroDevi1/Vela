@@ -1,0 +1,482 @@
+Vela：修复快进（seek）后异步硬解、杜比视界直通与 FFmpeg 解码的花屏问题。
+
+- VideoToolboxDecode：doFlushCodec 时递增代际并等待在途异步解码完成，丢弃 seek 前残留回调；
+  seek 后等待首个关键帧并重建 VTDecompressionSession 清空硬件 DPB，跳过 HEVC CRA/BLA 后的 RASL 帧
+  以及 H.264 非 IDR Open-GOP 的 leading B 帧；后台重建会话时同样等待关键帧。
+- PassthroughVideoDecode：seek 后等待关键帧、跳过 HEVC CRA/BLA 后的 RASL 帧，并在首个关键帧附加
+  kCMSampleBufferAttachmentKey_ResetDecoderBeforeDecoding 通知 AVSampleBufferDisplayLayer 重置解码器。
+- FFmpegDecode：seek 后视频轨等待关键帧并跳过带 AV_FRAME_FLAG_CORRUPT / 缺参考帧标记的首批花屏帧。
+- MEPlayerItem / KSMEPlayer：压缩直通视频的 peekVideoFrameTime 读取真实 CMSampleBuffer PTS；
+  暂停态 seek 不提前消费直通关键帧以免恢复播放 flushCompressedFrames 时误冲关键帧。
+
+diff --git a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift b/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
++++ b/Sources/KSPlayer/MEPlayer/FFmpegDecode.swift
+@@ -10,12 +10,20 @@
+ import Libavcodec
+ 
+ class FFmpegDecode: DecodeProtocol {
++    private static let maxSkippedNonKeyFramesAfterFlush = 120
++    private static let maxSkippedCorruptFramesAfterFlush = 30
++
+     private let options: KSOptions
++    private let isVideo: Bool
+     private var coreFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
+     private var codecContext: UnsafeMutablePointer<AVCodecContext>?
+     private var contextError: Error?
+     private var invalidDataCount = 0
+     private var bestEffortTimestamp = Int64(0)
++    private var awaitingKeyFrameAfterFlush = false
++    private var awaitingCleanFrameAfterFlush = false
++    private var skippedNonKeyFrames = 0
++    private var skippedCorruptFrames = 0
+     private let frameChange: FrameChange
+     private let filter: MEFilter
+     private let seekByBytes: Bool
+@@ -24,6 +32,7 @@
+     private var edrMetaData: EDRMetaData?
+     required init(assetTrack: FFmpegAssetTrack, options: KSOptions) {
+         self.options = options
++        isVideo = assetTrack.mediaType == .video
+         seekByBytes = assetTrack.seekByBytes
+         edrMetaData = EDRMetaData(codecpar: assetTrack.codecpar)
+         do {
+@@ -45,6 +54,14 @@
+         guard let codecContext, let coreFrame else {
+             completionHandler(.failure(contextError ?? NSError(errorCode: .codecContextCreate)))
+             return
++        }
++        if awaitingKeyFrameAfterFlush {
++            if !packet.isKeyFrame && skippedNonKeyFrames < Self.maxSkippedNonKeyFramesAfterFlush {
++                skippedNonKeyFrames += 1
++                return
++            }
++            awaitingKeyFrameAfterFlush = false
++            skippedNonKeyFrames = 0
+         }
+ 
+         var sendResult = avcodec_send_packet(codecContext, packet.corePacket)
+@@ -90,6 +107,17 @@
+             if result == 0 {
+                 invalidDataCount = 0
+                 let inputFrame = coreFrame
++                if awaitingCleanFrameAfterFlush {
++                    let isCorrupt = (inputFrame.pointee.flags & AV_FRAME_FLAG_CORRUPT) != 0
++                        || (inputFrame.pointee.decode_error_flags & (FF_DECODE_ERROR_MISSING_REFERENCE | FF_DECODE_ERROR_CONCEALMENT_ACTIVE)) != 0
++                    if isCorrupt && skippedCorruptFrames < Self.maxSkippedCorruptFramesAfterFlush {
++                        skippedCorruptFrames += 1
++                        av_frame_unref(inputFrame)
++                        continue
++                    }
++                    awaitingCleanFrameAfterFlush = false
++                    skippedCorruptFrames = 0
++                }
+                 var displayData: MasteringDisplayMetadata?
+                 var contentData: ContentLightMetadata?
+                 var ambientViewingEnvironment: AmbientViewingEnvironment?
+@@ -234,6 +262,10 @@
+     func doFlushCodec() {
+         invalidDataCount = 0
+         bestEffortTimestamp = Int64(0)
++        awaitingKeyFrameAfterFlush = isVideo
++        awaitingCleanFrameAfterFlush = isVideo
++        skippedNonKeyFrames = 0
++        skippedCorruptFrames = 0
+         // seek之后要清空下，不然解码可能还会有缓存，导致返回的数据是之前seek的。
+         if let codecContext {
+             avcodec_flush_buffers(codecContext)
+diff --git a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+--- a/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
++++ b/Sources/KSPlayer/MEPlayer/KSMEPlayer.swift
+@@ -278,7 +278,7 @@
+             lastBufferedRangesUpdateAt = now
+             updateBufferedTimeRanges()
+         }
+-        if playbackState == .paused, playerItem.consumePausedSeekPreviewFrame() {
++        if playbackState == .paused, (videoOutput as? MetalPlayView)?.isCompressedVideo != true, playerItem.consumePausedSeekPreviewFrame() {
+             runOnMainThread { [weak self] in
+                 guard let self, self.playbackState == .paused else { return }
+                 self.videoOutput?.readNextFrame()
+diff --git a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+--- a/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
++++ b/Sources/KSPlayer/MEPlayer/MEPlayerItem.swift
+@@ -601,7 +601,14 @@
+     }
+ 
+     func peekVideoFrameTime() -> CMTime? {
+-        videoTrack?.outputRenderQueue.peek()?.cmtime
++        guard let frame = videoTrack?.outputRenderQueue.peek() else { return nil }
++        if let sampleBuffer = frame.compressedSampleBuffer {
++            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
++            if pts.isValid, pts.seconds.isFinite {
++                return pts
++            }
++        }
++        return frame.cmtime
+     }
+ 
+     /// Aligns the audio queue to the first rendered video frame after a seek so audio and video start together
+diff --git a/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift b/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift
++++ b/Sources/KSPlayer/MEPlayer/PassthroughVideoDecode.swift
+@@ -84,6 +84,8 @@
+ /// the audio synchronizer's, so the system decodes and presents them (Dolby Vision mapping included).
+ /// Costs: no decoded `CVPixelBuffer` (thumbnails, VR, burning subtitles into Picture in Picture frames).
+ final class PassthroughVideoDecode: DecodeProtocol {
++    private static let maxSkippedNonKeyFramesAfterFlush = 120
++
+     private let formatDescription: CMVideoFormatDescription
+     private let isConvertNALSize: Bool
+     private let nalLengthSize: Int
+@@ -94,6 +96,10 @@
+     private var loggedProfile7Conversion = false
+     /// Queue position of the previous frame (see `decodeFrame`).
+     private var lastQueueTimestamp = Int64.min
++    private var awaitingKeyFrameAfterFlush = false
++    private var needsDecoderResetOnNextKeyFrame = false
++    private var skippedNonKeyFrames = 0
++    private var dropHEVCRASLAfterCRA = false
+ 
+     init?(assetTrack: FFmpegAssetTrack, options: KSOptions) {
+         let shouldConvertP7 = assetTrack.doviProfile == 7 && options.convertDolbyVisionRPU != nil
+@@ -122,6 +128,34 @@
+         guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data, corePacket.size > 0 else {
+             return
+         }
++        let packetSize = Int(corePacket.size)
++        if awaitingKeyFrameAfterFlush {
++            if !packet.isKeyFrame && skippedNonKeyFrames < Self.maxSkippedNonKeyFramesAfterFlush {
++                skippedNonKeyFrames += 1
++                return
++            }
++            awaitingKeyFrameAfterFlush = false
++            skippedNonKeyFrames = 0
++            if packet.isKeyFrame, let vclType = firstHEVCVCLNALUnitType(data: data, size: packetSize) {
++                // HEVC CRA (21) / BLA (16..18) 随机访问后的 RASL_N (8) / RASL_R (9) 帧依赖旧 GOP，必须跳过。
++                dropHEVCRASLAfterCRA = (vclType == 21 || (16 ... 18).contains(vclType))
++            } else {
++                dropHEVCRASLAfterCRA = false
++            }
++        } else if dropHEVCRASLAfterCRA {
++            if let vclType = firstHEVCVCLNALUnitType(data: data, size: packetSize) {
++                if vclType == 8 || vclType == 9 {
++                    return
++                }
++                if vclType < 6 || vclType > 9 {
++                    dropHEVCRASLAfterCRA = false
++                }
++            }
++        }
++        let resetDecoderBeforeDecoding = needsDecoderResetOnNextKeyFrame && packet.isKeyFrame
++        if resetDecoderBeforeDecoding {
++            needsDecoderResetOnNextKeyFrame = false
++        }
+         let timebase = packet.assetTrack.timebase
+         let pts = packet.timestamp
+         let duration = corePacket.duration
+@@ -132,7 +166,13 @@
+             presentationTimeStamp: timebase.cmtime(for: pts),
+             decodeTimeStamp: .invalid
+         )
+-        guard let sampleBuffer = makeSampleBuffer(data: data, size: Int(corePacket.size), timing: &timing, isKeyFrame: packet.isKeyFrame) else {
++        guard let sampleBuffer = makeSampleBuffer(
++            data: data,
++            size: packetSize,
++            timing: &timing,
++            isKeyFrame: packet.isKeyFrame,
++            resetDecoderBeforeDecoding: resetDecoderBeforeDecoding
++        ) else {
+             completionHandler(.failure(NSError(domain: "KSPlayer.Passthrough", code: -1, userInfo: [NSLocalizedDescriptionKey: "cannot wrap compressed video packet"])))
+             return
+         }
+@@ -153,11 +193,41 @@
+ 
+     func doFlushCodec() {
+         lastQueueTimestamp = Int64.min
++        awaitingKeyFrameAfterFlush = true
++        needsDecoderResetOnNextKeyFrame = true
++        skippedNonKeyFrames = 0
++        dropHEVCRASLAfterCRA = false
+     }
+ 
+     func shutdown() {}
+ 
+-    private func makeSampleBuffer(data: UnsafeMutablePointer<UInt8>, size: Int, timing: inout CMSampleTimingInfo, isKeyFrame: Bool) -> CMSampleBuffer? {
++    private func firstHEVCVCLNALUnitType(data: UnsafePointer<UInt8>, size: Int) -> Int? {
++        let prefixLen = nalLengthSize
++        guard prefixLen >= 1, prefixLen <= 4, size > prefixLen else { return nil }
++        var offset = 0
++        while offset + prefixLen <= size {
++            var nalLength = 0
++            for i in 0 ..< prefixLen {
++                nalLength = (nalLength << 8) | Int(data[offset + i])
++            }
++            offset += prefixLen
++            guard nalLength > 0, offset + nalLength <= size else { break }
++            let nalType = Int((data[offset] >> 1) & 0x3F)
++            if nalType < 32 {
++                return nalType
++            }
++            offset += nalLength
++        }
++        return nil
++    }
++
++    private func makeSampleBuffer(
++        data: UnsafeMutablePointer<UInt8>,
++        size: Int,
++        timing: inout CMSampleTimingInfo,
++        isKeyFrame: Bool,
++        resetDecoderBeforeDecoding: Bool
++    ) -> CMSampleBuffer? {
+         var bytes: [UInt8]
+         if convertProfile7To81, let rpuConverter {
+             bytes = rewriteProfile7PacketTo81(data: data, size: size, converter: rpuConverter)
+@@ -192,11 +262,21 @@
+         var sampleSize = bytes.count
+         CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, formatDescription: formatDescription, sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize, sampleBufferOut: &sampleBuffer)
+         // Sync flags let the layer resume decoding at a key frame after a flush.
+-        if let sampleBuffer, !isKeyFrame,
+-           let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary],
+-           let attachment = attachments.first
+-        {
+-            attachment[kCMSampleAttachmentKey_NotSync] = true
++        if let sampleBuffer {
++            if resetDecoderBeforeDecoding {
++                CMSetAttachment(
++                    sampleBuffer,
++                    key: kCMSampleBufferAttachmentKey_ResetDecoderBeforeDecoding,
++                    value: kCFBooleanTrue,
++                    attachmentMode: kCMAttachmentMode_ShouldPropagate
++                )
++            }
++            if !isKeyFrame,
++               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true) as? [NSMutableDictionary],
++               let attachment = attachments.first
++            {
++                attachment[kCMSampleAttachmentKey_NotSync] = true
++            }
+         }
+         return sampleBuffer
+     }
+diff --git a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
+--- a/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
++++ b/Sources/KSPlayer/MEPlayer/VideoToolboxDecode.swift
+@@ -6,11 +6,15 @@
+ //
+ 
+ import FFmpegKit
++import Foundation
++import Libavcodec
+ import Libavformat
+ #if canImport(VideoToolbox)
+ import VideoToolbox
+ 
+ class VideoToolboxDecode: DecodeProtocol {
++    private static let maxSkippedNonKeyFramesAfterFlush = 120
++
+     private var session: DecompressionSession {
+         didSet {
+             VTDecompressionSessionInvalidate(oldValue.decompressionSession)
+@@ -18,9 +22,18 @@
+     }
+ 
+     private let options: KSOptions
++    private let codecID: AVCodecID
++    private let nalLengthSize: Int
++    private let generationLock = NSLock()
++    private var flushGeneration: UInt64 = 0
+     private var startTime = Int64(0)
+     private var lastPosition = Int64(0)
+     private var needReconfig = false
++    private var needsSessionReset = false
++    private var awaitingKeyFrameAfterFlush = false
++    private var skippedNonKeyFrames = 0
++    private var dropHEVCRASLAfterCRA = false
++    private var openGOPLeadingCutoffPTS: Int64?
+     private var consecutiveErrors = 0
+     /// Vela: in-band HDR SEI, which VideoToolbox does not attach to its output (see `HDRSEIScanner`).
+     private let hdrSEIScanner: HDRSEIScanner?
+@@ -33,22 +46,138 @@
+     init(options: KSOptions, session: DecompressionSession) {
+         self.options = options
+         self.session = session
++        codecID = session.assetTrack.codecpar.codec_id
++        nalLengthSize = Self.resolveNALLengthSize(assetTrack: session.assetTrack)
+         hdrSEIScanner = HDRSEIScanner(assetTrack: session.assetTrack)
+     }
+ 
++    private func currentGeneration() -> UInt64 {
++        generationLock.lock()
++        defer { generationLock.unlock() }
++        return flushGeneration
++    }
++
++    private func bumpGeneration() -> UInt64 {
++        generationLock.lock()
++        defer { generationLock.unlock() }
++        flushGeneration &+= 1
++        return flushGeneration
++    }
++
++    private static func resolveNALLengthSize(assetTrack: FFmpegAssetTrack) -> Int {
++        if assetTrack.isConvertNALSize {
++            return 3
++        }
++        guard let extradata = assetTrack.codecpar.extradata else {
++            return 4
++        }
++        let size = Int(assetTrack.codecpar.extradata_size)
++        if assetTrack.codecpar.codec_id == AV_CODEC_ID_HEVC, size > 22, extradata[0] == 1 {
++            return Int(extradata[21] & 3) + 1
++        }
++        if assetTrack.codecpar.codec_id == AV_CODEC_ID_H264, size >= 5, extradata[0] == 1 {
++            return Int(extradata[4] & 3) + 1
++        }
++        return 4
++    }
++
++    /// Scans a length-prefixed H.264/HEVC packet and returns its first VCL NAL unit type (nil if absent/malformed).
++    private func firstVCLNALUnitType(data: UnsafePointer<UInt8>, size: Int) -> Int? {
++        guard nalLengthSize >= 1, nalLengthSize <= 4, size > nalLengthSize else { return nil }
++        var offset = 0
++        while offset + nalLengthSize <= size {
++            var nalLength = 0
++            for i in 0 ..< nalLengthSize {
++                nalLength = (nalLength << 8) | Int(data[offset + i])
++            }
++            offset += nalLengthSize
++            guard nalLength > 0, offset + nalLength <= size else { break }
++            let firstByte = data[offset]
++            if codecID == AV_CODEC_ID_HEVC {
++                let nalType = Int((firstByte >> 1) & 0x3F)
++                if nalType < 32 {
++                    return nalType
++                }
++            } else if codecID == AV_CODEC_ID_H264 {
++                let nalType = Int(firstByte & 0x1F)
++                if (1 ... 5).contains(nalType) {
++                    return nalType
++                }
++            }
++            offset += nalLength
++        }
++        return nil
++    }
++
+     func decodeFrame(from packet: Packet, completionHandler: @escaping (Result<MEFrame, Error>) -> Void) {
++        guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data, corePacket.size > 0 else {
++            return
++        }
+         if needReconfig {
+-            // 解决从后台切换到前台，解码失败的问题
++            // 解决从后台切换到前台，解码失败的问题；重建会话后等待下一个关键帧，避免从 P/B 帧恢复花屏。
++            _ = bumpGeneration()
++            VTDecompressionSessionWaitForAsynchronousFrames(session.decompressionSession)
+             guard let replacement = DecompressionSession(assetTrack: session.assetTrack, options: options) else {
+                 completionHandler(.failure(NSError(errorCode: .codecContextCreate)))
+                 return
+             }
+             session = replacement
+-            doFlushCodec()
++            lastPosition = 0
++            startTime = 0
++            consecutiveErrors = 0
++            decodeOrderProbe.reset()
+             needReconfig = false
++            needsSessionReset = false
++            awaitingKeyFrameAfterFlush = !packet.isKeyFrame
++            skippedNonKeyFrames = 0
++            dropHEVCRASLAfterCRA = false
++            openGOPLeadingCutoffPTS = nil
+         }
+-        guard let corePacket = packet.corePacket?.pointee, let data = corePacket.data else {
+-            return
++        // Vela: seek / flush 后丢弃非关键帧，防止缺少参考帧直接花屏；对极端无 keyframe 标记的流保留安全上限。
++        if awaitingKeyFrameAfterFlush {
++            if !packet.isKeyFrame && skippedNonKeyFrames < Self.maxSkippedNonKeyFramesAfterFlush {
++                skippedNonKeyFrames += 1
++                return
++            }
++            awaitingKeyFrameAfterFlush = false
++            skippedNonKeyFrames = 0
++            if needsSessionReset {
++                // 重建 VTDecompressionSession 以彻底清空硬件解码器 DPB，避免旧位置参考帧污染新 GOP（Open-GOP / CRA）。
++                if let replacement = DecompressionSession(assetTrack: session.assetTrack, options: options) {
++                    session = replacement
++                }
++                needsSessionReset = false
++            }
++            if packet.isKeyFrame {
++                if let vclType = firstVCLNALUnitType(data: data, size: Int(corePacket.size)) {
++                    if codecID == AV_CODEC_ID_HEVC {
++                        // HEVC CRA (21) / BLA (16..18) 随机访问点之后的 RASL_N (8) / RASL_R (9) 帧引用旧 GOP，必须跳过。
++                        dropHEVCRASLAfterCRA = (vclType == 21 || (16 ... 18).contains(vclType))
++                        openGOPLeadingCutoffPTS = nil
++                    } else if codecID == AV_CODEC_ID_H264 {
++                        dropHEVCRASLAfterCRA = false
++                        // 非 IDR 关键帧（Recovery Point SEI Open-GOP）后 PTS 早于该关键帧的 leading B 帧依赖旧 GOP。
++                        openGOPLeadingCutoffPTS = (vclType != 5 && corePacket.pts != Int64.min) ? corePacket.pts : nil
++                    }
++                }
++            }
++        } else if dropHEVCRASLAfterCRA {
++            if let vclType = firstVCLNALUnitType(data: data, size: Int(corePacket.size)) {
++                if vclType == 8 || vclType == 9 {
++                    // Drop HEVC RASL_N / RASL_R leading pictures after random access to CRA/BLA.
++                    return
++                }
++                if vclType < 6 || vclType > 9 {
++                    dropHEVCRASLAfterCRA = false
++                }
++            }
++        } else if let cutoffPTS = openGOPLeadingCutoffPTS {
++            if corePacket.pts != Int64.min {
++                if corePacket.pts < cutoffPTS {
++                    return
++                }
++                openGOPLeadingCutoffPTS = nil
++            }
+         }
+         guard corePacket.pts != Int64.min || corePacket.dts != Int64.min else {
+             KSLog("[VideoToolbox] packet has neither PTS nor DTS, switch to FFmpeg")
+@@ -75,6 +204,7 @@
+             hdr10PlusData = sei.hdr10Plus
+         }
+         let edrMetaData = edrMetaData
++        let decodeGeneration = currentGeneration()
+         do {
+             let sampleBuffer = try session.formatDescription.getSampleBuffer(isConvertNALSize: session.assetTrack.isConvertNALSize, data: data, size: Int(corePacket.size))
+             let flags: VTDecodeFrameFlags = [
+@@ -86,7 +216,7 @@
+             let duration = corePacket.duration
+             let size = corePacket.size
+             let status = VTDecompressionSessionDecodeFrame(session.decompressionSession, sampleBuffer: sampleBuffer, flags: flags, infoFlagsOut: &flagOut) { [weak self] status, infoFlags, imageBuffer, _, _ in
+-                guard let self, !infoFlags.contains(.frameDropped) else {
++                guard let self, self.currentGeneration() == decodeGeneration, !infoFlags.contains(.frameDropped) else {
+                     return
+                 }
+                 guard status == noErr else {
+@@ -142,13 +272,22 @@
+     }
+ 
+     func doFlushCodec() {
++        _ = bumpGeneration()
++        VTDecompressionSessionWaitForAsynchronousFrames(session.decompressionSession)
+         lastPosition = 0
+         startTime = 0
+         consecutiveErrors = 0
++        needsSessionReset = true
++        awaitingKeyFrameAfterFlush = true
++        skippedNonKeyFrames = 0
++        dropHEVCRASLAfterCRA = false
++        openGOPLeadingCutoffPTS = nil
+         decodeOrderProbe.reset()
+     }
+ 
+     func shutdown() {
++        _ = bumpGeneration()
++        VTDecompressionSessionWaitForAsynchronousFrames(session.decompressionSession)
+         VTDecompressionSessionInvalidate(session.decompressionSession)
+     }
+ 

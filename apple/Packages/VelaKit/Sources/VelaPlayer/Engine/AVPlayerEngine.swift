@@ -54,8 +54,6 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     @ObservationIgnored private var baseAllowsPausedNetworking = false
     @ObservationIgnored private var seekRevision = UUID()
     @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
-    @ObservationIgnored private var bridgeDelayTask: Task<Void, Never>?
-    @ObservationIgnored private var bridgeCleanupTask: Task<Void, Never>?
     @ObservationIgnored private var settleTask: Task<Void, Never>?
     @ObservationIgnored private var currentAudioGainFactor: Float = 1
     @ObservationIgnored private var transitionAudioAttenuated = false
@@ -263,8 +261,7 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         let isLocalFile = activeSource?.url.isFileURL == true
         let targetBufferEnd = Self.bufferEnd(in: item, at: time)
         let targetAlreadyBuffered = isLocalFile || (targetBufferEnd.map { $0 - target >= 0.5 } ?? false)
-        let alreadyBridged = seekTransitionState.bridgeVisible
-        let alreadyTransitioning = isSeekTransitionActive || alreadyBridged
+        let alreadyTransitioning = isSeekTransitionActive
         let jumpDistance = abs(target - currentTime)
         let playingOrTransitioning = wantsPlay && (player.timeControlStatus != .paused || alreadyTransitioning)
         let shouldUseNaturalTransition = !forMusic
@@ -277,20 +274,10 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
         }
 
         // 未缓冲的网络跳转在余弦微衰减后同步暂停，消除生硬断音与画停声播；
-        // 已在缓冲区内或本地文件直接热跳转，且 160ms 内就绪时全程零遮挡。
+        // 画面全程由 AVPlayerLayer 自然保留上一帧直至目标帧呈现，不叠加全屏暗色或模糊遮罩。
         let pausedForColdSeek = !targetAlreadyBuffered && wantsPlay && player.timeControlStatus != .paused
         if shouldUseNaturalTransition {
             isSeekTransitionActive = true
-            let proactiveBridgeFrame = (pausedForColdSeek || alreadyBridged)
-                ? seekBridgeFrameProvider?(target)
-                : nil
-            if proactiveBridgeFrame != nil || alreadyBridged {
-                seekTransitionState = SeekTransitionState(
-                    bridgeVisible: true,
-                    previewFrame: proactiveBridgeFrame ?? seekTransitionState.previewFrame,
-                    prebufferingTarget: nil
-                )
-            }
             await fadeAudioGain(
                 to: SeekTransitionPolicy.audioDuckFloor,
                 durationMs: pausedForColdSeek
@@ -303,20 +290,6 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
                 pendingSeekPosition = nil
                 restoreTransitionImmediately()
                 return
-            }
-
-            if !seekTransitionState.bridgeVisible {
-                bridgeDelayTask = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.visualBridgeDelayMs))
-                    guard !Task.isCancelled, let self, self.seekRevision == revision,
-                          !self.seekTransitionState.bridgeVisible else { return }
-                    let delayedFrame = self.seekBridgeFrameProvider?(target)
-                    self.seekTransitionState = SeekTransitionState(
-                        bridgeVisible: true,
-                        previewFrame: delayedFrame,
-                        prebufferingTarget: nil
-                    )
-                }
             }
         }
         if pausedForColdSeek {
@@ -358,10 +331,6 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     }
 
     private func cancelTransitionTimers() {
-        bridgeDelayTask?.cancel()
-        bridgeDelayTask = nil
-        bridgeCleanupTask?.cancel()
-        bridgeCleanupTask = nil
         settleTask?.cancel()
         settleTask = nil
         audioFadeTask?.cancel()
@@ -401,51 +370,26 @@ public final class AVPlayerEngine: PlaybackEngine, VideoDecodeDiagnosing, Multic
     }
 
     private func scheduleSeekTransitionCompletion(revision: UUID? = nil) {
-        guard settleTask == nil, audioFadeTask == nil,
-              isSeekTransitionActive || seekTransitionState.bridgeVisible || transitionAudioAttenuated || bridgeDelayTask != nil else { return }
+        guard settleTask == nil,
+              isSeekTransitionActive || transitionAudioAttenuated else { return }
         let targetRevision = revision ?? seekRevision
-        bridgeDelayTask?.cancel()
-        bridgeDelayTask = nil
-
         let waitedEnough = seekStartedAt.map { (ContinuousClock.now - $0) >= .milliseconds(SeekTransitionPolicy.settleMinWaitMs) } ?? false
         seekStartedAt = nil
-        let bridgeWasShown = seekTransitionState.bridgeVisible
-        let needsSettle = bridgeWasShown || waitedEnough
 
         settleTask = Task { [weak self] in
-            if needsSettle {
+            if waitedEnough {
                 try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.postReadySettleMs))
             }
             guard !Task.isCancelled, let self, self.seekRevision == targetRevision else { return }
             self.settleTask = nil
-            if bridgeWasShown {
-                self.seekTransitionState = SeekTransitionState(
-                    bridgeVisible: false,
-                    previewFrame: self.seekTransitionState.previewFrame,
-                    prebufferingTarget: nil
-                )
-            }
             self.isSeekTransitionActive = false
 
-            let swellDurationMs = bridgeWasShown
-                ? SeekTransitionPolicy.audioSwellInLongMs
-                : SeekTransitionPolicy.audioSwellInFastMs
             self.audioFadeTask?.cancel()
             self.audioFadeTask = Task { [weak self] in
                 guard let self else { return }
-                await self.fadeAudioGain(to: 1, durationMs: swellDurationMs, revision: targetRevision)
+                await self.fadeAudioGain(to: 1, durationMs: SeekTransitionPolicy.audioSwellInFastMs, revision: targetRevision)
                 guard !Task.isCancelled, self.seekRevision == targetRevision else { return }
                 self.audioFadeTask = nil
-            }
-
-            if bridgeWasShown, self.seekTransitionState.previewFrame != nil {
-                self.bridgeCleanupTask?.cancel()
-                self.bridgeCleanupTask = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.bridgeFadeOutCleanupMs))
-                    guard !Task.isCancelled, let self, self.seekRevision == targetRevision,
-                          !self.seekTransitionState.bridgeVisible else { return }
-                    self.seekTransitionState.previewFrame = nil
-                }
             }
         }
     }

@@ -78,8 +78,6 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored private var prefetchWaiter: SignalWaiter?
     @ObservationIgnored private var playableWaiter: SignalWaiter?
     @ObservationIgnored private var audioFadeTask: Task<Void, Never>?
-    @ObservationIgnored private var bridgeDelayTask: Task<Void, Never>?
-    @ObservationIgnored private var bridgeCleanupTask: Task<Void, Never>?
     @ObservationIgnored private var prebufferHintTask: Task<Void, Never>?
     @ObservationIgnored private var savedPlaybackVolume: Float?
     @ObservationIgnored private var currentAudioGainFactor: Float = 1
@@ -379,10 +377,6 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     private func interruptSeekWaiters() {
         prebufferHintTask?.cancel()
         prebufferHintTask = nil
-        bridgeDelayTask?.cancel()
-        bridgeDelayTask = nil
-        bridgeCleanupTask?.cancel()
-        bridgeCleanupTask = nil
         audioFadeTask?.cancel()
         audioFadeTask = nil
         if seekTransitionState.prebufferingTarget != nil {
@@ -404,11 +398,14 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     }
 
     private func performSeeks() async {
+        defer {
+            seekTask = nil
+            isPrebufferingSeek = false
+        }
         // FFmpeg 同时只保留一个 seek 回调。先等当前跳转返回，再处理最新目标，避免回调被覆盖。
         while let target = pendingSeekPosition, let player = self.player, !Task.isCancelled {
             let revision = seekRevision
-            let alreadyBridged = seekTransitionState.bridgeVisible
-            let alreadyTransitioning = isSeekTransitionActive || alreadyBridged
+            let alreadyTransitioning = isSeekTransitionActive
             let jumpDistance = abs(target - currentTime)
             let playingOrTransitioning = wantsPlay && (player.playbackState == .playing || alreadyTransitioning)
             let currentAhead = max(0, player.playableTime - currentTime)
@@ -486,7 +483,6 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                         shadow: promoted.player,
                         shadowOptions: promoted.options,
                         target: target,
-                        alreadyBridged: alreadyBridged,
                         revision: revision
                     )
                     if completed {
@@ -583,25 +579,11 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             let cachedAtTarget = isLocalMedia || player.isTimeBuffered(target, seconds: 1.2)
             options?.seekForwardBufferDuration = cachedAtTarget ? 0.15 : 0.7
 
-            // 2. 余弦微衰减音频（-28dB 谷底消爆音），同时按场景自适应选择视觉衔接：
-            //    - 经过预缓冲/连续跳转且存在目标邻近关键帧：轻度柔焦溶入目标帧，零黑屏；
-            //    - 普通已缓冲快跳：保持原画面零遮挡，仅在解码耗时超过 160ms 宽限时轻柔浮现桥接层。
+            // 2. 余弦微衰减音频（-28dB 谷底消爆音）；画面全程由显示图层自然保持上一帧直至目标帧送显，不叠加全屏遮罩。
             if shouldUseNaturalTransition {
                 isSeekTransitionActive = true
-                bridgeCleanupTask?.cancel()
-                bridgeCleanupTask = nil
                 if savedPlaybackVolume == nil {
                     savedPlaybackVolume = player.playbackVolume > 0.01 ? player.playbackVolume : 1
-                }
-                let proactiveBridgeFrame = (shouldPrebufferBeforeJump || alreadyBridged)
-                    ? seekBridgeFrameProvider?(target)
-                    : nil
-                if proactiveBridgeFrame != nil || alreadyBridged {
-                    seekTransitionState = SeekTransitionState(
-                        bridgeVisible: true,
-                        previewFrame: proactiveBridgeFrame ?? seekTransitionState.previewFrame,
-                        prebufferingTarget: nil
-                    )
                 }
                 audioFadeTask?.cancel()
                 audioFadeTask = nil
@@ -618,22 +600,6 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                     return
                 }
                 guard revision == seekRevision else { continue }
-
-                // 3. 若当前未启用桥接层，在 160ms 宽限期后再根据是否有邻近关键帧浮现柔焦或 24% 柔暗呼吸。
-                if !seekTransitionState.bridgeVisible {
-                    bridgeDelayTask?.cancel()
-                    bridgeDelayTask = Task { [weak self] in
-                        try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.visualBridgeDelayMs))
-                        guard !Task.isCancelled, let self, self.seekRevision == revision,
-                              !self.seekTransitionState.bridgeVisible else { return }
-                        let delayedFrame = self.seekBridgeFrameProvider?(target)
-                        self.seekTransitionState = SeekTransitionState(
-                            bridgeVisible: true,
-                            previewFrame: delayedFrame,
-                            prebufferingTarget: nil
-                        )
-                    }
-                }
             }
 
             if isImageSubtitle {
@@ -689,19 +655,15 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 player.pause()
             }
 
-            bridgeDelayTask?.cancel()
-            bridgeDelayTask = nil
-
             if let token = seekPrefetchToken {
                 player.cancelSeekPrefetch(token)
                 seekPrefetchToken = nil
             }
 
             let waitElapsed = ContinuousClock.now - seekStartedAt
-            let bridgeWasShown = seekTransitionState.bridgeVisible
             if shouldUseNaturalTransition, wantsPlay,
-               bridgeWasShown || waitElapsed >= .milliseconds(SeekTransitionPolicy.settleMinWaitMs) {
-                // 为渲染表面提交目标首帧留出约 1~2 帧余量，避免桥接层提前撤离。
+               waitElapsed >= .milliseconds(SeekTransitionPolicy.settleMinWaitMs) {
+                // 为渲染表面提交目标首帧留出约 1~2 帧余量，再拉起音频回升。
                 try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.postReadySettleMs))
                 guard !Task.isCancelled else {
                     restoreTransitionImmediately()
@@ -720,9 +682,9 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
                 bufferedRanges = player.bufferedTimeRanges
             }
 
-            // 4. 桥接层平滑溶出 + 音频余弦回升；保留 previewFrame 直到淡出完成后再回收引用。
+            // 4. 音频余弦回升。
             if shouldUseNaturalTransition, wantsPlay {
-                finishSeekTransition(player: player, bridgeWasShown: bridgeWasShown, revision: revision)
+                finishSeekTransition(player: player, revision: revision)
             } else {
                 restoreTransitionImmediately()
             }
@@ -804,24 +766,13 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         shadow: KSMEPlayer,
         shadowOptions: KSOptions,
         target: TimeInterval,
-        alreadyBridged: Bool,
         revision: UUID
     ) async -> Bool {
         isSeekTransitionActive = true
-        bridgeCleanupTask?.cancel()
-        bridgeCleanupTask = nil
         if savedPlaybackVolume == nil {
             savedPlaybackVolume = oldPlayer.playbackVolume > 0.01 ? oldPlayer.playbackVolume : 1
         }
         let baseVolume = savedPlaybackVolume ?? 1
-        let proactiveBridgeFrame = seekBridgeFrameProvider?(target)
-        if proactiveBridgeFrame != nil || alreadyBridged {
-            seekTransitionState = SeekTransitionState(
-                bridgeVisible: true,
-                previewFrame: proactiveBridgeFrame ?? seekTransitionState.previewFrame,
-                prebufferingTarget: nil
-            )
-        }
         audioFadeTask?.cancel()
         audioFadeTask = nil
         await fadeAudioGain(
@@ -868,7 +819,6 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         }
         refreshPromotedMetadata(from: shadow)
 
-        let bridgeWasShown = seekTransitionState.bridgeVisible
         try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.postReadySettleMs))
         oldPlayer.view?.removeFromSuperview()
         oldPlayer.shutdown()
@@ -888,7 +838,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         bufferedRanges = shadow.bufferedTimeRanges
         if status == .ended { status = .paused }
 
-        finishSeekTransition(player: shadow, bridgeWasShown: bridgeWasShown, revision: revision)
+        finishSeekTransition(player: shadow, revision: revision)
         updateStatus()
         Log.player.info("KSPlayer macOS 影子双解码器切换完成：target=\(target)s actual=\(self.currentTime)s ahead=\(max(0, self.bufferedTime - self.currentTime))s")
         return true
@@ -1000,48 +950,25 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         player.playbackVolume = baseVolume * clampedTarget
     }
 
-    private func finishSeekTransition(player: KSMEPlayer, bridgeWasShown: Bool, revision: UUID) {
-        if bridgeWasShown {
-            seekTransitionState = SeekTransitionState(
-                bridgeVisible: false,
-                previewFrame: seekTransitionState.previewFrame,
-                prebufferingTarget: nil
-            )
-        } else if seekTransitionState.prebufferingTarget != nil {
+    private func finishSeekTransition(player: KSMEPlayer, revision: UUID) {
+        if seekTransitionState.prebufferingTarget != nil {
             seekTransitionState.prebufferingTarget = nil
         }
         isSeekTransitionActive = false
 
-        let swellDurationMs = bridgeWasShown
-            ? SeekTransitionPolicy.audioSwellInLongMs
-            : SeekTransitionPolicy.audioSwellInFastMs
         audioFadeTask?.cancel()
         audioFadeTask = Task { [weak self, weak player] in
             guard let self, let player else { return }
-            await self.fadeAudioGain(of: player, to: 1, durationMs: swellDurationMs, revision: revision)
+            await self.fadeAudioGain(of: player, to: 1, durationMs: SeekTransitionPolicy.audioSwellInFastMs, revision: revision)
             guard !Task.isCancelled, self.seekRevision == revision else { return }
             self.audioFadeTask = nil
             self.savedPlaybackVolume = nil
-        }
-
-        if bridgeWasShown, seekTransitionState.previewFrame != nil {
-            bridgeCleanupTask?.cancel()
-            bridgeCleanupTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(SeekTransitionPolicy.bridgeFadeOutCleanupMs))
-                guard !Task.isCancelled, let self, self.seekRevision == revision,
-                      !self.seekTransitionState.bridgeVisible else { return }
-                self.seekTransitionState.previewFrame = nil
-            }
         }
     }
 
     private func restoreTransitionImmediately() {
         prebufferHintTask?.cancel()
         prebufferHintTask = nil
-        bridgeDelayTask?.cancel()
-        bridgeDelayTask = nil
-        bridgeCleanupTask?.cancel()
-        bridgeCleanupTask = nil
         audioFadeTask?.cancel()
         audioFadeTask = nil
         seekTransitionState = SeekTransitionState()
