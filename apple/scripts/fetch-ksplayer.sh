@@ -43,10 +43,23 @@ fetch_tag https://github.com/kingslay/FFmpegKit.git Packages/FFmpegKit "$FFMPEGK
 fetch_tag https://github.com/superuser404notfound/LibDovi.git Packages/LibDovi "$LIBDOVI_TAG"
 fetch_commit https://github.com/kingslay/KSPlayer.git Packages/KSPlayer "$KSPLAYER_COMMIT"
 
-# 依赖改为本地 FFmpegKit（幂等）。
+# 依赖改为本地 FFmpegKit（幂等，兼容 macOS 与 Linux）。
 manifest=Packages/KSPlayer/Package.swift
 if grep -q 'github.com/kingslay/FFmpegKit.git' "$manifest"; then
-  sed -i '' 's#\.package(url: "https://github.com/kingslay/FFmpegKit.git", from: "[^"]*")#.package(path: "../FFmpegKit")#' "$manifest"
+  python3 - "$manifest" <<'PY'
+import pathlib
+import re
+import sys
+
+path = pathlib.Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+updated = re.sub(
+    r'\.package\(url:\s*"https://github\.com/kingslay/FFmpegKit\.git",\s*from:\s*"[^"]*"\)',
+    '.package(path: "../FFmpegKit")',
+    text,
+)
+path.write_text(updated, encoding="utf-8")
+PY
 fi
 grep -q '.package(path: "../FFmpegKit")' "$manifest" || { echo "✗ 未能改写 $manifest 的 FFmpegKit 依赖" >&2; exit 1; }
 # Vela 对 KSPlayer 的修正（见各补丁文件头部说明），按文件名顺序应用。幂等：已应用的补丁记录在
@@ -57,11 +70,18 @@ if [[ ! -f "$applied" ]] && ! git -C Packages/KSPlayer diff --quiet HEAD -- Sour
   echo "✗ Packages/KSPlayer 的源码已修改但没有补丁记录（旧版脚本打的补丁），删除该目录后重新执行本脚本" >&2
   exit 1
 fi
+sha1_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum "$1" | cut -d' ' -f1
+  else
+    sha1sum "$1" | cut -d' ' -f1
+  fi
+}
 touch "$applied"
 for patch in scripts/ksplayer-patches/*.patch; do
   [[ -f "$patch" ]] || continue
   name=$(basename "$patch")
-  sum=$(shasum "$patch" | cut -d' ' -f1)
+  sum=$(sha1_of "$patch")
   if grep -qx "$sum $name" "$applied"; then
     echo "✓ 已应用 $name"
   elif grep -q " $name\$" "$applied"; then

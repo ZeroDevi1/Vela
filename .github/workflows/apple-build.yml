@@ -1,6 +1,7 @@
 name: Apple Build Apps
 
 # 仅支持手动触发，避免每次推送重复构建；正式构建由版本号标签（apple-v*）在 apple-release.yml 触发。
+# 使用 ubuntu-24.04-arm + iDroid (Xcode 27.3) 构建 iOS IPA 与 macOS Universal DMG，避免 macOS runner 排队超时。
 on:
   workflow_dispatch:
 
@@ -11,17 +12,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
-
 jobs:
   build:
     name: ${{ matrix.name }}
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    defaults:
-      run:
-        working-directory: apple
     strategy:
       fail-fast: false
       matrix:
@@ -29,20 +24,39 @@ jobs:
           - platform: ios
             name: iOS / iPadOS
             artifact: Vela-iOS-iPadOS-unsigned.ipa
+            xcode_cmd: >-
+              /bin/bash -eo pipefail -c 'mkdir -p /work/workspace/build/ci/ios &&
+              xcodebuild -version && xcodebuild -showsdks &&
+              xcodebuild -project /work/workspace/Vela.xcodeproj -scheme Vela -configuration Release
+              -destination "generic/platform=iOS"
+              -derivedDataPath /work/workspace/build/ci/ios/DerivedData
+              -archivePath /work/workspace/build/ci/ios/Vela.xcarchive
+              -resultBundlePath /work/workspace/build/ci/ios/Build.xcresult
+              -skipPackageUpdates -skipMacroValidation -skipPackagePluginValidation
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
+              archive 2>&1 | tee /work/workspace/build/ci/ios/build.log'
           - platform: macos
             name: macOS Universal
             artifact: Vela-macOS-universal.dmg
+            xcode_cmd: >-
+              /bin/bash -eo pipefail -c 'mkdir -p /work/workspace/build/ci/macos &&
+              xcodebuild -version && xcodebuild -showsdks &&
+              xcodebuild -project /work/workspace/Vela.xcodeproj -scheme Vela -configuration Release
+              -destination "generic/platform=macOS"
+              "ARCHS=arm64 x86_64" ONLY_ACTIVE_ARCH=NO
+              -derivedDataPath /work/workspace/build/ci/macos/DerivedData
+              -archivePath /work/workspace/build/ci/macos/Vela.xcarchive
+              -resultBundlePath /work/workspace/build/ci/macos/Build.xcresult
+              -skipPackageUpdates -skipMacroValidation -skipPackagePluginValidation
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM=""
+              ENABLE_HARDENED_RUNTIME=NO
+              archive 2>&1 | tee /work/workspace/build/ci/macos/build.log'
 
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-
-      - name: Show toolchain
-        run: |
-          xcodebuild -version
-          xcodebuild -showsdks
 
       - name: Cache player dependencies
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -53,13 +67,60 @@ jobs:
             apple/Packages/LibDovi
           key: player-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apple/scripts/fetch-ksplayer.sh', 'apple/scripts/ksplayer-patches/*.patch') }}
 
-      - name: Prepare player dependencies
-        run: bash scripts/fetch-ksplayer.sh
+      - name: Prepare player dependencies & run contract checks
+        working-directory: apple
+        run: |
+          bash scripts/fetch-ksplayer.sh
+          python3 scripts/test-detail-stills.py
 
-      - name: Build and package
+      - name: Build with Xcode on ARM64 Linux (iDroid)
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
+        with:
+          project-dir: ${{ github.workspace }}/apple
+          enable-network: "false"
+          prepare-swiftpm: "false"
+          timeout: "2400"
+          command: ${{ matrix.xcode_cmd }}
+
+      - name: Unmount guest workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
         env:
-          BUILD_PLATFORM: ${{ matrix.platform }}
-        run: bash scripts/ci-build.sh "$BUILD_PLATFORM"
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"
+
+      - name: Package iOS IPA
+        if: matrix.platform == 'ios'
+        working-directory: apple
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zip
+          bash scripts/ci-package-linux.sh ios
+
+      - name: Verify macOS Universal binary
+        if: matrix.platform == 'macos'
+        working-directory: apple
+        run: bash scripts/ci-package-linux.sh macos-verify
+
+      - name: Setup macOS packaging toolchain (rcodesign)
+        if: matrix.platform == 'macos'
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/setup@v1
+        with:
+          local-sdk-path: ${{ steps.xcode.outputs.root }}/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+          scrub-sdk-on-post: "false"
+
+      - name: Sign and package macOS Universal DMG
+        if: matrix.platform == 'macos'
+        uses: owngoal-dev/xcodebuild-linux-action-arm64/actions/package@v1
+        with:
+          app-name: Vela
+          bundle-id: com.zerodevi1.vela
+          app-bundle: apple/build/ci/macos/Vela.xcarchive/Products/Applications/Vela.app
+          codesign-identity: adhoc
+          hardened-runtime: "false"
+          strip-symbols: "false"
+          build-dmg: "true"
+          dmg-out: apple/build/ci/macos/Vela-macOS-universal.dmg
+          verify: "true"
 
       - name: Upload app
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
