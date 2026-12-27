@@ -109,5 +109,27 @@ for fw in Packages/FFmpegKit/Sources/*.xcframework/macos-*/*.framework; do
   ln -s Versions/Current/Resources "$fw/Resources"
 done
 
+# Linux（ext4 大小写敏感）下 Clang 查找 framework 头文件区分大小写：
+# FFmpegKit 框架名为大写 Libav*/Libsw*，而内部头文件写的是小写 libav*/libsw*（macOS APFS 大小写不敏感故未暴露）。
+# 幂等规范化为与框架同名的大写前缀，macOS 与 Linux 构建均可正常解析。
+python3 - <<'PY'
+import pathlib
+import re
+
+pattern = re.compile(r'(#\s*include\s*["<])lib(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale)/')
+root = pathlib.Path("Packages/FFmpegKit/Sources")
+patched = 0
+for xc in root.glob("Lib*.xcframework"):
+    for header in xc.rglob("*.h"):
+        if header.is_symlink():
+            continue
+        text = header.read_text(encoding="utf-8", errors="surrogateescape")
+        updated, count = pattern.subn(r"\1Lib\2/", text)
+        if count > 0:
+            header.write_text(updated, encoding="utf-8", errors="surrogateescape")
+            patched += 1
+print(f"✓ 规范化 FFmpegKit 头文件大小写引用：{patched} 个文件")
+PY
+
 echo "完成："
 du -sh Packages/FFmpegKit Packages/LibDovi Packages/KSPlayer
