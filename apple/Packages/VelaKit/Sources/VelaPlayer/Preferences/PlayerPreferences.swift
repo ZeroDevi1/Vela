@@ -339,17 +339,13 @@ public final class PlayerPreferences {
     }
 
     nonisolated static func packetBufferByteLimit(seconds: Int, isMetered: Bool, physicalMemory: UInt64) -> Int {
-        // 大体量持续前向预读由临时磁盘缓存（CachedHTTPInput）承担，未解码内存包队列在不触发 Jetsam 的前提下尽量放宽。
+        // 给解码帧、字幕与跳转时的第二个解码器留空间，长距离预读由临时磁盘缓存承担。
         #if os(macOS)
-        return Int(min(physicalMemory / 6, 2_147_483_648))
+        let capMiB = seconds < 0 ? 1024 : 512
         #else
-        if physicalMemory <= 4 * 1_073_741_824 {
-            // 3–4 GB 内存机型留足解码与系统余量，未解码包队列上限 256 MB（磁盘缓存继续提供多 GB 预读）。
-            return min(Int(physicalMemory / 14), 268_435_456)
-        } else {
-            return Int(min(physicalMemory / 8, 805_306_368))
-        }
+        let capMiB = seconds < 0 ? 512 : 384
         #endif
+        return min(Int(physicalMemory / 16), capMiB * 1_048_576)
     }
 
     /// KSPlayer / AVPlayer 临时磁盘缓存上限（字节），保留至少 1.5 GB 可用空间以免挤爆存储。

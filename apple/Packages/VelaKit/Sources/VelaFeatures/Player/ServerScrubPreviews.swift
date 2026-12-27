@@ -27,6 +27,8 @@ actor ServerScrubPreviews {
 
     private static let maxDecodedTiles = 6
     private static let maxRawTiles = 24
+    private let decodedByteLimit = (DevicePerformanceProfile.current.isLowMemoryDevice ? 32 : 64) * 1_048_576
+    private static let rawByteLimit = 16 * 1_048_576
 
     init(client: MediaServerClient, itemID: String, source: MediaSourceInfo) {
         self.client = client
@@ -170,7 +172,7 @@ actor ServerScrubPreviews {
                 guard let data = try? await client.trickplayTile(itemID: itemID, mediaSourceID: source.id,
                                                                  width: layout.width, index: number),
                       !Task.isCancelled else { return nil as CGImage? }
-                await self.storeRawTile(data, number: number)
+                self.storeRawTile(data, number: number)
                 return Self.decode(data, maxPixels: 8_000_000)
             }
             tileTransfers[number] = task
@@ -178,7 +180,7 @@ actor ServerScrubPreviews {
         }
 
         let image = await transferTask.value
-        if tileTransfers[number] != nil {
+        if tileTransfers[number] == transferTask {
             tileTransfers[number] = nil
         }
         if let image {
@@ -206,7 +208,7 @@ actor ServerScrubPreviews {
             task = created
         }
         let image = await task.value
-        embyTransfers[entry.positionTicks] = nil
+        if embyTransfers[entry.positionTicks] == task { embyTransfers[entry.positionTicks] = nil }
         return image
     }
 
@@ -214,26 +216,26 @@ actor ServerScrubPreviews {
         let cellsPerTile = max(1, layout.columns * layout.rows)
         let maxTileNumber = max(0, (layout.thumbnailCount - 1) / cellsPerTile)
         let next = number + 1
-        guard next <= maxTileNumber,
-              decodedTiles[next] == nil, rawTiles[next] == nil, tileTransfers[next] == nil else { return }
+        guard next <= maxTileNumber, decodedTiles[next] == nil, rawTiles[next] == nil,
+              tileTransfers.isEmpty, !DevicePerformanceProfile.current.isPowerOrThermalConstrained else { return }
+        // 预热下一张图板不应把用户正在拖动的当前图板挤出缓存。
+        if let current = decodedTiles[number], current.bytesPerRow * current.height > decodedByteLimit / 2 { return }
         tileTransfers[next] = Task(priority: .utility) { [client, itemID, source] in
-            defer { Task { await self.clearTransfer(number: next) } }
+            defer { if !Task.isCancelled { self.tileTransfers[next] = nil } }
             guard let data = try? await client.trickplayTile(itemID: itemID, mediaSourceID: source.id,
                                                              width: layout.width, index: next),
                   !Task.isCancelled else { return nil as CGImage? }
-            await self.storeRawTile(data, number: next)
-            return Self.decode(data, maxPixels: 8_000_000)
+            self.storeRawTile(data, number: next)
+            guard let image = Self.decode(data, maxPixels: 8_000_000) else { return nil }
+            self.cacheDecodedTile(image, number: next)
+            return image
         }
-    }
-
-    private func clearTransfer(number: Int) {
-        tileTransfers[number] = nil
     }
 
     private func storeRawTile(_ data: Data, number: Int) {
         rawTiles[number] = data
         touch(&rawTileOrder, key: number)
-        while rawTileOrder.count > Self.maxRawTiles {
+        while rawTileOrder.count > Self.maxRawTiles || rawTiles.values.reduce(0, { $0 + $1.count }) > Self.rawByteLimit {
             let victim = rawTileOrder.removeFirst()
             rawTiles.removeValue(forKey: victim)
         }
@@ -242,7 +244,9 @@ actor ServerScrubPreviews {
     private func cacheDecodedTile(_ image: CGImage, number: Int) {
         decodedTiles[number] = image
         touch(&decodedTileOrder, key: number)
-        while decodedTileOrder.count > Self.maxDecodedTiles {
+        // 图板尺寸由服务器决定，仅限制张数会让几张大图常驻上百 MiB。
+        while decodedTileOrder.count > Self.maxDecodedTiles ||
+            decodedTiles.values.reduce(0, { $0 + $1.bytesPerRow * $1.height }) > decodedByteLimit {
             let victim = decodedTileOrder.removeFirst()
             decodedTiles.removeValue(forKey: victim)
         }

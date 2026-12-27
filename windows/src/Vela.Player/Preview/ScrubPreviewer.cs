@@ -31,13 +31,16 @@ public sealed class ScrubPreviewer : IDisposable
     private double? _pendingTime;
     private bool _workerRunning;
     private bool _disposed;
+    private bool _idleReleasePending;
+    private long _idleSince;
+    private const int IdleReleaseMs = 30_000;
     /// <summary>时间桶 → 帧文件路径。</summary>
     private readonly Dictionary<int, string> _cache = [];
     private readonly Queue<int> _cacheOrder = new();
     /// <summary>当前片源的帧文件目录；配置片源时创建，换片源或释放时删除。</summary>
     private string? _directory;
 
-    /// <summary>只由解码线程访问。</summary>
+    /// <summary>由解码线程独占，空闲时可在持有 _gate 的情况下摘除。</summary>
     private MpvSession? _session;
     private int _sessionGeneration = -1;
 
@@ -64,6 +67,7 @@ public sealed class ScrubPreviewer : IDisposable
         lock (_gate)
         {
             _generation++;
+            if (!_workerRunning) ReleaseSession(inBackground: true);
             _source = source;
             _pendingTime = null;
             ResetCache();
@@ -112,18 +116,15 @@ public sealed class ScrubPreviewer : IDisposable
 
     public void Dispose()
     {
-        bool workerRunning;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
             _generation++;
             _pendingTime = null;
-            workerRunning = _workerRunning;
+            if (!_workerRunning) ReleaseSession(inBackground: true);
             ResetCache();
         }
-        // 解码线程正在使用会话时由它在退出前释放；否则在后台线程释放，避免阻塞 UI 线程关闭播放器。
-        if (!workerRunning) ReleaseSession(inBackground: true);
     }
 
     private static int Bucket(double time) => (int)time / BucketSeconds;
@@ -167,7 +168,15 @@ public sealed class ScrubPreviewer : IDisposable
                 if (_disposed || _pendingTime is not { } pending || _source is null || _directory is null)
                 {
                     _workerRunning = false;
-                    if (_disposed) ReleaseSession();
+                    if (_disposed || _sessionGeneration != _generation)
+                    {
+                        ReleaseSession(inBackground: true);
+                    }
+                    else if (_session is not null)
+                    {
+                        _idleSince = Environment.TickCount64;
+                        if (!_idleReleasePending) _ = ReleaseWhenIdleAsync();
+                    }
                     return;
                 }
                 (time, generation, source, directory) = (pending, _generation, _source, _directory);
@@ -195,6 +204,7 @@ public sealed class ScrubPreviewer : IDisposable
                 });
                 lock (_gate)
                 {
+                    if (generation != _generation) continue;
                     _pendingTime = null;
                     _workerRunning = false;
                     return;
@@ -289,6 +299,32 @@ public sealed class ScrubPreviewer : IDisposable
             Thread.Sleep(15);
         }
         return false;
+    }
+
+    // 连续拖动只维护一个延时任务。保留 JPEG 缓存，长时间不再抽帧时释放第二路 mpv 和网络连接。
+    private async Task ReleaseWhenIdleAsync()
+    {
+        _idleReleasePending = true;
+        var remaining = IdleReleaseMs;
+        while (true)
+        {
+            await Task.Delay(remaining).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (!_disposed && !_workerRunning && _session is not null)
+                {
+                    var elapsed = Environment.TickCount64 - _idleSince;
+                    if (elapsed < IdleReleaseMs)
+                    {
+                        remaining = IdleReleaseMs - (int)elapsed;
+                        continue;
+                    }
+                    ReleaseSession(inBackground: true);
+                }
+                _idleReleasePending = false;
+                return;
+            }
+        }
     }
 
     private void ReleaseSession(bool inBackground = false)

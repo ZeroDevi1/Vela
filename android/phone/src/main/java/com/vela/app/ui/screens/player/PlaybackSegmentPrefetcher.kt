@@ -36,6 +36,7 @@ internal class PlaybackSegmentPrefetcher(
     private val source: ScrubPreviewSource,
     private val initialSize: Long?,
     private val bitrateBps: Int?,
+    playerBufferBytes: Int,
     private val hasStartedPlayback: () -> Boolean,
     private val isPlayerLoading: () -> Boolean,
     private val isScrubbingActive: () -> Boolean,
@@ -58,6 +59,10 @@ internal class PlaybackSegmentPrefetcher(
 
     private val appContext = context.applicationContext
     private val preferences = PlayerPreferences(appContext)
+    // 高码率视频可能在 20 秒之前就填满内存队列，不能让磁盘预读永远等不到启动门槛。
+    private val bufferThresholdLimitMs = bitrateBps?.takeIf { it > 0 }?.let {
+        (playerBufferBytes.toLong() * 4_000L / it).coerceAtLeast(2_000L)
+    } ?: Long.MAX_VALUE
     private val indexLocator = SeekIndexLocator(source)
     private val seekEpoch = AtomicLong(0L)
     private val priorityRequestSeq = AtomicLong(0L)
@@ -337,7 +342,7 @@ internal class PlaybackSegmentPrefetcher(
 
             val epochNow = seekEpoch.get()
             val anchor = computeAnchorByte(totalSize)
-            val rawHorizonBytes = computeHorizonBytes(unmetered, batterySaving)
+            val rawHorizonBytes = computeHorizonBytes(batterySaving)
             // 前台暂停时最多向前蓄水一小段即可，防止长时间暂停把数百 MiB 写满闪存造成持续发热。
             val horizonBytes = if (isPlayerPaused()) {
                 minOf(rawHorizonBytes, PAUSED_PREFETCH_HORIZON_BYTES)
@@ -364,7 +369,11 @@ internal class PlaybackSegmentPrefetcher(
                 cursor += alreadyCached
             }
 
-            if (cursor >= targetEnd) {
+            // 已基本填满时按分片补水，不为每次播放进度推进的几 KiB 单独建立 Range 请求。
+            // 片尾和主动跳转仍即时处理。
+            if (cursor >= targetEnd ||
+                (targetEnd < totalSize && cursor > anchor && targetEnd - cursor < minOf(WEAK_NETWORK_CHUNK_BYTES, horizonBytes / 4))
+            ) {
                 sleepOrWake(IDLE_POLL_MS)
                 continue
             }
@@ -577,7 +586,7 @@ internal class PlaybackSegmentPrefetcher(
         val duration = durationMs()
         val position = currentPositionMs().coerceAtLeast(0L)
         val remainingMs = if (duration > 0L) (duration - position).coerceAtLeast(0L) else Long.MAX_VALUE
-        val required = minOf(minSafeBufferMs, (remainingMs - END_OF_FILE_MARGIN_MS).coerceAtLeast(0L))
+        val required = minOf(minSafeBufferMs, bufferThresholdLimitMs, (remainingMs - END_OF_FILE_MARGIN_MS).coerceAtLeast(0L))
         return playerBufferAheadMs() < required
     }
 
@@ -604,22 +613,16 @@ internal class PlaybackSegmentPrefetcher(
         return estimatedByTime
     }
 
-    private fun computeHorizonBytes(unmetered: Boolean, batterySaving: Boolean): Long {
+    private fun computeHorizonBytes(batterySaving: Boolean): Long {
         val diskBudgetBytes = PlayerUtils.diskCacheSizeMb(appContext, preferences).toLong() * MEBIBYTE
-        val budget = PlayerUtils.playbackCacheBudget(appContext, preferences)
-        val estimatedByBitrate = bitrateBps?.takeIf { it > 0 }?.let { bps ->
-            (bps.toLong() / 8L) * budget.cacheTimeSeconds.toLong()
-        } ?: DEFAULT_ESTIMATED_HORIZON_BYTES
-
-        return if (!batterySaving) {
-            val maxByDisk = (diskBudgetBytes * 75L) / 100L
-            val minHorizon = if (unmetered) MIN_WIFI_HORIZON_BYTES else MIN_METERED_HORIZON_BYTES
-            estimatedByBitrate.coerceIn(minHorizon, maxOf(minHorizon, maxByDisk))
+        // 为正在读取的分片和回拖留余量，避免小缓存下反复淘汰并重新下载同一段。
+        val maxByDisk = if (batterySaving) {
+            minOf(diskBudgetBytes * 60 / 100, MAX_BATTERY_HORIZON_BYTES)
         } else {
-            val userBytes = preferences.getPlayerCacheSizeMb().toLong() * MEBIBYTE
-            val maxBattery = minOf((userBytes * 60L) / 100L, MAX_METERED_HORIZON_BYTES)
-            estimatedByBitrate.coerceIn(MIN_METERED_HORIZON_BYTES, maxOf(MIN_METERED_HORIZON_BYTES, maxBattery))
+            diskBudgetBytes * 75 / 100
         }
+        val targetMs = preferences.getPlayerCacheTimeSeconds() * 1_000L
+        return minOf(estimatedBytesForDuration(targetMs), maxByDisk)
     }
 
     private fun estimatedBytesForDuration(durationMs: Long): Long {
@@ -654,10 +657,7 @@ internal class PlaybackSegmentPrefetcher(
         private const val MAIN_PLAYER_SAFE_BUFFER_HIGH_BITRATE_MS = 20_000L
         private const val THERMAL_SAFE_BUFFER_MS = 12_000L
         private const val END_OF_FILE_MARGIN_MS = 3_000L
-        private const val MIN_WIFI_HORIZON_BYTES = 1024L * MEBIBYTE
-        private const val DEFAULT_ESTIMATED_HORIZON_BYTES = 2048L * MEBIBYTE
-        private const val MIN_METERED_HORIZON_BYTES = 512L * MEBIBYTE
-        private const val MAX_METERED_HORIZON_BYTES = 2048L * MEBIBYTE
+        private const val MAX_BATTERY_HORIZON_BYTES = 2048L * MEBIBYTE
         private const val DEFAULT_FALLBACK_BITRATE_BPS = 12_000_000L
         /** 精确索引命中的前后保护垫片：覆盖容器头、交织音频与帧尾数据。 */
         private const val SEEK_INDEX_PRE_PADDING_BYTES = 1L * MEBIBYTE

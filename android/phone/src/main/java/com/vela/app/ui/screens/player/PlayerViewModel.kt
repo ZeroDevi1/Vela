@@ -253,6 +253,7 @@ class PlayerViewModel @Inject constructor(
     private var vrOutputFov = VrFlattenFilter.DEFAULT_OUTPUT_FOV
     private val scrubPreviewRequests = Channel<ScrubPreviewRequest>(Channel.CONFLATED)
     private val scrubGrabberLock = Any()
+    @Volatile
     private var scrubPreviewSource: ScrubPreviewSource? = null
     /** 独立硬解抽帧器。换片和退出播放时释放。 */
     @Volatile
@@ -290,7 +291,7 @@ class PlayerViewModel @Inject constructor(
                 val frame = runCatching {
                     loadKeyframeFrame(request.source, request.positionMs)
                 }.getOrNull()
-                val stored = frame?.let { rememberScrubFrame(request.positionMs, it, grid = false) }
+                val stored = frame?.let { rememberScrubFrame(request.source, request.positionMs, it, grid = false) }
                 if (stored != null) {
                     publishScrubFrame(request.version, stored)
                 } else {
@@ -1990,7 +1991,7 @@ class PlayerViewModel @Inject constructor(
         return position
     }
 
-    fun getBufferedPosition(): Long {
+    fun getBufferedPosition(includeDisk: Boolean = true): Long {
         val duration = getDuration()
         val position = getCurrentPosition()
         val exo = exoPlayer
@@ -2002,6 +2003,8 @@ class PlayerViewModel @Inject constructor(
             val mpv = mpvPlayer ?: return 0L
             mpv.bufferedPosition.coerceAtLeast(position)
         }
+        // 控件隐藏时只为弱网策略更新内存缓冲，不枚举磁盘分片。
+        if (!includeDisk) return playerBuffered
         scheduleDiskCacheSnapshotRefresh(position = position, duration = duration, playerBuffered = playerBuffered)
         val diskBuffered = cachedDiskBufferedMs.takeIf { it >= position } ?: position
         val raw = maxOf(playerBuffered, diskBuffered)
@@ -2037,8 +2040,12 @@ class PlayerViewModel @Inject constructor(
                 currentPositionMs = position,
                 playerBufferedMs = playerBuffered
             )
-            cachedDiskBufferedMs = diskBuffered
-            cachedDiskBufferedRanges = ranges
+            withContext(Dispatchers.Main.immediate) {
+                if (segmentPrefetcher === prefetcher) {
+                    cachedDiskBufferedMs = diskBuffered
+                    cachedDiskBufferedRanges = ranges
+                }
+            }
         }
     }
 
@@ -2068,6 +2075,11 @@ class PlayerViewModel @Inject constructor(
             source = source,
             initialSize = initialSize,
             bitrateBps = bitrateBps,
+            playerBufferBytes = if (mpvPlayer != null) {
+                PlayerUtils.playbackCacheBudget(context).cacheSizeMb * 1024 * 1024
+            } else {
+                PlayerUtils.exoBufferBudgetBytes(context)
+            },
             hasStartedPlayback = { _playerState.value.hasStartedPlayback },
             isPlayerLoading = { _playerState.value.isLoading },
             isScrubbingActive = { scrubPreviewQueued || scrubInteractionActive },
@@ -2357,9 +2369,7 @@ class PlayerViewModel @Inject constructor(
     ) {
         scrubWarmJob?.cancel()
         scrubSweepJob?.cancel()
-        scrubPreviewVersion++
-        scrubPreviewFrame = null
-        clearScrubFrames()
+        clearScrubPreview()
         val lowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
         val lowTierDevice = MpvDeviceTier.detect(context) == MpvDeviceTier.LOW
         synchronized(scrubFrameLock) {
@@ -2382,8 +2392,11 @@ class PlayerViewModel @Inject constructor(
             )
         }
         synchronized(scrubGrabberLock) {
-            scrubGrabber?.reset()
+            // 旧片源可能仍在等待网络 Range，释放工作交给其抽帧线程，切集不等待。
+            scrubGrabber?.release()
+            scrubGrabber = null
             scrubPreviewSource = source
+            clearScrubFrames()
         }
         val keyframeSupported = source != null && supportsSystemScrubExtractor(source)
         scrubPreviewSupported = keyframeSupported
@@ -2432,7 +2445,7 @@ class PlayerViewModel @Inject constructor(
     /**
      * 开播后延迟打开抽帧器，并先抽出起播位置的一帧。
      *
-     * 拖动已经开始时不再预热，避免和用户请求抢同一把抽帧锁。
+     * 拖动已经开始时不再预热，避免和用户请求抢同一路解码器。
      *
      * @param source 当前片源
      * @param positionMs 预热位置，单位毫秒
@@ -2444,7 +2457,9 @@ class PlayerViewModel @Inject constructor(
                 delay(SCRUB_SWEEP_POLL_MS)
             }
             delay(SCRUB_FRAME_WARM_DELAY_MS)
-            if (scrubPreviewSource !== source || scrubPreviewQueued || _playerState.value.isLoading ||
+            if (scrubPreviewSource !== source || scrubPreviewQueued || scrubInteractionActive ||
+                isHostInBackground || seekTransitionYieldingSweep || _playerState.value.isLoading ||
+                isMainBufferLowForSweep(source.dataSourceFactory != null) ||
                 isThermallyThrottled || mpvPlayer?.isRenderDegraded == true ||
                 !allowsSpeculativeScrub()
             ) return@launch
@@ -2460,7 +2475,7 @@ class PlayerViewModel @Inject constructor(
                 frame.bitmap?.takeIf { !it.isRecycled }?.recycle()
                 return@launch
             }
-            rememberScrubFrame(positionMs, frame, grid = false)
+            rememberScrubFrame(source, positionMs, frame, grid = false)
         }
     }
 
@@ -2494,7 +2509,7 @@ class PlayerViewModel @Inject constructor(
             for (positionMs in scrubSweepPositions(_playerState.value.duration)) {
                 while (
                     isHostInBackground || !_playerState.value.playWhenReady ||
-                    scrubPreviewQueued || seekTransitionYieldingSweep ||
+                    scrubPreviewQueued || scrubInteractionActive || seekTransitionYieldingSweep ||
                     _playerState.value.isLoading || playbackSpeed > 1f ||
                     isThermallyThrottled || mpvPlayer?.isRenderDegraded == true ||
                     isMainBufferLowForSweep(remote)
@@ -2515,7 +2530,7 @@ class PlayerViewModel @Inject constructor(
                     frame.bitmap?.takeIf { !it.isRecycled }?.recycle()
                     throw cancelled
                 }
-                rememberScrubFrame(positionMs, frame, grid = true)
+                rememberScrubFrame(source, positionMs, frame, grid = true)
                 // 关键帧已缓存、没有解码时不占解码器和网络，不必等待。
                 if (frame.bitmap != null) delay(SCRUB_SWEEP_GAP_MS)
             }
@@ -2527,17 +2542,18 @@ class PlayerViewModel @Inject constructor(
      *
      * 预生成每张图都要另发几次 Range 请求，带宽紧张时会和主播放抢：实测 15Mbps 的 4K 片源
      * 在 1x 下缓冲被它从 9s 拖到 4s。接近片尾时剩余时长本身不足阈值，按剩余时长判断。
-     * 只对 mpv 生效：ExoPlayer 的缓冲位置只能在主线程读取，保持原有行为。
+     * ExoPlayer 复用主线程最近采样的缓冲，不从后台线程直接读取播放器。
      *
      * @param remote 片源是否为 http(s) 直链；本地文件不占带宽，恒为 false
      */
     private fun isMainBufferLowForSweep(remote: Boolean): Boolean {
         if (!remote) return false
-        val mpv = mpvPlayer ?: return false
-        val position = mpv.currentPosition
+        val mpv = mpvPlayer
+        val duration = mpv?.duration ?: latestPlaybackDurationMs
+        if (duration <= 0L) return true
         return scrubSweepShouldYieldToBuffer(
-            bufferAheadMs = mpv.bufferedPosition - position,
-            remainingMs = mpv.duration - position
+            bufferAheadMs = mpv?.bufferAheadMs ?: latestExoBufferAheadMs,
+            remainingMs = duration - (mpv?.currentPosition ?: latestPlaybackPositionMs)
         )
     }
 
@@ -2562,13 +2578,18 @@ class PlayerViewModel @Inject constructor(
     /**
      * 把抽帧结果放进缓存：同一张关键帧只存一份，请求位置所在秒格记为它的别名。
      *
+     * @param source 发起抽帧的片源，换片后丢弃迟到的结果
      * @param positionMs 该帧对应的请求位置，单位毫秒
      * @param frame 抽帧结果。其中的位图调用后由缓存负责回收
      * @param grid 是否为后台预生成的网格帧；网格帧不会被现场抽帧挤出缓存
      * @return 该关键帧当前缓存的位图；没有可用位图时为 null
      */
-    private fun rememberScrubFrame(positionMs: Long, frame: ScrubFrame, grid: Boolean): Bitmap? {
+    private fun rememberScrubFrame(source: ScrubPreviewSource, positionMs: Long, frame: ScrubFrame, grid: Boolean): Bitmap? {
         synchronized(scrubFrameLock) {
+            if (source !== scrubPreviewSource) {
+                frame.bitmap?.takeIf { !it.isRecycled }?.recycle()
+                return null
+            }
             return scrubFrames.put(positionMs, frame.keyframeMs, frame.bitmap, grid)?.takeIf { !it.isRecycled }
         }
     }
@@ -2641,11 +2662,11 @@ class PlayerViewModel @Inject constructor(
      * @return 抽帧结果；地址已更换或这一帧解不出来时为 null
      */
     private fun loadKeyframeFrame(source: ScrubPreviewSource, positionMs: Long): ScrubFrame? {
-        return synchronized(scrubGrabberLock) {
-            if (source !== scrubPreviewSource) return@synchronized null
-            val grabber = scrubGrabber ?: ScrubFrameGrabber().also { scrubGrabber = it }
-            grabber.frameAt(source, positionMs, SCRUB_PREVIEW_WIDTH_PX, ::isScrubKeyframeCached)
+        val grabber = synchronized(scrubGrabberLock) {
+            if (source !== scrubPreviewSource) return null
+            scrubGrabber ?: ScrubFrameGrabber().also { scrubGrabber = it }
         }
+        return grabber.frameAt(source, positionMs, SCRUB_PREVIEW_WIDTH_PX, ::isScrubKeyframeCached)
     }
 
     fun clearScrubPreview() {
@@ -2663,9 +2684,9 @@ class PlayerViewModel @Inject constructor(
         scrubPreviewQueued = false
         scrubPreviewSupported = false
         clearScrubPreview()
-        clearScrubFrames()
         synchronized(scrubGrabberLock) {
             scrubPreviewSource = null
+            clearScrubFrames()
             scrubGrabber?.release()
             scrubGrabber = null
         }

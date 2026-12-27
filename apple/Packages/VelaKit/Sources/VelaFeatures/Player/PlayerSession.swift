@@ -189,15 +189,16 @@ final class PlayerSession {
                         ? preferences.avPlayerForwardBufferDuration(isMetered: isMetered)
                         : preferences.forwardBufferDuration(bitrate: nil, isMetered: isMetered)
                 }
+                let diskLimit = url.isFileURL ? 0 : preferences.diskCacheByteLimit(bitrate: nil, isMetered: isMetered)
                 controller.load(PlaybackSource(
                     url: url,
                     title: request.title,
                     vrLayout: vrLayout,
                     forwardBufferDuration: forwardBufferDuration,
-                    allowsByteRangeCaching: !url.isFileURL,
+                    allowsByteRangeCaching: diskLimit > 0,
                     isMetered: isMetered,
                     packetBufferByteLimit: preferences.packetBufferByteLimit(isMetered: isMetered),
-                    diskCacheByteLimit: url.isFileURL ? 0 : preferences.diskCacheByteLimit(bitrate: nil, isMetered: isMetered),
+                    diskCacheByteLimit: diskLimit,
                     allowsBackgroundPrefetch: !url.isFileURL && preferences.allowsBackgroundPrefetch(isMetered: isMetered)
                 ))
                 // 外部地址不涉及服务器转码会话，预览可以直接用同一地址。
@@ -524,6 +525,7 @@ final class PlayerSession {
         let preferences = app?.playerPreferences
         let isMetered = app?.network.isMetered ?? true
         let bitrate = stream.mediaSource.bitrate
+        let diskLimit = stream.method == .directPlay ? (preferences?.diskCacheByteLimit(bitrate: bitrate, isMetered: isMetered) ?? 0) : 0
         let forwardBufferDuration: TimeInterval
         if let preferences {
             forwardBufferDuration = controller.engine.kind == .avFoundation
@@ -548,10 +550,10 @@ final class PlayerSession {
                 vrLayout: vrLayout,
                 forwardBufferDuration: forwardBufferDuration,
                 bitrate: bitrate,
-                allowsByteRangeCaching: stream.method == .directPlay,
+                allowsByteRangeCaching: diskLimit > 0,
                 isMetered: isMetered,
                 packetBufferByteLimit: preferences?.packetBufferByteLimit(isMetered: isMetered) ?? 0,
-                diskCacheByteLimit: preferences?.diskCacheByteLimit(bitrate: bitrate, isMetered: isMetered) ?? 0,
+                diskCacheByteLimit: diskLimit,
                 allowsBackgroundPrefetch: preferences?.allowsBackgroundPrefetch(isMetered: isMetered) ?? true,
                 initialAudioOrdinal: initialAudioOrdinal
             ),
@@ -1798,65 +1800,53 @@ final class PlayerSession {
     }
     #endif
 
-    /// 加载锁屏 / 控制中心 / 灵动岛封面：
-    /// 剧集优先取所属剧集海报（缺失 `SeriesPrimaryImageTag` 时按 `seriesID` 补查一次），再回退单集封面与背景图；
-    /// 电影等条目优先取主海报，再回退背景图；复用 `ImagePipeline.shared` 缓存避免重复下载。
+    /// 系统视频封面优先用横图。部分服务器把单集剧照放在 Primary，按实际宽高判断。
     private func loadNowPlayingArtwork(for item: MediaItem) {
         guard let app else { return }
         artworkTask?.cancel()
         artworkTask = nil
 
-        let seriesPosterURL = item.kind == .episode ? app.seriesPrimaryImageURL(for: item, maxWidth: 600) : nil
-        let primaryURL = app.imageURL(for: item, kind: .primary, maxWidth: 600)
-        let backdropURL = app.imageURL(for: item, kind: .backdrop, maxWidth: 600)
-        let preferredURL: URL? = if item.kind == .episode {
-            seriesPosterURL
-        } else {
-            primaryURL ?? backdropURL
-        }
-
-        // 首选封面已在内存缓存时直接同步设置，避免切换剧集或重回前台时短暂空白。
-        if let preferredURL, let cached = ImagePipeline.shared.cachedImage(for: preferredURL) {
+        let kinds: [MediaItem.ImageKind] = [.thumb, .backdrop, .primary]
+        let urls = kinds.compactMap { app.imageURL(for: item, kind: $0, maxWidth: 600) }
+        if let first = urls.first, let cached = ImagePipeline.shared.cachedImage(for: first),
+           cached.width > cached.height {
             lastArtworkItemID = item.id
             nowPlaying.setArtwork(cached)
             return
         }
-
         if lastArtworkItemID != item.id {
             nowPlaying.setArtwork(nil)
         }
 
         let itemID = item.id
-        let needsSeriesLookup = item.kind == .episode && seriesPosterURL == nil && item.seriesID != nil
-        let seriesID = item.seriesID
+        let seriesID = item.kind == .episode ? item.seriesID : nil
+        let seriesPoster = item.kind == .episode ? app.seriesPrimaryImageURL(for: item, maxWidth: 600) : nil
         let client = self.client
-
         artworkTask = Task { [weak self] in
-            var candidates: [URL] = []
-            if let seriesPosterURL {
-                candidates.append(seriesPosterURL)
-            } else if needsSeriesLookup, let seriesID, let client,
-                      let series = try? await client.item(id: seriesID) {
-                guard !Task.isCancelled else { return }
-                if let fetchedSeriesPoster = self?.app?.imageURL(for: series, kind: .primary, maxWidth: 600) {
-                    candidates.append(fetchedSeriesPoster)
+            var visited = Set<URL>()
+            var fallback: CGImage?
+            @MainActor func landscape(in candidates: [URL]) async -> CGImage? {
+                for url in candidates where visited.insert(url).inserted {
+                    guard !Task.isCancelled else { return nil }
+                    guard let image = await ImagePipeline.shared.image(for: url) else { continue }
+                    if image.width > image.height { return image }
+                    if fallback == nil { fallback = image }
                 }
+                return nil
             }
-            if let primaryURL { candidates.append(primaryURL) }
-            if let backdropURL { candidates.append(backdropURL) }
 
-            for url in candidates {
-                guard !Task.isCancelled else { return }
-                if let image = await ImagePipeline.shared.image(for: url) {
-                    guard !Task.isCancelled, let self, self.item?.id == itemID else { return }
-                    self.lastArtworkItemID = itemID
-                    self.nowPlaying.setArtwork(image)
-                    return
-                }
+            var image = await landscape(in: urls)
+            // 单集已有横图时无需补查整剧。父级背景图可能与单集共用同一 URL。
+            if image == nil, !Task.isCancelled, let seriesID, let client,
+               let series = try? await client.item(id: seriesID), let app = self?.app {
+                image = await landscape(in: kinds.compactMap { app.imageURL(for: series, kind: $0, maxWidth: 600) })
+            }
+            if image == nil, let seriesPoster {
+                image = await landscape(in: [seriesPoster])
             }
             guard !Task.isCancelled, let self, self.item?.id == itemID else { return }
             self.lastArtworkItemID = itemID
-            self.nowPlaying.setArtwork(nil)
+            self.nowPlaying.setArtwork(image ?? fallback)
         }
     }
 

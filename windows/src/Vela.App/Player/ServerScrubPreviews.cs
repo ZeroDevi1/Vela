@@ -17,6 +17,8 @@ public sealed class ScrubPreviewCoordinator : IDisposable
 {
     private const int MaxDecodedTiles = 3;
     private const int MaxRawTiles = 10;
+    private const long MaxDecodedBytes = 64L * 1024 * 1024;
+    private const long MaxRawBytes = 16L * 1024 * 1024;
 
     private readonly Action<Action> _dispatch;
     private readonly Func<(VRLayout Layout, VRViewState View)?> _getActiveVr;
@@ -420,7 +422,8 @@ public sealed class ScrubPreviewCoordinator : IDisposable
         var cellsPerTile = Math.Max(1, layout.Columns * layout.Rows);
         var maxTile = Math.Max(0, (layout.ThumbnailCount - 1) / cellsPerTile);
         var next = currentTile + 1;
-        if (next > maxTile || _decodedTiles.ContainsKey(next) || _rawTiles.ContainsKey(next) || _tileTasks.ContainsKey(next)) return;
+        // 快速跨图板拖动时只允许一路投机预取，目标图板始终可以按需加载。
+        if (next > maxTile || _decodedTiles.ContainsKey(next) || _rawTiles.ContainsKey(next) || _tileTasks.Count != 0) return;
         _tileTasks[next] = Task.Run(async () =>
         {
             var result = await FetchAndDecodeTileAsync(client, itemId, source, layout, next, generation).ConfigureAwait(false);
@@ -530,7 +533,7 @@ public sealed class ScrubPreviewCoordinator : IDisposable
     {
         _rawTiles[key] = data;
         TouchLru(_rawTileOrder, key);
-        while (_rawTileOrder.Count > MaxRawTiles)
+        while (_rawTileOrder.Count > MaxRawTiles || _rawTiles.Values.Sum(bytes => bytes.LongLength) > MaxRawBytes)
         {
             var victim = _rawTileOrder.First!.Value;
             _rawTileOrder.RemoveFirst();
@@ -542,7 +545,7 @@ public sealed class ScrubPreviewCoordinator : IDisposable
     {
         _decodedTiles[key] = tile;
         TouchLru(_decodedTileOrder, key);
-        while (_decodedTileOrder.Count > MaxDecodedTiles)
+        while (_decodedTileOrder.Count > MaxDecodedTiles || _decodedTiles.Values.Sum(value => value.Bgra.LongLength) > MaxDecodedBytes)
         {
             var victim = _decodedTileOrder.First!.Value;
             _decodedTileOrder.RemoveFirst();

@@ -99,7 +99,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     @ObservationIgnored private var embeddedSubtitle: (any SubtitleInfo)?
     /// 本次播放已读到的内嵌字幕条目（按开始时间排序）。KSPlayer 的 `search(for:)` 会把命中的条目从解码队列中取走
     /// （它自带的字幕界面也是取出后自行保留），所以这里必须保留：否则每条字幕只在第一次查询时出现一帧。
-    /// 全部保留而不只是当前条目：往回拖动时已播放过的字幕可以立即显示，不必等解码器重新读到。
+    /// 保留近期字幕便于回拖。更早的字幕在跳转后由解码器重新提供。
     @ObservationIgnored private var activeSubtitleParts: [SubtitlePart] = []
     @ObservationIgnored private var seenSubtitlePartIDs: Set<ObjectIdentifier> = []
     @ObservationIgnored private var isImageSubtitle = false
@@ -282,10 +282,7 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
             }
         }
         if source.forwardBufferDuration > 0 {
-            let effectiveMaxBuffer = source.packetBufferByteLimit > 0
-                ? max(source.forwardBufferDuration, 2400)
-                : source.forwardBufferDuration
-            options.maxBufferDuration = max(effectiveMaxBuffer, options.preferredForwardBufferDuration)
+            options.maxBufferDuration = max(source.forwardBufferDuration, options.preferredForwardBufferDuration)
             let rebuffer = PlayerPreferences.rebufferDuration(
                 bitrate: source.bitrate, maximumDuration: options.maxBufferDuration
             )
@@ -1095,26 +1092,31 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         Log.player.info("KSPlayer 内嵌字幕：选中第 \(ordinal) 条 \(tracks[ordinal].name, privacy: .public)")
     }
 
-    private func subtitleParts(at time: TimeInterval) -> (parts: [SubtitlePart], validStart: TimeInterval, validEnd: TimeInterval) {
-        guard let embeddedSubtitle else { return ([], -.infinity, .infinity) }
+    private func collectSubtitleParts(at time: TimeInterval) {
+        guard let embeddedSubtitle else { return }
         let found = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
-        if !found.isEmpty {
-            cachedSubtitleTextWindow = nil
-            cachedSubtitleImageWindow = nil
-            let needsSort = (activeSubtitleParts.last?.start ?? -.infinity) > (found.first?.start ?? .infinity) || found.count > 1
-            activeSubtitleParts.append(contentsOf: found)
-            if needsSort {
-                activeSubtitleParts.sort { $0.start < $1.start }
-            }
-            // PGS 通过新的显示集（包括空白清除包）结束上一幅图，end 常为 infinity。
-            // 只保留最新显示集，避免字幕叠影以及整部电影的位图常驻内存。
-            if isImageSubtitle, let latest = activeSubtitleParts.last?.start {
-                activeSubtitleParts.removeAll { $0.start < latest }
-                let ids = Set(activeSubtitleParts.map(ObjectIdentifier.init))
-                seenSubtitlePartIDs = ids
-                subtitleImageCache = subtitleImageCache.filter { ids.contains($0.key) }
-            }
+        guard let first = found.first else { return }
+        cachedSubtitleTextWindow = nil
+        cachedSubtitleImageWindow = nil
+        let needsSort = (activeSubtitleParts.last?.start ?? -.infinity) > first.start || found.count > 1
+        activeSubtitleParts.append(contentsOf: found)
+        if needsSort { activeSubtitleParts.sort { $0.start < $1.start } }
+
+        if isImageSubtitle, let latest = activeSubtitleParts.last?.start {
+            // PGS 的空白显示集也会结束上一幅图，end 常为 infinity。
+            activeSubtitleParts.removeAll { $0.start < latest }
+            seenSubtitlePartIDs = Set(activeSubtitleParts.map(ObjectIdentifier.init))
+            subtitleImageCache = subtitleImageCache.filter { seenSubtitlePartIDs.contains($0.key) }
+        } else if activeSubtitleParts.count > 512 {
+            // 分批回收历史和回拖后远处的未来字幕，保留当前重叠行与附近的回看窗口。
+            let end = activeSubtitleParts.lastIndex { $0.start <= time }.map { $0 + 1 } ?? 0
+            let start = max(0, end - 384)
+            activeSubtitleParts = Array(activeSubtitleParts[start..<end])
+            seenSubtitlePartIDs = Set(activeSubtitleParts.map(ObjectIdentifier.init))
         }
+    }
+
+    private func subtitleParts(at time: TimeInterval) -> (parts: [SubtitlePart], validStart: TimeInterval, validEnd: TimeInterval) {
         guard !activeSubtitleParts.isEmpty else { return ([], time, time) }
         if isImageSubtitle {
             let matching = activeSubtitleParts.filter { $0 == time }
@@ -1147,18 +1149,10 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     }
 
     public func embeddedSubtitleText(at time: TimeInterval) -> String? {
-        guard let embeddedSubtitle else { return nil }
+        guard embeddedSubtitle != nil, !isImageSubtitle else { return nil }
+        collectSubtitleParts(at: time)
         if let cached = cachedSubtitleTextWindow, time >= cached.start, time < cached.end {
-            // 仅确认解码队列是否有新到达的字幕包；无新包时直接 O(1) 返回缓存文本。
-            let newlyArrived = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
-            if newlyArrived.isEmpty {
-                return cached.text
-            }
-            // 有新包则并入表并失效缓存。
-            let needsSort = (activeSubtitleParts.last?.start ?? -.infinity) > (newlyArrived.first?.start ?? .infinity) || newlyArrived.count > 1
-            activeSubtitleParts.append(contentsOf: newlyArrived)
-            if needsSort { activeSubtitleParts.sort { $0.start < $1.start } }
-            cachedSubtitleTextWindow = nil
+            return cached.text
         }
         let result = subtitleParts(at: time)
         let text = result.parts
@@ -1173,21 +1167,10 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
     }
 
     public func embeddedSubtitleImages(at time: TimeInterval) -> [EmbeddedSubtitleImage] {
-        guard isImageSubtitle, let embeddedSubtitle else { return [] }
+        guard isImageSubtitle, embeddedSubtitle != nil else { return [] }
+        collectSubtitleParts(at: time)
         if let cached = cachedSubtitleImageWindow, time >= cached.start, time < cached.end {
-            let newlyArrived = embeddedSubtitle.search(for: time).filter { seenSubtitlePartIDs.insert(ObjectIdentifier($0)).inserted }
-            if newlyArrived.isEmpty {
-                return cached.images
-            }
-            activeSubtitleParts.append(contentsOf: newlyArrived)
-            activeSubtitleParts.sort { $0.start < $1.start }
-            if let latest = activeSubtitleParts.last?.start {
-                activeSubtitleParts.removeAll { $0.start < latest }
-                let ids = Set(activeSubtitleParts.map(ObjectIdentifier.init))
-                seenSubtitlePartIDs = ids
-                subtitleImageCache = subtitleImageCache.filter { ids.contains($0.key) }
-            }
-            cachedSubtitleImageWindow = nil
+            return cached.images
         }
         let result = subtitleParts(at: time)
         let images: [EmbeddedSubtitleImage] = result.parts.compactMap { part in

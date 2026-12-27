@@ -34,7 +34,9 @@ internal object PlayerCacheManager {
 
     @Volatile
     private var simpleCache: SimpleCache? = null
-    private var cacheSizeBytes: Long = -1L
+    @Volatile
+    var activeCacheSizeMb: Int = 0
+        private set
     private var databaseProvider: StandaloneDatabaseProvider? = null
     /** 复用 256 KiB 预取缓冲，避免每次 4 MiB 预取向 ART 大对象区（LOS）分配大数组触发上百毫秒 GC 停顿。 */
     private val prefetchBufferPool = ConcurrentLinkedQueue<ByteArray>()
@@ -202,29 +204,22 @@ internal object PlayerCacheManager {
         if (cacheKey.isBlank() || totalSize <= 0L) return emptyList()
         val cache = simpleCache ?: return emptyList()
         return runCatching {
-            val spans = cache.getCachedSpans(cacheKey)
-            if (spans.isEmpty()) return@runCatching emptyList()
-            val sorted = spans.mapNotNull { span ->
-                if (!span.isCached || span.length <= 0L) return@mapNotNull null
+            // 同一 key 的 CacheSpan 已按 position 排序，直接合并，避免为每个分片分配区间和二次排序。
+            val merged = ArrayList<LongRange>()
+            var currentStart = 0L
+            var currentEnd = 0L
+            for (span in cache.getCachedSpans(cacheKey)) {
+                if (!span.isCached || span.length <= 0L) continue
                 val start = span.position.coerceIn(0L, totalSize)
                 val end = (span.position + span.length).coerceIn(start, totalSize)
-                if (end > start) start..end else null
-            }.sortedBy { it.first }
-            if (sorted.isEmpty()) return@runCatching emptyList()
-            val merged = ArrayList<LongRange>(sorted.size)
-            var currentStart = sorted[0].first
-            var currentEnd = sorted[0].last
-            for (index in 1 until sorted.size) {
-                val next = sorted[index]
-                if (next.first <= currentEnd + MERGE_GAP_BYTES) {
-                    if (next.last > currentEnd) currentEnd = next.last
-                } else {
-                    merged.add(currentStart..currentEnd)
-                    currentStart = next.first
-                    currentEnd = next.last
+                if (end <= start) continue
+                if (currentEnd == 0L || start > currentEnd + MERGE_GAP_BYTES) {
+                    if (currentEnd > 0L) merged.add(currentStart..currentEnd)
+                    currentStart = start
                 }
+                currentEnd = maxOf(currentEnd, end)
             }
-            merged.add(currentStart..currentEnd)
+            if (currentEnd > 0L) merged.add(currentStart..currentEnd)
             merged
         }.getOrDefault(emptyList())
     }
@@ -255,8 +250,8 @@ internal object PlayerCacheManager {
             provider
         )
 
+        activeCacheSizeMb = clampedCacheSizeMb
         simpleCache = cache
-        cacheSizeBytes = desiredCacheSizeBytes
         return cache
     }
 }

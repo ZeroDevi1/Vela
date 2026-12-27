@@ -60,10 +60,16 @@ internal class ScrubFrameGrabber {
     private var decoderUnavailable = false
     /** 当前解码器是否为软解；软解单帧更慢，需要更长的出图预算。 */
     private var softwareDecoder = false
-    /** GPU 缩图器。首次解码时建立，跨片源复用，只在 [release] 时销毁。 */
+    /** GPU 缩图器仅在抽帧线程创建和销毁。 */
     private var renderer: ScrubFrameRenderer? = null
     /** EGL 建不起来时不再重试。 */
     private var rendererUnavailable = false
+    // 用户停止拖动后保留索引和小图，空闲时归还第二路硬解、输出 Surface 和 EGL 资源。
+    private val releaseIdleDecoder = Runnable {
+        releaseCodec()
+        renderer?.release()
+        renderer = null
+    }
 
     /**
      * 取离目标时间最近的关键帧预览。
@@ -93,20 +99,17 @@ internal class ScrubFrameGrabber {
         val task = FutureTask {
             if (activeGeneration.get() != gen) return@FutureTask null
             currentRequestGeneration = gen
-            grab(source, positionMs, maxEdgePx, isKnownKeyframe, gen)
+            handler.removeCallbacks(releaseIdleDecoder)
+            try {
+                grab(source, positionMs, maxEdgePx, isKnownKeyframe, gen)
+            } finally {
+                if (alive.get() && renderer != null) {
+                    handler.postDelayed(releaseIdleDecoder, DECODER_IDLE_MS)
+                }
+            }
         }
         if (!handler.post(task)) return null
         return runCatching { task.get(GRAB_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
-    }
-
-    /**
-     * 丢掉当前片源的解复用器和解码器，线程和 GPU 缩图器保留给下一部片子。
-     */
-    fun reset() {
-        if (!alive.get()) return
-        val task = FutureTask { closeSource() }
-        if (!handler.post(task)) return
-        runCatching { task.get(GRAB_WAIT_MS, TimeUnit.MILLISECONDS) }
     }
 
     /**
@@ -114,6 +117,7 @@ internal class ScrubFrameGrabber {
      */
     fun release() {
         if (!alive.compareAndSet(true, false)) return
+        handler.removeCallbacks(releaseIdleDecoder)
         handler.post {
             closeSource()
             renderer?.release()
@@ -400,15 +404,16 @@ internal class ScrubFrameGrabber {
 
     /** 停止并释放解码器。 */
     private fun releaseCodec() {
-        codec?.runCatching {
-            stop()
-            release()
+        codec?.let {
+            runCatching { it.stop() }
+            runCatching { it.release() }
         }
         codec = null
         codecMime = null
     }
 
     private companion object {
+        private const val DECODER_IDLE_MS = 30_000L
         private const val TAG = "ScrubFrameGrabber"
         /** 尚未解出过同步样本。 */
         private const val NO_SYNC = -1L

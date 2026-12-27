@@ -2224,12 +2224,40 @@ public sealed class PlayerWindow : Window
         }
         var status = engine.Status.Kind;
 
+        if (Title != _session.Title) Title = _session.Title;
+        _unlockButton.Visibility = _controller.IsLocked && _controller.ControlsVisible ? Visibility.Visible : Visibility.Collapsed;
+
+        var showControls = _controller.ControlsVisible && !_controller.IsLocked;
+        if (showControls != _lastControlsVisible)
+        {
+            _lastControlsVisible = showControls;
+            VelaMotion.FadeAndSlide(_controls, showControls ? 1f : 0f, durationMs: showControls ? 200 : 260);
+            VelaMotion.FadeAndSlide(_bottomSection, showControls ? 1f : 0f, showControls ? 8f : 0f, showControls ? 0f : 8f, showControls ? 220 : 240);
+        }
+        _controls.IsHitTestVisible = showControls;
+        UpdateCursor(showControls);
+        UpdateRefreshCadence();
+        UpdateOsd(showControls);
+        UpdateScrubPreview();
+        // 拖动 / 缩放累积的 VR 视角变化按刷新节拍（100 ms）交给内核：每次更新都要重新加载着色器，不宜逐事件应用。
+        _controller.FlushVr();
+
+        // 控制层隐藏时仍更新字幕、系统媒体控制和播放提示，跳过不可见控件的布局与资源查询。
+        if (showControls) RefreshVisibleControls(engine, status);
+        else if (_playSpinner.IsActive) _playSpinner.IsActive = false;
+
+        RefreshOverlays(engine, status, showControls);
+        _nowPlaying.Update();
+        _taskbarThumbBar.Update();
+    }
+
+    private void RefreshVisibleControls(IPlaybackEngine engine, PlaybackStatusKind status)
+    {
         // 底部 Vela 标题块：剧集显示「弱化剧名 + 粗体单集」，电影/本地文件显示单行粗体片名。
         var hasEpisodeSubtitle = !string.IsNullOrEmpty(_session.Subtitle);
         _seriesTitleText.Text = hasEpisodeSubtitle ? _session.Title : "";
         _seriesTitleText.Visibility = hasEpisodeSubtitle ? Visibility.Visible : Visibility.Collapsed;
         _headlineText.Text = hasEpisodeSubtitle ? _session.Subtitle! : _session.Title;
-        if (Title != _session.Title) Title = _session.Title;
 
         var dynamicRange = _session.Stream is { MediaSource.VideoStream: { } video } stream
             && (stream.Method == StreamMethod.DirectPlay || !PlaybackEngineChoice.ReencodesVideo(stream.TranscodeReasons))
@@ -2284,28 +2312,12 @@ public sealed class PlayerWindow : Window
         _pipButton.Visibility = _preferences.ButtonPictureInPicture ? Visibility.Visible : Visibility.Collapsed;
 
         _screenshotButton.Visibility = _preferences.ButtonScreenshot && !_compactControls ? Visibility.Visible : Visibility.Collapsed;
-        _unlockButton.Visibility = _controller.IsLocked && _controller.ControlsVisible ? Visibility.Visible : Visibility.Collapsed;
-
-        var showControls = _controller.ControlsVisible && !_controller.IsLocked;
-        if (showControls != _lastControlsVisible)
-        {
-            _lastControlsVisible = showControls;
-            VelaMotion.FadeAndSlide(_controls, showControls ? 1f : 0f, durationMs: showControls ? 200 : 260);
-            VelaMotion.FadeAndSlide(_bottomSection, showControls ? 1f : 0f, showControls ? 8f : 0f, showControls ? 0f : 8f, showControls ? 220 : 240);
-        }
-        _controls.IsHitTestVisible = showControls;
         // 拖动进度时淡出顶栏、标题行与按钮行，让进度条与预览帧成为唯一视觉焦点（specs/brand-and-tokens.md §2）。
         var isScrubbing = _controller.ScrubTime is not null;
         _topRow.Opacity = _bottomHeaderRow.Opacity = _buttonsRow.Opacity = isScrubbing ? 0 : 1;
         _topRow.IsHitTestVisible = _bottomHeaderRow.IsHitTestVisible = _buttonsRow.IsHitTestVisible = !isScrubbing;
-        UpdateCursor(showControls);
-        UpdateRefreshCadence();
-        UpdateOsd(showControls);
-        UpdateScrubPreview();
         UpdateChapterMarkers();
         UpdateSegmentMarkers();
-        // 拖动 / 缩放累积的 VR 视角变化按刷新节拍（100 ms）交给内核：每次更新都要重新加载着色器，不宜逐事件应用。
-        _controller.FlushVr();
 
         static Visibility Shown(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
         foreach (var button in _seekButtons) button.Visibility = Shown(_preferences.ButtonSeek);
@@ -2410,7 +2422,10 @@ public sealed class PlayerWindow : Window
         _audioButton.IsEnabled = hasStream && _session.Stream!.MediaSource.AudioStreams.Count > 0;
         _subtitleButton.IsEnabled = true;
         _qualityButton.IsEnabled = hasStream;
+    }
 
+    private void RefreshOverlays(IPlaybackEngine engine, PlaybackStatusKind status, bool showControls)
+    {
         Show(_subtitleBox, _subtitleText, _controller.CurrentSubtitleText());
         var targetFontSize = 26 * _preferences.SubtitleScale;
         if (Math.Abs(_lastSubtitleFontSize - targetFontSize) > 0.05)
@@ -2486,9 +2501,6 @@ public sealed class PlayerWindow : Window
         _errorCard.Visibility = error is null ? Visibility.Collapsed : Visibility.Visible;
         if (error is not null) _errorText.Text = error;
         _loading.IsActive = error is null && (_session.IsPreparing || status is PlaybackStatusKind.Loading or PlaybackStatusKind.Buffering);
-
-        _nowPlaying.Update();
-        _taskbarThumbBar.Update();
     }
 
     /// <summary>控制层隐藏且指针停在画面上时隐藏指针；控制层显示、指针离开或窗口关闭时恢复。</summary>

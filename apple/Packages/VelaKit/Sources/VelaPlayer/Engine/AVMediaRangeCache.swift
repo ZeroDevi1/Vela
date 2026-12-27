@@ -37,7 +37,6 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
     private struct PageEntry {
         var slot: Int
         var validBytes: Int
-        var lastAccess: UInt64
     }
 
     private struct ActiveDownload {
@@ -86,7 +85,10 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
     private var failedPages: [Int64: FailedPageState] = [:]
     private var urgentPages: [Int64: Int] = [:]
     private var readCursorPage: Int64 = 0
-    private var accessCounter: UInt64 = 0
+    // [readCursorPage, prefetchCursor) 内的页已完成或正在下载。回拖、淘汰、下载中断时回退。
+    private var prefetchCursor: Int64 = 0
+    private var nextFreeSlot = 0
+    private var evictionCursor = 0
 
     private var activeWorkerCap: Int = maxParallelWorkers
     private var consecutiveFailures = 0
@@ -102,7 +104,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
     ///   - url: 远端 HTTP(S) 媒体地址。
     ///   - httpHeaders: 透传给远端的自定义请求头。
     ///   - mimeType: 已知容器 MIME 类型（可选）。
-    ///   - diskCacheByteLimit: 允许占用的临时磁盘字节上限（0 使用默认 512 MB）。
+    ///   - diskCacheByteLimit: 允许占用的临时磁盘字节上限（0 使用默认 1 GB）。
     ///   - forwardPrefetchBytes: 单次前向预读窗口字节数。
     ///   - allowsPrefetch: 是否允许后台前向预读（蜂窝 / 计费网络可关闭，仅保留按需缓存）。
     init?(
@@ -328,15 +330,13 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
             // 仅在非尾部元数据探测区更新顺序读游标，防止 AVPlayer 读文件尾 moov 时把预读游标拉到片尾。
             let lastPage = max(0, (contentLength - 1) / Int64(Self.pageSize))
             if pageNumber < max(1, lastPage - 2) {
+                if pageNumber < readCursorPage { prefetchCursor = pageNumber }
                 readCursorPage = pageNumber
             }
 
-            if var entry = pages[pageNumber], entry.validBytes > offsetInPage, fd >= 0 {
+            if let entry = pages[pageNumber], entry.validBytes > offsetInPage, fd >= 0 {
                 let readable = min(requestLength, entry.validBytes - offsetInPage)
                 let slot = entry.slot
-                accessCounter &+= 1
-                entry.lastAccess = accessCounter
-                pages[pageNumber] = entry
                 slotPinCounts[slot] += 1
                 activeIOCount += 1
                 let descriptor = fd
@@ -435,8 +435,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         guard let session, !closed else { return nil }
         guard let slot = allocateOrEvictSlotLocked(forPage: 0) else { return nil }
         if pages[0] == nil {
-            accessCounter &+= 1
-            pages[0] = PageEntry(slot: slot, validBytes: 0, lastAccess: accessCounter)
+            pages[0] = PageEntry(slot: slot, validBytes: 0)
             slots[slot] = 0
         }
         slotPinCounts[slot] += 1
@@ -468,10 +467,8 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         var earliestRetryAfter: TimeInterval?
 
         // 1. 若存在未下载的紧急页且并发槽位已满，抢占最远的后台非紧急预读任务。
-        let pendingUrgent = urgentPages.keys
-            .filter { !inFlightPages.contains($0) && !isPageCompleteLocked($0) }
-            .sorted()
-        if !pendingUrgent.isEmpty && activeDownloads.count >= activeWorkerCap {
+        if activeDownloads.count >= activeWorkerCap,
+           urgentPages.keys.contains(where: { !inFlightPages.contains($0) && !isPageCompleteLocked($0) }) {
             if let victimKey = activeDownloads
                 .filter({ !$0.value.isProbe && !$0.value.isUrgent && urgentPages[$0.value.pageNumber] == nil })
                 .max(by: { abs($0.value.pageNumber - readCursorPage) < abs($1.value.pageNumber - readCursorPage) })?.key,
@@ -491,8 +488,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
             if let existing = pages[pick.pageNumber] {
                 existingValid = existing.validBytes
             } else {
-                accessCounter &+= 1
-                pages[pick.pageNumber] = PageEntry(slot: slot, validBytes: 0, lastAccess: accessCounter)
+                pages[pick.pageNumber] = PageEntry(slot: slot, validBytes: 0)
                 slots[slot] = pick.pageNumber
                 existingValid = 0
             }
@@ -555,9 +551,13 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
 
         // 顺序前向预读窗口：从当前读游标开始持续填满前向磁盘缓存。
         let windowEnd = min(lastPage, readCursorPage + forwardPrefetchPages)
-        if readCursorPage <= windowEnd {
-            for page in readCursorPage...windowEnd {
-                if inFlightPages.contains(page) || isPageCompleteLocked(page) { continue }
+        prefetchCursor = max(prefetchCursor, readCursorPage)
+        if prefetchCursor <= windowEnd {
+            for page in prefetchCursor...windowEnd {
+                if inFlightPages.contains(page) || isPageCompleteLocked(page) {
+                    if page == prefetchCursor { prefetchCursor += 1 }
+                    continue
+                }
                 if let failed = failedPages[page] {
                     if failed.count >= Self.maxPageRetries { continue }
                     if failed.retryAfter > now {
@@ -575,34 +575,34 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         if let existing = pages[pageNumber] {
             return existing.slot
         }
-        if let freeSlot = slots.firstIndex(where: { $0 == nil }) {
-            return freeSlot
+        // 未用槽连续分配，淘汰时原槽直接交给新页。
+        if nextFreeSlot < maxSlots {
+            defer { nextFreeSlot += 1 }
+            return nextFreeSlot
         }
-        // 淘汰策略：保留首尾元数据页、正在读写/下载的页与当前游标邻近页，优先淘汰落后当前进度最远的旧页。
+        // 顺序播放时按写入顺序复用已播完的槽，避免每下载一页都在锁内遍历整个缓存。
+        // 大幅跳转后若找不到旧页，仍优先丢弃最远的前向页。
         let lastPage = contentLength > 0 ? max(0, (contentLength - 1) / Int64(Self.pageSize)) : 0
         var bestSlot: Int?
-        var bestScore: Int64 = .min
-
-        for slot in 0..<maxSlots {
+        var farthestPage: Int64 = -1
+        for offset in 0..<maxSlots {
+            let slot = (evictionCursor + offset) % maxSlots
             guard slotPinCounts[slot] == 0, let candidatePage = slots[slot] else { continue }
             if candidatePage == 0 || candidatePage >= lastPage - 1 { continue }
             if inFlightPages.contains(candidatePage) || urgentPages[candidatePage] != nil { continue }
-            if candidatePage >= readCursorPage - 2 && candidatePage <= readCursorPage + 8 { continue }
-
-            // 已经播过的旧页优先于尚未播到的前向预读页被淘汰。
-            let score: Int64
-            if candidatePage < readCursorPage {
-                score = 1_000_000 + (readCursorPage - candidatePage)
-            } else {
-                score = candidatePage - readCursorPage
+            if candidatePage < readCursorPage - 2 {
+                bestSlot = slot
+                break
             }
-            if score > bestScore {
-                bestScore = score
+            if candidatePage > readCursorPage + 8, candidatePage > farthestPage {
+                farthestPage = candidatePage
                 bestSlot = slot
             }
         }
 
         if let slot = bestSlot, let evictedPage = slots[slot] {
+            evictionCursor = (slot + 1) % maxSlots
+            if evictedPage >= readCursorPage { prefetchCursor = min(prefetchCursor, evictedPage) }
             pages.removeValue(forKey: evictedPage)
             slots[slot] = nil
             return slot
@@ -819,13 +819,16 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
                 if current.writeOffsetInPage > entry.validBytes {
                     entry.validBytes = current.writeOffsetInPage
                 }
-                accessCounter &+= 1
-                entry.lastAccess = accessCounter
                 pages[current.pageNumber] = entry
             }
             let now = ProcessInfo.processInfo.systemUptime
-            throughputSamples.append((at: now, bytes: written))
-            pruneThroughputLocked(now: now)
+            // 按 100 ms 聚合，避免每个网络回调都移动四秒内的全部采样。
+            if let last = throughputSamples.last, now - last.at < 0.1 {
+                throughputSamples[throughputSamples.count - 1].bytes += written
+            } else {
+                throughputSamples.append((at: now, bytes: written))
+                pruneThroughputLocked(now: now)
+            }
             cond.broadcast()
         }
         cond.unlock()
@@ -846,6 +849,9 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
 
         if !closed {
             let isComplete = isPageCompleteLocked(download.pageNumber)
+            if !isComplete, download.pageNumber >= readCursorPage {
+                prefetchCursor = min(prefetchCursor, download.pageNumber)
+            }
             if error == nil && download.receivedValid206 && isComplete {
                 consecutiveFailures = 0
                 failedPages.removeValue(forKey: download.pageNumber)

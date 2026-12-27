@@ -316,31 +316,25 @@ internal fun PlayerScreenEffects(
         }
     }
 
-    LaunchedEffect(viewModel.exoPlayer, viewModel.mpvPlayer, isHostStopped) {
+    val showBuffer = uiStateProvider().let { it.controlsVisible || it.swipeSeekPositionMs != null }
+    LaunchedEffect(viewModel.exoPlayer, viewModel.mpvPlayer, isHostStopped, showBuffer) {
         if (isHostStopped) return@LaunchedEffect
         while (true) {
             val currentPosition = viewModel.getCurrentPosition()
-            val bufferedPosition = viewModel.getBufferedPosition()
-            val bufferedRanges = viewModel.getBufferedRanges()
+            val bufferedPosition = viewModel.getBufferedPosition(includeDisk = showBuffer)
             val isPlayingNow = viewModel.isPlayingNow()
             val uiState = uiStateProvider()
             // 进度写入独立 state，只有读取它的进度条/时间会刷新；播放状态变化才更新整页 uiState。
             playbackProgress.positionMs = currentPosition
-            playbackProgress.bufferedMs = bufferedPosition
-            if (playbackProgress.bufferedRanges != bufferedRanges) {
-                playbackProgress.bufferedRanges = bufferedRanges
+            if (showBuffer) {
+                playbackProgress.bufferedMs = bufferedPosition
+                playbackProgress.bufferedRanges = viewModel.getBufferedRanges()
             }
             if (uiState.isPlaying != isPlayingNow) {
                 onUiStateChange(uiState.copy(isPlaying = isPlayingNow))
             }
             // 控件显示时保持进度灵敏；隐藏后降低整屏重组频率，跳过片段判断仍保持亚秒级响应。
-            delay(
-                if (uiState.controlsVisible || playerState.isLocked) {
-                    PLAYER_POSITION_UPDATE_ACTIVE_MS
-                } else {
-                    PLAYER_POSITION_UPDATE_IDLE_MS
-                }
-            )
+            delay(if (showBuffer) PLAYER_POSITION_UPDATE_ACTIVE_MS else PLAYER_POSITION_UPDATE_IDLE_MS)
         }
     }
 

@@ -64,6 +64,8 @@ public final class ScrubPreviewer {
     @ObservationIgnored private var sweepQueue: [TimeInterval] = []
     @ObservationIgnored private var sweepStarted = false
     @ObservationIgnored private var sweepFailures = 0
+    @ObservationIgnored private var hasServerIndex = false
+    @ObservationIgnored private var networkSweepAttempts: [Int: Int] = [:]
     @ObservationIgnored private var duration: TimeInterval = 0
     @ObservationIgnored private var cache = ScrubFrameCache<ScrubPreviewFrameSample>(
         costLimit: DevicePerformanceProfile.current.isLowMemoryDevice
@@ -118,7 +120,10 @@ public final class ScrubPreviewer {
         warmupTask = Task { [weak self] in
             guard let self else { return }
             let hasServerIndex = await self.serverPreload?(currentTime) ?? false
-            guard !Task.isCancelled, !hasServerIndex, self.target == nil else { return }
+            guard !Task.isCancelled else { return }
+            self.hasServerIndex = hasServerIndex
+            if hasServerIndex { self.stopSweep() }
+            guard !hasServerIndex, self.target == nil else { return }
             // 低端机 / 低电量 / 高热状态下跳过后台扫片预解码，避免抢占主播放的 VideoToolbox 与内存（拖动时仍即时按需解码）。
             guard !DevicePerformanceProfile.current.isConstrained else { return }
             if self.allowsSweep, self.supportsLocalSweep {
@@ -171,7 +176,7 @@ public final class ScrubPreviewer {
         isLoading = false
         cancelWorker()
         cancelRefinement()
-        guard !DevicePerformanceProfile.current.isConstrained else { return }
+        guard warmupStarted, !hasServerIndex, !DevicePerformanceProfile.current.isConstrained else { return }
         if allowsSweep, supportsLocalSweep {
             startSweep()
         } else if supportsCachedNetworkSweep {
@@ -198,7 +203,10 @@ public final class ScrubPreviewer {
         sweepQueue.removeAll()
         warmupTask?.cancel()
         warmupTask = nil
+        // clear() 也用于拖动结束，重置片源时不能让它重新启动旧地址的扫帧。
         warmupStarted = false
+        hasServerIndex = false
+        networkSweepAttempts.removeAll()
         clear()
         providerTask?.cancel()
         providerTask = nil
@@ -245,10 +253,13 @@ public final class ScrubPreviewer {
         guard workerTask == nil, target != nil else { return }
         workerTask = Task { [weak self] in
             defer {
-                self?.workerTask = nil
-                self?.requested = nil
-                self?.workerStartedAt = nil
-                self?.isLoading = false
+                // 被抢占的旧任务不能清掉新拖动请求的句柄。
+                if !Task.isCancelled {
+                    self?.workerTask = nil
+                    self?.requested = nil
+                    self?.workerStartedAt = nil
+                    self?.isLoading = false
+                }
             }
             while !Task.isCancelled, let self, let currentTarget = self.target {
                 if let cached = self.cache.exact(currentTarget, maxDistance: Self.exactMatchDistance) {
@@ -379,35 +390,50 @@ public final class ScrubPreviewer {
     private func startCachedNetworkSweep() {
         guard duration > 0, supportsCachedNetworkSweep, sweepTask == nil,
               case .keyframe(let url, let headers) = source else { return }
-        let step = max(10.0, min(30.0, duration / 120.0))
+        // 只扫主播放已缓存的区间。每个采样点至多重试一次，淘汰后不再后台反复解码。
+        let step = max(10.0, duration / 120.0)
+        let count = Int((duration / step).rounded(.up))
         sweepTask = Task(priority: .utility) { [weak self] in
             while !Task.isCancelled, let self, self.target == nil {
                 if self.shouldYield?() == true {
-                    try? await Task.sleep(for: .milliseconds(700))
+                    try? await Task.sleep(for: .seconds(2))
                     continue
                 }
                 let ranges = self.bufferedRangesProvider?() ?? []
-                var extractedAny = false
-                for range in ranges where range.upperBound - range.lowerBound >= 4 {
-                    var t = (range.lowerBound / step).rounded(.up) * step
-                    while t <= range.upperBound - 1, !Task.isCancelled, self.target == nil {
-                        if self.shouldYield?() == true { break }
-                        if !self.cache.hasExact(t) {
-                            let grabber = self.grabber(for: url, headers: headers)
-                            if let frame = await grabber.frameFromCacheOnly(at: t, width: 360).map({
-                                ScrubPreviewFrameSample(image: $0.image, time: $0.time)
-                            }), !Task.isCancelled, self.isUsable(frame, at: t) {
-                                self.cache.insert(frame, time: t, frameTime: frame.time, cost: frame.image.cost, grid: true)
-                                extractedAny = true
-                            }
-                            try? await Task.sleep(for: .milliseconds(45))
-                        }
-                        t += step
+                var finished = true
+                for index in 0..<count {
+                    let attempts = self.networkSweepAttempts[index] ?? 0
+                    guard attempts < 2 else { continue }
+                    let time = Double(index) * step
+                    if self.cache.hasExact(time) {
+                        self.networkSweepAttempts[index] = 2
+                        continue
                     }
-                    if Task.isCancelled || self.target != nil { break }
+                    guard ranges.contains(where: { $0.contains(time) && $0.upperBound >= time + 1 }) else {
+                        finished = false
+                        continue
+                    }
+                    guard !Task.isCancelled, self.target == nil else { return }
+                    if self.shouldYield?() == true {
+                        finished = false
+                        break
+                    }
+                    let grabber = self.grabber(for: url, headers: headers)
+                    let frame = await grabber.frameFromCacheOnly(at: time, width: 360).map {
+                        ScrubPreviewFrameSample(image: $0.image, time: $0.time)
+                    }
+                    guard !Task.isCancelled, self.target == nil else { return }
+                    if let frame, self.isUsable(frame, at: time) {
+                        self.cache.insert(frame, time: time, frameTime: frame.time, cost: frame.image.cost, grid: true)
+                        self.networkSweepAttempts[index] = 2
+                    } else {
+                        self.networkSweepAttempts[index] = attempts + 1
+                        finished = false
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
                 }
-                // 本轮已缓存片段扫完后静默等待新缓冲增长。
-                try? await Task.sleep(for: extractedAny ? .milliseconds(800) : .seconds(2))
+                if finished { break }
+                try? await Task.sleep(for: .seconds(3))
             }
             if !Task.isCancelled { self?.sweepTask = nil }
         }

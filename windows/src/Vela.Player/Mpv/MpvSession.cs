@@ -45,8 +45,8 @@ internal sealed class MpvSession : IDisposable
     /// <summary>独占原生客户端句柄；零表示已释放。</summary>
     private nint _handle;
 
-    /// <summary>当前会话是否成功启用了 mpv 磁盘解复用缓存（用于长时段与高码率大体积缓存）。</summary>
-    public bool DiskCacheEnabled { get; }
+    /// <summary>当前会话是否支持按片源开启磁盘解复用缓存。</summary>
+    public bool CanCacheOnDisk => DiskCacheDirectory is not null;
 
     /// <summary>mpv 磁盘缓存目录路径；未启用磁盘缓存时为 null。</summary>
     public string? DiskCacheDirectory { get; }
@@ -173,25 +173,18 @@ internal sealed class MpvSession : IDisposable
             }
             else if (!lightweight)
             {
-                // 启用可跳转前向/后向大缓存与弱网优化；磁盘空间充裕时开启 cache-on-disk，支持数百 MiB 至数 GiB 连续缓存而不挤压内存。
+                // 只有受 MpvEngine 文件大小监控的网络播放才开启磁盘写入。
                 TrySetOption("cache", "yes");
+                TrySetOption("cache-on-disk", "no");
                 var demuxerCacheDir = PrepareDemuxerCacheDirectory();
-                if (demuxerCacheDir is not null)
-                {
+                if (demuxerCacheDir is not null && TrySetOption("demuxer-cache-dir", demuxerCacheDir))
                     DiskCacheDirectory = demuxerCacheDir;
-                    DiskCacheEnabled = TrySetOption("demuxer-cache-dir", demuxerCacheDir)
-                        && TrySetOption("cache-on-disk", "yes");
-                }
-                if (!DiskCacheEnabled)
-                {
-                    TrySetOption("cache-on-disk", "no");
-                }
                 TrySetOption("demuxer-seekable-cache", "yes");
                 TrySetOption("force-seekable", "yes");
                 TrySetOption("stream-buffer-size", "4MiB");
                 TrySetOption("demuxer-lavf-buffersize", "1048576");
-                TrySetOption("demuxer-max-bytes", DiskCacheEnabled ? "1024MiB" : "512MiB");
-                TrySetOption("demuxer-max-back-bytes", DiskCacheEnabled ? "512MiB" : "256MiB");
+                TrySetOption("demuxer-max-bytes", "256MiB");
+                TrySetOption("demuxer-max-back-bytes", "64MiB");
                 TrySetOption("demuxer-readahead-secs", "600");
                 TrySetOption("cache-secs", "600");
                 TrySetOption("cache-pause-initial", "yes");
