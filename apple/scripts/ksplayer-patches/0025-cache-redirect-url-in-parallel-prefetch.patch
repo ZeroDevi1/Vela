@@ -1,0 +1,120 @@
+Cache the resolved 302 redirect target URL across parallel URLSession Range prefetch requests
+so expiring cloud-storage STRM/302 links (e.g. 115 via QMediaSync) do not re-trigger server-side
+302 validation on every page, and refresh via the original URL automatically on 401/403/410.
+
+diff --git a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedHTTPInput.swift
+@@ -104,6 +104,7 @@
+     private var parallelWorkersDone: [DispatchSemaphore] = []
+     private var parallelSession: URLSession?
+     private let httpURL: URL?
++    private var resolvedHTTPURL: URL?
+     private let httpHeaders: [String: String]
+     private var inFlightPages: Set<Int64> = []
+     private var parallelWorkerCap = 0
+@@ -323,6 +324,7 @@
+             let was = closed
+             closed = true
+             parallelWorkerCap = 0
++            resolvedHTTPURL = nil
+             inFlightPages.removeAll()
+             let callback = priorityPrefetch?.onReady
+             priorityPrefetch = nil
+@@ -1022,10 +1024,18 @@
+                 continue
+             }
+ 
+-            var request = URLRequest(url: url)
++            let (targetURL, usedResolvedURL): (URL, Bool) = metaLock.withLock {
++                if let resolved = resolvedHTTPURL, resolved != url {
++                    return (resolved, true)
++                }
++                return (url, false)
++            }
++
++            var request = URLRequest(url: targetURL)
+             request.httpMethod = "GET"
+             request.cachePolicy = .reloadIgnoringLocalCacheData
+             request.setValue("bytes=\(work.start)-\(work.endInclusive)", forHTTPHeaderField: "Range")
++            request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+             for (k, v) in httpHeaders {
+                 request.setValue(v, forHTTPHeaderField: k)
+             }
+@@ -1033,13 +1043,16 @@
+             final class ResultBox: @unchecked Sendable {
+                 var data: Data?
+                 var statusCode: Int?
++                var finalURL: URL?
+                 var error: Error?
+             }
+             let box = ResultBox()
+             let doneSem = DispatchSemaphore(value: 0)
+             let task = session.dataTask(with: request) { data, response, error in
+                 box.data = data
+-                box.statusCode = (response as? HTTPURLResponse)?.statusCode
++                let httpResponse = response as? HTTPURLResponse
++                box.statusCode = httpResponse?.statusCode
++                box.finalURL = httpResponse?.url
+                 box.error = error
+                 doneSem.signal()
+             }
+@@ -1057,6 +1070,12 @@
+                 let readyCallback: (@Sendable () -> Void)? = metaLock.withLock {
+                     inFlightPages.remove(work.pageNumber)
+                     parallelConsecutiveFailures = 0
++                    if let finalURL = box.finalURL,
++                       finalURL != url,
++                       let scheme = finalURL.scheme?.lowercased(),
++                       scheme == "http" || scheme == "https" {
++                        resolvedHTTPURL = finalURL
++                    }
+                     if stored, work.priorityID == nil {
+                         prefetchCursorHint = max(position, work.start + Int64(storeLen))
+                     }
+@@ -1076,26 +1095,38 @@
+                 continue
+             }
+ 
+-            // Failure or non-206 handling: scale concurrency down gracefully or fall back to FFmpeg prefetch.
+-            let (isClosed, failures, startFallback) = metaLock.withLock { () -> (Bool, Int, Bool) in
++            // Failure or non-206 handling: refresh expired 302 target first, otherwise scale concurrency down or fall back.
++            let (isClosed, failures, startFallback, retryOriginal) = metaLock.withLock { () -> (Bool, Int, Bool, Bool) in
+                 inFlightPages.remove(work.pageNumber)
+-                if closed { return (true, 0, false) }
++                if closed { return (true, 0, false, false) }
++                if usedResolvedURL, let status = box.statusCode, status == 401 || status == 403 || status == 410 {
++                    if resolvedHTTPURL == targetURL {
++                        resolvedHTTPURL = nil
++                    }
++                    return (false, 0, false, true)
++                }
+                 if let status = box.statusCode, status == 200 || status == 401 || status == 403 || status == 405 {
+                     parallelWorkerCap = 0
+                     let need = !fallbackPrefetchStarted && prefetchDone == nil
+                     if need { fallbackPrefetchStarted = true }
+-                    return (false, 0, need)
++                    return (false, 0, need, false)
+                 }
+                 parallelConsecutiveFailures += 1
++                if usedResolvedURL, parallelConsecutiveFailures >= 2, resolvedHTTPURL == targetURL {
++                    resolvedHTTPURL = nil
++                }
+                 if let status = box.statusCode, status == 429 || status == 503 {
+                     parallelWorkerCap = max(1, parallelWorkerCap / 2)
+                 } else if parallelConsecutiveFailures >= 8 {
+                     parallelWorkerCap = 0
+                     let need = !fallbackPrefetchStarted && prefetchDone == nil
+                     if need { fallbackPrefetchStarted = true }
+-                    return (false, parallelConsecutiveFailures, need)
+-                }
+-                return (false, parallelConsecutiveFailures, false)
++                    return (false, parallelConsecutiveFailures, need, false)
++                }
++                return (false, parallelConsecutiveFailures, false, false)
++            }
++            if retryOriginal {
++                continue
+             }
+             if startFallback {
+                 startPrefetchThread()

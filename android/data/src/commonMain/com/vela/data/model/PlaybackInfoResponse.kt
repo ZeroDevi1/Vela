@@ -94,7 +94,9 @@ data class MediaSource(
     @SerialName("DefaultAudioStreamIndex")
     val defaultAudioStreamIndex: Int? = null,
     @SerialName("DefaultSubtitleStreamIndex")
-    val defaultSubtitleStreamIndex: Int? = null
+    val defaultSubtitleStreamIndex: Int? = null,
+    @SerialName("Protocol")
+    val protocol: String? = null
 )
 
 const val STRM_PLAYBACK_USER_AGENT =
@@ -105,7 +107,7 @@ fun MediaSource.strmOriginalPlaybackUrl(): String? {
         candidate.startsWith("http://", ignoreCase = true) ||
             candidate.startsWith("https://", ignoreCase = true)
     } ?: return null
-    if (!isStrmSource()) return null
+    if (!isStrmSource() && !protocol.equals("Http", ignoreCase = true)) return null
     return rawPath
 }
 

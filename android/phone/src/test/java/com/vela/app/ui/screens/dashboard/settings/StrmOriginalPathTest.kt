@@ -86,6 +86,21 @@ class StrmOriginalPathTest {
     }
 
     @Test
+    fun embyResolvedHttpProtocolStrmIsUsed() {
+        val source = MediaSource(
+            container = "mp4",
+            name = "S01E01",
+            path = "http://ugos.zerodevi1.xyz:12333/115/url/video.mp4?pickcode=abc&userid=1",
+            isRemote = true,
+            protocol = "Http"
+        )
+        assertEquals(
+            "http://ugos.zerodevi1.xyz:12333/115/url/video.mp4?pickcode=abc&userid=1",
+            source.strmOriginalPlaybackUrl()
+        )
+    }
+
+    @Test
     fun localFileKeepsHardwareDecodingPreference() {
         val source = MediaSource(
             container = "mkv",
