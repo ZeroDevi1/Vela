@@ -117,12 +117,7 @@ internal fun ServerLinesSection(
                 Switch(
                     checked = server?.autoRouteEnabled != false,
                     onCheckedChange = onSetAutoRoute,
-                    enabled = !isBusy && server != null && lines.size > 1,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = Color(0xFF4FD06B),
-                        checkedBorderColor = Color(0xFF4FD06B)
-                    )
+                    enabled = !isBusy && server != null && lines.size > 1
                 )
             }
 
@@ -173,7 +168,7 @@ internal fun ServerLinesSection(
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
                             strokeWidth = 2.dp,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.primary
                         )
                     } else {
                         Icon(
@@ -226,6 +221,8 @@ private fun ServerLineRow(
         )
     }
 
+    val scheme = MaterialTheme.colorScheme
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -236,7 +233,7 @@ private fun ServerLineRow(
         Icon(
             imageVector = if (isActive) Icons.Rounded.CheckCircle else Icons.Rounded.Router,
             contentDescription = null,
-            tint = if (isActive) Color(0xFF4FD06B) else Color.White.copy(alpha = 0.7f),
+            tint = if (isActive) scheme.primary else scheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
@@ -244,7 +241,7 @@ private fun ServerLineRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = displayName,
-                    color = Color.White,
+                    color = scheme.onSurface,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -252,14 +249,14 @@ private fun ServerLineRow(
                 if (isActive) {
                     Text(
                         text = " · ${stringResource(R.string.settings_server_line_current)}",
-                        color = Color(0xFF4FD06B),
+                        color = scheme.primary,
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
             }
             Text(
                 text = line.url,
-                color = Color.White.copy(alpha = 0.65f),
+                color = scheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -270,7 +267,7 @@ private fun ServerLineRow(
                 Icon(
                     imageVector = Icons.Rounded.Delete,
                     contentDescription = stringResource(R.string.settings_server_line_remove),
-                    tint = Color(0xFFFF6B6B)
+                    tint = scheme.error
                 )
             }
         }
@@ -443,7 +440,7 @@ internal fun ServerLineSwitchMenu(
                         Icon(
                             imageVector = Icons.Rounded.Check,
                             contentDescription = null,
-                            tint = Color(0xFF4FD06B)
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 },

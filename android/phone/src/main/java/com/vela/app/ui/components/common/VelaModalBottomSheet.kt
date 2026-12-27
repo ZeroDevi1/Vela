@@ -35,20 +35,37 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 
 /**
- * 为独立 Dialog / ModalBottomSheet 窗口关闭系统导航栏对比度蒙层（小白条底条），
- * 并在指定 [lightNavigationBars] 时同步手势条前景图标明暗，使其与弹窗底色一致。
+ * 为独立 Dialog / ModalBottomSheet 窗口配置边到边沉浸（透明系统栏、关闭对比度蒙层），
+ * 并在指定 [lightNavigationBars] / [lightStatusBars] 时同步状态栏与手势条前景图标明暗；
+ * 全屏表单页弹窗可传入 [clearDim] = true 清除默认窗口暗色遮罩。
  */
 @Composable
-fun ApplyDialogEdgeToEdgeWindow(lightNavigationBars: Boolean? = null) {
+fun ApplyDialogEdgeToEdgeWindow(
+    lightNavigationBars: Boolean? = null,
+    lightStatusBars: Boolean? = null,
+    clearDim: Boolean = false
+) {
     val view = LocalView.current
     SideEffect {
         val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (clearDim) {
+            window.setDimAmount(0f)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
         }
+        val controller = WindowCompat.getInsetsController(window, view)
         if (lightNavigationBars != null) {
-            WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars =
-                lightNavigationBars
+            controller.isAppearanceLightNavigationBars = lightNavigationBars
+        }
+        if (lightStatusBars != null) {
+            controller.isAppearanceLightStatusBars = lightStatusBars
         }
     }
 }

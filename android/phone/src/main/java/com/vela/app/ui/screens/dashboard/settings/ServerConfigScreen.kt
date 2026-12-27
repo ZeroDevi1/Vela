@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.window.Dialog
@@ -45,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
 import com.vela.app.ui.components.common.amoledAuthFieldColors
 import com.vela.app.ui.components.privacy.PrivateServerSession
 import com.vela.app.ui.components.privacy.rememberDeviceCredentialConfirmation
@@ -111,10 +114,17 @@ internal fun ServerConfigScreen(
         properties = DialogProperties(
             dismissOnBackPress = !isBusy,
             dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
         )
     ) {
         val scheme = MaterialTheme.colorScheme
+        val isLightSurface = scheme.background.luminance() > 0.5f
+        ApplyDialogEdgeToEdgeWindow(
+            lightNavigationBars = isLightSurface,
+            lightStatusBars = isLightSurface,
+            clearDim = true
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -173,6 +183,7 @@ internal fun ServerConfigScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 8.dp)
                     .padding(bottom = 32.dp)
             ) {
