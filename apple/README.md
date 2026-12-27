@@ -110,9 +110,9 @@ cd Packages/VelaKit && swift test
 
 ### GitHub Actions 构建产物
 
-[Build Apple Apps](.github/workflows/build.yml) 在每次 push 时构建，也可从 Actions 页面手动运行。使用 GitHub 的 [`xcode-27` runner](https://github.blog/changelog/2026-10-15-xcode-27-runner-image-generally-available/) 和 Xcode 27.0，复用 `scripts/fetch-ksplayer.sh` 准备并缓存播放器依赖。
+[Apple Build Apps](../.github/workflows/apple-build.yml) 支持从 Actions 页面手动触发构建，正式发版由 `apple-v*` 标签在 [Apple Release](../.github/workflows/apple-release.yml) 触发。两套工作流均运行在 GitHub `ubuntu-24.04-arm` runner 上，通过 [`owngoal-dev/xcodebuild-linux-action-arm64`](https://github.com/owngoal-dev/xcodebuild-linux-action-arm64)（iDroid + Xcode 27.3）编译，并结合 `scripts/fetch-ksplayer.sh`、`scripts/ci-package-linux.sh` 与 `actions/package`（`rcodesign` ad-hoc 签名与 UDIF DMG 打包）生成最终产物。
 
-构建完成后，打开仓库 **Actions → Build Apple Apps → 对应运行 → Artifacts** 下载，保留 14 天：
+构建完成后，打开仓库 **Actions → Apple Build Apps → 对应运行 → Artifacts** 下载，保留 14 天：
 
 | 产物 | 支持平台 | 签名与安装 |
 |---|---|---|
