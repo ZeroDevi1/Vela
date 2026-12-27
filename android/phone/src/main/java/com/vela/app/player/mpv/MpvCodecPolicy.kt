@@ -83,6 +83,12 @@ internal object MpvCodecPolicy {
         return resolved.ifBlank { DEFAULT_HARDWARE_CODECS }
     }
 
+    /** 设备是否具备硬件杜比视界解码器（`video/dolby-vision`），用于方案 B 自动路由到 ExoPlayer。 */
+    fun hasHardwareDolbyVisionDecoder(supportedHardwareMimes: Set<String>? = null): Boolean {
+        val mimes = supportedHardwareMimes ?: deviceHardwareVideoMimes
+        return MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION.lowercase() in mimes
+    }
+
     /**
      * 前置识别移动端硬解不支持或极易花屏/卡死的非标准编码格式，直接走原生软解避免硬解探测失败抖动。
      */

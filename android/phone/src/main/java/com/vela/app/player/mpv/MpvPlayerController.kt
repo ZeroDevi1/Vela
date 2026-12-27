@@ -176,8 +176,18 @@ class MpvPlayerController(
      * VR 转平面期间临时改用 gpu-next：vo=gpu 不支持动态参数，每次视角变化都要写新着色器并整段重编译，
      * 拖动时约 30 次/秒，渲染线程编译导致掉帧，松手后还有缓存写盘的卡顿。关闭转平面后恢复用户设置的 vo。
      */
+    @Volatile
     private var vrForcedGpuNext = false
+    /** 杜比视界片源临时切至 gpu-next（libplacebo 才支持 Profile 5 IPTPQc2 重塑与 RPU 映射），非 DV 片源恢复用户设置。 */
+    @Volatile
+    private var dolbyForcedGpuNext = false
+    /** 运行时经 mpv 属性探测到的杜比视界状态（用于服务端未提供完整 MediaStreams 的 STRM/直链兜底）。 */
+    @Volatile
+    private var runtimeDolbyVision = false
+    @Volatile
+    private var runtimeDolbyVisionCopyRequired = false
     /** Surface 已挂上；未挂时只记下要用的 vo，由 [attachSurface] 生效，避免 mpv 在无窗口时建 vo。 */
+    @Volatile
     private var surfaceAttached = false
     /** 当前挂载的 Surface，用于向系统声明视频帧率；见 [applySurfaceFrameRate]。 */
     @Volatile
@@ -203,9 +213,13 @@ class MpvPlayerController(
         }
     }
 
-    /** 当前应使用的 vo：转平面期间为 gpu-next，否则为用户设置。 */
+    /** 当前应使用的 vo：VR 转平面或杜比视界期间为 gpu-next，否则为用户设置。 */
     private val effectiveVideoOutput: String
-        get() = if (vrForcedGpuNext) PlayerPreferences.MPV_VIDEO_OUTPUT_GPU_NEXT else videoOutput
+        get() = if (vrForcedGpuNext || dolbyForcedGpuNext) {
+            PlayerPreferences.MPV_VIDEO_OUTPUT_GPU_NEXT
+        } else {
+            videoOutput
+        }
     private var lastVrShaderSource: String? = null
     private var lastVrShaderOpts: String? = null
     private var lastVrDynamicDispatchMs = 0L
@@ -325,6 +339,8 @@ class MpvPlayerController(
         runtimeFastRender = false
         runtimeSkipColorCopy = false
         runtimeSoftwareFallback = false
+        runtimeDolbyVision = false
+        runtimeDolbyVisionCopyRequired = false
         highThroughputSource = MpvRenderLoad.isHighThroughputSource(colorPolicyStreams)
         applyCachePolicy(asOptions = false, initialLoad = true)
         pendingSubtitleUrls = subtitleUrls
@@ -332,6 +348,7 @@ class MpvPlayerController(
         pendingSubtitleTrackId = subtitleTrackId?.takeUnless { it == "no" }
         lastDolbyRuntimePath = null
         clearVrFlattenShader(keepVo = keepVrGpuNext)
+        updateDolbyVideoOutput()
         resetBrokenPtsRepair()
         MPVLib.setPropertyBoolean("pause", true)
         listener.onBuffering()
@@ -540,9 +557,36 @@ class MpvPlayerController(
     fun applyStreamColorPolicy(mediaStreams: List<MediaStream>?) {
         if (released) return
         colorPolicyStreams = mediaStreams
+        updateDolbyVideoOutput()
         applyColorHwdec()
         applyDolbyDecodeOptions(asOptions = false)
         applyRenderLoad(mediaStreams)
+    }
+
+    private fun requiresDolbyCopyPath(): Boolean {
+        return runtimeDolbyVisionCopyRequired ||
+            DolbyVisionMpv.needsDolbyVisionCopyPath(colorPolicyStreams)
+    }
+
+    private fun updateDolbyVideoOutput() {
+        if (released) return
+        val needsGpuNext = runtimeDolbyVision ||
+            runtimeDolbyVisionCopyRequired ||
+            DolbyVisionMpv.isDolbyVisionStream(colorPolicyStreams)
+        if (needsGpuNext) {
+            if (!dolbyForcedGpuNext && videoOutput != PlayerPreferences.MPV_VIDEO_OUTPUT_GPU_NEXT) {
+                dolbyForcedGpuNext = true
+                if (surfaceAttached) {
+                    setMpv("vo", PlayerPreferences.MPV_VIDEO_OUTPUT_GPU_NEXT)
+                }
+                Log.i(DOLBY_LOG_TAG, "forced vo=gpu-next for Dolby Vision playback")
+            }
+        } else if (dolbyForcedGpuNext) {
+            dolbyForcedGpuNext = false
+            if (surfaceAttached && !vrForcedGpuNext) {
+                setMpv("vo", videoOutput)
+            }
+        }
     }
 
     /** 按片源像素量、帧率与设备档位切换缩放/去色带/插帧/FBO，高吞吐或低端设备起播即直出。 */
@@ -635,13 +679,19 @@ class MpvPlayerController(
     }
 
     private fun applyColorHwdec() {
+        val dolbyCopyRequired = requiresDolbyCopyPath()
         val resolved = synchronized(brokenPtsDetector) {
-            val allowCopy = !runtimeSkipColorCopy &&
-                !thermalThrottled &&
-                MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams)
+            val allowCopy = dolbyCopyRequired || (
+                !runtimeSkipColorCopy &&
+                    !thermalThrottled &&
+                    MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams)
+                )
             val mode = when {
                 softwarePtsRepair || runtimeSoftwareFallback || MpvCodecPolicy.requiresNativeSoftwareDecode(colorPolicyStreams) -> {
                     PlayerPreferences.MPV_HARDWARE_DECODING_NONE
+                }
+                dolbyCopyRequired && requestedHwdec != PlayerPreferences.MPV_HARDWARE_DECODING_NONE -> {
+                    PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY
                 }
                 !allowCopy -> {
                     if (requestedHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY) {
@@ -660,6 +710,7 @@ class MpvPlayerController(
         Log.i(
             COLOR_LOG_TAG,
             "hwdec=$resolved requested=$requestedHwdec tier=$deviceTier streams=${colorPolicyStreams?.size ?: 0} " +
+                "dolbyCopy=$dolbyCopyRequired " +
                 "colorCopy=${!runtimeSkipColorCopy && MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams) && HevcHwdecColor.needsCopyColorPath(colorPolicyStreams)}"
         )
     }
@@ -805,7 +856,7 @@ class MpvPlayerController(
             MPVLib.setPropertyString("glsl-shader-opts", "")
             if (!keepVo && vrForcedGpuNext) {
                 vrForcedGpuNext = false
-                if (surfaceAttached) setMpv("vo", videoOutput)
+                if (surfaceAttached) setMpv("vo", effectiveVideoOutput)
             }
             setMpv(
                 "fbo-format",
@@ -823,7 +874,7 @@ class MpvPlayerController(
     }
 
     private fun isGpuNextOutput(): Boolean {
-        if (vrForcedGpuNext) return true
+        if (vrForcedGpuNext || dolbyForcedGpuNext) return true
         val vo = MPVLib.getPropertyString("current-vo")?.takeIf { it.isNotBlank() } ?: videoOutput
         return vo == PlayerPreferences.MPV_VIDEO_OUTPUT_GPU_NEXT
     }
@@ -888,8 +939,14 @@ class MpvPlayerController(
         applySurfaceFrameRate()
         applyRenderQuality()
         if (retunePerformance) {
-            // 倍速 >= 1.5x 时若仍在走 mediacodec-copy（CPU 回读每帧），主动切零拷贝避免内存带宽瓶颈与严重发热。
-            if (value >= 1.5 && !runtimeSkipColorCopy && effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY) {
+            // 倍速 >= 1.5x 时若仍在走 mediacodec-copy（CPU 回读每帧），主动切零拷贝避免内存带宽瓶颈与严重发热；
+            // 但杜比视界 Profile 5 依赖 copy 保留 IPTPQc2/RPU，切零拷贝会导致画面绿紫，因此豁免。
+            if (
+                value >= 1.5 &&
+                !runtimeSkipColorCopy &&
+                !requiresDolbyCopyPath() &&
+                effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY
+            ) {
                 runtimeSkipColorCopy = true
                 applyColorHwdec()
                 applyDolbyDecodeOptions(asOptions = false)
@@ -1147,6 +1204,10 @@ class MpvPlayerController(
                 Log.w(PERFORMANCE_LOG_TAG, "health guard: degraded render to fast scaler")
             }
             MpvPlaybackHealthGuard.Action.SwitchCopyToZeroCopy -> {
+                if (requiresDolbyCopyPath()) {
+                    Log.w(PERFORMANCE_LOG_TAG, "health guard: kept mediacodec-copy to preserve Dolby Vision color")
+                    return
+                }
                 runtimeSkipColorCopy = true
                 applyColorHwdec()
                 applyDolbyDecodeOptions(asOptions = false)
@@ -1530,12 +1591,30 @@ class MpvPlayerController(
 
     private fun applyDolbyRuntimeOptions(force: Boolean = false) {
         if (released) return
-        val isDolbyVision = DolbyVisionMpv.isDolbyVisionTrack(
-            codec = MPVLib.getPropertyString("video-codec"),
-            format = MPVLib.getPropertyString("video-format"),
-            doviFlag = MPVLib.getPropertyString("video-params/dolbyvision")
-                ?: MPVLib.getPropertyString("metadata/dovi.profile")
+        val codec = MPVLib.getPropertyString("video-codec")
+        val format = MPVLib.getPropertyString("video-format")
+        val colorMatrix = MPVLib.getPropertyString("video-params/colormatrix")
+        val detectedRuntimeDv = DolbyVisionMpv.isDolbyVisionTrack(
+            codec = codec,
+            format = format,
+            doviFlag = null,
+            colorMatrix = colorMatrix
         )
+        val detectedRuntimeCopy = DolbyVisionMpv.isDolbyVisionColorMatrix(colorMatrix)
+        var policyChanged = false
+        if (detectedRuntimeDv && !runtimeDolbyVision) {
+            runtimeDolbyVision = true
+            policyChanged = true
+        }
+        if (detectedRuntimeCopy && !runtimeDolbyVisionCopyRequired) {
+            runtimeDolbyVisionCopyRequired = true
+            policyChanged = true
+        }
+        if (policyChanged) {
+            updateDolbyVideoOutput()
+            applyColorHwdec()
+        }
+        val isDolbyVision = detectedRuntimeDv || DolbyVisionMpv.isDolbyVisionStream(colorPolicyStreams)
         val options = DolbyVisionMpv.runtimeOptions(
             isDolbyVisionContent = isDolbyVision,
             brightnessEnhancement = playerPreferences.isDolbyBrightnessEnhancementEnabled(),

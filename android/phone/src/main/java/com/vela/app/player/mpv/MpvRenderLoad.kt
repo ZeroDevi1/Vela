@@ -250,8 +250,9 @@ internal object MpvRenderLoad {
     }
 
     private fun isHdrSource(mediaStreams: List<MediaStream>?): Boolean {
+        if (DolbyVisionMpv.isDolbyVisionStream(mediaStreams)) return true
         val video = videoStream(mediaStreams) ?: return false
         val range = "${video.videoRange} ${video.videoRangeType} ${video.colorTransfer}".lowercase()
-        return listOf("hdr", "dovi", "hlg", "pq", "2084", "arib-std-b67").any { it in range }
+        return listOf("hdr", "dovi", "dolby", "hlg", "pq", "2084", "arib-std-b67").any { it in range }
     }
 }

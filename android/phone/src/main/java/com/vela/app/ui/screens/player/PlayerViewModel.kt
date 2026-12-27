@@ -32,12 +32,15 @@ import com.vela.app.playback.ActivePlayback
 import com.vela.data.model.MediaVersionPreference
 import com.vela.data.model.preferredVersion
 import com.vela.shared.preferences.Preferences
+import com.vela.app.player.mpv.DolbyVisionMpv
 import com.vela.app.player.mpv.MPVPlayer
+import com.vela.app.player.mpv.MpvCodecPolicy
 import com.vela.app.player.mpv.MpvDeviceTier
 import com.vela.app.player.mpv.MpvRenderLoad
 import com.vela.app.player.mpv.MpvPlayerController
 import com.vela.app.player.mpv.MpvThermalMonitor
 import com.vela.app.player.mpv.MpvWarmPool
+import com.vela.player.video.HdrCapabilityManager
 import com.vela.app.player.vr.VrFlattenFilter
 import com.vela.app.player.vr.VrLayout
 import com.vela.app.player.vr.VrLayoutParser
@@ -659,6 +662,65 @@ class PlayerViewModel @Inject constructor(
                         primaryMediaSource?.supportsDirectStream == true -> PlayMethod.DIRECT_STREAM
                         else -> PlayMethod.TRANSCODE
                     }
+                    // 方案 B：设备具备原生杜比视界屏幕与硬件解码器，且无需 MPV 专属能力时，自动路由 ExoPlayer 零拷贝硬解；
+                    // 若用户主动切回 MPV 或 ExoPlayer 触发回退（forcedPlayerEngine != null），仍由方案 A 在 MPV 内兜底。
+                    if (
+                        forcedPlayerEngine == null &&
+                        activePlayerEngine == PlayerPreferences.PLAYER_ENGINE_MPV &&
+                        sessionPlayMethod != PlayMethod.TRANSCODE &&
+                        DolbyVisionMpv.isDolbyVisionStream(apiMediaStreams)
+                    ) {
+                        val candidateAudioIndex = resolvedPreferredAudioStreamIndex ?: defaultAudioStreamIndex
+                        val candidateAudioStream = apiMediaStreams?.firstOrNull { stream ->
+                            stream.type.equals("Audio", ignoreCase = true) && stream.index == candidateAudioIndex
+                        } ?: apiMediaStreams?.firstOrNull { it.type.equals("Audio", ignoreCase = true) }
+                        val candidateSubtitleIndex = MPVPlayer.resolvedSubtitleStreamIndex(
+                            preferredIndex = activePreferredSubtitleStreamIndex,
+                            mediaSourceDefaultIndex = defaultSubtitleStreamIndex,
+                            mediaStreams = apiMediaStreams
+                        )?.takeIf { it >= 0 }
+                        val candidateSubtitleStream = candidateSubtitleIndex?.let { subIdx ->
+                            apiMediaStreams?.firstOrNull { stream ->
+                                stream.type.equals("Subtitle", ignoreCase = true) && stream.index == subIdx
+                            }
+                        }
+                        val candidateVideoStream = apiMediaStreams?.firstOrNull {
+                            it.type.equals("Video", ignoreCase = true)
+                        }
+                        val candidateVrLayout = VrLayoutParser.parse(
+                            mediaSourcePath = primaryMediaSource?.path,
+                            itemPath = itemDetails?.path,
+                            itemName = itemDetails?.name,
+                            mediaSourceName = primaryMediaSource?.name,
+                            tags = itemDetails?.tags,
+                            video3DFormat = itemDetails?.video3DFormat,
+                            videoWidth = candidateVideoStream?.width,
+                            videoHeight = candidateVideoStream?.height
+                        ) ?: vrLayoutFromParts(mediaId)
+                        val candidateOpticalDisc = isOpticalDiscPlayback(itemDetails, primaryMediaSource, null)
+                        if (
+                            DolbyVisionMpv.shouldAutoPreferExoPlayer(
+                                forcedPlayerEngine = forcedPlayerEngine,
+                                currentEngine = activePlayerEngine,
+                                deviceSupportsDolbyVision = HdrCapabilityManager.getDeviceHdrSupport(context) ==
+                                    HdrCapabilityManager.HdrSupport.DOLBY_VISION,
+                                hasHardwareDolbyVisionDecoder = MpvCodecPolicy.hasHardwareDolbyVisionDecoder(),
+                                mediaStreams = apiMediaStreams,
+                                container = primaryMediaSource?.container,
+                                selectedAudioStream = candidateAudioStream,
+                                selectedSubtitleStream = candidateSubtitleStream,
+                                isTranscode = false,
+                                isOpticalDisc = candidateOpticalDisc,
+                                isVr = candidateVrLayout != null
+                            )
+                        ) {
+                            activePlayerEngine = PlayerPreferences.PLAYER_ENGINE_EXO
+                            Log.i(
+                                TAG,
+                                "Auto-routing Dolby Vision playback to ExoPlayer (device supports DV hardware decoding)"
+                            )
+                        }
+                    }
                     val playbackRequestResult = mediaRepository.getPlaybackRequest(
                         itemId = mediaId,
                         maxStreamingBitrate = maxStreamingBitrate,
@@ -809,13 +871,14 @@ class PlayerViewModel @Inject constructor(
                     )
                     mpvPlayer = createMpvPlayer(context).also { player ->
                         ActivePlayback.setActive(true)
+                        // 先注入片源流元数据再设置 hwdec，避免首次 applyColorHwdec 误判 streams=0 并及时生效 gpu-next。
+                        player.applyStreamColorPolicy(decodePolicyStreams)
                         val strmHardwareDecoding = MPVPlayer.hardwareDecodingFor(
                             mediaSource = primaryMediaSource,
                             userPreference = playerPreferences.getMpvHardwareDecoding(),
                             mediaStreams = decodePolicyStreams
                         )
                         player.setHardwareDecoding(strmHardwareDecoding)
-                        player.applyStreamColorPolicy(decodePolicyStreams)
                         Log.i(
                             "JellyCine-Sub",
                             "mpv subtitle plan index=$selectedSubtitleStreamIndex " +

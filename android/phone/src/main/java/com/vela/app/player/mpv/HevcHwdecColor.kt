@@ -21,6 +21,10 @@ internal object HevcHwdecColor {
         if (userPreference == PlayerPreferences.MPV_HARDWARE_DECODING_NONE) {
             return userPreference
         }
+        // 杜比视界 Profile 5（IPTPQc2）在零拷贝 SurfaceTexture 上会按 YCbCr 采样变绿紫，必须走 copy 保留 RPU 给 libplacebo。
+        if (DolbyVisionMpv.needsDolbyVisionCopyPath(mediaStreams)) {
+            return PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY
+        }
         if (needsCopyColorPath(mediaStreams)) {
             return PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY
         }
@@ -137,9 +141,9 @@ internal object HevcHwdecColor {
         ) {
             return true
         }
-        if (rangeType.contains("dovi") || range.contains("dovi")) return true
+        if (DolbyVisionMpv.isDolbyVisionStream(listOf(video))) return true
         if (rangeType.contains("hdr") || range == "hdr") return true
-        return video.dvProfile != null || video.rpuPresentFlag == 1
+        return false
     }
 
     private fun containsBt2020(value: String?): Boolean {

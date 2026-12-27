@@ -342,8 +342,6 @@ object MPVPlayer {
         val transfer = stream.colorTransfer?.lowercase().orEmpty()
         val range = stream.videoRange?.lowercase().orEmpty()
         val rangeType = stream.videoRangeType?.lowercase().orEmpty()
-        val codec = stream.codec?.lowercase().orEmpty()
-        val codecTag = stream.codecTag?.lowercase().orEmpty()
         if (
             transfer.contains("2084") ||
             transfer.contains("smpte2084") ||
@@ -353,17 +351,9 @@ object MPVPlayer {
         ) {
             return true
         }
-        if (rangeType.contains("dovi") || range.contains("dovi")) return true
+        if (DolbyVisionMpv.isDolbyVisionStream(listOf(stream))) return true
         if (rangeType.contains("hdr") || range == "hdr") return true
-        if (
-            codec.contains("dvhe") ||
-            codec.contains("dvh1") ||
-            codecTag.contains("dvhe") ||
-            codecTag.contains("dvh1")
-        ) {
-            return true
-        }
-        return stream.dvProfile != null || stream.rpuPresentFlag == 1
+        return false
     }
 
     private fun streams(mediaStreams: List<MediaStream>?, type: String): List<MediaStream> {
