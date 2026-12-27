@@ -1,15 +1,47 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Vela.Core;
 
-/// <summary>下载画质。原画下载服务器上的原文件；其余由服务器按码率上限转码为 HLS 后下载。</summary>
-[JsonConverter(typeof(JsonStringEnumConverter<DownloadQuality>))]
-public enum DownloadQuality
+/// <summary>
+/// 下载画质。原画下载服务器上的原文件；其余由服务器按分辨率与码率上限转码为 HLS 后下载。
+/// 完整覆盖 <see cref="TranscodeProfile.Presets"/> 全部档位，同时向后兼容历史记录中的 <c>original / high / medium / low</c>。
+/// </summary>
+[JsonConverter(typeof(DownloadQualityJsonConverter))]
+public readonly record struct DownloadQuality
 {
-    [JsonStringEnumMemberName("original")] Original,
-    [JsonStringEnumMemberName("high")] High,
-    [JsonStringEnumMemberName("medium")] Medium,
-    [JsonStringEnumMemberName("low")] Low
+    private readonly TranscodeProfile? _profile;
+
+    public TranscodeProfile Profile => _profile ?? TranscodeProfile.Original;
+
+    public DownloadQuality(TranscodeProfile profile) => _profile = profile;
+
+    public static DownloadQuality Original { get; } = new(TranscodeProfile.Original);
+    public static DownloadQuality High { get; } = new(TranscodeProfile.P1080_8M);
+    public static DownloadQuality Medium { get; } = new(TranscodeProfile.P720_4M);
+    public static DownloadQuality Low { get; } = new(TranscodeProfile.P480_1_5M);
+
+    public static IReadOnlyList<DownloadQuality> All { get; } =
+        [.. TranscodeProfile.Presets.Select(profile => new DownloadQuality(profile))];
+
+    public static DownloadQuality FromProfile(TranscodeProfile profile) => new(profile);
+
+    public static DownloadQuality Parse(string? raw) => new(TranscodeProfile.Resolve(raw));
+
+    public bool Equals(DownloadQuality other) => string.Equals(Profile.Id, other.Profile.Id, StringComparison.OrdinalIgnoreCase);
+
+    public override int GetHashCode() => StringComparer.OrdinalIgnoreCase.GetHashCode(Profile.Id);
+
+    public override string ToString() => Profile.Id;
+}
+
+internal sealed class DownloadQualityJsonConverter : JsonConverter<DownloadQuality>
+{
+    public override DownloadQuality Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        DownloadQuality.Parse(reader.GetString());
+
+    public override void Write(Utf8JsonWriter writer, DownloadQuality value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.StorageValue());
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<DownloadState>))]
@@ -25,27 +57,23 @@ public enum DownloadState
 
 public static class DownloadQualityExtensions
 {
-    /// <summary>存储与下载 id 中使用的小写名称。</summary>
-    public static string StorageValue(this DownloadQuality quality) => quality.ToString().ToLowerInvariant();
+    /// <summary>存储与下载 id 中使用的稳定标识（历史 4 档沿用 <c>original / high / medium / low</c>）。</summary>
+    public static string StorageValue(this DownloadQuality quality) => quality.Profile.Id;
 
-    public static string Title(this DownloadQuality quality) => quality switch
-    {
-        DownloadQuality.Original => "原画",
-        DownloadQuality.High => "1080p（8 Mbps）",
-        DownloadQuality.Medium => "720p（4 Mbps）",
-        DownloadQuality.Low => "480p（1.5 Mbps）",
-        _ => throw new ArgumentOutOfRangeException(nameof(quality))
-    };
+    public static string Title(this DownloadQuality quality) => quality.Profile.Label;
+
+    public static string ResolutionLabel(this DownloadQuality quality) => quality.Profile.ResolutionLabel;
+
+    public static string BitrateLabel(this DownloadQuality quality) => quality.Profile.BitrateLabel;
 
     /// <summary>转码码率上限（bit/s）；原画为 null。</summary>
-    public static int? MaxBitrate(this DownloadQuality quality) => quality switch
-    {
-        DownloadQuality.Original => null,
-        DownloadQuality.High => 8_000_000,
-        DownloadQuality.Medium => 4_000_000,
-        DownloadQuality.Low => 1_500_000,
-        _ => throw new ArgumentOutOfRangeException(nameof(quality))
-    };
+    public static int? MaxBitrate(this DownloadQuality quality) => quality.Profile.MaxBitrate;
+
+    /// <summary>转码视频高度上限（像素）；原画为 null。</summary>
+    public static int? MaxHeight(this DownloadQuality quality) => quality.Profile.MaxHeight;
+
+    /// <summary>转码视频宽度上限（像素）；原画为 null。</summary>
+    public static int? MaxWidth(this DownloadQuality quality) => quality.Profile.MaxWidth;
 }
 
 /// <summary>一条下载记录。媒体文件放在应用数据目录下，记录只保存相对路径，避免目录迁移后失效。</summary>

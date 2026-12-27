@@ -175,13 +175,23 @@ public struct PlaybackResolver: Sendable {
         caps.supportsDolbyVision = false
         caps.supportsAV1 = false
         if let limit = quality.maxBitrate { caps.maxStreamingBitrate = limit }
+        if let maxWidth = quality.maxWidth {
+            caps.maxVideoWidth = caps.maxVideoWidth.map { min($0, maxWidth) } ?? maxWidth
+        }
+        if let maxHeight = quality.maxHeight {
+            caps.maxVideoHeight = caps.maxVideoHeight.map { min($0, maxHeight) } ?? maxHeight
+        }
         let info = try await client.playbackInfo(itemID: item.id, audioStreamIndex: audioStreamIndex, capabilities: caps)
         guard let source = info.mediaSources.first else { throw PlaybackResolveError.noMediaSource }
         let container = source.container?.split(separator: ",").first.map(String.init) ?? "mkv"
 
         let withinLimit = quality.maxBitrate.map { (source.bitrate ?? .max) <= $0 } ?? true
+        let withinResolution = quality.maxHeight.map { limitHeight in
+            guard let sourceHeight = source.videoStream?.height, sourceHeight > 0 else { return true }
+            return sourceHeight <= limitHeight
+        } ?? true
         // 原盘的原文件是 ISO / 文件夹，离线播放不了，总是下载服务器转封装的 HLS。
-        if !source.isDiscImage, quality == .original || (source.supportsDirectPlay && withinLimit) {
+        if !source.isDiscImage, quality == .original || (source.supportsDirectPlay && withinLimit && withinResolution) {
             let url = try client.directStreamURL(itemID: item.id, mediaSourceID: source.id, playSessionID: info.playSessionID, container: container)
             return DownloadSource(url: url, isHLS: false, fileExtension: container, playSessionID: nil)
         }

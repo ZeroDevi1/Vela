@@ -116,6 +116,18 @@ struct PlayerSettingsView: View {
                 Toggle("自动跳过片头", isOn: $prefs.autoSkipIntro)
                 Toggle("自动播放下一集", isOn: $prefs.autoPlayNext)
             }
+
+            Section {
+                Picker("默认串流画质", selection: $prefs.streamingQualityID) {
+                    ForEach(TranscodeProfile.presets) { profile in
+                        Text(profile.label).tag(profile.id)
+                    }
+                }
+            } header: {
+                Text("转码")
+            } footer: {
+                Text("选择低于片源码率或分辨率的档位时由服务器转码播放；原画不限制码率与分辨率。")
+            }
         }
         .formStyle(.grouped)
         .navigationTitle("播放设置")
@@ -185,6 +197,17 @@ struct AudioSettingsView: View {
             Section("多声道") {
                 Toggle("杜比全景声", isOn: $prefs.enableAtmos)
                 Toggle("原生多声道音频", isOn: $prefs.nativeAudio)
+            }
+            Section {
+                Picker("音频转码模式", selection: $prefs.audioTranscodeMode) {
+                    ForEach(AudioTranscodeMode.allCases) { mode in
+                        Text("\(mode.title)（\(mode.channelBadge)）").tag(mode)
+                    }
+                }
+            } header: {
+                Text("转码")
+            } footer: {
+                Text(prefs.audioTranscodeMode.summary)
             }
         }
         .formStyle(.grouped)

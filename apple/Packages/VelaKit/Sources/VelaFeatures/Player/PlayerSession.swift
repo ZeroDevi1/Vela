@@ -97,8 +97,12 @@ final class PlayerSession {
     static let sleepTimerPresets = [15, 30, 45, 60, 90]
     /// 「服务器转码为 4K」：本机解码器打不开超高分辨率片源时，让服务器缩小到该宽度重新编码；只对当前条目生效。
     @ObservationIgnored private var maxVideoWidthOverride: (itemID: String, width: Int)?
-    /// 「串流画质」选择的码率上限（bit/s）；nil 为原画（不限制）。对本次播放的后续剧集也生效。
-    private(set) var maxBitrateOverride: Int?
+    /// 当前「串流画质」档位（默认取自设置，切换后同步保存并作用于后续剧集）。
+    private(set) var selectedQuality: TranscodeProfile = .original
+    /// 「串流画质」选择的码率上限（bit/s）；原画为 nil。
+    var maxBitrateOverride: Int? { selectedQuality.maxBitrate }
+    /// 当前「音频转码模式」（默认取自设置，切换后同步保存并重新选流）。
+    private(set) var audioTranscodeMode: AudioTranscodeMode = .auto
     /// 弱网下检测到持续卡顿或带宽远低于片源码率时给出的建议降档画质；用户忽略后本条目不再重复弹出。
     private(set) var weakNetworkQualitySuggestion: QualityOption?
     @ObservationIgnored private var weakNetworkSuggestionDismissed = false
@@ -152,6 +156,8 @@ final class PlayerSession {
         self.app = app
         app.claimVideoPlayback(self)
         let preferences = app.playerPreferences
+        selectedQuality = preferences.streamingQuality
+        audioTranscodeMode = preferences.audioTranscodeMode
         controller.preferences = preferences
         controller.onPlayNext = { [weak self] in self?.playNextEpisode() }
         controller.onPlayPrevious = { [weak self] in self?.playPreviousEpisode() }
@@ -1056,35 +1062,92 @@ final class PlayerSession {
         return override.itemID == item.id
     }
 
-    /// 发给服务器的能力声明：在设置之上叠加当前条目的分辨率上限。
+    /// 发给服务器的能力声明：在设置之上叠加当前条目的分辨率、串流画质与音频转码模式上限。
     private func capabilities(for item: MediaItem) -> PlaybackCapabilities {
         var caps = app?.effectivePlaybackCapabilities ?? PlaybackCapabilityProbe.current()
-        if let override = maxVideoWidthOverride, override.itemID == item.id { caps.maxVideoWidth = override.width }
-        if let maxBitrateOverride { caps.maxStreamingBitrate = min(caps.maxStreamingBitrate, maxBitrateOverride) }
+        caps.audioTranscodeMode = audioTranscodeMode
+        switch audioTranscodeMode {
+        case .auto:
+            break
+        case .stereo:
+            caps.maxAudioChannels = 2
+            caps.supportsEAC3 = false
+        case .surround51:
+            caps.maxAudioChannels = 6
+            caps.supportsEAC3 = true
+        case .passthrough:
+            caps.maxAudioChannels = 8
+            caps.supportsEAC3 = true
+        }
+        if let maxWidth = selectedQuality.maxWidth {
+            caps.maxVideoWidth = caps.maxVideoWidth.map { min($0, maxWidth) } ?? maxWidth
+        }
+        if let maxHeight = selectedQuality.maxHeight {
+            caps.maxVideoHeight = caps.maxVideoHeight.map { min($0, maxHeight) } ?? maxHeight
+        }
+        if let override = maxVideoWidthOverride, override.itemID == item.id {
+            caps.maxVideoWidth = caps.maxVideoWidth.map { min($0, override.width) } ?? override.width
+        }
+        if let limit = selectedQuality.maxBitrate {
+            caps.maxStreamingBitrate = min(caps.maxStreamingBitrate, limit)
+        }
         return caps
     }
 
-    // MARK: - 串流画质
+    // MARK: - 串流画质与音频转码
 
-    /// 「串流画质」选项（与 Android 版一致）。片源码率高于上限时由服务器转码，低于上限时仍直接播放。
+    /// 「串流画质」选项（与 Android `TranscodeProfiles` 一致，同时约束码率与分辨率上限）。
     struct QualityOption: Identifiable, Hashable {
-        var label: String
+        var profile: TranscodeProfile
+        var label: String { profile.label }
+        var resolutionLabel: String { profile.resolutionLabel }
+        var bitrateLabel: String { profile.bitrateLabel }
         /// bit/s；nil 为原画。
-        var bitrate: Int?
-        var id: String { label }
+        var bitrate: Int? { profile.maxBitrate }
+        var maxHeight: Int? { profile.maxHeight }
+        var id: String { profile.id }
+
+        init(profile: TranscodeProfile) {
+            self.profile = profile
+        }
     }
 
-    static let qualityOptions: [QualityOption] = [QualityOption(label: "原画", bitrate: nil)]
-        + [200, 160, 140, 120, 100, 80, 60].map { QualityOption(label: "4K（\($0) Mbps）", bitrate: $0 * 1_000_000) }
-        + [40, 20, 15, 10, 8].map { QualityOption(label: "1080P（\($0) Mbps）", bitrate: $0 * 1_000_000) }
-        + [4, 3, 2].map { QualityOption(label: "720P（\($0) Mbps）", bitrate: $0 * 1_000_000) }
-        + [QualityOption(label: "480P（1.5 Mbps）", bitrate: 1_500_000)]
+    static let qualityOptions: [QualityOption] = TranscodeProfile.presets.map(QualityOption.init)
 
-    /// 切换码率上限，从当前位置重新向服务器请求码流（保留版本、音轨与字幕）。
-    func setMaxBitrate(_ bitrate: Int?) {
-        guard bitrate != maxBitrateOverride else { return }
-        maxBitrateOverride = bitrate
+    /// 当前片源可选的串流画质档位：过滤高于片源高度的分辨率，始终保留「原画」与当前已选档位。
+    var availableQualityOptions: [QualityOption] {
+        let sourceHeight = stream?.mediaSource.videoStream?.height
+        return TranscodeProfile.streamingOptions(sourceHeight: sourceHeight, current: selectedQuality)
+            .map(QualityOption.init)
+    }
+
+    /// 切换串流画质档位，同步保存默认偏好并从当前位置重新向服务器请求码流。
+    func selectQuality(_ profile: TranscodeProfile) {
+        guard profile != selectedQuality else { return }
+        selectedQuality = profile
+        app?.playerPreferences.streamingQuality = profile
+        discardPreloaded()
         resetWeakNetworkTracking(clearDismissed: false)
+        restart(with: engineOverride ?? app?.playerPreferences.engineMode ?? .ksPlayer)
+    }
+
+    /// 兼容旧调用点：按码率上限匹配最接近的画质档位。
+    func setMaxBitrate(_ bitrate: Int?) {
+        let target: TranscodeProfile
+        if let bitrate {
+            target = TranscodeProfile.presets.first(where: { $0.maxBitrate == bitrate }) ?? .original
+        } else {
+            target = .original
+        }
+        selectQuality(target)
+    }
+
+    /// 切换音频转码模式，同步保存偏好并重新向服务器请求码流。
+    func setAudioTranscodeMode(_ mode: AudioTranscodeMode) {
+        guard mode != audioTranscodeMode else { return }
+        audioTranscodeMode = mode
+        app?.playerPreferences.audioTranscodeMode = mode
+        discardPreloaded()
         restart(with: engineOverride ?? app?.playerPreferences.engineMode ?? .ksPlayer)
     }
 
@@ -1092,7 +1155,7 @@ final class PlayerSession {
     func applyWeakNetworkSuggestion() {
         guard let suggestion = weakNetworkQualitySuggestion else { return }
         weakNetworkQualitySuggestion = nil
-        setMaxBitrate(suggestion.bitrate)
+        selectQuality(suggestion.profile)
     }
 
     /// 忽略本条目的弱网降档建议，保持当前画质继续缓冲播放。
@@ -1690,7 +1753,7 @@ final class PlayerSession {
         if engine.bufferedTime < duration - 1, engine.bufferedTime - position < minAhead { return }
         let threshold = app.playerPreferences.preloadNextPercent
         guard threshold > 0, position / duration * 100 >= Double(threshold) else { return }
-        let capabilities = app.effectivePlaybackCapabilities
+        let capabilities = capabilities(for: next)
         let resolver = app.playbackResolver
         let startTime = resumePosition(for: next)
         let versionPreference = app.libraryPreferences.preferredVersion

@@ -41,8 +41,12 @@ public struct PlaybackCapabilities: Sendable, Hashable {
     /// 直放与转码的码率上限，单位 bit/s。
     public var maxStreamingBitrate: Int
     /// 视频宽度上限（像素）；nil 为不限制。超过时服务器缩小分辨率重新编码，用于本机解码器打不开的超高分辨率
-    /// 片源（如 8192 宽的 8K VR）。
+    /// 片源（如 8192 宽的 8K VR）或用户指定的串流清晰度上限。
     public var maxVideoWidth: Int?
+    /// 视频高度上限（像素）；nil 为不限制。与 `maxVideoWidth` 配合，确保服务端严格按所选画质档位缩放分辨率。
+    public var maxVideoHeight: Int?
+    /// 音频转码模式；`.auto` 时沿用 `maxAudioChannels` 与 `supportsEAC3` 配置。
+    public var audioTranscodeMode: AudioTranscodeMode
     /// 按本机 GPU/媒体引擎硬解与 CPU 软解能力动态生成的视频编码清单；非空时替代硬编码白名单构造 DeviceProfile。
     public var videoCodecs: [VideoCodecCapability]?
     /// 本机 CPU 软解性能档位。
@@ -57,10 +61,14 @@ public struct PlaybackCapabilities: Sendable, Hashable {
         supportsEAC3: Bool = true,
         maxStreamingBitrate: Int = 160_000_000,
         maxVideoWidth: Int? = nil,
+        maxVideoHeight: Int? = nil,
+        audioTranscodeMode: AudioTranscodeMode = .auto,
         videoCodecs: [VideoCodecCapability]? = nil,
         cpuTier: CPUDecodeTier = .standard
     ) {
         self.maxVideoWidth = maxVideoWidth
+        self.maxVideoHeight = maxVideoHeight
+        self.audioTranscodeMode = audioTranscodeMode
         self.supportsEAC3 = supportsEAC3
         self.supportsAV1 = supportsAV1
         self.supportsHEVC = supportsHEVC

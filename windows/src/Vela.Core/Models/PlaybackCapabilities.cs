@@ -38,9 +38,13 @@ public sealed record PlaybackCapabilities
     public int MaxStreamingBitrate { get; init; } = 160_000_000;
     /// <summary>
     /// 视频宽度上限（像素）；null 为不限制。超过时服务器缩小分辨率重新编码，
-    /// 用于本机解码器打不开的超高分辨率片源（如 8192 宽的 8K VR）。
+    /// 用于本机解码器打不开的超高分辨率片源（如 8192 宽的 8K VR）或用户指定的串流画质上限。
     /// </summary>
     public int? MaxVideoWidth { get; init; }
+    /// <summary>视频高度上限（像素）；null 为不限制。与 <see cref="MaxVideoWidth"/> 配合，确保服务端严格按所选画质档位缩放分辨率。</summary>
+    public int? MaxVideoHeight { get; init; }
+    /// <summary>音频转码模式；<see cref="AudioTranscodeMode.Auto"/> 时沿用 <see cref="MaxAudioChannels"/> 与 <see cref="SupportsEAC3"/>。</summary>
+    public AudioTranscodeMode AudioTranscodeMode { get; init; } = AudioTranscodeMode.Auto;
     /// <summary>
     /// 按本机 GPU 硬件解码与 CPU 软解能力动态生成的视频编码清单；非空时替代静态白名单构造 DeviceProfile，
     /// 并为有宽度上限的编码附加按 Codec 生效的 <c>CodecProfile</c> 条件，使超限片源自动转码。

@@ -415,7 +415,7 @@ public sealed class PlayerWindow : Window
             Padding = new Thickness(4.5, 1.5, 4.5, 1.5),
             Child = _qualityBadgeText
         };
-        _qualityButton = CapsuleContentPopoverButton(_qualityBadgeBorder, "串流画质", "串流画质", BuildQualityPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "选择视频码率上限");
+        _qualityButton = CapsuleContentPopoverButton(_qualityBadgeBorder, "串流画质与转码", "串流画质与转码", BuildQualityPopover, FlyoutPlacementMode.TopEdgeAlignedRight, "选择视频画质上限与音频转码模式");
         _fullScreenButton = CapsuleIconButton("\uE740", "全屏（F）", ToggleFullScreen);
 
         _pinButton = CapsuleIconButton("\uE718", "窗口置顶（Ctrl+Alt+T）", ToggleAlwaysOnTop, style: VelaStyles.PlayerTitleBarButton);
@@ -969,22 +969,6 @@ public sealed class PlayerWindow : Window
         return button;
     }
 
-    private static (string Head, string? Tail) SplitQualityLabel(string label)
-    {
-        var trimmed = label.Trim();
-        var openIdx = trimmed.LastIndexOf('（');
-        var closeChar = '）';
-        if (openIdx <= 0)
-        {
-            openIdx = trimmed.LastIndexOf('(');
-            closeChar = ')';
-        }
-        if (openIdx <= 0 || !trimmed.EndsWith(closeChar)) return (trimmed, null);
-        var head = trimmed[..openIdx].Trim();
-        var tail = trimmed[(openIdx + 1)..^1].Trim();
-        return head.Length > 0 && tail.Length > 0 ? (head, tail) : (trimmed, null);
-    }
-
     private static ScrollViewer PopoverScroll(StackPanel list, double maxHeight = 340) => new()
     {
         Content = list,
@@ -1389,7 +1373,70 @@ public sealed class PlayerWindow : Window
                 flyout.Hide();
             }));
         }
-        return PopoverScroll(list);
+        var root = new StackPanel { Spacing = VelaTheme.SpacingS };
+        root.Children.Add(PopoverScroll(list, maxHeight: 240));
+        if (_session.HasServerItem)
+        {
+            root.Children.Add(BuildAudioTranscodeSelector(flyout));
+        }
+        return root;
+    }
+
+    private UIElement BuildAudioTranscodeSelector(Flyout flyout)
+    {
+        var header = new Grid();
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(new TextBlock { Text = "音频转码", Style = VelaStyles.CaptionSecondary, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        var badge = new TextBlock { Text = _session.AudioTranscodeMode.ChannelBadge(), Style = VelaStyles.CaptionSecondary };
+        Grid.SetColumn(badge, 1);
+        header.Children.Add(badge);
+
+        var modes = Enum.GetValues<AudioTranscodeMode>();
+        var buttons = new Grid { ColumnSpacing = 4 };
+        for (var i = 0; i < modes.Length; i++)
+        {
+            var mode = modes[i];
+            var selected = mode == _session.AudioTranscodeMode;
+            buttons.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var button = new Button
+            {
+                Content = mode.ShortTitle(),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(4, 5, 4, 5),
+                FontSize = 11.5,
+                CornerRadius = new CornerRadius(8),
+                Background = new SolidColorBrush(selected
+                    ? Windows.UI.Color.FromArgb(0x46, 0x7A, 0xB8, 0xFF)
+                    : Windows.UI.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)),
+                BorderBrush = new SolidColorBrush(selected
+                    ? Windows.UI.Color.FromArgb(0xD8, 0x7A, 0xB8, 0xFF)
+                    : Windows.UI.Color.FromArgb(0x00, 0x00, 0x00, 0x00)),
+                BorderThickness = new Thickness(1)
+            };
+            button.Click += (_, _) =>
+            {
+                _ = _session.SelectAudioTranscodeModeAsync(mode);
+                flyout.Hide();
+            };
+            Grid.SetColumn(button, i);
+            buttons.Children.Add(button);
+        }
+
+        var summary = new TextBlock
+        {
+            Text = _session.AudioTranscodeMode.Summary(),
+            Style = VelaStyles.CaptionSecondary,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap
+        };
+        return new Border
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 8, 10, 8),
+            Child = new StackPanel { Spacing = 6, Children = { header, buttons, summary } }
+        };
     }
 
     private UIElement BuildSubtitlePopover(Flyout flyout)
@@ -1536,14 +1583,28 @@ public sealed class PlayerWindow : Window
 
     private UIElement BuildQualityPopover(Flyout flyout)
     {
+        var root = new StackPanel { Spacing = VelaTheme.SpacingS };
+        root.Children.Add(BuildAudioTranscodeSelector(flyout));
+
         var list = new StackPanel { Spacing = 2 };
         string? previousGroup = null;
-        foreach (var quality in QualityOption.All)
+        foreach (var quality in _session.AvailableQualityOptions)
         {
-            var (head, tail) = SplitQualityLabel(quality.Label);
+            var head = quality.ResolutionLabel;
+            var tail = quality.BitrateLabel;
+            if (previousGroup is not null && !string.Equals(previousGroup, head, StringComparison.OrdinalIgnoreCase))
+            {
+                list.Children.Add(new TextBlock
+                {
+                    Text = head,
+                    Style = VelaStyles.CaptionSecondary,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    Margin = new Thickness(10, 8, 10, 2)
+                });
+            }
             var row = PopoverOption(
                 head,
-                quality.Bitrate is null ? "不限制码率" : null,
+                quality.IsOriginal ? "不限制码率与分辨率" : null,
                 quality == _session.Quality,
                 () =>
                 {
@@ -1551,14 +1612,11 @@ public sealed class PlayerWindow : Window
                     flyout.Hide();
                 },
                 trailingBadge: tail);
-            if (previousGroup is not null && !string.Equals(previousGroup, head, StringComparison.OrdinalIgnoreCase))
-            {
-                row.Margin = new Thickness(0, 7, 0, 0);
-            }
             previousGroup = head;
             list.Children.Add(row);
         }
-        return PopoverScroll(list);
+        root.Children.Add(PopoverScroll(list, maxHeight: 320));
+        return root;
     }
 
     private UIElement BuildSpeedPopover(Flyout flyout)
@@ -2356,9 +2414,12 @@ public sealed class PlayerWindow : Window
 
         _infoButton.Visibility = Shown(!_compactControls);
         _qualityButton.Visibility = Shown(!_compactControls && _session.HasServerItem);
-        var isQualityLimited = _session.Quality != QualityOption.All[0];
-        var qualityTextBrush = isQualityLimited ? _brushAccentLight : _brushWhite92;
-        var qualityBorderBrush = isQualityLimited ? _brushAccentLight : _brushWhite84;
+        var isQualityLimited = !_session.Quality.IsOriginal;
+        var isTranscodeActive = isQualityLimited || _session.AudioTranscodeMode != AudioTranscodeMode.Auto;
+        var qualityBadge = isQualityLimited ? _session.Quality.ResolutionLabel : "HQ";
+        if (_qualityBadgeText.Text != qualityBadge) _qualityBadgeText.Text = qualityBadge;
+        var qualityTextBrush = isTranscodeActive ? _brushAccentLight : _brushWhite92;
+        var qualityBorderBrush = isTranscodeActive ? _brushAccentLight : _brushWhite84;
         if (!ReferenceEquals(_qualityBadgeText.Foreground, qualityTextBrush)) _qualityBadgeText.Foreground = qualityTextBrush;
         if (!ReferenceEquals(_qualityBadgeBorder.BorderBrush, qualityBorderBrush)) _qualityBadgeBorder.BorderBrush = qualityBorderBrush;
 

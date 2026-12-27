@@ -1,26 +1,46 @@
 import Foundation
 
-/// 下载画质。原画下载服务器上的原文件；其余由服务器按码率上限转码为 HLS 后下载。
-public enum DownloadQuality: String, Codable, CaseIterable, Sendable {
-    case original, high, medium, low
+/// 下载画质。原画下载服务器上的原文件；其余由服务器按分辨率与码率上限转码为 HLS 后下载。
+/// 完整覆盖 `TranscodeProfile.presets` 全部档位，同时兼容历史版本存储的 `original / high / medium / low` 标识。
+public struct DownloadQuality: Codable, Hashable, Identifiable, Sendable {
+    public let profile: TranscodeProfile
 
-    public var title: String {
-        switch self {
-        case .original: "原画"
-        case .high: "1080p（8 Mbps）"
-        case .medium: "720p（4 Mbps）"
-        case .low: "480p（1.5 Mbps）"
-        }
+    public init(profile: TranscodeProfile) {
+        self.profile = profile
     }
 
+    public init(rawValue: String) {
+        self.profile = TranscodeProfile.resolve(rawValue)
+    }
+
+    public var id: String { profile.id }
+    public var rawValue: String { profile.id }
+    public var title: String { profile.label }
+    public var resolutionLabel: String { profile.resolutionLabel }
+    public var bitrateLabel: String { profile.bitrateLabel }
     /// 转码码率上限（bit/s）；原画为 nil。
-    public var maxBitrate: Int? {
-        switch self {
-        case .original: nil
-        case .high: 8_000_000
-        case .medium: 4_000_000
-        case .low: 1_500_000
-        }
+    public var maxBitrate: Int? { profile.maxBitrate }
+    /// 转码视频高度上限（像素）；原画为 nil。
+    public var maxHeight: Int? { profile.maxHeight }
+    /// 转码视频宽度上限（像素）；原画为 nil。
+    public var maxWidth: Int? { profile.maxWidth }
+
+    public static let original = DownloadQuality(profile: .original)
+    public static let high = DownloadQuality(profile: .p1080_8m)
+    public static let medium = DownloadQuality(profile: .p720_4m)
+    public static let low = DownloadQuality(profile: .p480_1_5m)
+
+    public static let allCases: [DownloadQuality] = TranscodeProfile.presets.map(DownloadQuality.init)
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self.profile = TranscodeProfile.resolve(raw)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 

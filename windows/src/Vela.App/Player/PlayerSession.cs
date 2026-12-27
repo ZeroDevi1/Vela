@@ -97,7 +97,11 @@ public sealed partial class PlayerSession : ObservableObject
     [ObservableProperty] public partial int? AudioIndex { get; private set; }
     /// <summary>当前字幕（<c>MediaStream.Index</c>）；null 为关闭。</summary>
     [ObservableProperty] public partial int? SubtitleIndex { get; private set; }
-    [ObservableProperty] public partial QualityOption Quality { get; private set; } = QualityOption.All[0];
+    [ObservableProperty] public partial QualityOption Quality { get; private set; } = QualityOption.Original;
+    [ObservableProperty] public partial AudioTranscodeMode AudioTranscodeMode { get; private set; } = AudioTranscodeMode.Auto;
+    /// <summary>当前片源可选的串流画质档位：过滤高于片源高度的分辨率，始终保留「原画」与当前已选档位。</summary>
+    public IReadOnlyList<QualityOption> AvailableQualityOptions =>
+        QualityOption.ForStreaming(Stream?.MediaSource.VideoStream?.Height, Quality);
     [ObservableProperty] public partial MediaItem? NextItem { get; private set; }
     [ObservableProperty] public partial MediaItem? PreviousItem { get; private set; }
     /// <summary>当前条目所在剧集的全部单集（按播出顺序）；不是剧集或尚未取到时为空。</summary>
@@ -114,6 +118,8 @@ public sealed partial class PlayerSession : ObservableObject
         _isHdrDisplay = isHdrDisplay;
         _request = request;
         _preferences = model.PlayerPreferences;
+        Quality = QualityOption.FromProfile(_preferences.StreamingQuality);
+        AudioTranscodeMode = _preferences.AudioTranscodeMode;
         _trackMemory = new TrackMemory(model.Preferences);
         _logger = model.LoggerFactory.CreateLogger<PlayerSession>();
         Title = request.Title;
@@ -255,9 +261,7 @@ public sealed partial class PlayerSession : ObservableObject
 
         Task<ResolvedStream> Resolve(PlaybackEngineKind kind, int? audio = null, int? burn = null) => PlaybackResolver.ResolveAsync(
             item, _server!, client,
-            PlaybackRules.EffectiveCapabilities(
-                PlaybackCapabilityProbe.For(kind, _preferences.Renderer), _preferences.NativeAudio, _preferences.EnableAtmos,
-                _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate),
+            EffectiveCapabilitiesFor(kind, includeDownscale: true),
             kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
             // 从其他段回到第一段时沿用详情页选中的版本，否则会按「视频首选版本」换到别的版本（例如没有分段的平面版）。
             options.MediaSourceId ?? (_partIds.Count > 0 && _partIds[0] == item.Id ? _partsSourceId : null),
@@ -267,9 +271,9 @@ public sealed partial class PlayerSession : ObservableObject
         var requested = PlaybackEngineChoice.RequestedEngine(mode);
         ResolvedStream stream;
         var fromPreload = false;
-        // 预加载过的下一集：服务器已打开文件 / 开始转码，直接使用。只在默认选项、同一内核、同一起播位置、默认画质下才等价。
+        // 预加载过的下一集：服务器已打开文件 / 开始转码，直接使用。只在默认选项、同一内核、同一起播位置、未降分辨率时才等价。
         if (_preloaded is { } ready && ready.ItemId == item.Id && ready.Engine == requested && Math.Abs(ready.Start - start) < 1
-            && options == new PlaybackOptions() && forceEngine is null && !_downscaled && Quality == QualityOption.All[0])
+            && options == new PlaybackOptions() && forceEngine is null && !_downscaled)
         {
             stream = ready.Stream;
             _preloaded = null;
@@ -728,8 +732,7 @@ public sealed partial class PlayerSession : ObservableObject
         var mode = _mpvUnavailable ? PlaybackEngineMode.System : _preferences.EngineMode;
         var kind = PlaybackEngineChoice.RequestedEngine(mode);
         var start = PlaybackRules.ResumePosition(next, _preferences.ResumePlayback);
-        var capabilities = PlaybackRules.EffectiveCapabilities(
-            PlaybackCapabilityProbe.For(kind, _preferences.Renderer), _preferences.NativeAudio, _preferences.EnableAtmos, null, QualityOption.All[0].Bitrate);
+        var capabilities = EffectiveCapabilitiesFor(kind, includeDownscale: false);
         var generation = _generation;
         _preloadTask = PreloadAsync();
 
@@ -1011,8 +1014,7 @@ public sealed partial class PlayerSession : ObservableObject
         var known = current.MediaSource.SubtitleStreams.Select(stream => stream.Index).ToHashSet();
         await client.DownloadRemoteSubtitleAsync(item.Id, subtitle.Id);
         var kind = Controller.Engine.Kind;
-        var capabilities = PlaybackRules.EffectiveCapabilities(
-            PlaybackCapabilityProbe.For(kind, _preferences.Renderer), _preferences.NativeAudio, _preferences.EnableAtmos, _downscaled ? PlaybackRules.DownscaleWidth : null, Quality.Bitrate);
+        var capabilities = EffectiveCapabilitiesFor(kind, includeDownscale: true);
         for (var attempt = 0; attempt < 8; attempt++)
         {
             await Task.Delay(TimeSpan.FromSeconds(1.5));
@@ -1032,11 +1034,41 @@ public sealed partial class PlayerSession : ObservableObject
         return false;
     }
 
-    /// <summary>设定「串流画质」并从当前位置重新选流。</summary>
+    /// <summary>组合设备实测能力、当前串流画质（分辨率 + 码率）、音频转码模式与 8K→4K 缩放限制。</summary>
+    private PlaybackCapabilities EffectiveCapabilitiesFor(PlaybackEngineKind kind, bool includeDownscale)
+    {
+        int? widthCap = Quality.MaxWidth;
+        if (includeDownscale && _downscaled)
+        {
+            widthCap = widthCap is { } current ? Math.Min(current, PlaybackRules.DownscaleWidth) : PlaybackRules.DownscaleWidth;
+        }
+        return PlaybackRules.EffectiveCapabilities(
+            PlaybackCapabilityProbe.For(kind, _preferences.Renderer),
+            _preferences.NativeAudio,
+            _preferences.EnableAtmos,
+            maxVideoWidth: widthCap,
+            maxBitrate: Quality.Bitrate,
+            maxVideoHeight: Quality.MaxHeight,
+            audioTranscodeMode: AudioTranscodeMode);
+    }
+
+    /// <summary>设定「串流画质」，同步保存默认偏好并从当前位置重新选流。</summary>
     public Task SelectQualityAsync(QualityOption quality)
     {
         if (quality == Quality) return Task.CompletedTask;
         Quality = quality;
+        _preferences.StreamingQuality = quality.Profile;
+        DiscardPreloaded();
+        return RestartAsync();
+    }
+
+    /// <summary>设定「音频转码模式」，同步保存偏好并从当前位置重新选流。</summary>
+    public Task SelectAudioTranscodeModeAsync(AudioTranscodeMode mode)
+    {
+        if (mode == AudioTranscodeMode) return Task.CompletedTask;
+        AudioTranscodeMode = mode;
+        _preferences.AudioTranscodeMode = mode;
+        DiscardPreloaded();
         return RestartAsync();
     }
 

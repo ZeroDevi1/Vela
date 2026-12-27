@@ -31,18 +31,28 @@ public sealed class TrackMemory(IPreferenceStore store)
     }
 }
 
-/// <summary>「串流画质」选项。片源码率高于上限时由服务器转码，低于上限时仍直接播放。</summary>
-/// <param name="Bitrate">bit/s；null 为原画。</param>
-public sealed record QualityOption(string Label, int? Bitrate)
+/// <summary>「串流画质」选项（与 Android / Apple 完整对齐，同时约束码率与分辨率上限）。</summary>
+public sealed record QualityOption(TranscodeProfile Profile)
 {
+    public string Id => Profile.Id;
+    public string Label => Profile.Label;
+    public string ResolutionLabel => Profile.ResolutionLabel;
+    public string BitrateLabel => Profile.BitrateLabel;
+    /// <summary>bit/s；null 为原画。</summary>
+    public int? Bitrate => Profile.MaxBitrate;
+    public int? MaxHeight => Profile.MaxHeight;
+    public int? MaxWidth => Profile.MaxWidth;
+    public bool IsOriginal => Profile.IsOriginal;
+
+    public static QualityOption Original { get; } = new(TranscodeProfile.Original);
+
     public static IReadOnlyList<QualityOption> All { get; } =
-    [
-        new("原画", null),
-        .. new[] { 200, 160, 140, 120, 100, 80, 60 }.Select(mbps => new QualityOption($"4K（{mbps} Mbps）", mbps * 1_000_000)),
-        .. new[] { 40, 20, 15, 10, 8 }.Select(mbps => new QualityOption($"1080P（{mbps} Mbps）", mbps * 1_000_000)),
-        .. new[] { 4, 3, 2 }.Select(mbps => new QualityOption($"720P（{mbps} Mbps）", mbps * 1_000_000)),
-        new("480P（1.5 Mbps）", 1_500_000)
-    ];
+        [.. TranscodeProfile.Presets.Select(profile => new QualityOption(profile))];
+
+    public static QualityOption FromProfile(TranscodeProfile profile) => new(profile);
+
+    public static IReadOnlyList<QualityOption> ForStreaming(int? sourceHeight, QualityOption? current = null) =>
+        [.. TranscodeProfile.StreamingOptions(sourceHeight, current?.Profile).Select(profile => new QualityOption(profile))];
 }
 
 /// <summary>起播与播放过程中的判定规则（纯逻辑）。</summary>
@@ -101,17 +111,56 @@ public static class PlaybackRules
         return outro is not null ? position >= outro.Start : duration > UpNextFallbackLead * 2 && position >= duration - UpNextFallbackLead;
     }
 
-    /// <summary>发给服务器的能力：设备实测能力叠加音频设置、当前条目的分辨率上限与「串流画质」码率上限。</summary>
+    /// <summary>发给服务器的能力：设备实测能力叠加音频设置、音频转码模式、分辨率上限与「串流画质」码率上限。</summary>
     /// <param name="nativeAudio">「原生音频」关闭时声明 2 声道，服务器下混为立体声。</param>
     /// <param name="enableAtmos">「杜比全景声」关闭时不直通 E-AC3。</param>
     public static PlaybackCapabilities EffectiveCapabilities(
-        PlaybackCapabilities device, bool nativeAudio, bool enableAtmos, int? maxVideoWidth = null, int? maxBitrate = null) => device with
+        PlaybackCapabilities device,
+        bool nativeAudio,
+        bool enableAtmos,
+        int? maxVideoWidth = null,
+        int? maxBitrate = null,
+        int? maxVideoHeight = null,
+        AudioTranscodeMode audioTranscodeMode = AudioTranscodeMode.Auto)
     {
-        MaxAudioChannels = nativeAudio ? device.MaxAudioChannels : 2,
-        SupportsEAC3 = enableAtmos && device.SupportsEAC3,
-        MaxVideoWidth = maxVideoWidth ?? device.MaxVideoWidth,
-        MaxStreamingBitrate = maxBitrate is { } limit ? Math.Min(device.MaxStreamingBitrate, limit) : device.MaxStreamingBitrate
-    };
+        var effectiveChannels = audioTranscodeMode switch
+        {
+            AudioTranscodeMode.Stereo => 2,
+            AudioTranscodeMode.Surround51 => 6,
+            AudioTranscodeMode.Passthrough => 8,
+            _ => nativeAudio ? device.MaxAudioChannels : 2
+        };
+        var effectiveEac3 = audioTranscodeMode switch
+        {
+            AudioTranscodeMode.Stereo => false,
+            AudioTranscodeMode.Surround51 => true,
+            AudioTranscodeMode.Passthrough => true,
+            _ => enableAtmos && device.SupportsEAC3
+        };
+        var effectiveWidth = (device.MaxVideoWidth, maxVideoWidth) switch
+        {
+            ({ } a, { } b) => Math.Min(a, b),
+            ({ } a, null) => a,
+            (null, { } b) => b,
+            _ => (int?)null
+        };
+        var effectiveHeight = (device.MaxVideoHeight, maxVideoHeight) switch
+        {
+            ({ } a, { } b) => Math.Min(a, b),
+            ({ } a, null) => a,
+            (null, { } b) => b,
+            _ => (int?)null
+        };
+        return device with
+        {
+            MaxAudioChannels = effectiveChannels,
+            SupportsEAC3 = effectiveEac3,
+            AudioTranscodeMode = audioTranscodeMode,
+            MaxVideoWidth = effectiveWidth,
+            MaxVideoHeight = effectiveHeight,
+            MaxStreamingBitrate = maxBitrate is { } limit ? Math.Min(device.MaxStreamingBitrate, limit) : device.MaxStreamingBitrate
+        };
+    }
 
     /// <summary>mpv 内嵌轨道的序号（从 0 开始）：服务器字幕 / 音轨流在同类非外挂流中的位置；外挂流或找不到时为 null。</summary>
     public static int? EmbeddedOrdinal(IReadOnlyList<MediaStreamInfo> streamsOfKind, int streamIndex)

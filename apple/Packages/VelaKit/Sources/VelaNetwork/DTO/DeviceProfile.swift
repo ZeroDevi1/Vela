@@ -130,7 +130,11 @@ public struct DeviceProfile: Encodable, Sendable {
             [SubtitleProfile(format: $0, method: "Embed"), SubtitleProfile(format: $0, method: "External")]
         } + ["pgs", "pgssub", "hdmv_pgs_subtitle"].map { SubtitleProfile(format: $0, method: "Embed") }
             + ["pgs", "pgssub", "hdmv_pgs_subtitle", "dvdsub", "vobsub"].map { SubtitleProfile(format: $0, method: "Encode") }
-        profile.codecProfiles = buildCodecProfiles(codecs: resolvedCodecs, globalMaxWidth: caps.maxVideoWidth)
+        profile.codecProfiles = buildCodecProfiles(
+            codecs: resolvedCodecs,
+            globalMaxWidth: caps.maxVideoWidth,
+            globalMaxHeight: caps.maxVideoHeight
+        )
         return profile
     }
 
@@ -140,6 +144,8 @@ public struct DeviceProfile: Encodable, Sendable {
         let video = videoCodecs.map(\.codec).joined(separator: ",")
         let audio = caps.supportsEAC3 ? "aac,ac3,eac3,alac,flac,mp3,opus" : "aac,ac3,alac,flac,mp3,opus"
         let supportsHEVC = videoCodecs.contains { $0.codec == "hevc" }
+        let transcodeAudioCodec = transcodingAudioCodecs(for: caps)
+        let transcodeMaxAudioChannels = caps.audioTranscodeMode.explicitMaxChannels ?? caps.maxAudioChannels
 
         return DeviceProfile(
             name: "Vela AVFoundation",
@@ -154,10 +160,10 @@ public struct DeviceProfile: Encodable, Sendable {
                     container: "mp4",
                     type: "Video",
                     videoCodec: supportsHEVC ? "hevc,h264" : "h264",
-                    audioCodec: caps.supportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac",
+                    audioCodec: transcodeAudioCodec,
                     context: "Streaming",
                     protocol: "hls",
-                    maxAudioChannels: String(caps.maxAudioChannels),
+                    maxAudioChannels: String(transcodeMaxAudioChannels),
                     minSegments: 3,
                     breakOnNonKeyFrames: true
                 )
@@ -167,8 +173,21 @@ public struct DeviceProfile: Encodable, Sendable {
             subtitleProfiles: ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "mov_text", "ttml", "sub"].map {
                 SubtitleProfile(format: $0, method: "External")
             },
-            codecProfiles: buildCodecProfiles(codecs: videoCodecs, globalMaxWidth: caps.maxVideoWidth)
+            codecProfiles: buildCodecProfiles(
+                codecs: videoCodecs,
+                globalMaxWidth: caps.maxVideoWidth,
+                globalMaxHeight: caps.maxVideoHeight
+            )
         )
+    }
+
+    private static func transcodingAudioCodecs(for caps: PlaybackCapabilities) -> String {
+        switch caps.audioTranscodeMode {
+        case .stereo: "aac"
+        case .surround51: "eac3,ac3,aac"
+        case .passthrough: "ac3,eac3,aac"
+        case .auto: caps.supportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac"
+        }
     }
 
     private static func resolveKSPlayerVideoCodecs(_ caps: PlaybackCapabilities) -> [VideoCodecCapability] {
@@ -216,14 +235,25 @@ public struct DeviceProfile: Encodable, Sendable {
         return list
     }
 
-    private static func buildCodecProfiles(codecs: [VideoCodecCapability], globalMaxWidth: Int?) -> [CodecProfile] {
+    private static func buildCodecProfiles(
+        codecs: [VideoCodecCapability],
+        globalMaxWidth: Int?,
+        globalMaxHeight: Int? = nil
+    ) -> [CodecProfile] {
         var profiles: [CodecProfile] = []
+        var globalConditions: [CodecProfile.Condition] = []
         if let width = globalMaxWidth, width > 0 {
-            profiles.append(
-                CodecProfile(type: "Video", codec: nil, conditions: [
-                    CodecProfile.Condition(condition: "LessThanEqual", property: "Width", value: String(width), isRequired: true)
-                ])
+            globalConditions.append(
+                CodecProfile.Condition(condition: "LessThanEqual", property: "Width", value: String(width), isRequired: true)
             )
+        }
+        if let height = globalMaxHeight, height > 0 {
+            globalConditions.append(
+                CodecProfile.Condition(condition: "LessThanEqual", property: "Height", value: String(height), isRequired: true)
+            )
+        }
+        if !globalConditions.isEmpty {
+            profiles.append(CodecProfile(type: "Video", codec: nil, conditions: globalConditions))
         }
         for cap in codecs {
             guard let width = cap.maxWidth, width > 0 else { continue }

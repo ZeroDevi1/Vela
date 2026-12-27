@@ -39,7 +39,11 @@ internal sealed class PlaybackSettingsScreen : Screen
                 SettingsUi.Card("\uE8B0", "精准定位", null,
                     SettingsUi.Toggle(player.PreciseSeek, v => player.PreciseSeek = v, "精准定位")),
                 SettingsUi.Card("\uE8AB", "预缓冲切换", null,
-                    SettingsUi.Toggle(player.PrebufferSeek, v => player.PrebufferSeek = v, "预缓冲切换"))));
+                    SettingsUi.Toggle(player.PrebufferSeek, v => player.PrebufferSeek = v, "预缓冲切换"))),
+            SettingsUi.Group(PageMargin, "转码",
+                SettingsUi.Card("\uE7F4", "默认串流画质", "选择低于片源码率或分辨率的档位时由服务器转码播放；原画不限制码率与分辨率",
+                    SettingsUi.Choice(TranscodeProfile.Presets.Select(p => (p.Id, p.Label)),
+                        player.StreamingQualityId, v => player.StreamingQualityId = v, "默认串流画质"))));
     }
 
     private static string FormatBufferOption(int seconds) => seconds switch
@@ -103,7 +107,11 @@ internal sealed class AudioSettingsScreen : Screen
                 SettingsUi.Card("\uE7F6", "多声道原样输出", null,
                     SettingsUi.Toggle(player.NativeAudio, v => player.NativeAudio = v, "多声道原样输出")),
                 SettingsUi.Card("\uE7F5", "音频直通 (WASAPI / S/PDIF)", "仅 mpv，需连接支持解码的功放或回音壁",
-                    SettingsUi.Toggle(player.AudioPassthrough, v => player.AudioPassthrough = v, "音频直通"))));
+                    SettingsUi.Toggle(player.AudioPassthrough, v => player.AudioPassthrough = v, "音频直通"))),
+            SettingsUi.Group(PageMargin, "转码",
+                SettingsUi.Card("\uE8D6", "音频转码模式", "指定服务器转码输出声道与编码；「自动」沿用上方多声道设置",
+                    SettingsUi.Choice(Enum.GetValues<AudioTranscodeMode>().Select(m => (m, $"{m.Title()}（{m.ChannelBadge()}）")),
+                        player.AudioTranscodeMode, v => player.AudioTranscodeMode = v, "音频转码模式"))));
     }
 }
 

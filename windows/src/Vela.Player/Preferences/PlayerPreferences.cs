@@ -168,6 +168,32 @@ public sealed class PlayerPreferences(IPreferenceStore store) : ObservableObject
     public bool EnableAtmos { get => store.Get("player.enableAtmos", true); set => Set("player.enableAtmos", value); }
     /// <summary>多声道原样输出；关闭时声明 2 声道，服务器下混为立体声。</summary>
     public bool NativeAudio { get => store.Get("player.nativeAudio", true); set => Set("player.nativeAudio", value); }
+    /// <summary>音频转码模式（自动 / 立体声 / 5.1 环绕声 / 直通），对齐 Android 音频转码设置。</summary>
+    public AudioTranscodeMode AudioTranscodeMode
+    {
+        get => AudioTranscodeModeExtensions.Parse(store.GetString("player.audioTranscodeMode"));
+        set => Set("player.audioTranscodeMode", value.StorageValue());
+    }
+    /// <summary>默认串流画质档位 ID（与 <see cref="TranscodeProfile.Id"/> 对应，默认原画）；播放中切换也会同步保存。</summary>
+    public string StreamingQualityId
+    {
+        get => TranscodeProfile.Resolve(store.GetString("player.streamingQuality")).Id;
+        set
+        {
+            Set("player.streamingQuality", TranscodeProfile.Resolve(value).Id);
+            OnPropertyChanged(nameof(StreamingQuality));
+        }
+    }
+    /// <summary>当前默认串流画质档位。</summary>
+    public TranscodeProfile StreamingQuality
+    {
+        get => TranscodeProfile.Resolve(store.GetString("player.streamingQuality"));
+        set
+        {
+            Set("player.streamingQuality", value.Id);
+            OnPropertyChanged(nameof(StreamingQualityId));
+        }
+    }
 
     // 字幕
 

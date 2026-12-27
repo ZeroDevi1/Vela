@@ -169,12 +169,23 @@ public static class PlaybackResolver
         MediaItem item, MediaServerClient client, DownloadQuality quality, PlaybackCapabilities capabilities, DeviceProfileKind profile,
         int? audioStreamIndex = null, CancellationToken cancellationToken = default)
     {
-        var limited = quality.MaxBitrate() is { } limit ? capabilities with { MaxStreamingBitrate = limit } : capabilities;
+        var limited = capabilities;
+        if (quality.MaxBitrate() is { } limit) limited = limited with { MaxStreamingBitrate = limit };
+        if (quality.MaxWidth() is { } maxWidth)
+        {
+            limited = limited with { MaxVideoWidth = limited.MaxVideoWidth is { } existingW ? Math.Min(existingW, maxWidth) : maxWidth };
+        }
+        if (quality.MaxHeight() is { } maxHeight)
+        {
+            limited = limited with { MaxVideoHeight = limited.MaxVideoHeight is { } existingH ? Math.Min(existingH, maxHeight) : maxHeight };
+        }
         var info = await client.PlaybackInfoAsync(item.Id, limited, profile, audioStreamIndex: audioStreamIndex, cancellationToken: cancellationToken).ConfigureAwait(false);
         var source = info.MediaSources.FirstOrDefault() ?? throw new PlaybackResolveException(PlaybackResolveErrorKind.NoMediaSource);
         var container = FirstContainer(source) ?? "mkv";
         var withinLimit = quality.MaxBitrate() is not { } max || (source.Bitrate ?? int.MaxValue) <= max;
-        if (!source.IsDiscImage && (quality == DownloadQuality.Original || (source.SupportsDirectPlay && withinLimit)))
+        var withinResolution = quality.MaxHeight() is not { } limitHeight
+            || source.VideoStream?.Height is not { } sourceHeight || sourceHeight <= 0 || sourceHeight <= limitHeight;
+        if (!source.IsDiscImage && (quality == DownloadQuality.Original || (source.SupportsDirectPlay && withinLimit && withinResolution)))
         {
             return new DownloadSource(client.DirectStreamUrl(item.Id, source.Id, info.PlaySessionId, container), false, container, null);
         }

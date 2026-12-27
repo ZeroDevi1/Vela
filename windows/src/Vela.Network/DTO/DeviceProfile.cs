@@ -61,8 +61,10 @@ public sealed record DeviceProfile
         ];
         var resolvedCodecs = ResolveMpvVideoCodecs(capabilities);
         var videoCodecList = string.Join(',', resolvedCodecs.Select(codec => codec.Codec));
-        var codecProfiles = BuildCodecProfiles(resolvedCodecs, capabilities.MaxVideoWidth, capabilities.CpuTier);
+        var codecProfiles = BuildCodecProfiles(resolvedCodecs, capabilities.MaxVideoWidth, capabilities.MaxVideoHeight, capabilities.CpuTier);
         var supportsHevcHardware = resolvedCodecs.Any(c => c.Codec == "hevc" && c.HardwareAccelerated) || capabilities.SupportsHEVC;
+        var transcodeAudioCodecs = TranscodingAudioCodecs(capabilities);
+        var transcodeMaxChannels = capabilities.AudioTranscodeMode.ExplicitMaxChannels() ?? capabilities.MaxAudioChannels;
 
         return MediaPlayer(capabilities) with
         {
@@ -79,9 +81,9 @@ public sealed record DeviceProfile
                 new TranscodingProfile(
                     "mp4", "Video",
                     supportsHevcHardware ? "hevc,h264" : "h264",
-                    capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac",
+                    transcodeAudioCodecs,
                     "Streaming", "hls",
-                    capabilities.MaxAudioChannels.ToString(CultureInfo.InvariantCulture),
+                    transcodeMaxChannels.ToString(CultureInfo.InvariantCulture),
                     MinSegments: 2, BreakOnNonKeyFrames: true)
             ],
             SubtitleProfiles = [.. formats.SelectMany(format => (SubtitleProfile[])[new(format, "Embed"), new(format, "External")])],
@@ -97,6 +99,8 @@ public sealed record DeviceProfile
         var audio = capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac,mp3,opus" : "aac,ac3,alac,flac,mp3,opus";
         string[] textFormats = ["vtt", "webvtt", "srt", "subrip", "ass", "ssa", "mov_text", "ttml", "sub"];
         var supportsHevc = videoCodecs.Any(c => c.Codec == "hevc");
+        var transcodeAudioCodecs = TranscodingAudioCodecs(capabilities);
+        var transcodeMaxChannels = capabilities.AudioTranscodeMode.ExplicitMaxChannels() ?? capabilities.MaxAudioChannels;
 
         return new DeviceProfile
         {
@@ -110,17 +114,25 @@ public sealed record DeviceProfile
                 new TranscodingProfile(
                     "mp4", "Video",
                     supportsHevc ? "hevc,h264" : "h264",
-                    capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac",
+                    transcodeAudioCodecs,
                     "Streaming", "hls",
-                    capabilities.MaxAudioChannels.ToString(CultureInfo.InvariantCulture),
+                    transcodeMaxChannels.ToString(CultureInfo.InvariantCulture),
                     MinSegments: 2, BreakOnNonKeyFrames: true)
             ],
             // 文本字幕全部声明为 External：由客户端拉取 WebVTT 自行渲染，直放与转码通用，且不会因字幕触发转码。
             // 图形字幕（PGS / VobSub）不声明，用户选择时服务器会烧录进画面。
             SubtitleProfiles = [.. textFormats.Select(format => new SubtitleProfile(format, "External"))],
-            CodecProfiles = BuildCodecProfiles(videoCodecs, capabilities.MaxVideoWidth, capabilities.CpuTier)
+            CodecProfiles = BuildCodecProfiles(videoCodecs, capabilities.MaxVideoWidth, capabilities.MaxVideoHeight, capabilities.CpuTier)
         };
     }
+
+    private static string TranscodingAudioCodecs(PlaybackCapabilities capabilities) => capabilities.AudioTranscodeMode switch
+    {
+        AudioTranscodeMode.Stereo => "aac",
+        AudioTranscodeMode.Surround51 => "eac3,ac3,aac",
+        AudioTranscodeMode.Passthrough => "ac3,eac3,aac",
+        _ => capabilities.SupportsEAC3 ? "aac,ac3,eac3,alac,flac" : "aac,ac3,alac,flac"
+    };
 
     private static IReadOnlyList<VideoCodecCapability> ResolveMpvVideoCodecs(PlaybackCapabilities capabilities)
     {
@@ -174,14 +186,22 @@ public sealed record DeviceProfile
     private static IReadOnlyList<CodecProfile> BuildCodecProfiles(
         IReadOnlyList<VideoCodecCapability> codecs,
         int? globalMaxWidth,
+        int? globalMaxHeight,
         CpuDecodeTier cpuTier)
     {
         var profiles = new List<CodecProfile>();
+        var globalConditions = new List<CodecCondition>();
         if (globalMaxWidth is { } globalWidth and > 0)
         {
-            profiles.Add(new CodecProfile(
-                "Video",
-                [new CodecCondition("LessThanEqual", "Width", globalWidth.ToString(CultureInfo.InvariantCulture), true)]));
+            globalConditions.Add(new CodecCondition("LessThanEqual", "Width", globalWidth.ToString(CultureInfo.InvariantCulture), true));
+        }
+        if (globalMaxHeight is { } globalHeight and > 0)
+        {
+            globalConditions.Add(new CodecCondition("LessThanEqual", "Height", globalHeight.ToString(CultureInfo.InvariantCulture), true));
+        }
+        if (globalConditions.Count > 0)
+        {
+            profiles.Add(new CodecProfile("Video", globalConditions));
         }
         foreach (var codec in codecs)
         {

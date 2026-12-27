@@ -103,6 +103,8 @@ public final class PlayerPreferences {
     public var enableAtmos: Bool { didSet { save(enableAtmos, "player.enableAtmos") } }
     /// 多声道原样输出（系统空间音频处理）；关闭时声明 2 声道，服务器下混为立体声。
     public var nativeAudio: Bool { didSet { save(nativeAudio, "player.nativeAudio") } }
+    /// 音频转码模式（自动 / 立体声 / 5.1 环绕声 / 直通），对齐 Android 音频转码设置。
+    public var audioTranscodeMode: AudioTranscodeMode { didSet { save(audioTranscodeMode.rawValue, "player.audioTranscodeMode") } }
 
     // MARK: - 字幕
 
@@ -199,6 +201,13 @@ public final class PlayerPreferences {
     public var autoSkipIntro: Bool { didSet { save(autoSkipIntro, "player.autoSkipIntro") } }
     /// 剧集结束后倒计时自动播放下一集。
     public var autoPlayNext: Bool { didSet { save(autoPlayNext, "player.autoPlayNext") } }
+    /// 默认串流画质档位 ID（与 `TranscodeProfile.id` 对应，默认为原画）；播放中切换也会同步保存。
+    public var streamingQualityID: String { didSet { save(streamingQualityID, "player.streamingQuality") } }
+    /// 当前默认串流画质档位。
+    public var streamingQuality: TranscodeProfile {
+        get { TranscodeProfile.resolve(streamingQualityID) }
+        set { streamingQualityID = newValue.id }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -224,6 +233,7 @@ public final class PlayerPreferences {
         preferredAudioLanguage = value("player.preferredAudioLanguage", "")
         enableAtmos = value("player.enableAtmos", true)
         nativeAudio = value("player.nativeAudio", true)
+        audioTranscodeMode = raw("player.audioTranscodeMode", .auto)
 
         rememberSubtitle = value("player.rememberSubtitle", true)
         preferredSubtitleLanguage = value("player.preferredSubtitleLanguage", "")
@@ -284,6 +294,7 @@ public final class PlayerPreferences {
         preloadNextPercent = value("player.preloadNextPercent", 0)
         autoSkipIntro = value("player.autoSkipIntro", false)
         autoPlayNext = value("player.autoPlayNext", true)
+        streamingQualityID = TranscodeProfile.resolve(defaults.string(forKey: "player.streamingQuality")).id
     }
 
     /// 本次起播交给内核的前向缓冲时长（秒），始终大于 0。

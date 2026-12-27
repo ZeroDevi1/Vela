@@ -799,22 +799,26 @@ struct PlayerControlsView: View {
     @ViewBuilder
     private func qualityButton(hitSize: CGFloat) -> some View {
         if session.item != nil {
-            let isQualityLimited = session.maxBitrateOverride != nil
+            let isQualityLimited = !session.selectedQuality.isOriginal
+            let isAudioTranscodeCustom = session.audioTranscodeMode != .auto
+            let isActive = isQualityLimited || isAudioTranscodeCustom
+            let badgeText = isQualityLimited ? session.selectedQuality.resolutionLabel : "HQ"
             Button { open(.quality) } label: {
-                Text("HQ")
+                Text(badgeText)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .tracking(0.2)
-                    .foregroundStyle(isQualityLimited ? VelaTheme.accentLight : Color.white.opacity(0.92))
+                    .lineLimit(1)
+                    .foregroundStyle(isActive ? VelaTheme.accentLight : Color.white.opacity(0.92))
                     .padding(.horizontal, 4.5)
                     .padding(.vertical, 2)
                     .overlay(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(isQualityLimited ? VelaTheme.accentLight : Color.white.opacity(0.84), lineWidth: 1.2)
+                            .strokeBorder(isActive ? VelaTheme.accentLight : Color.white.opacity(0.84), lineWidth: 1.2)
                     )
-                    .frame(width: hitSize, height: hitSize)
+                    .frame(minWidth: hitSize, minHeight: hitSize)
             }
             .buttonStyle(VelaCapsuleItemButtonStyle())
-            .accessibilityLabel("串流画质")
+            .accessibilityLabel("串流画质与转码")
             .disabled(session.isSwitchingStream)
             .playerPanelPopover([.quality], panel: $panel, session: session, arrowEdge: .top)
         }

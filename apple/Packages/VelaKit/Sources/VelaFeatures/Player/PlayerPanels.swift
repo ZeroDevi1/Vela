@@ -38,7 +38,7 @@ enum PlayerPanel: String, Identifiable {
         case .episodeInfo: nil
         case .subtitleStyle: "字幕缩放与位置"
         case .subtitleDelay: "字幕时间偏移"
-        case .quality: "串流画质"
+        case .quality: "串流画质与转码"
         }
     }
 }
@@ -164,13 +164,13 @@ struct PlayerPanelHost: View {
         let width = isBottomSheet ? min(600, size.width - 24) : min(400, size.width - 24)
         let maxHeight = isBottomSheet ? size.height * 0.6 : size.height - 24
         switch panel {
-        case .audio, .subtitle, .subtitleStyle, .subtitleDelay, .quality, .parts:
+        case .audio, .subtitle, .subtitleStyle, .subtitleDelay, .parts:
             // 先限制最大高度，再按理想高度（内容高度）收缩。
             card
                 .frame(width: width)
                 .frame(maxHeight: maxHeight)
                 .fixedSize(horizontal: false, vertical: true)
-        case .info, .episodes, .chapters, .episodeInfo:
+        case .info, .episodes, .chapters, .episodeInfo, .quality:
             card
                 .frame(width: width)
                 .frame(maxHeight: maxHeight, alignment: .top)
@@ -234,8 +234,8 @@ struct PlayerPanelPopover: View {
     /// 与侧边面板相同的分类：短列表按内容高度，长列表用固定上限。
     private static func fitsContent(_ panel: PlayerPanel) -> Bool {
         switch panel {
-        case .audio, .subtitle, .subtitleStyle, .subtitleDelay, .quality, .parts: true
-        case .info, .episodes, .chapters, .episodeInfo: false
+        case .audio, .subtitle, .subtitleStyle, .subtitleDelay, .parts: true
+        case .info, .episodes, .chapters, .episodeInfo, .quality: false
         }
     }
 
@@ -292,20 +292,71 @@ private struct AudioPanel: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                let isMuted = session.controller.engine.isMuted
-                TrackRow(label: TrackLabel(title: "静音", details: [], flags: []), isSelected: isMuted) {
-                    session.muteAudio()
-                }
-                ForEach(session.audioOptions) { option in
-                    TrackRow(label: option.label, isSelected: !isMuted && option.index == session.selectedAudioIndex) {
-                        session.selectAudio(option.index)
+            VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    let isMuted = session.controller.engine.isMuted
+                    TrackRow(label: TrackLabel(title: "静音", details: [], flags: []), isSelected: isMuted) {
+                        session.muteAudio()
                     }
-                    .disabled(session.isSwitchingStream)
+                    ForEach(session.audioOptions) { option in
+                        TrackRow(label: option.label, isSelected: !isMuted && option.index == session.selectedAudioIndex) {
+                            session.selectAudio(option.index)
+                        }
+                        .disabled(session.isSwitchingStream)
+                    }
+                }
+                if session.item != nil {
+                    Divider().overlay(.white.opacity(0.14))
+                    AudioTranscodeModeSelector(session: session)
                 }
             }
         }
         .scrollIndicators(.hidden)
+    }
+}
+
+/// 播放器内音频转码模式快捷选择（自动 / 立体声 / 5.1 / 直通）。
+private struct AudioTranscodeModeSelector: View {
+    let session: PlayerSession
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("音频转码").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+                Spacer()
+                Text(session.audioTranscodeMode.channelBadge)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            HStack(spacing: 6) {
+                ForEach(AudioTranscodeMode.allCases) { mode in
+                    let isSelected = mode == session.audioTranscodeMode
+                    Button {
+                        session.setAudioTranscodeMode(mode)
+                    } label: {
+                        Text(mode == .surround51 ? "5.1" : mode.title)
+                            .font(.caption.weight(isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 7)
+                            .background(
+                                isSelected ? VelaTheme.accentLight.opacity(0.28) : Color.white.opacity(0.08),
+                                in: .rect(cornerRadius: 10)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(isSelected ? VelaTheme.accentLight.opacity(0.85) : .clear, lineWidth: 1)
+                            )
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(session.isSwitchingStream)
+                }
+            }
+            Text(session.audioTranscodeMode.summary)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.62))
+        }
     }
 }
 
@@ -888,33 +939,60 @@ private struct PlaybackInfoPanel: View {
     }
 }
 
-// MARK: - 串流画质
+// MARK: - 串流画质与转码
 
-/// 视频码率上限：选择低于片源的码率时服务器转码（会重新编码视频，画质与码率相应下降）。
+/// 视频画质与音频转码面板：完整对齐 Android 端分分辨率档位与音频转码模式。
+/// 选择低于片源的分辨率或码率时由服务器转码，同时同步保存默认偏好。
 private struct QualityPanel: View {
     let session: PlayerSession
     let onPicked: () -> Void
 
+    private var options: [PlayerSession.QualityOption] { session.availableQualityOptions }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: VelaTheme.Spacing.s) {
-            Text("选择视频码率上限，高于上限的片源由服务器转码").font(.caption).foregroundStyle(.white.opacity(0.7))
+        VStack(alignment: .leading, spacing: VelaTheme.Spacing.m) {
+            AudioTranscodeModeSelector(session: session)
+            Divider().overlay(.white.opacity(0.14))
+            Text("选择视频画质上限，高于上限的片源由服务器转码").font(.caption).foregroundStyle(.white.opacity(0.7))
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(PlayerSession.qualityOptions) { option in
-                        let isSelected = option.bitrate == session.maxBitrateOverride
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                        let isSelected = option.profile == session.selectedQuality
+                        let previousResolution = index > 0 ? options[index - 1].resolutionLabel : nil
+                        let startsNewGroup = index > 0 && previousResolution != option.resolutionLabel
+                        if startsNewGroup {
+                            Text(option.resolutionLabel)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .padding(.horizontal, 12)
+                                .padding(.top, 10)
+                                .padding(.bottom, 2)
+                        }
                         Button {
-                            session.setMaxBitrate(option.bitrate)
+                            session.selectQuality(option.profile)
                             onPicked()
                         } label: {
-                            HStack {
+                            HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(option.label).font(.body.weight(isSelected ? .semibold : .regular))
-                                    if option.bitrate == nil {
-                                        Text("不限制码率").font(.caption).foregroundStyle(.white.opacity(0.76))
+                                    Text(option.resolutionLabel)
+                                        .font(.body.weight(isSelected ? .semibold : .regular))
+                                    if option.profile.isOriginal {
+                                        Text("不限制码率与分辨率")
+                                            .font(.caption)
+                                            .foregroundStyle(.white.opacity(0.72))
                                     }
                                 }
                                 Spacer()
-                                if isSelected { Image(systemName: "checkmark").fontWeight(.semibold) }
+                                if !option.bitrateLabel.isEmpty {
+                                    Text(option.bitrateLabel)
+                                        .font(.caption.monospacedDigit().weight(isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? .white : .white.opacity(0.72))
+                                }
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(VelaTheme.accentLight)
+                                }
                             }
                             .padding(.vertical, 10)
                             .padding(.horizontal, 12)

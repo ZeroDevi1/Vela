@@ -13,6 +13,8 @@ struct DownloadOptionsSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var quality: DownloadQuality = .original
+    /// 选中的转码清晰度分组高度（如 2160 / 1080 / 720 / 480 / 360）；nil 表示「原画」。
+    @State private var selectedResolutionHeight: Int?
     @State private var audioIndex: Int?
     @State private var isStarting = false
     @State private var error: String?
@@ -20,31 +22,68 @@ struct DownloadOptionsSheet: View {
     private var records: [DownloadRecord] { app.downloads.record(serverID: item.serverID, itemID: item.id) }
     private var audioStreams: [MediaStreamInfo] { source?.audioStreams ?? [] }
     private var choosesAudio: Bool { quality.maxBitrate != nil && audioStreams.count > 1 }
+    private var resolutionGroups: [TranscodeResolutionGroup] {
+        TranscodeProfile.resolutionGroups(
+            sourceHeight: source?.videoStream?.height,
+            sourceBitrate: source?.bitrate
+        )
+    }
+    private var activeGroup: TranscodeResolutionGroup? {
+        guard let height = selectedResolutionHeight else { return nil }
+        return resolutionGroups.first { $0.maxHeight == height }
+    }
     private var estimate: Int64? {
-        DownloadEstimate.bytes(quality: quality, fileSize: source?.size, sourceBitrate: source?.bitrate,
-                               runTimeTicks: source?.runTimeTicks ?? item.runTimeTicks)
+        estimateBytes(for: quality)
     }
     private var existing: DownloadRecord? { records.first { $0.quality == quality } }
+
+    private func estimateBytes(for option: DownloadQuality) -> Int64? {
+        DownloadEstimate.bytes(
+            quality: option,
+            fileSize: source?.size,
+            sourceBitrate: source?.bitrate,
+            runTimeTicks: source?.runTimeTicks ?? item.runTimeTicks
+        )
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("画质") {
-                    ForEach(DownloadQuality.allCases, id: \.self) { option in
-                        Button { quality = option } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(option.title).foregroundStyle(.primary)
-                                    if let record = records.first(where: { $0.quality == option }) {
-                                        Text(DownloadStatusText.text(record)).font(.caption).foregroundStyle(.secondary)
+                    qualityRow(for: .original, primaryTitle: "原画", detail: "完整画质，保留全部音轨与字幕") {
+                        selectedResolutionHeight = nil
+                        quality = .original
+                    }
+                    if !resolutionGroups.isEmpty {
+                        Picker("转码清晰度", selection: Binding(
+                            get: { selectedResolutionHeight },
+                            set: { newHeight in
+                                selectedResolutionHeight = newHeight
+                                if let newHeight,
+                                   let group = resolutionGroups.first(where: { $0.maxHeight == newHeight }) {
+                                    if quality.maxHeight != newHeight, let first = group.profiles.first {
+                                        quality = DownloadQuality(profile: first)
                                     }
+                                } else {
+                                    quality = .original
                                 }
-                                Spacer()
-                                if option == quality { Image(systemName: "checkmark").foregroundStyle(.tint) }
                             }
-                            .contentShape(.rect)
+                        )) {
+                            Text("原画（不转码）").tag(Int?.none)
+                            ForEach(resolutionGroups) { group in
+                                Text("\(group.label)（\(group.profiles.count) 档）").tag(Int?.some(group.maxHeight))
+                            }
                         }
-                        .buttonStyle(.plain)
+                    }
+                }
+                if let group = activeGroup {
+                    Section("\(group.label) 码率选项") {
+                        ForEach(group.profiles) { profile in
+                            let option = DownloadQuality(profile: profile)
+                            qualityRow(for: option, primaryTitle: profile.bitrateLabel, detail: profile.label) {
+                                quality = option
+                            }
+                        }
                     }
                 }
                 if choosesAudio {
@@ -81,6 +120,38 @@ struct DownloadOptionsSheet: View {
         .onAppear { audioIndex = source?.defaultAudioStreamIndex }
     }
 
+    @ViewBuilder
+    private func qualityRow(
+        for option: DownloadQuality,
+        primaryTitle: String,
+        detail: String?,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(primaryTitle).foregroundStyle(.primary)
+                    if let record = records.first(where: { $0.quality == option }) {
+                        Text(DownloadStatusText.text(record)).font(.caption).foregroundStyle(.secondary)
+                    } else if let detail {
+                        Text(detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if let bytes = estimateBytes(for: option) {
+                    Text(option == .original ? DownloadSpace.format(bytes) : "~\(DownloadSpace.format(bytes))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                if option == quality {
+                    Image(systemName: "checkmark").foregroundStyle(.tint)
+                }
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
     private var canStart: Bool {
         if let existing, existing.state != .failed { return false }
         return !DownloadSpace.exceedsAvailable(estimate)
@@ -93,7 +164,7 @@ struct DownloadOptionsSheet: View {
         do {
             let audio = choosesAudio ? audioIndex : nil
             let resolved = try await app.playbackResolver.resolveDownload(
-                item: item, client: client, quality: quality, capabilities: app.capabilities, audioStreamIndex: audio
+                item: item, client: client, quality: quality, capabilities: app.effectivePlaybackCapabilities, audioStreamIndex: audio
             )
             app.downloads.enqueue(item: item, source: resolved, quality: quality,
                                   posterURL: app.imageURL(for: item, kind: .primary, maxWidth: 300), audioStreamIndex: audio)
@@ -153,19 +224,44 @@ struct SeasonDownloadSheet: View {
 
     @ViewBuilder
     private func content(_ all: [ItemWithMediaSource]) -> some View {
-        Section {
-            Picker("画质", selection: $quality) {
-                ForEach(DownloadQuality.allCases, id: \.self) { Text($0.title).tag($0) }
+        let maxSourceHeight = all.compactMap { $0.source?.videoStream?.height }.max()
+        let maxSourceBitrate = all.compactMap { $0.source?.bitrate }.max()
+        let groups = TranscodeProfile.resolutionGroups(sourceHeight: maxSourceHeight, sourceBitrate: maxSourceBitrate)
+        let activeGroup = groups.first { $0.maxHeight == quality.maxHeight }
+        Section("画质") {
+            Picker("清晰度", selection: Binding(
+                get: { quality.maxHeight },
+                set: { newHeight in
+                    if let newHeight, let group = groups.first(where: { $0.maxHeight == newHeight }),
+                       let first = group.profiles.first {
+                        quality = DownloadQuality(profile: first)
+                    } else {
+                        quality = .original
+                    }
+                }
+            )) {
+                Text("原画").tag(Int?.none)
+                ForEach(groups) { group in
+                    Text(group.label).tag(Int?.some(group.maxHeight))
+                }
             }
-                if quality.maxBitrate != nil, !languages(all).isEmpty {
-                    Picker("音轨语言", selection: $audioLanguage) {
-                        Text("服务器默认").tag(String?.none)
-                        ForEach(languages(all), id: \.self) { code in
-                            Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(String?.some(code))
-                        }
+            if let group = activeGroup {
+                Picker("码率", selection: $quality) {
+                    ForEach(group.profiles) { profile in
+                        let option = DownloadQuality(profile: profile)
+                        Text(profile.bitrateLabel).tag(option)
                     }
                 }
             }
+            if quality.maxBitrate != nil, !languages(all).isEmpty {
+                Picker("音轨语言", selection: $audioLanguage) {
+                    Text("服务器默认").tag(String?.none)
+                    ForEach(languages(all), id: \.self) { code in
+                        Text(Locale.current.localizedString(forLanguageCode: code) ?? code).tag(String?.some(code))
+                    }
+                }
+            }
+        }
         Section {
             ForEach(all) { entry in
                 let downloaded = isDownloaded(entry)
@@ -255,7 +351,7 @@ struct SeasonDownloadSheet: View {
             }
             do {
                 let resolved = try await app.playbackResolver.resolveDownload(
-                    item: entry.item, client: client, quality: quality, capabilities: app.capabilities, audioStreamIndex: audio
+                    item: entry.item, client: client, quality: quality, capabilities: app.effectivePlaybackCapabilities, audioStreamIndex: audio
                 )
                 app.downloads.enqueue(item: entry.item, source: resolved, quality: quality,
                                       posterURL: app.imageURL(for: entry.item, kind: .primary, maxWidth: 300), audioStreamIndex: audio)

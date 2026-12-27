@@ -212,11 +212,25 @@ public final class AppModel {
         capabilities = PlaybackCapabilityProbe.current()
     }
 
-    /// 发给服务器的能力：设备实测能力叠加音频设置（「原生音频」关闭时下混为立体声，「杜比全景声」关闭时不直通 E-AC3）。
+    /// 发给服务器的能力：设备实测能力叠加音频设置与默认音频转码模式。
     public var effectivePlaybackCapabilities: PlaybackCapabilities {
         var caps = capabilities
-        if !playerPreferences.nativeAudio { caps.maxAudioChannels = 2 }
-        caps.supportsEAC3 = playerPreferences.enableAtmos
+        let mode = playerPreferences.audioTranscodeMode
+        caps.audioTranscodeMode = mode
+        switch mode {
+        case .auto:
+            if !playerPreferences.nativeAudio { caps.maxAudioChannels = 2 }
+            caps.supportsEAC3 = playerPreferences.enableAtmos
+        case .stereo:
+            caps.maxAudioChannels = 2
+            caps.supportsEAC3 = false
+        case .surround51:
+            caps.maxAudioChannels = 6
+            caps.supportsEAC3 = true
+        case .passthrough:
+            caps.maxAudioChannels = 8
+            caps.supportsEAC3 = true
+        }
         return caps
     }
 

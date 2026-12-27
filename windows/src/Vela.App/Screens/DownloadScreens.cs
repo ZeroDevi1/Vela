@@ -51,7 +51,10 @@ internal static class DownloadText
 
     /// <summary>下载按 mpv 的能力选流：离线文件由 mpv 播放（与播放器的「自动」一致），音频偏好同播放设置。</summary>
     public static PlaybackCapabilities Capabilities(AppModel app) => PlaybackRules.EffectiveCapabilities(
-        PlaybackCapabilityProbe.For(PlaybackEngineKind.Mpv, app.PlayerPreferences.Renderer), app.PlayerPreferences.NativeAudio, app.PlayerPreferences.EnableAtmos);
+        PlaybackCapabilityProbe.For(PlaybackEngineKind.Mpv, app.PlayerPreferences.Renderer),
+        app.PlayerPreferences.NativeAudio,
+        app.PlayerPreferences.EnableAtmos,
+        audioTranscodeMode: app.PlayerPreferences.AudioTranscodeMode);
 
     /// <summary>记录的标题与副标题：单集为剧名 +「S01E05 · 集名」。</summary>
     public static (string Title, string? Subtitle) Titles(MediaItem item) =>
@@ -92,26 +95,65 @@ internal static class DownloadDialogs
     public static async Task ShowItemAsync(AppModel app, XamlRoot root, MediaItem item, MediaSourceInfo? source)
     {
         var records = app.Downloads.RecordsFor(item.ServerId, item.Id);
-        var qualities = Enum.GetValues<DownloadQuality>();
-        var picker = new RadioButtons { Header = "画质" };
-        foreach (var option in qualities)
+        var groups = TranscodeProfile.ResolutionGroups(source?.VideoStream?.Height, source?.Bitrate);
+        var resolution = new ComboBox { Header = "清晰度", MinWidth = 260 };
+        var originalStatus = records.FirstOrDefault(record => record.Quality == DownloadQuality.Original) is { } origRec
+            ? $"（{DownloadText.Status(origRec)}）"
+            : "";
+        resolution.Items.Add($"原画（不转码）{originalStatus}");
+        foreach (var group in groups)
         {
-            var status = records.FirstOrDefault(record => record.Quality == option) is { } record ? $"（{DownloadText.Status(record)}）" : "";
-            picker.Items.Add(option.Title() + status);
+            resolution.Items.Add($"{group.Label}（{group.Profiles.Count} 档）");
         }
-        picker.SelectedIndex = 0;
+        resolution.SelectedIndex = 0;
+
+        var bitratePicker = new ComboBox { Header = "码率", MinWidth = 260, Visibility = Visibility.Collapsed };
+        var currentProfiles = new List<TranscodeProfile>();
+
+        void PopulateBitrates()
+        {
+            currentProfiles.Clear();
+            bitratePicker.Items.Clear();
+            var groupIndex = resolution.SelectedIndex - 1;
+            if (groupIndex < 0 || groupIndex >= groups.Count)
+            {
+                bitratePicker.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var group = groups[groupIndex];
+            foreach (var profile in group.Profiles)
+            {
+                currentProfiles.Add(profile);
+                var option = DownloadQuality.FromProfile(profile);
+                var est = DownloadEstimate.Bytes(option, source?.Size, source?.Bitrate, source?.RunTimeTicks ?? item.RunTimeTicks);
+                var estText = est is { } bytes ? $" · ~{DownloadText.Bytes(bytes)}" : "";
+                var status = records.FirstOrDefault(record => record.Quality == option) is { } rec
+                    ? $"（{DownloadText.Status(rec)}）"
+                    : "";
+                bitratePicker.Items.Add($"{profile.BitrateLabel}{estText}{status}");
+            }
+            bitratePicker.SelectedIndex = 0;
+            bitratePicker.Visibility = Visibility.Visible;
+        }
+
         var audioStreams = source?.AudioStreams ?? [];
-        var audio = new ComboBox { Header = "音轨", MinWidth = 240 };
+        var audio = new ComboBox { Header = "音轨", MinWidth = 260 };
         audio.Items.Add("服务器默认");
         foreach (var stream in audioStreams) audio.Items.Add(stream.DisplayTitle ?? stream.Codec?.ToUpperInvariant() ?? $"音轨 {stream.Index}");
         audio.SelectedIndex = Math.Max(0, audioStreams.ToList().FindIndex(stream => stream.Index == source?.DefaultAudioStreamIndex) + 1);
-        var audioNote = new TextBlock { Text = "限定码率时由服务器转码，只保留所选音轨；原画下载包含全部音轨。", Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap };
+        var audioNote = new TextBlock { Text = "限定分辨率或码率时由服务器转码，只保留所选音轨；原画下载包含全部音轨。", Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap };
         var space = new TextBlock { Style = VelaStyles.CaptionSecondary, TextWrapping = TextWrapping.Wrap };
         var error = ErrorText();
         var dialog = Dialog(app, root, $"下载「{DownloadText.Titles(item).Title}」",
-            new StackPanel { Spacing = VelaTheme.SpacingM, MinWidth = 380, Children = { picker, audio, audioNote, space, error } }, "开始下载");
+            new StackPanel { Spacing = VelaTheme.SpacingM, MinWidth = 380, Children = { resolution, bitratePicker, audio, audioNote, space, error } }, "开始下载");
 
-        DownloadQuality Quality() => qualities[Math.Max(0, picker.SelectedIndex)];
+        DownloadQuality Quality()
+        {
+            var groupIndex = resolution.SelectedIndex - 1;
+            if (groupIndex < 0 || currentProfiles.Count == 0) return DownloadQuality.Original;
+            var profileIndex = Math.Clamp(bitratePicker.SelectedIndex, 0, currentProfiles.Count - 1);
+            return DownloadQuality.FromProfile(currentProfiles[profileIndex]);
+        }
         bool ChoosesAudio() => Quality().MaxBitrate() is not null && audioStreams.Count > 1;
         void Update()
         {
@@ -123,7 +165,9 @@ internal static class DownloadDialogs
             var existing = records.FirstOrDefault(record => record.Quality == quality);
             dialog.IsPrimaryButtonEnabled = existing is null or { State: DownloadState.Failed } && !app.Downloads.ExceedsAvailable(estimate);
         }
-        picker.SelectionChanged += (_, _) => Update();
+        resolution.SelectionChanged += (_, _) => { PopulateBitrates(); Update(); };
+        bitratePicker.SelectionChanged += (_, _) => Update();
+        PopulateBitrates();
         Update();
 
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -158,12 +202,64 @@ internal static class DownloadDialogs
     public static async Task ShowSeasonAsync(AppModel app, XamlRoot root, string serverId, string seriesId, string? seasonId, string title)
     {
         if (app.Client(serverId) is not { } client) return;
-        var qualities = Enum.GetValues<DownloadQuality>();
-        var quality = new ComboBox { Header = "画质", ItemsSource = qualities.Select(option => option.Title()).ToList(), SelectedIndex = 0, MinWidth = 200 };
-        var language = new ComboBox { Header = "音轨语言", MinWidth = 200, Visibility = Visibility.Collapsed };
+        IReadOnlyList<TranscodeResolutionGroup> groups = TranscodeProfile.ResolutionGroups();
+        var currentProfiles = new List<TranscodeProfile>();
+        var resolution = new ComboBox { Header = "清晰度", MinWidth = 220 };
+        var bitrate = new ComboBox { Header = "码率", MinWidth = 220, Visibility = Visibility.Collapsed };
+        var suppressingPicker = false;
+
+        void PopulateResolutions(int? maxHeight, int? maxBitrate)
+        {
+            suppressingPicker = true;
+            try
+            {
+                groups = TranscodeProfile.ResolutionGroups(maxHeight, maxBitrate);
+                resolution.Items.Clear();
+                resolution.Items.Add("原画（不转码）");
+                foreach (var group in groups) resolution.Items.Add($"{group.Label}（{group.Profiles.Count} 档）");
+                resolution.SelectedIndex = 0;
+                currentProfiles.Clear();
+                bitrate.Items.Clear();
+                bitrate.Visibility = Visibility.Collapsed;
+            }
+            finally
+            {
+                suppressingPicker = false;
+            }
+        }
+
+        void PopulateBitrates()
+        {
+            suppressingPicker = true;
+            try
+            {
+                currentProfiles.Clear();
+                bitrate.Items.Clear();
+                var groupIndex = resolution.SelectedIndex - 1;
+                if (groupIndex < 0 || groupIndex >= groups.Count)
+                {
+                    bitrate.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                foreach (var profile in groups[groupIndex].Profiles)
+                {
+                    currentProfiles.Add(profile);
+                    bitrate.Items.Add(profile.BitrateLabel);
+                }
+                bitrate.SelectedIndex = 0;
+                bitrate.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                suppressingPicker = false;
+            }
+        }
+
+        PopulateResolutions(null, null);
+        var language = new ComboBox { Header = "音轨语言", MinWidth = 220, Visibility = Visibility.Collapsed };
         var languageNote = new TextBlock
         {
-            Text = "限定码率时由服务器转码，只保留所选语言的音轨；没有该语言的单集使用服务器默认音轨。", Style = VelaStyles.CaptionSecondary,
+            Text = "限定分辨率或码率时由服务器转码，只保留所选语言的音轨；没有该语言的单集使用服务器默认音轨。", Style = VelaStyles.CaptionSecondary,
             TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed
         };
         var toggleAll = new Button { Content = "全选", IsEnabled = false };
@@ -173,7 +269,7 @@ internal static class DownloadDialogs
         var dialog = Dialog(app, root, title, new StackPanel
         {
             Spacing = VelaTheme.SpacingM, MinWidth = 420,
-            Children = { quality, language, languageNote, new StackPanel { Orientation = Orientation.Horizontal, Children = { toggleAll } }, list, space, status }
+            Children = { resolution, bitrate, language, languageNote, new StackPanel { Orientation = Orientation.Horizontal, Children = { toggleAll } }, list, space, status }
         }, "下载");
         dialog.IsPrimaryButtonEnabled = false;
 
@@ -182,7 +278,13 @@ internal static class DownloadDialogs
         List<string> languages = [];
         var working = false;
 
-        DownloadQuality Quality() => qualities[Math.Max(0, quality.SelectedIndex)];
+        DownloadQuality Quality()
+        {
+            var groupIndex = resolution.SelectedIndex - 1;
+            if (groupIndex < 0 || currentProfiles.Count == 0) return DownloadQuality.Original;
+            var profileIndex = Math.Clamp(bitrate.SelectedIndex, 0, currentProfiles.Count - 1);
+            return DownloadQuality.FromProfile(currentProfiles[profileIndex]);
+        }
         bool Downloaded(ItemWithMediaSource entry) =>
             app.Downloads.RecordsFor(serverId, entry.Item.Id).Any(record => record.Quality == Quality() && record.State != DownloadState.Failed);
         long? Estimate(ItemWithMediaSource entry) =>
@@ -211,7 +313,8 @@ internal static class DownloadDialogs
             dialog.IsPrimaryButtonEnabled = !working && selected.Count > 0 && !app.Downloads.ExceedsAvailable(required);
         }
 
-        quality.SelectionChanged += (_, _) => Update();
+        resolution.SelectionChanged += (_, _) => { if (suppressingPicker) return; PopulateBitrates(); Update(); };
+        bitrate.SelectionChanged += (_, _) => { if (suppressingPicker) return; Update(); };
         toggleAll.Click += (_, _) =>
         {
             var selectable = boxes.Where(entry => !Downloaded(entry.Entry)).ToList();
@@ -272,6 +375,9 @@ internal static class DownloadDialogs
                 status.Visibility = Visibility.Visible;
                 return;
             }
+            var maxSourceHeight = episodes.Select(entry => entry.Source?.VideoStream?.Height).Where(h => h is > 0).Max();
+            var maxSourceBitrate = episodes.Select(entry => entry.Source?.Bitrate).Where(b => b is > 0).Max();
+            PopulateResolutions(maxSourceHeight, maxSourceBitrate);
             list.Children.Clear();
             if (episodes.Count == 0) list.Children.Add(new TextBlock { Text = "没有单集", Style = VelaStyles.BodySecondary });
             foreach (var entry in episodes)
