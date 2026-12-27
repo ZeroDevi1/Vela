@@ -1,0 +1,736 @@
+Add Dolby Vision Profile 5 (IPTPQc2) and HDR10/HLG color-space recognition and SDR tone-mapping
+to KSPlayer scrub preview frame extraction (CachedVideoPreview and KSKeyframePreviewGrabber).
+
+diff --git a/Sources/KSPlayer/MEPlayer/PreviewFrameColorMapper.swift b/Sources/KSPlayer/MEPlayer/PreviewFrameColorMapper.swift
+new file mode 100644
+--- /dev/null
++++ b/Sources/KSPlayer/MEPlayer/PreviewFrameColorMapper.swift
+@@ -0,0 +1,591 @@
++import CoreGraphics
++import Foundation
++import Libavcodec
++import Libavutil
++import Libswscale
++
++/// 将杜比视界（特别是 Profile 5 IPTPQc2）及 HDR10 / HLG 预览关键帧转换为色彩准确的 SDR sRGB `CGImage`。
++/// 仅在已缩小到预览尺寸（≤ 480px）的 3 平面 10-bit 数据上执行，单帧耗时约 1–2 ms，不占用主播放器 GPU 管线。
++final class PreviewFrameColorMapper {
++    private var swsCtx: OpaquePointer?
++    private var srcFormat: AVPixelFormat = AV_PIX_FMT_NONE
++    private var srcWidth: Int32 = 0
++    private var srcHeight: Int32 = 0
++    private var dstWidth: Int32 = 0
++    private var dstHeight: Int32 = 0
++    private var plane0: [UInt16] = []
++    private var plane1: [UInt16] = []
++    private var plane2: [UInt16] = []
++
++    private static let pqLutSize = 4096
++    private static let pqEotfLut: [Float] = {
++        let m1: Double = 2610.0 / 16384.0
++        let m2: Double = 2523.0 / 4096.0 * 128.0
++        let c1: Double = 3424.0 / 4096.0
++        let c2: Double = 2413.0 / 4096.0 * 32.0
++        let c3: Double = 2392.0 / 4096.0 * 32.0
++        let invM1 = 1.0 / m1
++        let invM2 = 1.0 / m2
++        return (0 ..< pqLutSize).map { i in
++            let v = Double(i) / Double(pqLutSize - 1)
++            let p = pow(v, invM2)
++            let num = max(p - c1, 0.0)
++            let den = max(c2 - c3 * p, 1e-9)
++            return Float(pow(num / den, invM1))
++        }
++    }()
++
++    private static let srgbLutSize = 4096
++    private static let srgbOetfLut: [UInt8] = {
++        (0 ..< srgbLutSize).map { i in
++            let x = Double(i) / Double(srgbLutSize - 1)
++            let y = x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1.0 / 2.4) - 0.055
++            return UInt8(max(0, min(255, Int((y * 255.0).rounded()))))
++        }
++    }()
++
++    // BT.2020 LMS (Hunt-Pointer-Estevez without crosstalk) -> linear BT.2020 RGB
++    private static let lms2Rgb2020: (Float, Float, Float, Float, Float, Float, Float, Float, Float) = (
++        3.4366066943, -2.5064521187, 0.0698454243,
++        -0.7913295556, 1.9836004518, -0.1922708962,
++        -0.0259498997, -0.0989137147, 1.1248636144
++    )
++
++    // Linear BT.2020 RGB -> linear BT.709 RGB (D65)
++    private static let bt2020ToBt709: (Float, Float, Float, Float, Float, Float, Float, Float, Float) = (
++        1.6604910, -0.5876411, -0.0728499,
++        -0.1245505, 1.1328999, -0.0083494,
++        -0.0181508, -0.1005789, 1.1187297
++    )
++
++    // 标准 IPTPQc2 -> LMS_PQ 回退矩阵（无 RPU 侧数据时兜底 Profile 5）
++    private static let defaultIptToLmsPq: (Float, Float, Float, Float, Float, Float, Float, Float, Float) = (
++        1.0, 0.008609037, 0.111029625,
++        1.0, -0.008609037, -0.111029625,
++        1.0, 0.560031336, -0.320627175
++    )
++
++    private static let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
++
++    deinit {
++        shutdown()
++    }
++
++    func shutdown() {
++        if let swsCtx {
++            sws_freeContext(swsCtx)
++            self.swsCtx = nil
++        }
++        srcFormat = AV_PIX_FMT_NONE
++        srcWidth = 0
++        srcHeight = 0
++        dstWidth = 0
++        dstHeight = 0
++        plane0.removeAll(keepingCapacity: false)
++        plane1.removeAll(keepingCapacity: false)
++        plane2.removeAll(keepingCapacity: false)
++    }
++
++    /// 若 `frame` 为杜比视界 Profile 5 或 HDR10 / HLG，输出色彩映射后的 SDR `CGImage`；
++    /// 普通 SDR 帧返回 `nil`，由调用方走原有 `VideoSwresample` 快路径。
++    func renderColorManagedImage(from frame: AVFrame, dstWidth: Int32, dstHeight: Int32, doviProfile: UInt8?) -> CGImage? {
++        guard dstWidth > 0, dstHeight > 0, frame.width > 0, frame.height > 0 else { return nil }
++
++        var frameCopy = frame
++        let doviSideData = withUnsafePointer(to: &frameCopy) { ptr in
++            av_frame_get_side_data(ptr, AV_FRAME_DATA_DOVI_METADATA)
++        }
++        var doviMetaPtr: UnsafePointer<AVDOVIMetadata>?
++        var isDoviIpt = doviProfile == 5
++        if let sd = doviSideData, sd.pointee.size >= MemoryLayout<AVDOVIMetadata>.size, let raw = sd.pointee.data {
++            let meta = raw.withMemoryRebound(to: AVDOVIMetadata.self, capacity: 1) { $0 }
++            doviMetaPtr = UnsafePointer(meta)
++            if let color = av_dovi_get_color(meta), color.pointee.signal_color_space == 2 {
++                isDoviIpt = true
++            }
++        }
++
++        let isPQ = frame.color_trc == AVCOL_TRC_SMPTE2084
++        let isHLG = frame.color_trc == AVCOL_TRC_ARIB_STD_B67
++        guard isDoviIpt || isPQ || isHLG else {
++            return nil
++        }
++
++        guard scaleToYuv444P10(frame: frame, dstWidth: dstWidth, dstHeight: dstHeight) else {
++            return nil
++        }
++
++        let count = Int(dstWidth) * Int(dstHeight)
++        var rgba = Data(count: count * 4)
++
++        if isDoviIpt {
++            convertDoviIpt(meta: doviMetaPtr, count: count, into: &rgba)
++        } else {
++            let fullRange = frame.color_range == AVCOL_RANGE_JPEG
++            let isBt2020 = frame.color_primaries == AVCOL_PRI_BT2020 || frame.colorspace == AVCOL_SPC_BT2020_NCL || frame.colorspace == AVCOL_SPC_BT2020_CL
++            convertHdrYcbcr(isPQ: isPQ, fullRange: fullRange, isBt2020: isBt2020, count: count, into: &rgba)
++        }
++
++        let bytesPerRow = Int(dstWidth) * 4
++        guard let provider = CGDataProvider(data: rgba as CFData) else { return nil }
++        return CGImage(
++            width: Int(dstWidth),
++            height: Int(dstHeight),
++            bitsPerComponent: 8,
++            bitsPerPixel: 32,
++            bytesPerRow: bytesPerRow,
++            space: Self.srgbColorSpace,
++            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
++            provider: provider,
++            decode: nil,
++            shouldInterpolate: true,
++            intent: .defaultIntent
++        )
++    }
++
++    private func scaleToYuv444P10(frame: AVFrame, dstWidth: Int32, dstHeight: Int32) -> Bool {
++        let format = AVPixelFormat(rawValue: frame.format)
++        guard format != AV_PIX_FMT_NONE, format != AV_PIX_FMT_VIDEOTOOLBOX else { return false }
++
++        if swsCtx == nil || srcFormat != format || srcWidth != frame.width || srcHeight != frame.height
++            || self.dstWidth != dstWidth || self.dstHeight != dstHeight {
++            swsCtx = sws_getCachedContext(
++                swsCtx,
++                frame.width, frame.height, format,
++                dstWidth, dstHeight, AV_PIX_FMT_YUV444P10LE,
++                SWS_FAST_BILINEAR,
++                nil, nil, nil
++            )
++            guard swsCtx != nil else { return false }
++            srcFormat = format
++            srcWidth = frame.width
++            srcHeight = frame.height
++            self.dstWidth = dstWidth
++            self.dstHeight = dstHeight
++            let pixelCount = Int(dstWidth) * Int(dstHeight)
++            plane0 = [UInt16](repeating: 0, count: pixelCount)
++            plane1 = [UInt16](repeating: 0, count: pixelCount)
++            plane2 = [UInt16](repeating: 0, count: pixelCount)
++        }
++
++        let srcData: [UnsafePointer<UInt8>?] = Array(tuple: frame.data).map { UnsafePointer($0) }
++        let srcLinesize: [Int32] = Array(tuple: frame.linesize)
++        let dstStride = dstWidth * 2
++
++        return plane0.withUnsafeMutableBytes { p0 in
++            plane1.withUnsafeMutableBytes { p1 in
++                plane2.withUnsafeMutableBytes { p2 in
++                    var dstData: [UnsafeMutablePointer<UInt8>?] = [
++                        p0.baseAddress?.assumingMemoryBound(to: UInt8.self),
++                        p1.baseAddress?.assumingMemoryBound(to: UInt8.self),
++                        p2.baseAddress?.assumingMemoryBound(to: UInt8.self),
++                        nil
++                    ]
++                    var dstLinesize: [Int32] = [dstStride, dstStride, dstStride, 0]
++                    let scaled = sws_scale(swsCtx, srcData, srcLinesize, 0, frame.height, &dstData, &dstLinesize)
++                    return scaled > 0
++                }
++            }
++        }
++    }
++
++    // MARK: - Dolby Vision Profile 5 (IPTPQc2)
++
++    private struct Reshaper {
++        let polyLuts: [[Float]?]
++        let hasMmr: Bool
++        let mapping: AVDOVIDataMapping?
++        let blScale: Float
++        let coefScale: Float
++        let bitMask: Int
++
++        static let identity = Reshaper(polyLuts: [nil, nil, nil], hasMmr: false, mapping: nil, blScale: 1.0 / 1023.0, coefScale: 1.0, bitMask: 1023)
++
++        init(polyLuts: [[Float]?], hasMmr: Bool, mapping: AVDOVIDataMapping?, blScale: Float, coefScale: Float, bitMask: Int) {
++            self.polyLuts = polyLuts
++            self.hasMmr = hasMmr
++            self.mapping = mapping
++            self.blScale = blScale
++            self.coefScale = coefScale
++            self.bitMask = bitMask
++        }
++
++        init(header: AVDOVIRpuDataHeader, mapping: AVDOVIDataMapping) {
++            let blBits = max(8, min(16, Int(header.bl_bit_depth)))
++            let blMax = Float((1 << blBits) - 1)
++            let denomShift = max(0, min(30, Int(header.coef_log2_denom)))
++            let cScale = 1.0 / Float(1 << denomShift)
++            let curves = [mapping.curves.0, mapping.curves.1, mapping.curves.2]
++
++            var luts: [[Float]?] = [nil, nil, nil]
++            var anyMmr = false
++
++            for c in 0 ..< 3 {
++                let curve = curves[c]
++                let numPivots = max(2, min(9, Int(curve.num_pivots)))
++                let numPieces = numPivots - 1
++                var usesMmr = false
++                withUnsafePointer(to: curve.mapping_idc) { ptr in
++                    ptr.withMemoryRebound(to: AVDOVIMappingMethod.self, capacity: 8) { methods in
++                        for p in 0 ..< numPieces where methods[p] == AV_DOVI_MAPPING_MMR {
++                            usesMmr = true
++                        }
++                    }
++                }
++                if usesMmr {
++                    anyMmr = true
++                    continue
++                }
++                var lut = [Float](repeating: 0, count: 1024)
++                let pivots: [Float] = withUnsafePointer(to: curve.pivots) { ptr in
++                    ptr.withMemoryRebound(to: UInt16.self, capacity: 9) { p in
++                        (0 ..< numPivots).map { Float(p[$0]) / blMax }
++                    }
++                }
++                let polyCoefs: [(Float, Float, Float)] = withUnsafePointer(to: curve.poly_coef) { ptr in
++                    ptr.withMemoryRebound(to: Int64.self, capacity: 24) { coefs in
++                        (0 ..< numPieces).map { p in
++                            let base = p * 3
++                            return (
++                                Float(coefs[base]) * cScale,
++                                Float(coefs[base + 1]) * cScale,
++                                Float(coefs[base + 2]) * cScale
++                            )
++                        }
++                    }
++                }
++                for i in 0 ..< 1024 {
++                    let x = Float(i) / 1023.0
++                    var piece = numPieces - 1
++                    for p in 0 ..< numPieces where x < pivots[p + 1] {
++                        piece = p
++                        break
++                    }
++                    let (a0, a1, a2) = polyCoefs[piece]
++                    let y = a0 + x * (a1 + x * a2)
++                    lut[i] = max(0.0, min(1.0, y))
++                }
++                luts[c] = lut
++            }
++
++            self.polyLuts = luts
++            self.hasMmr = anyMmr
++            self.mapping = anyMmr ? mapping : nil
++            self.blScale = 1.0 / blMax
++            self.coefScale = cScale
++            self.bitMask = (1 << blBits) - 1
++        }
++
++        @inline(__always)
++        func evalMmr(channel: Int, i0: Float, i1: Float, i2: Float) -> Float {
++            guard let mapping else { return channel == 0 ? i0 : (channel == 1 ? i1 : i2) }
++            let curve: AVDOVIReshapingCurve = switch channel {
++            case 0: mapping.curves.0
++            case 1: mapping.curves.1
++            default: mapping.curves.2
++            }
++            let x = channel == 0 ? i0 : (channel == 1 ? i1 : i2)
++            let numPivots = max(2, min(9, Int(curve.num_pivots)))
++            let numPieces = numPivots - 1
++            var piece = numPieces - 1
++            withUnsafePointer(to: curve.pivots) { ptr in
++                ptr.withMemoryRebound(to: UInt16.self, capacity: 9) { p in
++                    for idx in 0 ..< numPieces where x < Float(p[idx + 1]) * blScale {
++                        piece = idx
++                        break
++                    }
++                }
++            }
++            let method = withUnsafePointer(to: curve.mapping_idc) { ptr in
++                ptr.withMemoryRebound(to: AVDOVIMappingMethod.self, capacity: 8) { $0[piece] }
++            }
++            if method != AV_DOVI_MAPPING_MMR {
++                return withUnsafePointer(to: curve.poly_coef) { ptr in
++                    ptr.withMemoryRebound(to: Int64.self, capacity: 24) { coefs in
++                        let base = piece * 3
++                        let a0 = Float(coefs[base]) * coefScale
++                        let a1 = Float(coefs[base + 1]) * coefScale
++                        let a2 = Float(coefs[base + 2]) * coefScale
++                        return max(0.0, min(1.0, a0 + x * (a1 + x * a2)))
++                    }
++                }
++            }
++            let order = withUnsafePointer(to: curve.mmr_order) { ptr in
++                ptr.withMemoryRebound(to: UInt8.self, capacity: 8) { max(1, min(3, Int($0[piece]))) }
++            }
++            var s = withUnsafePointer(to: curve.mmr_constant) { ptr in
++                ptr.withMemoryRebound(to: Int64.self, capacity: 8) { Float($0[piece]) * coefScale }
++            }
++            let basis: (Float, Float, Float, Float, Float, Float, Float) = (
++                i0, i1, i2, i0 * i1, i0 * i2, i1 * i2, i0 * i1 * i2
++            )
++            withUnsafePointer(to: curve.mmr_coef) { ptr in
++                ptr.withMemoryRebound(to: Int64.self, capacity: 8 * 3 * 7) { coefs in
++                    var b0 = basis.0, b1 = basis.1, b2 = basis.2
++                    var b3 = basis.3, b4 = basis.4, b5 = basis.5, b6 = basis.6
++                    for o in 0 ..< order {
++                        let base = (piece * 3 + o) * 7
++                        s += Float(coefs[base]) * coefScale * b0
++                        s += Float(coefs[base + 1]) * coefScale * b1
++                        s += Float(coefs[base + 2]) * coefScale * b2
++                        s += Float(coefs[base + 3]) * coefScale * b3
++                        s += Float(coefs[base + 4]) * coefScale * b4
++                        s += Float(coefs[base + 5]) * coefScale * b5
++                        s += Float(coefs[base + 6]) * coefScale * b6
++                        if o + 1 < order {
++                            b0 *= basis.0; b1 *= basis.1; b2 *= basis.2
++                            b3 *= basis.3; b4 *= basis.4; b5 *= basis.5; b6 *= basis.6
++                        }
++                    }
++                }
++            }
++            return max(0.0, min(1.0, s))
++        }
++    }
++
++    private func convertDoviIpt(meta: UnsafePointer<AVDOVIMetadata>?, count: Int, into rgba: inout Data) {
++        var offset: (Float, Float, Float) = (0.0, 0.5, 0.5)
++        var yccToLmsPq = Self.defaultIptToLmsPq
++        var rgbToLms: (Float, Float, Float, Float, Float, Float, Float, Float, Float) = (
++            1, 0, 0,
++            0, 1, 0,
++            0, 0, 1
++        )
++        var reshaper = Reshaper.identity
++
++        if let meta, let header = av_dovi_get_header(meta), let mapping = av_dovi_get_mapping(meta), let color = av_dovi_get_color(meta) {
++            reshaper = Reshaper(header: header.pointee, mapping: mapping.pointee)
++            let c = color.pointee
++            let off = Self.rationals3(c.ycc_to_rgb_offset)
++            let mat = Self.rationals9(c.ycc_to_rgb_matrix)
++            if abs(mat.0) + abs(mat.4) + abs(mat.8) > 0.01 {
++                offset = off
++                yccToLmsPq = mat
++            }
++            let r2l = Self.rationals9(c.rgb_to_lms_matrix)
++            if abs(r2l.0) + abs(r2l.4) + abs(r2l.8) > 0.01 {
++                rgbToLms = r2l
++            }
++        }
++
++        // 合并线性阶段：BT.2020->BT.709 * lms2Rgb2020 * rgbToLms
++        let lmsToRgb2020 = Self.mul3x3(Self.lms2Rgb2020, rgbToLms)
++        let lmsToRgb709 = Self.mul3x3(Self.bt2020ToBt709, lmsToRgb2020)
++
++        let lut0 = reshaper.polyLuts[0]
++        let lut1 = reshaper.polyLuts[1]
++        let lut2 = reshaper.polyLuts[2]
++        let hasMmr = reshaper.hasMmr
++        let pqScale: Float = Float(Self.pqLutSize - 1)
++        let srgbScale: Float = Float(Self.srgbLutSize - 1)
++        let pqLut = Self.pqEotfLut
++        let srgbLut = Self.srgbOetfLut
++        // 10000 nits 归一化到 SDR 参考白（203 nits）
++        let sdrScale: Float = 10000.0 / 203.0
++
++        rgba.withUnsafeMutableBytes { raw in
++            guard let dst = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
++            plane0.withUnsafeBufferPointer { p0 in
++                plane1.withUnsafeBufferPointer { p1 in
++                    plane2.withUnsafeBufferPointer { p2 in
++                        for i in 0 ..< count {
++                            let s0 = min(1023, Int(p0[i]))
++                            let s1 = min(1023, Int(p1[i]))
++                            let s2 = min(1023, Int(p2[i]))
++
++                            let c0: Float
++                            let c1: Float
++                            let c2: Float
++                            if !hasMmr {
++                                c0 = lut0?[s0] ?? (Float(s0) / 1023.0)
++                                c1 = lut1?[s1] ?? (Float(s1) / 1023.0)
++                                c2 = lut2?[s2] ?? (Float(s2) / 1023.0)
++                            } else {
++                                let n0 = Float(s0) / 1023.0
++                                let n1 = Float(s1) / 1023.0
++                                let n2 = Float(s2) / 1023.0
++                                c0 = lut0?[s0] ?? reshaper.evalMmr(channel: 0, i0: n0, i1: n1, i2: n2)
++                                c1 = lut1?[s1] ?? reshaper.evalMmr(channel: 1, i0: n0, i1: n1, i2: n2)
++                                c2 = lut2?[s2] ?? reshaper.evalMmr(channel: 2, i0: n0, i1: n1, i2: n2)
++                            }
++
++                            let v0 = c0 - offset.0
++                            let v1 = c1 - offset.1
++                            let v2 = c2 - offset.2
++
++                            let lPq = max(0.0, min(1.0, yccToLmsPq.0 * v0 + yccToLmsPq.1 * v1 + yccToLmsPq.2 * v2))
++                            let mPq = max(0.0, min(1.0, yccToLmsPq.3 * v0 + yccToLmsPq.4 * v1 + yccToLmsPq.5 * v2))
++                            let sPq = max(0.0, min(1.0, yccToLmsPq.6 * v0 + yccToLmsPq.7 * v1 + yccToLmsPq.8 * v2))
++
++                            let lLin = pqLut[Int(lPq * pqScale + 0.5)]
++                            let mLin = pqLut[Int(mPq * pqScale + 0.5)]
++                            let sLin = pqLut[Int(sPq * pqScale + 0.5)]
++
++                            var r = (lmsToRgb709.0 * lLin + lmsToRgb709.1 * mLin + lmsToRgb709.2 * sLin) * sdrScale
++                            var g = (lmsToRgb709.3 * lLin + lmsToRgb709.4 * mLin + lmsToRgb709.5 * sLin) * sdrScale
++                            var b = (lmsToRgb709.6 * lLin + lmsToRgb709.7 * mLin + lmsToRgb709.8 * sLin) * sdrScale
++
++                            (r, g, b) = Self.toneMapToSdr(r: r, g: g, b: b)
++
++                            let out = i * 4
++                            dst[out] = srgbLut[Int(r * srgbScale + 0.5)]
++                            dst[out + 1] = srgbLut[Int(g * srgbScale + 0.5)]
++                            dst[out + 2] = srgbLut[Int(b * srgbScale + 0.5)]
++                            dst[out + 3] = 255
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // MARK: - HDR10 (PQ) / HLG
++
++    private func convertHdrYcbcr(isPQ: Bool, fullRange: Bool, isBt2020: Bool, count: Int, into rgba: inout Data) {
++        let pqScale: Float = Float(Self.pqLutSize - 1)
++        let srgbScale: Float = Float(Self.srgbLutSize - 1)
++        let pqLut = Self.pqEotfLut
++        let srgbLut = Self.srgbOetfLut
++        let sdrScale: Float = 10000.0 / 203.0
++        let m709 = Self.bt2020ToBt709
++
++        // BT.2020 NCL vs BT.709 YCbCr -> R'G'B' 系数
++        let rCr: Float = isBt2020 ? 1.4746 : 1.5748
++        let gCb: Float = isBt2020 ? -0.1645531 : -0.1873243
++        let gCr: Float = isBt2020 ? -0.5713531 : -0.4681243
++        let bCb: Float = isBt2020 ? 1.8814 : 1.8556
++
++        rgba.withUnsafeMutableBytes { raw in
++            guard let dst = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
++            plane0.withUnsafeBufferPointer { p0 in
++                plane1.withUnsafeBufferPointer { p1 in
++                    plane2.withUnsafeBufferPointer { p2 in
++                        for i in 0 ..< count {
++                            let rawY = Float(p0[i])
++                            let rawCb = Float(p1[i])
++                            let rawCr = Float(p2[i])
++
++                            let y: Float
++                            let cb: Float
++                            let cr: Float
++                            if fullRange {
++                                y = rawY / 1023.0
++                                cb = (rawCb - 512.0) / 1023.0
++                                cr = (rawCr - 512.0) / 1023.0
++                            } else {
++                                y = (rawY - 64.0) / 876.0
++                                cb = (rawCb - 512.0) / 896.0
++                                cr = (rawCr - 512.0) / 896.0
++                            }
++
++                            let rp = max(0.0, min(1.0, y + rCr * cr))
++                            let gp = max(0.0, min(1.0, y + gCb * cb + gCr * cr))
++                            let bp = max(0.0, min(1.0, y + bCb * cb))
++
++                            var r: Float
++                            var g: Float
++                            var b: Float
++                            if isPQ {
++                                r = pqLut[Int(rp * pqScale + 0.5)] * sdrScale
++                                g = pqLut[Int(gp * pqScale + 0.5)] * sdrScale
++                                b = pqLut[Int(bp * pqScale + 0.5)] * sdrScale
++                            } else {
++                                r = Self.hlgInverseOetf(rp) * 3.0
++                                g = Self.hlgInverseOetf(gp) * 3.0
++                                b = Self.hlgInverseOetf(bp) * 3.0
++                            }
++
++                            if isBt2020 {
++                                let r7 = m709.0 * r + m709.1 * g + m709.2 * b
++                                let g7 = m709.3 * r + m709.4 * g + m709.5 * b
++                                let b7 = m709.6 * r + m709.7 * g + m709.8 * b
++                                r = r7; g = g7; b = b7
++                            }
++
++                            (r, g, b) = Self.toneMapToSdr(r: r, g: g, b: b)
++
++                            let out = i * 4
++                            dst[out] = srgbLut[Int(r * srgbScale + 0.5)]
++                            dst[out + 1] = srgbLut[Int(g * srgbScale + 0.5)]
++                            dst[out + 2] = srgbLut[Int(b * srgbScale + 0.5)]
++                            dst[out + 3] = 255
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // MARK: - Helpers
++
++    @inline(__always)
++    private static func hlgInverseOetf(_ x: Float) -> Float {
++        if x <= 0.5 {
++            return (x * x) / 3.0
++        }
++        let a: Float = 0.17883277
++        let b: Float = 0.28466892
++        let c: Float = 0.55991073
++        return (exp((x - c) / a) + b) / 12.0
++    }
++
++    /// 亮度保持型平滑色调映射：保留肤色与中间调，平滑压缩高光到 [0, 1]。
++    @inline(__always)
++    private static func toneMapToSdr(r: Float, g: Float, b: Float) -> (Float, Float, Float) {
++        let rc = max(0.0, r)
++        let gc = max(0.0, g)
++        let bc = max(0.0, b)
++        let luma = 0.2126 * rc + 0.7152 * gc + 0.0722 * bc
++        guard luma > 1e-6 else { return (0, 0, 0) }
++        // 扩展 Reinhard（峰值 6.0 ≈ 1200 nits），兼顾 HDR 高光层次与 SDR 观感亮度。
++        let peakSq: Float = 36.0
++        let mappedLuma = (luma * (1.0 + luma / peakSq)) / (1.0 + luma)
++        let gain = mappedLuma / luma
++        return (
++            max(0.0, min(1.0, rc * gain)),
++            max(0.0, min(1.0, gc * gain)),
++            max(0.0, min(1.0, bc * gain))
++        )
++    }
++
++    private static func rationals3(_ tuple: (AVRational, AVRational, AVRational)) -> (Float, Float, Float) {
++        (
++            tuple.0.den != 0 ? Float(tuple.0.num) / Float(tuple.0.den) : 0,
++            tuple.1.den != 0 ? Float(tuple.1.num) / Float(tuple.1.den) : 0,
++            tuple.2.den != 0 ? Float(tuple.2.num) / Float(tuple.2.den) : 0
++        )
++    }
++
++    private static func rationals9(
++        _ tuple: (AVRational, AVRational, AVRational, AVRational, AVRational, AVRational, AVRational, AVRational, AVRational)
++    ) -> (Float, Float, Float, Float, Float, Float, Float, Float, Float) {
++        (
++            tuple.0.den != 0 ? Float(tuple.0.num) / Float(tuple.0.den) : 0,
++            tuple.1.den != 0 ? Float(tuple.1.num) / Float(tuple.1.den) : 0,
++            tuple.2.den != 0 ? Float(tuple.2.num) / Float(tuple.2.den) : 0,
++            tuple.3.den != 0 ? Float(tuple.3.num) / Float(tuple.3.den) : 0,
++            tuple.4.den != 0 ? Float(tuple.4.num) / Float(tuple.4.den) : 0,
++            tuple.5.den != 0 ? Float(tuple.5.num) / Float(tuple.5.den) : 0,
++            tuple.6.den != 0 ? Float(tuple.6.num) / Float(tuple.6.den) : 0,
++            tuple.7.den != 0 ? Float(tuple.7.num) / Float(tuple.7.den) : 0,
++            tuple.8.den != 0 ? Float(tuple.8.num) / Float(tuple.8.den) : 0
++        )
++    }
++
++    private static func mul3x3(
++        _ a: (Float, Float, Float, Float, Float, Float, Float, Float, Float),
++        _ b: (Float, Float, Float, Float, Float, Float, Float, Float, Float)
++    ) -> (Float, Float, Float, Float, Float, Float, Float, Float, Float) {
++        (
++            a.0 * b.0 + a.1 * b.3 + a.2 * b.6,
++            a.0 * b.1 + a.1 * b.4 + a.2 * b.7,
++            a.0 * b.2 + a.1 * b.5 + a.2 * b.8,
++            a.3 * b.0 + a.4 * b.3 + a.5 * b.6,
++            a.3 * b.1 + a.4 * b.4 + a.5 * b.7,
++            a.3 * b.2 + a.4 * b.5 + a.5 * b.8,
++            a.6 * b.0 + a.7 * b.3 + a.8 * b.6,
++            a.6 * b.1 + a.7 * b.4 + a.8 * b.7,
++            a.6 * b.2 + a.7 * b.5 + a.8 * b.8
++        )
++    }
++}
+diff --git a/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift b/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
+--- a/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
++++ b/Sources/KSPlayer/MEPlayer/CachedVideoPreview.swift
+@@ -16,6 +16,7 @@
+         let trackID: Int32
+         let secondsPerTick: Double
+         let startTime: TimeInterval
++        let doviProfile: UInt8?
+ 
+         init?(track: FFmpegAssetTrack, startTime: TimeInterval) {
+             guard track.timebase.den > 0, abs(track.rotation) < 1,
+@@ -30,6 +31,7 @@
+             trackID = track.trackID
+             secondsPerTick = Double(track.timebase.num) / Double(track.timebase.den)
+             self.startTime = startTime
++            doviProfile = track.dovi?.dv_profile
+         }
+ 
+         deinit {
+@@ -50,9 +52,11 @@
+ 
+     private final class DecoderSession {
+         let trackID: Int32
++        let doviProfile: UInt8?
+         var decoder: UnsafeMutablePointer<AVCodecContext>?
+         var output: UnsafeMutablePointer<AVFrame>?
+         var scaler: VideoSwresample?
++        var colorMapper: PreviewFrameColorMapper?
+         var scalerWidth: Int32 = 0
+         var scalerHeight: Int32 = 0
+ 
+@@ -69,6 +73,7 @@
+             decoder.pointee.skip_frame = AVDISCARD_NONKEY
+             decoder.pointee.flags2 |= AV_CODEC_FLAG2_FAST
+             self.trackID = stream.trackID
++            self.doviProfile = stream.doviProfile
+             self.decoder = decoder
+             self.output = output
+         }
+@@ -78,15 +83,25 @@
+             avcodec_free_context(&decoder)
+             scaler?.shutdown()
+             scaler = nil
++            colorMapper?.shutdown()
++            colorMapper = nil
+         }
+ 
+         func image(from frame: AVFrame, maxWidth: Int32) -> CGImage? {
+             guard frame.width > 0, frame.height > 0 else { return nil }
+             let dstWidth = min(maxWidth, frame.width)
+             let dstHeight = max(1, Int32(Int64(frame.height) * Int64(dstWidth) / Int64(frame.width)))
++            let mapper = colorMapper ?? {
++                let created = PreviewFrameColorMapper()
++                colorMapper = created
++                return created
++            }()
++            if let mapped = mapper.renderColorManagedImage(from: frame, dstWidth: dstWidth, dstHeight: dstHeight, doviProfile: doviProfile) {
++                return mapped
++            }
+             if scaler == nil || scalerWidth != dstWidth || scalerHeight != dstHeight {
+                 scaler?.shutdown()
+-                scaler = VideoSwresample(dstWidth: dstWidth, dstHeight: dstHeight, isDovi: false)
++                scaler = VideoSwresample(dstWidth: dstWidth, dstHeight: dstHeight, isDovi: doviProfile != nil)
+                 scalerWidth = dstWidth
+                 scalerHeight = dstHeight
+             }
+diff --git a/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift b/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
+--- a/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
++++ b/Sources/KSPlayer/MEPlayer/KSKeyframePreviewGrabber.swift
+@@ -270,6 +270,8 @@
+     private var avFrame: UnsafeMutablePointer<AVFrame>?
+     private var avPacket: UnsafeMutablePointer<AVPacket>?
+     private var scaler: VideoSwresample?
++    private var colorMapper: PreviewFrameColorMapper?
++    private var doviProfile: UInt8?
+     private var scalerWidth: Int32 = 0
+     private var scalerHeight: Int32 = 0
+     private var secondsPerTick: Double = 0
+@@ -377,13 +379,24 @@
+         guard !interruptFlag.isCancelled(generation: generation), frame.width > 0, frame.height > 0 else { return nil }
+         let dstWidth = min(width, frame.width)
+         let dstHeight = max(1, Int32(Int64(frame.height) * Int64(dstWidth) / Int64(frame.width)))
+-        if scaler == nil || scalerWidth != dstWidth || scalerHeight != dstHeight {
+-            scaler?.shutdown()
+-            scaler = VideoSwresample(dstWidth: dstWidth, dstHeight: dstHeight, isDovi: false)
+-            scalerWidth = dstWidth
+-            scalerHeight = dstHeight
+-        }
+-        guard let image = scaler?.transfer(frame: frame, forceScale: true)?.cgImage() else { return nil }
++        let mapper = colorMapper ?? {
++            let created = PreviewFrameColorMapper()
++            colorMapper = created
++            return created
++        }()
++        let image: CGImage
++        if let mapped = mapper.renderColorManagedImage(from: frame, dstWidth: dstWidth, dstHeight: dstHeight, doviProfile: doviProfile) {
++            image = mapped
++        } else {
++            if scaler == nil || scalerWidth != dstWidth || scalerHeight != dstHeight {
++                scaler?.shutdown()
++                scaler = VideoSwresample(dstWidth: dstWidth, dstHeight: dstHeight, isDovi: doviProfile != nil)
++                scalerWidth = dstWidth
++                scalerHeight = dstHeight
++            }
++            guard let fallbackImage = scaler?.transfer(frame: frame, forceScale: true)?.cgImage() else { return nil }
++            image = fallbackImage
++        }
+ 
+         let timestamp = frame.best_effort_timestamp != .min ? frame.best_effort_timestamp : frame.pts
+         let actualTime: TimeInterval
+@@ -489,6 +502,16 @@
+         codecCtx = decoder
+         avFrame = frame
+         avPacket = packet
++        doviProfile = nil
++        if codecpar.pointee.nb_coded_side_data > 0, let sideDatas = codecpar.pointee.coded_side_data {
++            for i in 0 ..< Int(codecpar.pointee.nb_coded_side_data) {
++                let sideData = sideDatas[i]
++                if sideData.type == AV_PKT_DATA_DOVI_CONF, let raw = sideData.data {
++                    doviProfile = raw.withMemoryRebound(to: DOVIDecoderConfigurationRecord.self, capacity: 1) { $0 }.pointee.dv_profile
++                    break
++                }
++            }
++        }
+         secondsPerTick = Double(stream.pointee.time_base.num) / Double(stream.pointee.time_base.den)
+         if stream.pointee.start_time != Int64.min {
+             startTime = Double(stream.pointee.start_time) * secondsPerTick
+@@ -506,6 +529,9 @@
+         avcodec_free_context(&codecCtx)
+         scaler?.shutdown()
+         scaler = nil
++        colorMapper?.shutdown()
++        colorMapper = nil
++        doviProfile = nil
+         scalerWidth = 0
+         scalerHeight = 0
+         formatCtx?.pointee.interrupt_callback.opaque = nil

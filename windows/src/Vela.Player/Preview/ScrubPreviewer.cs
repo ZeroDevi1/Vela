@@ -1,3 +1,6 @@
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+
 namespace Vela.Player;
 
 /// <summary>
@@ -43,6 +46,20 @@ public sealed class ScrubPreviewer : IDisposable
     /// <summary>由解码线程独占，空闲时可在持有 _gate 的情况下摘除。</summary>
     private MpvSession? _session;
     private int _sessionGeneration = -1;
+    private bool _videoFormatChecked;
+    private bool _usesCpuScale;
+
+    /// <summary>预览专用 SDR 色彩映射配置：使用 gpu-next (libplacebo) 正确还原杜比视界 P5 IPTPQc2 与 HDR10/HLG。</summary>
+    private static readonly IReadOnlyDictionary<string, string> ColorManagedPreviewOptions = new Dictionary<string, string>
+    {
+        ["vo"] = "gpu-next,gpu",
+        ["target-trc"] = "srgb",
+        ["target-prim"] = "bt.709",
+        ["d3d11-output-csp"] = "srgb",
+        ["target-colorspace-hint"] = "no",
+        ["tone-mapping"] = "bt.2446a",
+        ["hdr-compute-peak"] = "no"
+    };
 
     /// <summary>拖动进行中；结束后迟到的解码结果只进缓存，不再显示。只在界面线程访问。</summary>
     private bool _active;
@@ -247,20 +264,33 @@ public sealed class ScrubPreviewer : IDisposable
         if (_session is null || _sessionGeneration != generation)
         {
             ReleaseSession();
-            var session = new MpvSession(lightweight: true);
+            MpvSession session;
+            try
+            {
+                session = new MpvSession(ColorManagedPreviewOptions, lightweight: true);
+            }
+            catch (InvalidOperationException)
+            {
+                session = new MpvSession(lightweight: true);
+            }
             _session = session;
             _sessionGeneration = generation;
-            // 只为取关键帧：不出声、不要字幕、软解后缩小（硬解的帧在显存里，缩放滤镜用不了），定位只到关键帧。
+            _videoFormatChecked = false;
+            _usesCpuScale = false;
+            // 只为取关键帧：不出声、不要字幕、软解保留完整杜比视界/HDR 侧数据给 gpu-next 渲染映射，定位只到关键帧。
             foreach (var (name, value) in new (string, string)[]
             {
                 ("pause", "yes"), ("aid", "no"), ("sid", "no"), ("sub-auto", "no"), ("hwdec", "no"), ("hr-seek", "no"),
-                ("vf", $"scale={PixelWidth}:-2"), ("screenshot-format", "jpg"), ("screenshot-jpeg-quality", "70"),
+                ("screenshot-format", "jpg"), ("screenshot-jpeg-quality", "70"),
                 // 预览会话始终暂停，只需定位点附近的数据；默认的预读会持续下载，与主播放抢带宽。
                 ("cache", "no"), ("demuxer-readahead-secs", "0"), ("demuxer-max-bytes", "16MiB"), ("demuxer-max-back-bytes", "0")
             })
             {
                 session.SetProperty(name, value);
             }
+            // 截图走 VO (libplacebo) 色彩管线而非 CPU swscale，确保杜比视界 P5 与 HDR10/HLG 颜色准确。
+            session.TrySetProperty("screenshot-sw", "no");
+            session.TrySetProperty("screenshot-tag-colorspace", "no");
             // 快速软解关键帧提取：仅解关键帧、跳环路滤波，最大化降低拖动预览延迟与 CPU 占用。
             session.TrySetProperty("vd-lavc-fast", "yes");
             session.TrySetProperty("vd-lavc-skiploopfilter", "nonkey");
@@ -273,9 +303,88 @@ public sealed class ScrubPreviewer : IDisposable
         while (_session.NextEvent() is not null) { }
         _session.Command("seek", time.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), "absolute+keyframes");
         if (!WaitFor(_session, MpvEvent.PlaybackRestart, SeekTimeout, generation)) return false;
-        // 「video」：不含字幕与 OSD 的画面。
+
+        // 首次解出关键帧后按实际视频格式决定缩放策略：
+        // 普通 SDR 可直接用前置 CPU vf=scale 提速；杜比视界 / HDR 跳过前置 vf=scale，避免破坏 RPU 侧数据，出图后缩放 JPEG。
+        var scaledBeforeSeek = _usesCpuScale;
+        if (!_videoFormatChecked)
+        {
+            _videoFormatChecked = true;
+            var colormatrix = _session.TryGetText("video-params/colormatrix");
+            var gamma = _session.TryGetText("video-params/gamma");
+            var primaries = _session.TryGetText("video-params/primaries");
+            var isHdrOrDovi =
+                string.Equals(colormatrix, "dolbyvision", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(gamma, "pq", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(gamma, "hlg", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(primaries, "bt.2020", StringComparison.OrdinalIgnoreCase);
+            if (!isHdrOrDovi && _session.TrySetProperty("vf", $"scale={PixelWidth}:-2"))
+            {
+                _usesCpuScale = true;
+            }
+        }
+
+        // 「video」：不含字幕与 OSD 的渲染帧（gpu-next 下经过 libplacebo 色彩映射且保留原画幅无黑边）。
         _session.Command("screenshot-to-file", path, "video");
-        return File.Exists(path);
+        if (!File.Exists(path)) return false;
+        if (!scaledBeforeSeek) DownscaleJpegIfNeeded(path, PixelWidth);
+        return true;
+    }
+
+    /// <summary>将超过目标宽度的预览 JPEG 等比缩放到 <paramref name="maxWidth"/>，控制磁盘与界面解码开销。</summary>
+    private static void DownscaleJpegIfNeeded(string path, int maxWidth)
+    {
+        try
+        {
+            var raw = File.ReadAllBytes(path);
+            using var input = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(input.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(raw);
+                writer.StoreAsync().GetAwaiter().GetResult();
+                writer.DetachStream();
+            }
+            input.Seek(0);
+            var decoder = BitmapDecoder.CreateAsync(input).GetAwaiter().GetResult();
+            var srcWidth = (int)decoder.PixelWidth;
+            var srcHeight = (int)decoder.PixelHeight;
+            if (srcWidth <= maxWidth || srcWidth <= 0 || srcHeight <= 0) return;
+
+            var dstWidth = (uint)maxWidth;
+            var dstHeight = (uint)Math.Max(1, (int)Math.Round((double)srcHeight * maxWidth / srcWidth));
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = dstWidth,
+                ScaledHeight = dstHeight,
+                InterpolationMode = BitmapInterpolationMode.Fant
+            };
+            var pixelData = decoder.GetPixelDataAsync(
+                BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, transform,
+                ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage).GetAwaiter().GetResult();
+            var bytes = pixelData.DetachPixelData();
+
+            using var output = new InMemoryRandomAccessStream();
+            var props = new BitmapPropertySet
+            {
+                ["ImageQuality"] = new BitmapTypedValue(0.75f, Windows.Foundation.PropertyType.Single)
+            };
+            var encoder = BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output, props).GetAwaiter().GetResult();
+            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, dstWidth, dstHeight, 96, 96, bytes);
+            encoder.FlushAsync().GetAwaiter().GetResult();
+
+            output.Seek(0);
+            var encoded = new byte[output.Size];
+            using (var reader = new DataReader(output.GetInputStreamAt(0)))
+            {
+                reader.LoadAsync((uint)encoded.Length).GetAwaiter().GetResult();
+                reader.ReadBytes(encoded);
+            }
+            File.WriteAllBytes(path, encoded);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            // 缩放失败时保留原图，不影响预览显示。
+        }
     }
 
     /// <summary>轮询事件直到出现 <paramref name="eventId"/>；片源出错时抛出，超时或片源已更换时返回 false。</summary>

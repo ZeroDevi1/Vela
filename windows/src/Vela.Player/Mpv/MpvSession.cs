@@ -102,7 +102,8 @@ internal sealed class MpvSession : IDisposable
                 TrySetOption("ao", "null");
                 TrySetOption("audio", "no");
                 TrySetOption("sub", "no");
-                TrySetOption("gpu-dumb-mode", "yes");
+                // 传入自定义渲染选项（如 gpu-next 杜比视界/HDR 色彩映射）时保留着色器管线。
+                if (renderingOptions is null) TrySetOption("gpu-dumb-mode", "yes");
                 TrySetOption("vd-lavc-skipframe", "nonkey");
                 TrySetOption("demuxer-lavf-probesize", "262144");
                 TrySetOption("demuxer-lavf-analyzeduration", "1");
