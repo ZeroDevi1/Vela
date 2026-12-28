@@ -38,9 +38,10 @@ internal object MpvPlaybackCache {
 
     private val rangeProbe = OkHttpClient.Builder()
         .applyServerTrust()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(6, TimeUnit.SECONDS)
+        .addInterceptor(PlayerUtils.streamingRedirectInterceptor())
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     private val contentRange = Regex("bytes 0-0/([1-9][0-9]*)", RegexOption.IGNORE_CASE)

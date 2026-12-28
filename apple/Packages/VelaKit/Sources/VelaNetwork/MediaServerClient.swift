@@ -194,9 +194,19 @@ public struct MediaServerClient: Sendable {
             subtitleStreamIndex: subtitleStreamIndex,
             deviceProfile: .make(profile, capabilities)
         )
+        var request = try APIRequest.post(
+            "/Items/\(itemID)/PlaybackInfo",
+            json: body,
+            query: [.init(name: "UserId", value: userID)]
+        )
+        // STRM / 云挂载盘在 PlaybackInfo 期间可能同步触发服务端 ffprobe 或元数据刷新，耗时常超默认请求超时；
+        // 提高最低超时并关闭线路故障上报，避免把服务端探测慢误判为线路不可达。
+        request.timeout = max(HTTPClient.defaultRequestTimeout, 60)
+        request.reportsTransportFailure = false
+        request.retriesOnConnectionLost = true
         return try await http.decode(
             PlaybackInfoResponse.self,
-            try .post("/Items/\(itemID)/PlaybackInfo", json: body, query: [.init(name: "UserId", value: userID)]),
+            request,
             baseURL: baseURL,
             headers: headers
         )

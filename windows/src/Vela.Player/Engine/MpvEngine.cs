@@ -408,7 +408,14 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
             var start = source.StartTime - _offset;
             _session.SetProperty("start", start > 0 ? "+" + Text(start) : "none");
             _session.TrySetProperty("sub-delay", Text(-_offset));
-            _session.SetProperty("http-header-fields", string.Join(',', source.HttpHeaders.Select(header => $"{header.Key}: {header.Value}")));
+            // User-Agent 优先走 mpv 专用 user-agent 属性，其余头走 http-header-fields，避免部分 CDN 收到重复 UA 或默认 lavf UA。
+            var userAgent = source.HttpHeaders
+                .FirstOrDefault(header => header.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)).Value;
+            _session.TrySetProperty("user-agent", userAgent ?? "");
+            var extraHeaders = source.HttpHeaders
+                .Where(header => !header.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                .Select(header => $"{header.Key}: {header.Value}");
+            _session.SetProperty("http-header-fields", string.Join(',', extraHeaders));
             if (source.Url.IsFile)
             {
                 // 本地文件零等待起播，保留充裕前后向缓存保障快进快退瞬时响应。

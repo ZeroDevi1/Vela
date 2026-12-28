@@ -227,6 +227,10 @@ object PlayerUtils {
      * @param timeoutMs 连接与读取超时，单位毫秒
      * @return 读穿播放器缓存的数据源工厂
      */
+    /** 供 MPV 大小探测与流媒体共享的 302 重定向 URL 缓存拦截器。 */
+    @UnstableApi
+    fun streamingRedirectInterceptor(): okhttp3.Interceptor = PlayerCacheManager.redirectCacheInterceptor
+
     @UnstableApi
     fun createCachedDataSourceFactory(
         context: Context,

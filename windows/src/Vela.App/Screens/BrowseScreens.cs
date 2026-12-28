@@ -43,6 +43,12 @@ internal abstract class LoadedScreen<T> : Screen where T : class
         Refresh();
     }
 
+    protected void UpdateValue(T value)
+    {
+        Value = value;
+        Refresh();
+    }
+
     protected sealed override UIElement Build()
     {
         if (Value is { } value) return BuildLoaded(value);

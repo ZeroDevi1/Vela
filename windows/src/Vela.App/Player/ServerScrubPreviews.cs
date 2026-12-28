@@ -64,7 +64,9 @@ public sealed class ScrubPreviewCoordinator : IDisposable
     }
 
     /// <summary>配置新条目 / 新码流的预览来源；起播后在后台探测服务器 Trickplay / BIF 索引。</summary>
-    public void Configure(MediaServerClient? client, string? itemId, MediaSourceInfo? source, Uri? directFallbackUrl, double startTime, bool isMetered)
+    public void Configure(
+        MediaServerClient? client, string? itemId, MediaSourceInfo? source, Uri? directFallbackUrl, double startTime, bool isMetered,
+        IReadOnlyDictionary<string, string>? directFallbackHeaders = null)
     {
         int generation;
         lock (_gate)
@@ -85,7 +87,7 @@ public sealed class ScrubPreviewCoordinator : IDisposable
             Directory.CreateDirectory(_directory);
         }
 
-        _localFallback.Configure(directFallbackUrl);
+        _localFallback.Configure(directFallbackUrl, directFallbackHeaders);
         Clear();
 
         if (client is not null && !string.IsNullOrEmpty(itemId) && source is not null)

@@ -713,9 +713,12 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
             return
         }
 
-        // 重定向签名链接过期时，清回原始 URL 重试。
-        if [401, 403, 410].contains(http.statusCode), download.usedResolvedURL, resolvedURL != originalURL {
+        // 重定向签名链接过期或风控拒绝时，清回原始 URL 重走 302；403 同时收缩并发避免触发网盘限流。
+        if [401, 403, 404, 410].contains(http.statusCode), download.usedResolvedURL, resolvedURL != originalURL {
             resolvedURL = originalURL
+            if http.statusCode == 403 {
+                activeWorkerCap = max(1, activeWorkerCap / 2)
+            }
             cond.unlock()
             completionHandler(.cancel)
             return

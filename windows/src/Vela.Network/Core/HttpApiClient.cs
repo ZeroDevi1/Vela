@@ -20,6 +20,8 @@ public sealed record ApiRequest(string Path)
     public string ContentType { get; init; } = "application/json";
     /// <summary>整个请求（含读完正文）的超时；默认沿用 <see cref="HttpApiClient.DefaultTimeout"/>（可在「设置 → 通用」调整）。</summary>
     public TimeSpan Timeout { get; init; } = HttpApiClient.DefaultTimeout;
+    /// <summary>传输失败时是否通知多线路路由触发重探测；长耗时探测/刮削请求设为 false，避免把服务端慢响应误判为线路故障。</summary>
+    public bool ReportsTransportFailure { get; init; } = true;
 
     public static ApiRequest Post<T>(string path, T json, IReadOnlyList<QueryItem>? query = null) => new(path)
     {
@@ -107,12 +109,12 @@ public sealed class HttpApiClient(HttpMessageHandler? handler = null, Action<Uri
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             // 调用方没有取消，说明是本请求的超时。
-            onTransportFailure?.Invoke(baseUrl);
+            if (request.ReportsTransportFailure) onTransportFailure?.Invoke(baseUrl);
             throw ApiException.Transport("请求超时");
         }
         catch (HttpRequestException error)
         {
-            if (IsConnectivityFailure(error)) onTransportFailure?.Invoke(baseUrl);
+            if (request.ReportsTransportFailure && IsConnectivityFailure(error)) onTransportFailure?.Invoke(baseUrl);
             throw ApiException.Transport(TransportMessage(error), error);
         }
     }

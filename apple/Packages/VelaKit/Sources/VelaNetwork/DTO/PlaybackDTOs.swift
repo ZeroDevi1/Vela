@@ -81,6 +81,8 @@ public struct MediaSourceInfo: Decodable, Sendable, Identifiable {
     public var videoType: String?
     /// 镜像类型：`Dvd` / `BluRay`；非镜像为 nil。
     public var isoType: String?
+    /// STRM / 外部流媒体要求的 HTTP 请求头（如 User-Agent / Referer）。
+    public var requiredHttpHeaders: [String: String]?
 
     enum CodingKeys: String, CodingKey {
         case id = "Id"
@@ -102,6 +104,7 @@ public struct MediaSourceInfo: Decodable, Sendable, Identifiable {
         case defaultSubtitleStreamIndex = "DefaultSubtitleStreamIndex"
         case videoType = "VideoType"
         case isoType = "IsoType"
+        case requiredHttpHeaders = "RequiredHttpHeaders"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -125,6 +128,31 @@ public struct MediaSourceInfo: Decodable, Sendable, Identifiable {
         defaultSubtitleStreamIndex = try c.decodeIfPresent(Int.self, forKey: .defaultSubtitleStreamIndex)
         videoType = try c.decodeIfPresent(String.self, forKey: .videoType)
         isoType = try c.decodeIfPresent(String.self, forKey: .isoType)
+        requiredHttpHeaders = try c.decodeIfPresent([String: String].self, forKey: .requiredHttpHeaders)
+    }
+
+    /// 供 STRM / 115 等 302 直链使用的默认浏览器 User-Agent，与 Android/Windows 保持一致，避免 CDN 校验 UA 不一致触发 403。
+    public static let defaultStrmUserAgent =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
+
+    /// 是否为 STRM 或远程 HTTP 媒体源。
+    public var isStrmSource: Bool {
+        let lowerContainer = container?.lowercased() ?? ""
+        let lowerPath = (path ?? "").split(separator: "?").first.map(String.init)?.lowercased() ?? ""
+        let lowerName = name?.lowercased() ?? ""
+        return lowerContainer == "strm"
+            || lowerPath.hasSuffix(".strm")
+            || lowerName.hasSuffix(".strm")
+            || (`protocol`?.caseInsensitiveCompare("Http") == .orderedSame && isRemote == true)
+    }
+
+    /// STRM 原始直放时应附带的 HTTP 请求头：保留服务端声明的 `RequiredHttpHeaders`，缺省补齐固定浏览器 User-Agent。
+    public var strmPlaybackHeaders: [String: String] {
+        var headers = requiredHttpHeaders ?? [:]
+        if !headers.keys.contains(where: { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }) {
+            headers["User-Agent"] = Self.defaultStrmUserAgent
+        }
+        return headers
     }
 
     /// 蓝光 / DVD 原盘（BDMV、VIDEO_TS 文件夹或 ISO 镜像）。播放器读不了原盘结构（KSPlayer GPL 版不含蓝光读取，

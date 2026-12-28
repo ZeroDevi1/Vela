@@ -95,6 +95,8 @@ class MediaRepository(private val context: Context) {
         /** 同步访问外部刮削源并下载图片（如 RemoteSearch/Apply?ReplaceAllImages=true）的最低超时。 */
         private const val LONG_METADATA_TIMEOUT_MS = 180_000
         private const val LONG_METADATA_CONNECT_TIMEOUT_MS = 15_000
+        /** STRM / 云挂载盘在 PlaybackInfo 期间可能同步触发服务端 ffprobe 或元数据刷新，常规 10s socket 超时极易断连。 */
+        private const val PLAYBACK_INFO_TIMEOUT_MS = 60_000
         /** Jellyfin 条目 ID 的形态（无连字符 GUID）；Emby 的条目 ID 是纯数字，媒体源 ID 是 `mediasource_N`。 */
         private val JELLYFIN_ITEM_ID = Regex("[0-9a-fA-F]{32}")
     }
@@ -2344,7 +2346,7 @@ class MediaRepository(private val context: Context) {
     ): Result<com.vela.data.model.PlaybackInfoResponse> {
         return try {
             val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
-            val api = session.api
+            val api = getLongRunningApi(minTimeoutMs = PLAYBACK_INFO_TIMEOUT_MS) ?: session.api
             val userId = session.userId
             val serverUrl = session.baseUrl
             val normalizedAudioStreamIndex = audioStreamIndex?.takeIf { it >= 0 }
@@ -2373,10 +2375,13 @@ class MediaRepository(private val context: Context) {
                 deviceProfile = deviceProfile
             )
 
-            val postResponse = api.getPlaybackInfoPost(
-                itemId = itemId,
-                request = playbackInfoRequest
-            )
+            // PlaybackInfo 在 STRM/挂载盘下慢响应属于服务端探测耗时，不计入多线路故障切换。
+            val postResponse = NetworkModule.withoutLineFailover {
+                api.getPlaybackInfoPost(
+                    itemId = itemId,
+                    request = playbackInfoRequest
+                )
+            }
 
             if (postResponse.isSuccessful && postResponse.body() != null) {
                 val responseBody = PlaybackUrlBuilder.playbackInfoUrls(
@@ -2386,16 +2391,18 @@ class MediaRepository(private val context: Context) {
                 return Result.success(responseBody)
             }
 
-            val getResponse = api.getPlaybackInfoGet(
-                itemId = itemId,
-                userId = userId,
-                maxStreamingBitrate = maxStreamingBitrate,
-                audioStreamIndex = normalizedAudioStreamIndex,
-                subtitleStreamIndex = normalizedSubtitleStreamIndex,
-                enableDirectPlay = enableDirectPlay,
-                enableDirectStream = enableDirectStream,
-                enableTranscoding = enableTranscoding
-            )
+            val getResponse = NetworkModule.withoutLineFailover {
+                api.getPlaybackInfoGet(
+                    itemId = itemId,
+                    userId = userId,
+                    maxStreamingBitrate = maxStreamingBitrate,
+                    audioStreamIndex = normalizedAudioStreamIndex,
+                    subtitleStreamIndex = normalizedSubtitleStreamIndex,
+                    enableDirectPlay = enableDirectPlay,
+                    enableDirectStream = enableDirectStream,
+                    enableTranscoding = enableTranscoding
+                )
+            }
 
             if (getResponse.isSuccessful && getResponse.body() != null) {
                 val responseBody = PlaybackUrlBuilder.playbackInfoUrls(

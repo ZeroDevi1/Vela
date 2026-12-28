@@ -2,6 +2,7 @@ package com.vela.player.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
@@ -16,10 +17,16 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.vela.data.network.ServerTrust.applyServerTrust
 import com.vela.player.preferences.PlayerPreferences
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 @UnstableApi
 internal object PlayerCacheManager {
@@ -31,6 +38,82 @@ internal object PlayerCacheManager {
     private const val MEDIA_CONNECT_TIMEOUT_MS = 30_000
     private const val MEDIA_READ_TIMEOUT_MS = 120_000
     private const val MAX_POOLED_PREFETCH_BUFFERS = 2
+    private const val REDIRECT_CACHE_TTL_MS = 10L * 60L * 1000L
+    private const val REDIRECT_CACHE_MAX_ENTRIES = 128
+
+    private data class CachedRedirect(
+        val targetUrl: HttpUrl,
+        val expiresAtElapsedMs: Long
+    )
+
+    private val redirectCache = ConcurrentHashMap<String, CachedRedirect>()
+
+    /**
+     * 缓存 STRM / 网盘 302 重定向后的最终 CDN 地址：
+     * - 后续 Range 分片、后台预取与拖动预览直接访问 CDN，不再高频重打 302 服务触发频控；
+     * - 缓存键仍由上层 SimpleCache 使用原始 STRM URL，跨会话复用已落盘缓存；
+     * - 签名直链过期返回 401/403/404/410 或网络失败时，自动清除缓存并回退原始 URL 重走 302。
+     */
+    val redirectCacheInterceptor: Interceptor = Interceptor { chain ->
+        val originalRequest = chain.request()
+        val method = originalRequest.method
+        if (!method.equals("GET", ignoreCase = true) && !method.equals("HEAD", ignoreCase = true)) {
+            return@Interceptor chain.proceed(originalRequest)
+        }
+        val originalKey = originalRequest.url.toString()
+        val now = SystemClock.elapsedRealtime()
+        val cached = redirectCache[originalKey]?.takeIf { it.expiresAtElapsedMs > now }
+        if (cached != null) {
+            val redirectedRequest = buildRedirectedRequest(originalRequest, cached.targetUrl)
+            val cachedResponse = try {
+                chain.proceed(redirectedRequest)
+            } catch (_: IOException) {
+                redirectCache.remove(originalKey, cached)
+                null
+            }
+            if (cachedResponse != null) {
+                if (cachedResponse.code !in setOf(401, 403, 404, 410)) {
+                    return@Interceptor cachedResponse
+                }
+                cachedResponse.close()
+                redirectCache.remove(originalKey, cached)
+            }
+        } else {
+            redirectCache.remove(originalKey)
+        }
+
+        val response = chain.proceed(originalRequest)
+        rememberRedirectIfApplicable(originalKey, response, now)
+        response
+    }
+
+    private fun buildRedirectedRequest(original: Request, targetUrl: HttpUrl): Request {
+        val builder = original.newBuilder().url(targetUrl)
+        // 跨 Host 直连 CDN 时剥离媒体服务器鉴权头，避免凭据泄露或被第三方拒绝。
+        if (!original.url.host.equals(targetUrl.host, ignoreCase = true) ||
+            original.url.port != targetUrl.port
+        ) {
+            builder.removeHeader("Authorization")
+            builder.removeHeader("X-Emby-Authorization")
+            builder.removeHeader("X-Emby-Token")
+            builder.removeHeader("X-MediaBrowser-Token")
+        }
+        return builder.build()
+    }
+
+    private fun rememberRedirectIfApplicable(originalKey: String, response: Response, now: Long) {
+        if (!response.isSuccessful || response.priorResponse == null) return
+        val finalUrl = response.request.url
+        if (finalUrl.toString() == originalKey) return
+        if (redirectCache.size >= REDIRECT_CACHE_MAX_ENTRIES) {
+            redirectCache.entries.removeIf { it.value.expiresAtElapsedMs <= now }
+            if (redirectCache.size >= REDIRECT_CACHE_MAX_ENTRIES) redirectCache.clear()
+        }
+        redirectCache[originalKey] = CachedRedirect(
+            targetUrl = finalUrl,
+            expiresAtElapsedMs = now + REDIRECT_CACHE_TTL_MS
+        )
+    }
 
     @Volatile
     private var simpleCache: SimpleCache? = null
@@ -48,6 +131,7 @@ internal object PlayerCacheManager {
     private val streamingHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .applyServerTrust()
+            .addInterceptor(redirectCacheInterceptor)
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)

@@ -108,6 +108,55 @@ internal val lightStageHeroBottomFadeGradient = arrayOf(
 private fun detailSnapshotKey(itemId: String, serverId: String?, username: String?): String =
     listOf("detail-v1", serverId, username, itemId).joinToString("\u001F") { it.orEmpty() }
 
+/** 判断 STRM 电影/单集是否尚未入库音视频/字幕流信息，需要详情页后台补齐。 */
+private fun BaseItemDto.needsStrmStreamProbe(): Boolean {
+    if (!type.equals("Movie", ignoreCase = true) && !type.equals("Episode", ignoreCase = true)) {
+        return false
+    }
+    if (!mediaStreams.isNullOrEmpty()) return false
+    val sources = mediaSources.orEmpty()
+    if (sources.any { !it.mediaStreams.isNullOrEmpty() }) return false
+    val hasStrmIndicator = container.equals("strm", ignoreCase = true) ||
+        path.orEmpty().substringBefore('?').endsWith(".strm", ignoreCase = true) ||
+        sources.any { source ->
+            source.container.equals("strm", ignoreCase = true) ||
+                source.path.orEmpty().substringBefore('?').endsWith(".strm", ignoreCase = true) ||
+                (source.protocol.equals("Http", ignoreCase = true) && source.isRemote == true)
+        }
+    return hasStrmIndicator
+}
+
+/** 将 PlaybackInfo 探测出的真实流信息合并回详情条目，使音轨/字幕选择器立即可见。 */
+private fun mergeStrmPlaybackStreams(
+    base: BaseItemDto,
+    probedSources: List<com.vela.data.model.MediaSource>
+): BaseItemDto {
+    if (probedSources.isEmpty()) return base
+    val probedById = probedSources.associateBy { it.id.orEmpty().lowercase(Locale.ROOT) }
+    val updatedSources = base.mediaSources.orEmpty().mapIndexed { index, existing ->
+        val matched = existing.id?.lowercase(Locale.ROOT)?.let(probedById::get)
+            ?: probedSources.getOrNull(index)
+            ?: return@mapIndexed existing
+        val streams = matched.mediaStreams.orEmpty()
+        if (streams.isEmpty()) return@mapIndexed existing
+        existing.copy(
+            container = matched.container?.takeIf { it.isNotBlank() } ?: existing.container,
+            runTimeTicks = matched.runTimeTicks?.takeIf { it > 0L } ?: existing.runTimeTicks,
+            bitrate = matched.bitrate?.takeIf { it > 0 } ?: existing.bitrate,
+            mediaStreams = streams,
+            defaultAudioStreamIndex = matched.defaultAudioStreamIndex ?: existing.defaultAudioStreamIndex,
+            defaultSubtitleStreamIndex = matched.defaultSubtitleStreamIndex ?: existing.defaultSubtitleStreamIndex
+        )
+    }
+    val primary = probedSources.firstOrNull { !it.mediaStreams.isNullOrEmpty() } ?: return base
+    return base.copy(
+        container = primary.container?.takeIf { it.isNotBlank() } ?: base.container,
+        runTimeTicks = primary.runTimeTicks?.takeIf { it > 0L } ?: base.runTimeTicks,
+        mediaStreams = primary.mediaStreams,
+        mediaSources = if (updatedSources.isNotEmpty()) updatedSources else base.mediaSources
+    )
+}
+
 private data class SeasonDetailData(
     val seriesId: String,
     val seasonId: String,
@@ -539,6 +588,20 @@ fun DetailScreenContainer(
                     DetailPageCache.putItem(itemId, activeServerId, fetchedItem)
                     PageSnapshotCache.write(context, snapshotKey, fetchedItem, BaseItemDto.serializer())
                     isLoading = false
+                    // STRM 首次入库尚未探测流信息时，后台静默触发一次 PlaybackInfo 补齐音轨/字幕选择。
+                    if (fetchedItem.needsStrmStreamProbe()) {
+                        val targetId = fetchedItem.id ?: itemId
+                        val probed = mediaRepository.getPlaybackInfo(targetId).getOrNull()?.mediaSources.orEmpty()
+                        if (probed.any { !it.mediaStreams.isNullOrEmpty() }) {
+                            val current = item ?: fetchedItem
+                            if (current.id == fetchedItem.id) {
+                                val enriched = mergeStrmPlaybackStreams(current, probed)
+                                item = enriched
+                                DetailPageCache.putItem(itemId, activeServerId, enriched)
+                                PageSnapshotCache.write(context, snapshotKey, enriched, BaseItemDto.serializer())
+                            }
+                        }
+                    }
                 },
                 onFailure = { exception ->
                     if (!hadItem) {
@@ -571,6 +634,13 @@ fun DetailScreenContainer(
                 onSuccess = { fetchedEpisode ->
                     episodeItem = fetchedEpisode
                     isEpisodeLoading = false
+                    if (fetchedEpisode.needsStrmStreamProbe()) {
+                        val targetId = fetchedEpisode.id ?: targetEpisodeId
+                        val probed = mediaRepository.getPlaybackInfo(targetId).getOrNull()?.mediaSources.orEmpty()
+                        if (probed.any { !it.mediaStreams.isNullOrEmpty() } && episodeItem?.id == fetchedEpisode.id) {
+                            episodeItem = mergeStrmPlaybackStreams(episodeItem ?: fetchedEpisode, probed)
+                        }
+                    }
                 },
                 onFailure = { exception ->
                     episodeError = exception.message

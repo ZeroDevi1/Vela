@@ -153,8 +153,15 @@ public sealed partial class MediaServerClient(
             SubtitleStreamIndex = subtitleStreamIndex ?? -1,
             DeviceProfile = DeviceProfile.Make(profile, capabilities)
         };
-        return _http.DecodeAsync<PlaybackInfoResponse>(
-            ApiRequest.Post($"/Items/{itemId}/PlaybackInfo", body, [Q("UserId", UserId)]), BaseUrl, Headers, cancellationToken);
+        // STRM / 云挂载盘在 PlaybackInfo 期间可能同步触发服务端 ffprobe 或元数据刷新，耗时常超默认请求超时；
+        // 提高最低超时并关闭线路故障上报，避免把服务端探测慢误判为线路不可达。
+        var timeout = TimeSpan.FromSeconds(Math.Max(HttpApiClient.DefaultTimeout.TotalSeconds, 60));
+        var request = ApiRequest.Post($"/Items/{itemId}/PlaybackInfo", body, [Q("UserId", UserId)]) with
+        {
+            Timeout = timeout,
+            ReportsTransportFailure = false
+        };
+        return _http.DecodeAsync<PlaybackInfoResponse>(request, BaseUrl, Headers, cancellationToken);
     }
 
     /// <summary>直放地址。播放内核不一定能为每个请求注入鉴权头，因此 token 走查询参数；返回值不得写入日志。</summary>

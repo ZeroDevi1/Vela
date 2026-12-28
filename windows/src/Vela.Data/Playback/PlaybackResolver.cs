@@ -22,6 +22,8 @@ public sealed record ResolvedStream
     public int? AudioStreamIndex { get; init; }
     /// <summary>烧录进画面的图形字幕；null 表示未烧录（文本字幕由客户端渲染，不经过这里）。</summary>
     public int? BurnedSubtitleIndex { get; init; }
+    /// <summary>STRM / 外部直链所需的 HTTP 请求头（含统一 User-Agent）。</summary>
+    public IReadOnlyDictionary<string, string> HttpHeaders { get; init; } = new Dictionary<string, string>();
 
     /// <summary>上报给服务器的 PlayMethod。</summary>
     public string ReportPlayMethod => Method == StreamMethod.DirectPlay ? "DirectPlay" : "Transcode";
@@ -128,11 +130,11 @@ public static class PlaybackResolver
                 ? Stream(client.AbsoluteUrl(relative), StreamMethod.Transcode)
                 : throw new PlaybackResolveException(PlaybackResolveErrorKind.DiscNeedsServer);
         }
-        // STRM：Path 是 http(s) 时按用户偏好直接播放原始地址，不经服务器中转。
+        // STRM：Path 是 http(s) 时按用户偏好直接播放原始地址，不经服务器中转，同时透传 STRM 所需请求头（含固定 User-Agent）。
         if (server.PreferStrmOriginalPath && source.Protocol == "Http"
             && Uri.TryCreate(source.Path, UriKind.Absolute, out var original) && original.Scheme is "http" or "https")
         {
-            return Stream(original, StreamMethod.DirectPlay);
+            return Stream(original, StreamMethod.DirectPlay) with { HttpHeaders = source.StrmPlaybackHeaders };
         }
         // 需要烧录字幕时服务器不会给出直放；其余情况能直放就直放。
         if (source.SupportsDirectPlay && burnSubtitleIndex is null)

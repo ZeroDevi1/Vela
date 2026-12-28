@@ -99,6 +99,16 @@ final class DetailModel {
             if !seed.mergedItemIDs.isEmpty {
                 group.addTask { .alternates(await self.loadAlternates(client: client)) }
             }
+            // STRM 首次入库尚未探测流信息时，后台静默触发一次 PlaybackInfo 补齐详情页音轨/字幕选择。
+            if item.kind.isPlayable, let currentDetails = details,
+               Self.needsStrmStreamProbe(currentDetails) {
+                let targetID = item.id
+                group.addTask {
+                    let probeCaps = PlaybackCapabilities(supportsAV1: false, supportsDolbyVision: false, supportsHDR10: false)
+                    let probed = (try? await client.playbackInfo(itemID: targetID, capabilities: probeCaps).mediaSources) ?? []
+                    return .probedMediaSources(probed)
+                }
+            }
             switch item.kind {
             case .series:
                 group.addTask { .seasons((try? await client.seasons(seriesID: item.id)) ?? []) }
@@ -141,10 +151,22 @@ final class DetailModel {
         case trailers([MediaItem]), features([MediaItem]), similar([MediaItem])
         case directorWorks(DirectorWorks)
         case alternates([ItemDetails])
+        case probedMediaSources([MediaSourceInfo])
     }
 
     private func apply(_ section: Section) {
         switch section {
+        case .probedMediaSources(let probed):
+            guard !probed.isEmpty, var current = details else { return }
+            let merged = Self.mergeProbedSources(existing: current.mediaSources, probed: probed)
+            guard merged.contains(where: { !$0.mediaStreams.isEmpty }) else { return }
+            current.mediaSources = merged
+            if let ticks = merged.first(where: { ($0.runTimeTicks ?? 0) > 0 })?.runTimeTicks,
+               (current.item.runTimeTicks ?? 0) <= 0 {
+                current.item.runTimeTicks = ticks
+            }
+            details = current
+            resetSelections()
         case .alternates(let value):
             alternates = value
             // 保留仍有效的用户选择；刷新后版本消失/加载失败时，回退到当前可用源。
@@ -161,6 +183,29 @@ final class DetailModel {
         case .directorWorks(let value):
             guard !value.items.isEmpty else { return }
             directorWorks.append(value)
+        }
+    }
+
+    private static func needsStrmStreamProbe(_ details: ItemDetails) -> Bool {
+        let sources = details.mediaSources
+        guard !sources.isEmpty, sources.allSatisfy({ $0.mediaStreams.isEmpty }) else { return false }
+        return sources.contains(where: \.isStrmSource)
+            || (details.path ?? "").split(separator: "?").first.map(String.init)?.lowercased().hasSuffix(".strm") == true
+    }
+
+    private static func mergeProbedSources(existing: [MediaSourceInfo], probed: [MediaSourceInfo]) -> [MediaSourceInfo] {
+        let byID = Dictionary(uniqueKeysWithValues: probed.map { ($0.id.lowercased(), $0) })
+        return existing.enumerated().map { index, source in
+            guard let matched = byID[source.id.lowercased()] ?? (index < probed.count ? probed[index] : nil),
+                  !matched.mediaStreams.isEmpty else { return source }
+            var updated = source
+            if let container = matched.container, !container.isEmpty { updated.container = container }
+            if let ticks = matched.runTimeTicks, ticks > 0 { updated.runTimeTicks = ticks }
+            if let bitrate = matched.bitrate, bitrate > 0 { updated.bitrate = bitrate }
+            updated.mediaStreams = matched.mediaStreams
+            if let audio = matched.defaultAudioStreamIndex { updated.defaultAudioStreamIndex = audio }
+            if let sub = matched.defaultSubtitleStreamIndex { updated.defaultSubtitleStreamIndex = sub }
+            return updated
         }
     }
 

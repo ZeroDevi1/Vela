@@ -22,13 +22,14 @@ public sealed class ScrubPreviewer : IDisposable
     private const int BucketSeconds = 2;
     /// <summary>等待片源打开的上限。远程大文件读取索引较慢。</summary>
     private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(15);
-    /// <summary>等待一次定位完成的上限；超时则放弃这一帧。</summary>
-    private static readonly TimeSpan SeekTimeout = TimeSpan.FromSeconds(4);
+    /// <summary>等待一次定位完成的上限；超时则放弃这一帧。远程 STRM 大文件（如 8K/VR）拉取关键帧略慢，放宽至 8 秒。</summary>
+    private static readonly TimeSpan SeekTimeout = TimeSpan.FromSeconds(8);
 
     private readonly Action<Action> _dispatch;
     /// <summary>保护以下字段；解码线程与界面线程都会访问。</summary>
     private readonly Lock _gate = new();
     private Uri? _source;
+    private IReadOnlyDictionary<string, string>? _httpHeaders;
     /// <summary>每次 <see cref="Configure"/> 递增；解码线程据此丢弃旧片源的结果。</summary>
     private int _generation;
     private double? _pendingTime;
@@ -79,13 +80,15 @@ public sealed class ScrubPreviewer : IDisposable
 
     /// <summary>设置预览源；切换条目或码流时须重新调用。</summary>
     /// <param name="source">可随机访问的直放地址（地址可能带 token，不写入日志）；null 关闭预览。</param>
-    public void Configure(Uri? source)
+    /// <param name="httpHeaders">直放地址要求的 HTTP 请求头（例如 STRM / 115 的 User-Agent）。</param>
+    public void Configure(Uri? source, IReadOnlyDictionary<string, string>? httpHeaders = null)
     {
         lock (_gate)
         {
             _generation++;
             if (!_workerRunning) ReleaseSession(inBackground: true);
             _source = source;
+            _httpHeaders = httpHeaders is { Count: > 0 } ? new Dictionary<string, string>(httpHeaders) : null;
             _pendingTime = null;
             ResetCache();
             if (source is not null)
@@ -179,6 +182,7 @@ public sealed class ScrubPreviewer : IDisposable
             double time;
             int generation;
             Uri source;
+            IReadOnlyDictionary<string, string>? httpHeaders;
             string directory;
             lock (_gate)
             {
@@ -196,7 +200,7 @@ public sealed class ScrubPreviewer : IDisposable
                     }
                     return;
                 }
-                (time, generation, source, directory) = (pending, _generation, _source, _directory);
+                (time, generation, source, httpHeaders, directory) = (pending, _generation, _source, _httpHeaders, _directory);
                 _pendingTime = null;
             }
 
@@ -204,7 +208,7 @@ public sealed class ScrubPreviewer : IDisposable
             bool decoded;
             try
             {
-                decoded = Decode(source, generation, time, path);
+                decoded = Decode(source, httpHeaders, generation, time, path);
             }
             catch (Exception error) when (error is InvalidOperationException or DllNotFoundException or IOException)
             {
@@ -259,7 +263,7 @@ public sealed class ScrubPreviewer : IDisposable
     /// <summary>定位到 <paramref name="time"/> 附近的关键帧并存为 <paramref name="path"/>。</summary>
     /// <returns>帧文件已写出为 true；定位超时或片源已更换为 false。</returns>
     /// <exception cref="InvalidOperationException">片源打不开或 mpv 命令失败。</exception>
-    private bool Decode(Uri source, int generation, double time, string path)
+    private bool Decode(Uri source, IReadOnlyDictionary<string, string>? httpHeaders, int generation, double time, string path)
     {
         if (_session is null || _sessionGeneration != generation)
         {
@@ -287,6 +291,17 @@ public sealed class ScrubPreviewer : IDisposable
             })
             {
                 session.SetProperty(name, value);
+            }
+            if (httpHeaders is { Count: > 0 })
+            {
+                var userAgent = httpHeaders
+                    .FirstOrDefault(header => header.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase)).Value;
+                if (!string.IsNullOrEmpty(userAgent)) session.TrySetProperty("user-agent", userAgent);
+                var extraHeaders = httpHeaders
+                    .Where(header => !header.Key.Equals("User-Agent", StringComparison.OrdinalIgnoreCase))
+                    .Select(header => $"{header.Key}: {header.Value}");
+                var joined = string.Join(',', extraHeaders);
+                if (!string.IsNullOrEmpty(joined)) session.TrySetProperty("http-header-fields", joined);
             }
             // 截图走 VO (libplacebo) 色彩管线而非 CPU swscale，确保杜比视界 P5 与 HDR10/HLG 颜色准确。
             session.TrySetProperty("screenshot-sw", "no");

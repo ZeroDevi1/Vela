@@ -362,6 +362,7 @@ public sealed partial class PlayerSession : ObservableObject
             new PlaybackSource
             {
                 Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                HttpHeaders = stream.HttpHeaders,
                 Bitrate = source.Bitrate,
                 ExpectedDuration = item.RunTimeTicks is > 0 ? Ticks.Seconds(item.RunTimeTicks.Value) : 0,
                 VrLayout = VRLayoutParser.Parse(
@@ -376,7 +377,9 @@ public sealed partial class PlayerSession : ObservableObject
             },
             resetMetadata);
         // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧。
-        Preview.Configure(client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered);
+        Preview.Configure(
+            client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered,
+            directFallbackHeaders: stream.HttpHeaders);
         Controller.OnScrubPreview = Preview.Request;
         if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
 

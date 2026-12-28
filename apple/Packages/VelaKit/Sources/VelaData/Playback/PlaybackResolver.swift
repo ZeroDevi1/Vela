@@ -19,6 +19,8 @@ public struct ResolvedStream: Sendable {
     public var audioStreamIndex: Int?
     /// 烧录进画面的图形字幕；nil 表示未烧录（文本字幕由客户端渲染，不经过这里）。
     public var burnedSubtitleIndex: Int?
+    /// STRM / 外部直链所需的 HTTP 请求头（含统一 User-Agent）。
+    public var httpHeaders: [String: String] = [:]
 
     /// 上报给服务器的 PlayMethod。
     public var reportPlayMethod: String { method == .directPlay ? "DirectPlay" : "Transcode" }
@@ -106,14 +108,15 @@ public struct PlaybackResolver: Sendable {
                                   audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: burnSubtitleIndex)
         }
 
-        // STRM：Path 是 http(s) 时按用户偏好直接播放原始地址，不经服务器中转。
+        // STRM：Path 是 http(s) 时按用户偏好直接播放原始地址，不经服务器中转，同时透传 STRM 所需请求头（含固定 User-Agent）。
         if server.preferStrmOriginalPath,
            source.protocol == "Http",
            let path = source.path,
            let url = URL(string: path),
            url.scheme == "http" || url.scheme == "https" {
             return ResolvedStream(url: url, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID,
-                                  audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil)
+                                  audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil,
+                                  httpHeaders: source.strmPlaybackHeaders)
         }
 
         // 需要烧录字幕时服务器不会给出直放；其余情况能直放就直放。

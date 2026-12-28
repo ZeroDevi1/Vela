@@ -19,7 +19,7 @@ public struct ScrubPreviewFrameSample: Sendable {
 @Observable
 public final class ScrubPreviewer {
     public enum Source: Equatable, Sendable {
-        case file(URL)
+        case file(URL, headers: [String: String] = [:])
         case stream(URL)
         case keyframe(URL, headers: [String: String])
     }
@@ -157,7 +157,7 @@ public final class ScrubPreviewer {
                 elapsed > .milliseconds(250) && abs(time - requested) > 12
             case .keyframe(let url, _) where !url.isFileURL:
                 elapsed > .milliseconds(120) && abs(time - requested) > 6
-            case .file(let url) where !url.isFileURL:
+            case .file(let url, _) where !url.isFileURL:
                 elapsed > .milliseconds(150) && abs(time - requested) > 8
             default:
                 false
@@ -237,7 +237,7 @@ public final class ScrubPreviewer {
     private var supportsLocalSweep: Bool {
         switch source {
         // 仅允许本地文件后台全片扫帧；远端 HTTP(S) 直链严禁另起 AVURLAsset 扫帧，防止与 AVPlayer 争抢带宽。
-        case .file(let url): url.isFileURL
+        case .file(let url, _): url.isFileURL
         case .keyframe(let url, _): url.isFileURL
         case .stream, nil: false
         }
@@ -307,13 +307,13 @@ public final class ScrubPreviewer {
         cancelRefinement()
         guard refinesAtRest else { return }
         switch source {
-        case .file(let url):
+        case .file(let url, let headers):
             refinement = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 guard let self, !Task.isCancelled else { return }
                 await workerTask?.value
                 guard !Task.isCancelled else { return }
-                let asset = self.asset ?? AVURLAsset(url: url)
+                let asset = self.asset ?? Self.makeAsset(url: url, headers: headers)
                 self.asset = asset
                 let generator = refineGenerator ?? Self.makeGenerator(asset: asset, width: 1280, tolerance: 0.5)
                 refineGenerator = generator
@@ -357,8 +357,8 @@ public final class ScrubPreviewer {
                 if !cache.hasExact(time) {
                     let frame: ScrubPreviewFrameSample?
                     switch source {
-                    case .file(let url):
-                        let asset = self.asset ?? AVURLAsset(url: url)
+                    case .file(let url, let headers):
+                        let asset = self.asset ?? Self.makeAsset(url: url, headers: headers)
                         self.asset = asset
                         let generator = gridGenerator ?? Self.makeGenerator(asset: asset, width: 360, tolerance: Self.fileTolerance)
                         gridGenerator = generator
@@ -453,8 +453,8 @@ public final class ScrubPreviewer {
         if let frame = await serverFrame?(time), isUsable(frame, at: time) { return frame }
         guard !Task.isCancelled, let source = await resolvedSource(), !Task.isCancelled else { return nil }
         switch source {
-        case .file(let url):
-            let asset = asset ?? AVURLAsset(url: url)
+        case .file(let url, let headers):
+            let asset = asset ?? Self.makeAsset(url: url, headers: headers)
             self.asset = asset
             let generator = generator ?? Self.makeGenerator(asset: asset, width: Self.maxPixelWidth, tolerance: Self.fileTolerance)
             self.generator = generator
@@ -466,6 +466,11 @@ public final class ScrubPreviewer {
         case .stream(let url):
             return await decodeStream(url: url, at: time)
         }
+    }
+
+    private static func makeAsset(url: URL, headers: [String: String]) -> AVURLAsset {
+        guard !headers.isEmpty, !url.isFileURL else { return AVURLAsset(url: url) }
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
     }
 
     private func grabber(for url: URL, headers: [String: String]) -> KSKeyframePreviewGrabber {

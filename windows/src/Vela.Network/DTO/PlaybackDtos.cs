@@ -53,6 +53,42 @@ public sealed record MediaSourceInfo
     public string? VideoType { get; init; }
     /// <summary>镜像类型：<c>Dvd</c> / <c>BluRay</c>；非镜像为 null。</summary>
     public string? IsoType { get; init; }
+    /// <summary>STRM / 外部流媒体要求的 HTTP 请求头（如 User-Agent / Referer）。</summary>
+    public IReadOnlyDictionary<string, string>? RequiredHttpHeaders { get; init; }
+
+    /// <summary>供 STRM / 115 等 302 直链使用的默认浏览器 User-Agent，与 Android/Apple 保持一致，避免 CDN 校验 UA 不一致触发 403。</summary>
+    public const string DefaultStrmUserAgent =
+        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36";
+
+    /// <summary>是否为 STRM 或远程 HTTP 媒体源。</summary>
+    public bool IsStrmSource
+    {
+        get
+        {
+            var lowerContainer = (Container ?? "").ToLowerInvariant();
+            var lowerPath = (Path ?? "").Split('?', 2)[0].ToLowerInvariant();
+            var lowerName = (Name ?? "").ToLowerInvariant();
+            return lowerContainer == "strm"
+                || lowerPath.EndsWith(".strm", StringComparison.Ordinal)
+                || lowerName.EndsWith(".strm", StringComparison.Ordinal)
+                || (string.Equals(Protocol, "Http", StringComparison.OrdinalIgnoreCase) && IsRemote == true);
+        }
+    }
+
+    /// <summary>STRM 原始直放时应附带的 HTTP 请求头：保留服务端声明的 <see cref="RequiredHttpHeaders"/>，缺省补齐固定浏览器 User-Agent。</summary>
+    public IReadOnlyDictionary<string, string> StrmPlaybackHeaders
+    {
+        get
+        {
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (RequiredHttpHeaders is not null)
+            {
+                foreach (var (key, value) in RequiredHttpHeaders) headers[key] = value;
+            }
+            if (!headers.ContainsKey("User-Agent")) headers["User-Agent"] = DefaultStrmUserAgent;
+            return headers;
+        }
+    }
 
     /// <summary>
     /// 蓝光 / DVD 原盘（BDMV、VIDEO_TS 文件夹或 ISO 镜像）。播放器不读取原盘结构，只能由服务器读取后转封装 / 转码。

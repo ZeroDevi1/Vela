@@ -553,6 +553,7 @@ final class PlayerSession {
                 subtitle: item.episodeLabel.map { "\($0) · \(item.name)" },
                 startTime: startTime,
                 knownDuration: item.runTimeTicks.map(Ticks.seconds) ?? 0,
+                httpHeaders: stream.httpHeaders,
                 vrLayout: vrLayout,
                 forwardBufferDuration: forwardBufferDuration,
                 bitrate: bitrate,
@@ -1445,14 +1446,16 @@ final class PlayerSession {
             serverFrame = nil
             serverPreload = nil
         }
-        let container = stream.mediaSource.container?.split(separator: ",").first.map { String($0).lowercased() } ?? ""
+        let rawContainer = stream.mediaSource.container?.split(separator: ",").first.map { String($0).lowercased() } ?? ""
+        // STRM 未完成探测时服务端可能返回 container="strm"，此时回退按直链 URL 扩展名判断系统可读性。
+        let container = (rawContainer.isEmpty || rawContainer == "strm") ? stream.url.pathExtension.lowercased() : rawContainer
         let systemReadable = controller.engine.kind == .avFoundation || ["mp4", "m4v", "mov"].contains(container)
         if stream.method == .directPlay, !isPlaylist {
             if systemReadable {
-                controller.scrubPreview.configure(.file(stream.url), allowsSweep: previewAllowsSweep(stream.url),
+                controller.scrubPreview.configure(.file(stream.url, headers: stream.httpHeaders), allowsSweep: previewAllowsSweep(stream.url),
                                                   serverFrame: serverFrame, serverPreload: serverPreload)
             } else {
-                controller.scrubPreview.configure(.keyframe(stream.url, headers: [:]), allowsSweep: stream.url.isFileURL,
+                controller.scrubPreview.configure(.keyframe(stream.url, headers: stream.httpHeaders), allowsSweep: stream.url.isFileURL,
                                                   serverFrame: serverFrame, serverPreload: serverPreload)
             }
             return

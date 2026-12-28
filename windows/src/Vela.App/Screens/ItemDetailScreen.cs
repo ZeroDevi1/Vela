@@ -83,11 +83,86 @@ internal sealed class ItemDetailScreen(MediaItem seed) : LoadedScreen<DetailCont
             _seasonEpisodes = content.SiblingEpisodes;
         }
         _ = LoadAmbientToneAsync(client, content.Item);
+        if (NeedsStrmStreamProbe(content))
+        {
+            _ = ProbeStrmStreamsAsync(client, content);
+        }
         if (content.Item.Chapters.Count > 1 && content.Item.Chapters.Any(c => string.IsNullOrEmpty(c.ImageTag)))
         {
             _ = LoadChapterFallbackThumbnailsAsync(client, content);
         }
         return content;
+    }
+
+    /// <summary>判断 STRM 可播条目是否尚未入库音视频/字幕流信息，需要详情页后台静默补齐。</summary>
+    private static bool NeedsStrmStreamProbe(DetailContent content)
+    {
+        if (!content.Item.Kind.IsPlayable()) return false;
+        var sources = content.Details.MediaSources;
+        if (sources.Count == 0 || sources.Any(source => source.MediaStreams.Count > 0)) return false;
+        return sources.Any(source => source.IsStrmSource)
+            || (content.Details.Path ?? "").Split('?', 2)[0].EndsWith(".strm", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>后台触发一次轻量 PlaybackInfo 补齐 STRM 音轨/字幕信息，不阻塞主详情渲染。</summary>
+    private async Task ProbeStrmStreamsAsync(MediaServerClient client, DetailContent content)
+    {
+        try
+        {
+            var probeCaps = new PlaybackCapabilities
+            {
+                SupportsAV1 = false,
+                SupportsDolbyVision = false,
+                SupportsHDR10 = false
+            };
+            var response = await client.PlaybackInfoAsync(content.Item.Id, probeCaps, DeviceProfileKind.MediaPlayer);
+            if (response.MediaSources.Count == 0 || !response.MediaSources.Any(source => source.MediaStreams.Count > 0)) return;
+            // 若用户已触发新一轮 ReloadAsync 替换了页面内容，则丢弃过期的探测结果。
+            if (Value is not null && !ReferenceEquals(Value, content)) return;
+
+            var probedById = response.MediaSources.ToDictionary(source => source.Id, StringComparer.OrdinalIgnoreCase);
+            var updatedSources = new List<MediaSourceInfo>(content.Details.MediaSources.Count);
+            for (var index = 0; index < content.Details.MediaSources.Count; index++)
+            {
+                var existing = content.Details.MediaSources[index];
+                var matched = probedById.TryGetValue(existing.Id, out var byId)
+                    ? byId
+                    : (index < response.MediaSources.Count ? response.MediaSources[index] : null);
+                if (matched is null || matched.MediaStreams.Count == 0)
+                {
+                    updatedSources.Add(existing);
+                    continue;
+                }
+                updatedSources.Add(existing with
+                {
+                    Container = string.IsNullOrEmpty(matched.Container) ? existing.Container : matched.Container,
+                    RunTimeTicks = matched.RunTimeTicks is > 0 ? matched.RunTimeTicks : existing.RunTimeTicks,
+                    Bitrate = matched.Bitrate is > 0 ? matched.Bitrate : existing.Bitrate,
+                    MediaStreams = matched.MediaStreams,
+                    DefaultAudioStreamIndex = matched.DefaultAudioStreamIndex ?? existing.DefaultAudioStreamIndex,
+                    DefaultSubtitleStreamIndex = matched.DefaultSubtitleStreamIndex ?? existing.DefaultSubtitleStreamIndex
+                });
+            }
+            var updatedTicks = updatedSources.FirstOrDefault(source => source.RunTimeTicks is > 0)?.RunTimeTicks;
+            var updatedItem = updatedTicks is > 0 && content.Item.RunTimeTicks is not > 0
+                ? content.Item with { RunTimeTicks = updatedTicks }
+                : content.Item;
+            var updatedContent = content with
+            {
+                Details = content.Details with
+                {
+                    Item = updatedItem,
+                    MediaSources = updatedSources
+                }
+            };
+            _item = updatedItem;
+            _selection = DetailSelection.Initial(updatedContent.SourceOptions, Preferences.PreferredVersion);
+            UpdateValue(updatedContent);
+        }
+        catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
+        {
+            // 探测失败时静默保留原详情页，不影响直接点击播放。
+        }
     }
 
     /// <summary>
