@@ -833,7 +833,9 @@ internal fun BoxScope.PlayerOverlayHost(
         scrubPreviewLoading = viewModel.scrubPreviewLoading,
         chapterMarkers = if (chapterMarkersEnabled) playerState.chapterMarkers else emptyList(),
         holdSpeedLabel = uiState.holdSpeedLabel,
-        controlsVisible = uiState.controlsVisible
+        controlsVisible = uiState.controlsVisible,
+        videoAspectRatio = viewModel.currentVideoAspectRatio(),
+        aspectZoomed = playerState.aspectRatioMode == "Zoom"
     )
 
     // 播放出错：说明原因并给出出路（此前只记录错误、界面一直黑屏）。

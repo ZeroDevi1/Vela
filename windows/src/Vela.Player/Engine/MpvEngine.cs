@@ -809,8 +809,21 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     {
         if (_stopped) return;
         _session.TrySetProperty("sub-scale", Text(scale));
-        // sub-pos：100 为画面底部，数值越小越靠上。
-        _session.TrySetProperty("sub-pos", Text(Math.Clamp(100 - bottomOffset, 0, 100)));
+        if (bottomOffset < 0)
+        {
+            // 负偏移表示用户希望把字幕压低或沉入底部黑边：启用边距渲染并允许 sub-pos 超过 100。
+            _session.TrySetProperty("sub-use-margins", "yes");
+            _session.TrySetProperty("sub-ass-force-margins", "yes");
+            _session.TrySetProperty("image-subs-video-resolution", "no");
+            _session.TrySetProperty("sub-pos", Text(Math.Clamp(100 - bottomOffset, 0, 150)));
+        }
+        else
+        {
+            _session.TrySetProperty("sub-use-margins", "no");
+            _session.TrySetProperty("sub-ass-force-margins", "no");
+            // sub-pos：100 为画面底部，数值越小越靠上。
+            _session.TrySetProperty("sub-pos", Text(Math.Clamp(100 - bottomOffset, 0, 100)));
+        }
     }
 
     public void SetBrightness(double level)

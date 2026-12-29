@@ -261,6 +261,9 @@ class PlayerViewModel @Inject constructor(
     /** 独立硬解抽帧器。换片和退出播放时释放。 */
     @Volatile
     private var scrubGrabber: ScrubFrameGrabber? = null
+    /** 缩略图本地持久化磁盘 LRU 缓存，跨回拖与重进复用已拉取的 STRM 节点。 */
+    @Volatile
+    private var scrubDiskCache: ScrubThumbnailDiskCache? = null
     private var scrubPreviewVersion = 0L
     /** 还有尚未处理的拖动请求时，预热和相邻预取都让路。 */
     @Volatile
@@ -291,13 +294,26 @@ class PlayerViewModel @Inject constructor(
                     continue
                 }
                 if (request.version != scrubPreviewVersion) continue
+                val diskFrame = loadDiskCachedScrubFrame(request.source, request.positionMs)
+                if (diskFrame != null) {
+                    val stored = rememberScrubFrame(request.source, request.positionMs, diskFrame, grid = false)
+                    if (stored != null) {
+                        publishScrubFrame(request.version, stored)
+                        continue
+                    }
+                }
+                if (request.version != scrubPreviewVersion) continue
                 val frame = runCatching {
                     loadKeyframeFrame(request.source, request.positionMs)
                 }.getOrNull()
+                if (frame?.bitmap != null) {
+                    saveDiskCachedScrubFrame(request.source, frame.keyframeMs, frame.bitmap)
+                }
                 val stored = frame?.let { rememberScrubFrame(request.source, request.positionMs, it, grid = false) }
                 if (stored != null) {
                     publishScrubFrame(request.version, stored)
                 } else {
+                    syncScrubUnsupportedIfNeeded(request.source)
                     clearScrubLoadingIfCurrent(request.version)
                 }
             }
@@ -2114,6 +2130,18 @@ class PlayerViewModel @Inject constructor(
 
     fun isPlayingNow(): Boolean = exoPlayer?.isPlaying == true || mpvPlayer?.isPlaying == true
 
+    /** 返回当前视频真实显示宽高比，供竖屏预览卡片与字幕黑边定位使用。 */
+    fun currentVideoAspectRatio(): Float {
+        mpvPlayer?.videoAspectRatio?.takeIf { it.isFinite() && it > 0.1f }?.let { return it }
+        exoPlayer?.videoSize?.let { size ->
+            if (size.width > 0 && size.height > 0) {
+                val ratio = (size.width.toFloat() * size.pixelWidthHeightRatio) / size.height.toFloat()
+                if (ratio.isFinite() && ratio > 0.1f) return ratio.coerceIn(0.2f, 5f)
+            }
+        }
+        return PlayerPreferences.DEFAULT_VIDEO_ASPECT
+    }
+
     fun getDuration(): Long {
         val playerDuration = exoPlayer?.duration?.coerceAtLeast(0L) ?: mpvPlayer?.duration ?: 0L
         val resolved = if (playerDuration > 0L) {
@@ -2527,7 +2555,18 @@ class PlayerViewModel @Inject constructor(
                 !allowsSpeculativeScrub()
             ) return@launch
             if (cachedScrubFrame(positionMs, exact = true) != null) return@launch
-            val frame = loadKeyframeFrame(source, positionMs) ?: return@launch
+            val cachedOnDisk = loadDiskCachedScrubFrame(source, positionMs)
+            if (cachedOnDisk != null) {
+                rememberScrubFrame(source, positionMs, cachedOnDisk, grid = false)
+                return@launch
+            }
+            val frame = loadKeyframeFrame(source, positionMs) ?: run {
+                syncScrubUnsupportedIfNeeded(source)
+                return@launch
+            }
+            if (frame.bitmap != null) {
+                saveDiskCachedScrubFrame(source, frame.keyframeMs, frame.bitmap)
+            }
             try {
                 ensureActive()
             } catch (cancelled: CancellationException) {
@@ -2569,7 +2608,13 @@ class PlayerViewModel @Inject constructor(
             if (remote && connectivity?.isActiveNetworkMetered != false) return@launch
             if (!allowsSpeculativeScrub()) return@launch
             var consecutiveFailures = 0
-            for (positionMs in scrubSweepPositions(_playerState.value.duration)) {
+            val priorityPositions = scrubPrioritySweepPositions(
+                durationMs = _playerState.value.duration,
+                currentPositionMs = mpvPlayer?.currentPosition ?: latestPlaybackPositionMs,
+                bufferedRanges = cachedDiskBufferedRanges,
+                chapterPositionsMs = _playerState.value.chapterMarkers.map { it.positionMs }
+            )
+            for (positionMs in priorityPositions) {
                 while (
                     isHostInBackground || !_playerState.value.playWhenReady ||
                     scrubPreviewQueued || scrubInteractionActive || seekTransitionYieldingSweep ||
@@ -2581,12 +2626,21 @@ class PlayerViewModel @Inject constructor(
                 }
                 if (scrubPreviewSource !== source) return@launch
                 if (cachedScrubFrame(positionMs, exact = true) != null) continue
+                val cachedOnDisk = loadDiskCachedScrubFrame(source, positionMs)
+                if (cachedOnDisk != null) {
+                    rememberScrubFrame(source, positionMs, cachedOnDisk, grid = true)
+                    continue
+                }
                 val frame = loadKeyframeFrame(source, positionMs)
                 if (frame == null) {
+                    syncScrubUnsupportedIfNeeded(source)
                     if (++consecutiveFailures >= SCRUB_SWEEP_MAX_FAILURES) return@launch
                     continue
                 }
                 consecutiveFailures = 0
+                if (frame.bitmap != null) {
+                    saveDiskCachedScrubFrame(source, frame.keyframeMs, frame.bitmap)
+                }
                 try {
                     ensureActive()
                 } catch (cancelled: CancellationException) {
@@ -2711,9 +2765,39 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    /** 仅允许非 Matroska 片源进入系统 `MediaExtractor` 抽帧，规避 `libmkvextractor.so` 原生层死循环。 */
+    /** 支持 MP4/MOV（系统 MediaExtractor）与 MKV/WebM（纯 JVM Media3 MatroskaExtractor）关键帧抽帧。 */
     private fun supportsSystemScrubExtractor(source: ScrubPreviewSource): Boolean =
-        supportsKeyframeScrub(source.uri) && !isMatroskaSource(source.uri, source.container, source.mimeType)
+        supportsKeyframeScrub(source.uri)
+
+    private fun ensureScrubDiskCache(context: Context): ScrubThumbnailDiskCache {
+        return scrubDiskCache ?: synchronized(scrubGrabberLock) {
+            scrubDiskCache ?: ScrubThumbnailDiskCache(context.applicationContext).also { scrubDiskCache = it }
+        }
+    }
+
+    private fun scrubDiskCacheKey(source: ScrubPreviewSource): String =
+        source.cacheKey?.takeIf { it.isNotBlank() } ?: source.uri.toString()
+
+    private fun loadDiskCachedScrubFrame(source: ScrubPreviewSource, positionMs: Long): ScrubFrame? {
+        return ensureScrubDiskCache(source.context).get(scrubDiskCacheKey(source), positionMs)
+    }
+
+    private fun saveDiskCachedScrubFrame(source: ScrubPreviewSource, keyframeMs: Long, bitmap: Bitmap) {
+        ensureScrubDiskCache(source.context).put(scrubDiskCacheKey(source), keyframeMs, bitmap)
+    }
+
+    private suspend fun syncScrubUnsupportedIfNeeded(source: ScrubPreviewSource) {
+        val unsupported = synchronized(scrubGrabberLock) {
+            source === scrubPreviewSource && scrubGrabber?.isSourceUnsupported == true
+        }
+        if (unsupported) {
+            withContext(Dispatchers.Main.immediate) {
+                if (source === scrubPreviewSource) {
+                    scrubPreviewSupported = false
+                }
+            }
+        }
+    }
 
     /**
      * 从片源抽取离目标最近的关键帧。

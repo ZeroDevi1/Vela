@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
@@ -25,6 +27,12 @@ public sealed class ScrubPreviewer : IDisposable
     /// <summary>等待一次定位完成的上限；超时则放弃这一帧。远程 STRM 大文件（如 8K/VR）拉取关键帧略慢，放宽至 8 秒。</summary>
     private static readonly TimeSpan SeekTimeout = TimeSpan.FromSeconds(8);
 
+    /// <summary>持久化磁盘缓存上限（字节）；超出后按最久未用淘汰旧片源目录。</summary>
+    private const long MaxDiskCacheBytes = 48L * 1024 * 1024;
+    private const long TargetDiskCacheBytes = 36L * 1024 * 1024;
+    private const int MaxDiskCacheDirs = 48;
+    private const int MaxPriorityWarmNodes = 16;
+
     private readonly Action<Action> _dispatch;
     /// <summary>保护以下字段；解码线程与界面线程都会访问。</summary>
     private readonly Lock _gate = new();
@@ -33,6 +41,7 @@ public sealed class ScrubPreviewer : IDisposable
     /// <summary>每次 <see cref="Configure"/> 递增；解码线程据此丢弃旧片源的结果。</summary>
     private int _generation;
     private double? _pendingTime;
+    private readonly Queue<double> _warmQueue = new();
     private bool _workerRunning;
     private bool _disposed;
     private bool _idleReleasePending;
@@ -41,7 +50,7 @@ public sealed class ScrubPreviewer : IDisposable
     /// <summary>时间桶 → 帧文件路径。</summary>
     private readonly Dictionary<int, string> _cache = [];
     private readonly Queue<int> _cacheOrder = new();
-    /// <summary>当前片源的帧文件目录；配置片源时创建，换片源或释放时删除。</summary>
+    /// <summary>当前片源的持久化帧缓存目录；退出时保留在磁盘供同片源复用。</summary>
     private string? _directory;
 
     /// <summary>由解码线程独占，空闲时可在持有 _gate 的情况下摘除。</summary>
@@ -81,7 +90,8 @@ public sealed class ScrubPreviewer : IDisposable
     /// <summary>设置预览源；切换条目或码流时须重新调用。</summary>
     /// <param name="source">可随机访问的直放地址（地址可能带 token，不写入日志）；null 关闭预览。</param>
     /// <param name="httpHeaders">直放地址要求的 HTTP 请求头（例如 STRM / 115 的 User-Agent）。</param>
-    public void Configure(Uri? source, IReadOnlyDictionary<string, string>? httpHeaders = null)
+    /// <param name="cacheKey">稳定的片源缓存键（例如 itemId_sourceId），用于跨会话持久化复用 STRM 缩略图。</param>
+    public void Configure(Uri? source, IReadOnlyDictionary<string, string>? httpHeaders = null, string? cacheKey = null)
     {
         lock (_gate)
         {
@@ -90,15 +100,46 @@ public sealed class ScrubPreviewer : IDisposable
             _source = source;
             _httpHeaders = httpHeaders is { Count: > 0 } ? new Dictionary<string, string>(httpHeaders) : null;
             _pendingTime = null;
-            ResetCache();
+            _warmQueue.Clear();
+            ResetMemoryCache();
             if (source is not null)
             {
-                _directory = Path.Combine(Path.GetTempPath(), "Vela", $"preview-{Guid.NewGuid():N}");
+                var stableKey = !string.IsNullOrWhiteSpace(cacheKey) ? cacheKey : StripQuery(source);
+                _directory = Path.Combine(DiskCacheRoot, ComputeSourceHash(stableKey));
                 Directory.CreateDirectory(_directory);
+                try { Directory.SetLastWriteTimeUtc(_directory, DateTime.UtcNow); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                HydrateExistingDiskFramesLocked(_directory);
             }
         }
         IsEnabled = source is not null;
         Clear();
+    }
+
+    /// <summary>在无服务器预览索引时，于后台温和预热指定关键节点（如起播点与章节起始点），拖动时自动让位。</summary>
+    public void WarmPriorityNodes(IReadOnlyList<double> times)
+    {
+        if (!IsEnabled || times.Count == 0) return;
+        bool shouldStart = false;
+        lock (_gate)
+        {
+            if (_disposed || _source is null || _directory is null) return;
+            _warmQueue.Clear();
+            var seen = new HashSet<int>();
+            foreach (var raw in times)
+            {
+                if (!double.IsFinite(raw) || raw < 0) continue;
+                var bucket = Bucket(raw);
+                if (_cache.ContainsKey(bucket) || !seen.Add(bucket)) continue;
+                _warmQueue.Enqueue(raw);
+                if (_warmQueue.Count >= MaxPriorityWarmNodes) break;
+            }
+            if (_warmQueue.Count > 0 && !_workerRunning)
+            {
+                _workerRunning = true;
+                shouldStart = true;
+            }
+        }
+        if (shouldStart) _ = Task.Run(Drain);
     }
 
     /// <summary>请求某个位置的预览。可高频调用，内部只处理最新一次。</summary>
@@ -142,8 +183,9 @@ public sealed class ScrubPreviewer : IDisposable
             _disposed = true;
             _generation++;
             _pendingTime = null;
+            _warmQueue.Clear();
             if (!_workerRunning) ReleaseSession(inBackground: true);
-            ResetCache();
+            ResetMemoryCache();
         }
     }
 
@@ -157,51 +199,150 @@ public sealed class ScrubPreviewer : IDisposable
         Changed?.Invoke();
     }
 
-    /// <summary>调用方须持有 <see cref="_gate"/>。帧文件删除失败（仍被界面占用）时留给系统清理临时目录。</summary>
-    private void ResetCache()
+    /// <summary>调用方须持有 <see cref="_gate"/>。仅清空内存索引，保留磁盘缩略图缓存供跨会话复用。</summary>
+    private void ResetMemoryCache()
     {
         _cache.Clear();
         _cacheOrder.Clear();
-        if (_directory is null) return;
+        _directory = null;
+    }
+
+    private static string DiskCacheRoot => Path.Combine(Path.GetTempPath(), "Vela", "preview-cache");
+
+    private static string StripQuery(Uri uri) => uri.IsFile ? uri.LocalPath : uri.GetLeftPart(UriPartial.Path);
+
+    private static string ComputeSourceHash(string raw)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
+    }
+
+    /// <summary>调用方须持有 <see cref="_gate"/>。从持久化目录预加载已有缩略图桶索引。</summary>
+    private void HydrateExistingDiskFramesLocked(string directory)
+    {
         try
         {
-            Directory.Delete(_directory, recursive: true);
+            foreach (var file in Directory.EnumerateFiles(directory, "*.jpg"))
+            {
+                var stem = Path.GetFileNameWithoutExtension(file);
+                if (!int.TryParse(stem, out var bucket)) continue;
+                var info = new FileInfo(file);
+                if (!info.Exists || info.Length == 0) continue;
+                if (_cache.TryAdd(bucket, file)) _cacheOrder.Enqueue(bucket);
+                if (_cacheOrder.Count > CacheLimit) _cache.Remove(_cacheOrder.Dequeue());
+            }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        _directory = null;
+    }
+
+    private static void PruneDiskCacheIfNeeded()
+    {
+        try
+        {
+            var root = DiskCacheRoot;
+            if (!Directory.Exists(root)) return;
+            var dirs = Directory.EnumerateDirectories(root)
+                .Select(d => new DirectoryInfo(d))
+                .ToList();
+            long totalBytes = 0;
+            var allFiles = new List<FileInfo>(256);
+            foreach (var dir in dirs)
+            {
+                try
+                {
+                    foreach (var file in dir.EnumerateFiles("*.jpg"))
+                    {
+                        totalBytes += file.Length;
+                        allFiles.Add(file);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            if (dirs.Count > MaxDiskCacheDirs)
+            {
+                foreach (var oldDir in dirs.OrderBy(d => d.LastWriteTimeUtc).Take(dirs.Count - MaxDiskCacheDirs))
+                {
+                    try { oldDir.Delete(recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+            if (totalBytes <= MaxDiskCacheBytes) return;
+            foreach (var oldFile in allFiles.OrderBy(f => f.LastWriteTimeUtc))
+            {
+                if (totalBytes <= TargetDiskCacheBytes) break;
+                try
+                {
+                    var len = oldFile.Length;
+                    oldFile.Delete();
+                    totalBytes -= len;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     // 解码线程
 
-    /// <summary>循环处理最新的请求，直到没有待处理的位置。</summary>
+    /// <summary>循环处理最新的用户拖动请求，空闲时再温和预热 STRM 优先节点。</summary>
     private void Drain()
     {
+        var decodedSincePrune = 0;
         while (true)
         {
             double time;
+            bool isWarmNode = false;
             int generation;
             Uri source;
             IReadOnlyDictionary<string, string>? httpHeaders;
             string directory;
             lock (_gate)
             {
-                if (_disposed || _pendingTime is not { } pending || _source is null || _directory is null)
+                if (_disposed || _source is null || _directory is null)
                 {
                     _workerRunning = false;
-                    if (_disposed || _sessionGeneration != _generation)
-                    {
-                        ReleaseSession(inBackground: true);
-                    }
-                    else if (_session is not null)
-                    {
-                        _idleSince = Environment.TickCount64;
-                        if (!_idleReleasePending) _ = ReleaseWhenIdleAsync();
-                    }
+                    ReleaseSession(inBackground: true);
                     return;
                 }
-                (time, generation, source, httpHeaders, directory) = (pending, _generation, _source, _httpHeaders, _directory);
-                _pendingTime = null;
+                if (_pendingTime is { } pending)
+                {
+                    time = pending;
+                    _pendingTime = null;
+                }
+                else
+                {
+                    double? warmNext = null;
+                    while (_warmQueue.Count > 0)
+                    {
+                        var candidate = _warmQueue.Dequeue();
+                        if (!_cache.ContainsKey(Bucket(candidate)))
+                        {
+                            warmNext = candidate;
+                            break;
+                        }
+                    }
+                    if (warmNext is null)
+                    {
+                        _workerRunning = false;
+                        if (_sessionGeneration != _generation)
+                        {
+                            ReleaseSession(inBackground: true);
+                        }
+                        else if (_session is not null)
+                        {
+                            _idleSince = Environment.TickCount64;
+                            if (!_idleReleasePending) _ = ReleaseWhenIdleAsync();
+                        }
+                        return;
+                    }
+                    time = warmNext.Value;
+                    isWarmNode = true;
+                }
+                (generation, source, httpHeaders, directory) = (_generation, _source, _httpHeaders, _directory);
             }
 
             var path = Path.Combine(directory, $"{Bucket(time)}.jpg");
@@ -227,6 +368,7 @@ public sealed class ScrubPreviewer : IDisposable
                 {
                     if (generation != _generation) continue;
                     _pendingTime = null;
+                    _warmQueue.Clear();
                     _workerRunning = false;
                     return;
                 }
@@ -238,15 +380,19 @@ public sealed class ScrubPreviewer : IDisposable
                 if (generation != _generation) continue;
                 var bucket = Bucket(time);
                 if (_cache.TryAdd(bucket, path)) _cacheOrder.Enqueue(bucket);
-                if (_cacheOrder.Count > CacheLimit && _cache.Remove(_cacheOrder.Dequeue(), out var evicted))
-                {
-                    try
-                    {
-                        File.Delete(evicted);
-                    }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                }
+                if (_cacheOrder.Count > CacheLimit) _cache.Remove(_cacheOrder.Dequeue());
+            }
+            if (++decodedSincePrune >= 8)
+            {
+                decodedSincePrune = 0;
+                PruneDiskCacheIfNeeded();
+            }
+
+            if (isWarmNode)
+            {
+                // 后台节点预热保持低节奏，让主播放优先占带宽。
+                Thread.Sleep(250);
+                continue;
             }
             // 解码期间用户可能已拖到别处：仍然展示这帧（比空白好），随后继续处理最新位置。
             _dispatch(() =>

@@ -51,7 +51,9 @@ struct SubtitleOverlay: View {
                             containerSize: proxy.size,
                             videoSize: controller.engine.videoSize,
                             videoGravity: controller.videoGravity,
-                            quarterTurns: controller.quarterTurns
+                            quarterTurns: controller.quarterTurns,
+                            topAnchor: anchor,
+                            bottomOffset: fitsSmallWindow ? preferences.subtitleBottomOffset * scale : preferences.subtitleBottomOffset
                         )
                         .equatable()
                     } else {
@@ -97,18 +99,25 @@ struct SubtitleOverlay: View {
     }
 
     /// PGS 位图字幕按帧身份与布局参数做值比较，同一字幕帧存续期间跳过 12.5Hz SwiftUI 视图树重建与缩放排版。
+    ///
+    /// 竖屏存在底部黑边时将原画布下半区的对白图块整体平移到视频下方黑边（保留上半区注释原位与双语行间距）；
+    /// 横屏 / 桌面端则应用用户的 `bottomOffset` 垂直微调。
     private struct RenderedPictureSubtitles: View, Equatable {
         let images: [EmbeddedSubtitleImage]
         let containerSize: CGSize
         let videoSize: CGSize
         let videoGravity: PlayerController.VideoGravity
         let quarterTurns: Int
+        let topAnchor: CGFloat?
+        let bottomOffset: CGFloat
 
         nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
             guard lhs.containerSize == rhs.containerSize,
                   lhs.videoSize == rhs.videoSize,
                   lhs.videoGravity == rhs.videoGravity,
                   lhs.quarterTurns == rhs.quarterTurns,
+                  lhs.topAnchor == rhs.topAnchor,
+                  lhs.bottomOffset == rhs.bottomOffset,
                   lhs.images.count == rhs.images.count else { return false }
             for (a, b) in zip(lhs.images, rhs.images) {
                 if a.image !== b.image || a.origin != b.origin || a.canvasSize != b.canvasSize {
@@ -125,16 +134,14 @@ struct SubtitleOverlay: View {
                 ? (videoGravity == .fill ? max(bounds.width / videoSize.width, bounds.height / videoSize.height)
                    : min(bounds.width / videoSize.width, bounds.height / videoSize.height)) : 1
             let display = videoGravity == .stretch ? bounds : CGSize(width: videoSize.width * factor, height: videoSize.height * factor)
+            let layout = computeFrames(bounds: bounds, display: display)
             ZStack(alignment: .topLeading) {
-                ForEach(images.indices, id: \.self) { index in
-                    let part = images[index]
-                    let sx = display.width / part.canvasSize.width
-                    let sy = display.height / part.canvasSize.height
-                    Image(decorative: part.image, scale: 1)
+                ForEach(layout.indices, id: \.self) { index in
+                    let item = layout[index]
+                    Image(decorative: images[index].image, scale: 1)
                         .resizable()
-                        .frame(width: CGFloat(part.image.width) * sx, height: CGFloat(part.image.height) * sy)
-                        .offset(x: (bounds.width - display.width) / 2 + part.origin.x * sx,
-                                y: (bounds.height - display.height) / 2 + part.origin.y * sy)
+                        .frame(width: item.width, height: item.height)
+                        .offset(x: item.origin.x, y: item.origin.y)
                 }
             }
             .frame(width: bounds.width, height: bounds.height, alignment: .topLeading)
@@ -142,11 +149,61 @@ struct SubtitleOverlay: View {
             .frame(width: containerSize.width, height: containerSize.height)
             .clipped()
         }
+
+        private func computeFrames(bounds: CGSize, display: CGSize) -> [CGRect] {
+            var rects: [CGRect] = []
+            rects.reserveCapacity(images.count)
+            var bottomIndices: [Int] = []
+            for (index, part) in images.enumerated() {
+                let cw = max(1, part.canvasSize.width)
+                let ch = max(1, part.canvasSize.height)
+                let sx = display.width / cw
+                let sy = display.height / ch
+                let w = CGFloat(part.image.width) * sx
+                let h = CGFloat(part.image.height) * sy
+                let x = (bounds.width - display.width) / 2 + part.origin.x * sx
+                let y = (bounds.height - display.height) / 2 + part.origin.y * sy
+                rects.append(CGRect(x: x, y: y, width: w, height: h))
+                let topFraction = part.origin.y / ch
+                let bottomFraction = (part.origin.y + CGFloat(part.image.height)) / ch
+                // 仅平移下半区常规对白图块，保留顶部注释或全屏图形特效原位。
+                if topFraction >= 0.35 && bottomFraction >= 0.55 {
+                    bottomIndices.append(index)
+                }
+            }
+            guard !bottomIndices.isEmpty else { return rects }
+
+            if let topAnchor, quarterTurns % 2 == 0 {
+                let minY = bottomIndices.map { rects[$0].minY }.min() ?? 0
+                let maxY = bottomIndices.map { rects[$0].maxY }.max() ?? minY
+                let groupHeight = max(0, maxY - minY)
+                let clampedTop = min(max(0, topAnchor), max(0, bounds.height - groupHeight - 12))
+                let deltaY = clampedTop - minY
+                for index in bottomIndices {
+                    rects[index].origin.y += deltaY
+                }
+            } else if abs(bottomOffset) > 0.5 {
+                let minY = bottomIndices.map { rects[$0].minY }.min() ?? 0
+                let maxY = bottomIndices.map { rects[$0].maxY }.max() ?? minY
+                // 正偏移向上抬升，负偏移向下压近底边/黑边，限制不超出可视容器边界。
+                let desiredDelta = -bottomOffset
+                let minDelta = -minY
+                let maxDelta = max(0, bounds.height - 8 - maxY)
+                let clampedDelta = min(max(desiredDelta, minDelta), maxDelta)
+                for index in bottomIndices {
+                    rects[index].origin.y += clampedDelta
+                }
+            }
+            return rects
+        }
     }
 
     private func bottomPadding(in proxy: GeometryProxy, scale: CGFloat) -> CGFloat {
-        if fitsSmallWindow { return 12 + preferences.subtitleBottomOffset * scale }
-        guard controller.controlsVisible else { return 28 + preferences.subtitleBottomOffset }
+        if fitsSmallWindow { return max(4, 12 + preferences.subtitleBottomOffset * scale) }
+        #if os(macOS)
+        if controller.isAdjustingSubtitlePosition { return max(8, 28 + preferences.subtitleBottomOffset) }
+        #endif
+        guard controller.controlsVisible else { return max(8, 28 + preferences.subtitleBottomOffset) }
         let landscape = proxy.size.width > proxy.size.height
         // 居中字幕只需避让底栏中部的进度条与传输按钮，无需按左侧标题行全高（140~154pt）大幅上抬。
         #if os(macOS)
@@ -154,7 +211,7 @@ struct SubtitleOverlay: View {
         #else
         let controls: CGFloat = landscape ? 104 : 118
         #endif
-        return controls + preferences.subtitleBottomOffset
+        return max(8, controls + preferences.subtitleBottomOffset)
     }
 
     /// 竖屏时字幕顶部在本视图坐标系中的 y；不适用时返回 nil。
@@ -173,7 +230,8 @@ struct SubtitleOverlay: View {
         let spaceBelow = fullHeight - insets.bottom - videoBottom
         guard spaceBelow >= Self.minimumSpaceBelowVideo else { return nil }
         // 「字幕位置」设置在竖屏下表示向上抬高，与横屏时距底部的含义一致。
-        return max(0, videoBottom - insets.top + Self.gapBelowVideo - preferences.subtitleBottomOffset)
+        let target = videoBottom - insets.top + Self.gapBelowVideo - preferences.subtitleBottomOffset
+        return min(max(0, target), max(0, proxy.size.height - 44))
     }
 }
 
@@ -544,3 +602,80 @@ struct ScreenshotToast: View {
         }
     }
 }
+
+#if os(macOS)
+/// macOS 桌面端透明拖拽字幕定位层：仅负责交互拖拽与参考线提示，实时驱动底层文本与 PGS 字幕位置。
+struct SubtitlePositionAdjustOverlay: View {
+    let controller: PlayerController
+    @Bindable var preferences: PlayerPreferences
+    @State private var dragStartOffset: Double?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let bottomSpace = min(max(12, 28 + preferences.subtitleBottomOffset), max(48, proxy.size.height - 72))
+            ZStack(alignment: .bottom) {
+                // 点击空白区退出调位模式。
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        controller.isAdjustingSubtitlePosition = false
+                    }
+
+                ZStack {
+                    Rectangle()
+                        .fill(.white.opacity(0.32))
+                        .frame(height: 1)
+                        .allowsHitTesting(false)
+
+                    HStack(spacing: 10) {
+                        Image(systemName: "arrow.up.and.down")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(VelaTheme.accentLight)
+                        Text("上下拖动调整字幕位置 · \(offsetText)")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                        Button("重置") {
+                            preferences.subtitleBottomOffset = 0
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("完成") {
+                            controller.isAdjustingSubtitlePosition = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular.tint(.black.opacity(0.65)), in: .capsule)
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.28), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let origin = dragStartOffset ?? preferences.subtitleBottomOffset
+                                if dragStartOffset == nil { dragStartOffset = origin }
+                                let next = min(200, max(-60, (origin - value.translation.height).rounded()))
+                                if abs(preferences.subtitleBottomOffset - next) >= 1 {
+                                    preferences.subtitleBottomOffset = next
+                                }
+                            }
+                            .onEnded { _ in
+                                dragStartOffset = nil
+                            }
+                    )
+                }
+                .padding(.bottom, bottomSpace)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .transition(.opacity)
+    }
+
+    private var offsetText: String {
+        let rounded = Int(preferences.subtitleBottomOffset.rounded())
+        if rounded == 0 { return "默认" }
+        return rounded > 0 ? "+\(rounded) pt" : "\(rounded) pt"
+    }
+}
+#endif

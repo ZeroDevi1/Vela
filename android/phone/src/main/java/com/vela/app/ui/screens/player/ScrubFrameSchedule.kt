@@ -168,6 +168,52 @@ internal fun scrubSweepPositions(durationMs: Long): List<Long> {
     }
 }
 
+/**
+ * STRM / 直链节点优先预热序列：
+ * 1) 主播放器已缓冲区间内的采样节点（命中磁盘缓存，零额外网络流量）；
+ * 2) 当前位置与各章节起始节点（章节跳转立即有图）；
+ * 3) 由粗到细的全片均匀网格节点，按 1 秒格去重。
+ */
+internal fun scrubPrioritySweepPositions(
+    durationMs: Long,
+    currentPositionMs: Long,
+    bufferedRanges: List<LongRange>,
+    chapterPositionsMs: List<Long>
+): List<Long> {
+    if (durationMs <= 0L) return emptyList()
+    val ordered = ArrayList<Long>(128)
+    val seen = HashSet<Long>()
+    fun addIfNew(posMs: Long) {
+        val clamped = posMs.coerceIn(0L, durationMs)
+        if (seen.add(scrubFrameBucket(clamped))) {
+            ordered += clamped
+        }
+    }
+
+    if (currentPositionMs > 0L) addIfNew(currentPositionMs)
+
+    val bufferedStepMs = maxOf(10_000L, durationMs / SCRUB_SWEEP_LEVELS.last())
+    for (range in bufferedRanges) {
+        val start = range.first.coerceIn(0L, durationMs)
+        val end = range.last.coerceIn(start, durationMs)
+        if (end - start < 2_000L) continue
+        var t = start
+        while (t <= end - 1_000L) {
+            addIfNew(t)
+            t += bufferedStepMs
+        }
+    }
+
+    for (chapterMs in chapterPositionsMs) {
+        addIfNew(chapterMs)
+    }
+
+    for (gridMs in scrubSweepPositions(durationMs)) {
+        addIfNew(gridMs)
+    }
+    return ordered
+}
+
 /** 直链预生成要求主播放器至少有这么多前向缓冲，单位毫秒；不足时先让主播放下载。 */
 internal const val SCRUB_SWEEP_MIN_BUFFER_MS = 6_000L
 

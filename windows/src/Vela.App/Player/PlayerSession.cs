@@ -376,10 +376,11 @@ public sealed partial class PlayerSession : ObservableObject
                     : null
             },
             resetMetadata);
-        // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧。
+        // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧并温和预热章节节点。
         Preview.Configure(
             client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered,
-            directFallbackHeaders: stream.HttpHeaders);
+            directFallbackHeaders: stream.HttpHeaders,
+            priorityNodes: item.Chapters.Select(c => c.Start).ToList());
         Controller.OnScrubPreview = Preview.Request;
         if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
 

@@ -1,7 +1,10 @@
 import AVFoundation
+import CryptoKit
 import Foundation
+import ImageIO
 @preconcurrency import KSPlayer
 import Observation
+import UniformTypeIdentifiers
 import VelaCore
 
 public struct ScrubPreviewFrameSample: Sendable {
@@ -43,6 +46,8 @@ public final class ScrubPreviewer {
     @ObservationIgnored private var serverFrame: FrameProvider?
     @ObservationIgnored private var serverPreload: (@MainActor (TimeInterval) async -> Bool)?
     @ObservationIgnored private var source: Source?
+    @ObservationIgnored private var sourceCacheKey: String?
+    @ObservationIgnored private var priorityNodes: [TimeInterval] = []
     @ObservationIgnored private var sourceProvider: (@MainActor () async -> Source?)?
     @ObservationIgnored private var providerTask: Task<Source?, Never>?
     @ObservationIgnored private var allowsSweep = false
@@ -89,11 +94,13 @@ public final class ScrubPreviewer {
     public func configure(
         _ source: Source?,
         allowsSweep: Bool = true,
+        cacheKey: String? = nil,
         serverFrame: FrameProvider? = nil,
         serverPreload: (@MainActor (TimeInterval) async -> Bool)? = nil
     ) {
         reset()
         self.source = source
+        self.sourceCacheKey = Self.resolvedCacheKey(explicit: cacheKey, source: source)
         self.allowsSweep = allowsSweep
         self.serverFrame = serverFrame
         self.serverPreload = serverPreload
@@ -103,20 +110,22 @@ public final class ScrubPreviewer {
     /// 需要转码时在首次实际抽帧前解析预览流。
     public func configure(
         allowsSweep: Bool = true,
+        cacheKey: String? = nil,
         serverFrame: FrameProvider? = nil,
         serverPreload: (@MainActor (TimeInterval) async -> Bool)? = nil,
         provider: @escaping @MainActor () async -> Source?
     ) {
-        configure(nil, allowsSweep: allowsSweep, serverFrame: serverFrame, serverPreload: serverPreload)
+        configure(nil, allowsSweep: allowsSweep, cacheKey: cacheKey, serverFrame: serverFrame, serverPreload: serverPreload)
         sourceProvider = provider
         isEnabled = true
     }
 
-    /// 起播后预热服务器缩略图索引，或对本地文件提前启动后台网格帧预生成。
-    public func warmup(duration: TimeInterval, currentTime: TimeInterval = 0) {
+    /// 起播后预热服务器缩略图索引，或对本地/STRM 片源提前启动后台节点预生成。
+    public func warmup(duration: TimeInterval, currentTime: TimeInterval = 0, priorityNodes: [TimeInterval] = []) {
         guard isEnabled, !warmupStarted, duration.isFinite, duration > 0 else { return }
         warmupStarted = true
         self.duration = duration
+        self.priorityNodes = priorityNodes.filter { $0.isFinite && $0 >= 0 && $0 <= duration }
         warmupTask = Task { [weak self] in
             guard let self else { return }
             let hasServerIndex = await self.serverPreload?(currentTime) ?? false
@@ -211,6 +220,8 @@ public final class ScrubPreviewer {
         providerTask?.cancel()
         providerTask = nil
         source = nil
+        sourceCacheKey = nil
+        priorityNodes.removeAll()
         sourceProvider = nil
         serverFrame = nil
         serverPreload = nil
@@ -425,12 +436,47 @@ public final class ScrubPreviewer {
                     guard !Task.isCancelled, self.target == nil else { return }
                     if let frame, self.isUsable(frame, at: time) {
                         self.cache.insert(frame, time: time, frameTime: frame.time, cost: frame.image.cost, grid: true)
+                        if let diskKey = self.sourceCacheKey {
+                            Task.detached(priority: .utility) {
+                                await ScrubThumbnailDiskCache.shared.store(image: frame.image, sourceKey: diskKey, time: frame.time)
+                            }
+                        }
                         self.networkSweepAttempts[index] = 2
                     } else {
                         self.networkSweepAttempts[index] = attempts + 1
                         finished = false
                     }
                     try? await Task.sleep(for: .milliseconds(150))
+                }
+                // 优先缓存完已落盘区间后，若主播放带宽充裕，补充预热章节节点（最多 16 个），方便 STRM 章节跳转秒出图。
+                if !self.priorityNodes.isEmpty, self.shouldYield?() != true, self.target == nil {
+                    let nodes = Array(self.priorityNodes.prefix(16))
+                    for nodeTime in nodes {
+                        guard !Task.isCancelled, self.target == nil else { return }
+                        if self.shouldYield?() == true { break }
+                        if self.cache.hasExact(nodeTime) { continue }
+                        if let diskKey = self.sourceCacheKey,
+                           let diskFrame = await ScrubThumbnailDiskCache.shared.load(sourceKey: diskKey, near: nodeTime, tolerance: Self.exactMatchDistance) {
+                            guard !Task.isCancelled else { return }
+                            self.cache.insert(diskFrame, time: nodeTime, frameTime: diskFrame.time, cost: diskFrame.image.cost, grid: true)
+                            continue
+                        }
+                        let grabber = self.grabber(for: url, headers: headers)
+                        if let grabbed = await grabber.frame(at: nodeTime, width: 360) {
+                            guard !Task.isCancelled else { return }
+                            let sample = ScrubPreviewFrameSample(image: grabbed.image, time: grabbed.time)
+                            if self.isUsable(sample, at: nodeTime) {
+                                self.cache.insert(sample, time: nodeTime, frameTime: sample.time, cost: sample.image.cost, grid: true)
+                                if let diskKey = self.sourceCacheKey {
+                                    Task.detached(priority: .utility) {
+                                        await ScrubThumbnailDiskCache.shared.store(image: sample.image, sourceKey: diskKey, time: sample.time)
+                                    }
+                                }
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                    self.priorityNodes.removeAll()
                 }
                 if finished { break }
                 try? await Task.sleep(for: .seconds(3))
@@ -450,21 +496,49 @@ public final class ScrubPreviewer {
     private func decode(at time: TimeInterval) async -> ScrubPreviewFrameSample? {
         if let frame = await bufferedFrame?(time), isUsable(frame, at: time) { return frame }
         guard !Task.isCancelled else { return nil }
+        if let diskKey = sourceCacheKey,
+           let cached = await ScrubThumbnailDiskCache.shared.load(sourceKey: diskKey, near: time, tolerance: Self.exactMatchDistance),
+           isUsable(cached, at: time) {
+            return cached
+        }
+        guard !Task.isCancelled else { return nil }
         if let frame = await serverFrame?(time), isUsable(frame, at: time) { return frame }
         guard !Task.isCancelled, let source = await resolvedSource(), !Task.isCancelled else { return nil }
+        let decoded: ScrubPreviewFrameSample?
         switch source {
         case .file(let url, let headers):
             let asset = asset ?? Self.makeAsset(url: url, headers: headers)
             self.asset = asset
             let generator = generator ?? Self.makeGenerator(asset: asset, width: Self.maxPixelWidth, tolerance: Self.fileTolerance)
             self.generator = generator
-            return await Self.generate(generator, at: time)
+            decoded = await Self.generate(generator, at: time)
         case .keyframe(let url, let headers):
             let grabber = self.grabber(for: url, headers: headers)
-            guard let frame = await grabber.frame(at: time, width: Int32(Self.maxPixelWidth)) else { return nil }
-            return ScrubPreviewFrameSample(image: frame.image, time: frame.time)
+            if let frame = await grabber.frame(at: time, width: Int32(Self.maxPixelWidth)) {
+                decoded = ScrubPreviewFrameSample(image: frame.image, time: frame.time)
+            } else {
+                decoded = nil
+            }
         case .stream(let url):
-            return await decodeStream(url: url, at: time)
+            decoded = await decodeStream(url: url, at: time)
+        }
+        if let decoded, isUsable(decoded, at: time), let diskKey = sourceCacheKey {
+            Task.detached(priority: .utility) {
+                await ScrubThumbnailDiskCache.shared.store(image: decoded.image, sourceKey: diskKey, time: decoded.time)
+            }
+        }
+        return decoded
+    }
+
+    private static func resolvedCacheKey(explicit: String?, source: Source?) -> String? {
+        if let explicit, !explicit.isEmpty { return explicit }
+        switch source {
+        case .file(let url, _), .keyframe(let url, _), .stream(let url):
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.query = nil
+            return components?.string ?? url.absoluteString
+        case nil:
+            return nil
         }
     }
 
@@ -609,4 +683,130 @@ public final class ScrubPreviewer {
 
 private extension CGImage {
     var cost: Int { bytesPerRow * height }
+}
+
+/// 缩略图持久化磁盘 LRU 缓存：让无服务器 Trickplay 的 STRM / 直链在回拖或重进同影片时秒出缩略图。
+private actor ScrubThumbnailDiskCache {
+    static let shared = ScrubThumbnailDiskCache()
+
+    private static let maxCacheBytes: Int64 = 32 * 1_048_576
+    private static let targetCacheBytes: Int64 = 24 * 1_048_576
+    private static let maxSourceDirs = 48
+
+    private let rootURL: URL?
+
+    init() {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        rootURL = base?.appendingPathComponent("VelaScrubThumbs", isDirectory: true)
+    }
+
+    func load(sourceKey: String, near time: TimeInterval, tolerance: TimeInterval) -> ScrubPreviewFrameSample? {
+        guard let dir = sourceDirectory(for: sourceKey) else { return nil }
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else {
+            return nil
+        }
+        let targetMs = Int64((max(0, time) * 1000).rounded())
+        let toleranceMs = Int64((max(0, tolerance) * 1000).rounded())
+        var bestURL: URL?
+        var bestMs: Int64 = 0
+        var bestDelta = Int64.max
+        for url in urls where url.pathExtension == "jpg" {
+            guard let ms = Int64(url.deletingPathExtension().lastPathComponent) else { continue }
+            let delta = abs(ms - targetMs)
+            if delta <= toleranceMs && delta < bestDelta {
+                bestDelta = delta
+                bestMs = ms
+                bestURL = url
+            }
+        }
+        guard let chosen = bestURL,
+              let source = CGImageSourceCreateWithURL(chosen as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return nil
+        }
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: chosen.path)
+        try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: dir.path)
+        return ScrubPreviewFrameSample(image: cgImage, time: Double(bestMs) / 1000.0)
+    }
+
+    func store(image: CGImage, sourceKey: String, time: TimeInterval) {
+        guard let dir = sourceDirectory(for: sourceKey) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let keyMs = Int64((max(0, time) * 1000).rounded())
+        let target = dir.appendingPathComponent("\(keyMs).jpg")
+        if fm.fileExists(atPath: target.path) { return }
+        let temp = dir.appendingPathComponent("\(keyMs).jpg.tmp")
+        guard let dest = CGImageDestinationCreateWithURL(temp as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return
+        }
+        let options: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.78]
+        CGImageDestinationAddImage(dest, image, options as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            try? fm.removeItem(at: temp)
+            return
+        }
+        do {
+            if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+            try fm.moveItem(at: temp, to: target)
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: dir.path)
+        } catch {
+            try? fm.removeItem(at: temp)
+            return
+        }
+        pruneIfNeeded()
+    }
+
+    private func sourceDirectory(for sourceKey: String) -> URL? {
+        guard let rootURL, !sourceKey.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data(sourceKey.utf8))
+        let name = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return rootURL.appendingPathComponent(name, isDirectory: true)
+    }
+
+    private func pruneIfNeeded() {
+        guard let rootURL else { return }
+        let fm = FileManager.default
+        guard let dirs = try? fm.contentsOfDirectory(
+            at: rootURL,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        var totalBytes: Int64 = 0
+        var allFiles: [(url: URL, size: Int64, date: Date)] = []
+        var dirInfos: [(url: URL, date: Date)] = []
+
+        for dir in dirs {
+            let values = try? dir.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey])
+            guard values?.isDirectory == true else { continue }
+            dirInfos.append((dir, values?.contentModificationDate ?? .distantPast))
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for file in files {
+                let fv = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                let size = Int64(fv?.fileSize ?? 0)
+                totalBytes += size
+                allFiles.append((file, size, fv?.contentModificationDate ?? .distantPast))
+            }
+        }
+
+        if dirInfos.count > Self.maxSourceDirs {
+            let victims = dirInfos.sorted { $0.date < $1.date }.prefix(dirInfos.count - Self.maxSourceDirs)
+            for victim in victims {
+                try? fm.removeItem(at: victim.url)
+            }
+        }
+        guard totalBytes > Self.maxCacheBytes else { return }
+        for file in allFiles.sorted(by: { $0.date < $1.date }) {
+            if totalBytes <= Self.targetCacheBytes { break }
+            if (try? fm.removeItem(at: file.url)) != nil {
+                totalBytes -= file.size
+            }
+        }
+    }
 }

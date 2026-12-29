@@ -213,8 +213,8 @@ public sealed class PlayerPreferences(IPreferenceStore store) : ObservableObject
 
     /// <summary>字幕字号倍率，0.6...2.0。</summary>
     public double SubtitleScale { get => Math.Clamp(store.Get("player.subtitle.scale", 1.0), 0.6, 2); set => Set("player.subtitle.scale", value); }
-    /// <summary>字幕距画面底部的额外距离（DIP），0...200。</summary>
-    public double SubtitleBottomOffset { get => Math.Clamp(store.Get("player.subtitle.bottomOffset", 0.0), 0, 200); set => Set("player.subtitle.bottomOffset", value); }
+    /// <summary>字幕距画面底部的额外距离（DIP），-100...200；负值允许向下微调贴近底边或黑边。</summary>
+    public double SubtitleBottomOffset { get => Math.Clamp(store.Get("player.subtitle.bottomOffset", 0.0), -100, 200); set => Set("player.subtitle.bottomOffset", value); }
 
     // 触屏手势
 

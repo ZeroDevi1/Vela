@@ -38,9 +38,12 @@ internal class ScrubFrameGrabber {
 
     /** 当前已打开的片源标识。换片时清空。 */
     private var sourceKey: String? = null
-    /** 当前片源明确不交由系统 MediaExtractor（如 MKV），同片源内不再反复探测。 */
+    /** 当前片源明确无法提取关键帧（无视频轨、无可用索引等），同片源内不再反复探测。 */
+    @Volatile
     private var unsupportedSource = false
     private var extractor: MediaExtractor? = null
+    /** MKV / WebM 使用纯 JVM 的 Media3 抽取器，避开系统 libmkvextractor.so 死循环。 */
+    private var matroskaReader: MatroskaKeyframeReader? = null
     /** 直链场景下交给解复用器的数据源。本地文件时为 null。 */
     private var dataSource: MediaDataSource? = null
     /** 已选中的视频轨序号。没有选中时为 -1。 */
@@ -57,13 +60,19 @@ internal class ScrubFrameGrabber {
     private var lastSyncUs = NO_SYNC
     private var lastBitmap: Bitmap? = null
     /** 所有候选解码器都建不起来时，这一路片源不再重复尝试。 */
+    @Volatile
     private var decoderUnavailable = false
     /** 当前解码器是否为软解；软解单帧更慢，需要更长的出图预算。 */
     private var softwareDecoder = false
     /** GPU 缩图器仅在抽帧线程创建和销毁。 */
     private var renderer: ScrubFrameRenderer? = null
     /** EGL 建不起来时不再重试。 */
+    @Volatile
     private var rendererUnavailable = false
+
+    /** 当前片源已被证实无法抽帧（用于通知界面收起空占位槽，避免长期灰框）。 */
+    val isSourceUnsupported: Boolean
+        get() = unsupportedSource || decoderUnavailable || rendererUnavailable
     // 用户停止拖动后保留索引和小图，空闲时归还第二路硬解、输出 Surface 和 EGL 资源。
     private val releaseIdleDecoder = Runnable {
         releaseCodec()
@@ -109,7 +118,12 @@ internal class ScrubFrameGrabber {
             }
         }
         if (!handler.post(task)) return null
-        return runCatching { task.get(GRAB_WAIT_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        val waitMs = if (source.uri.scheme?.lowercase(Locale.ROOT) in REMOTE_SCHEMES) {
+            GRAB_WAIT_REMOTE_MS
+        } else {
+            GRAB_WAIT_LOCAL_MS
+        }
+        return runCatching { task.get(waitMs, TimeUnit.MILLISECONDS) }.getOrNull()
     }
 
     /**
@@ -134,8 +148,12 @@ internal class ScrubFrameGrabber {
         generation: Long
     ): ScrubFrame? {
         if (!alive.get() || activeGeneration.get() != generation) return null
-        if (!ensureSource(source)) return null
+        if (!ensureSource(source, generation)) return null
         if (activeGeneration.get() != generation) return null
+        val mkv = matroskaReader
+        if (mkv != null) {
+            return grabMatroska(mkv, positionMs, maxEdgePx, isKnownKeyframe, generation)
+        }
         val extractor = extractor ?: return null
         val timeUs = positionMs.coerceAtLeast(0L) * 1_000L
         // 取前后最近的关键帧而不是前一张：长 GOP 片源上前一张可能落后目标近 10 秒，最近的平均误差减半。
@@ -166,27 +184,58 @@ internal class ScrubFrameGrabber {
         return bitmap.safeCopy()?.let { ScrubFrame(it, keyframeMs) }
     }
 
+    private fun grabMatroska(
+        mkv: MatroskaKeyframeReader,
+        positionMs: Long,
+        maxEdgePx: Int,
+        isKnownKeyframe: (Long) -> Boolean,
+        generation: Long
+    ): ScrubFrame? {
+        val timeUs = positionMs.coerceAtLeast(0L) * 1_000L
+        val sample = mkv.readClosestKeyframe(
+            positionUs = timeUs,
+            shouldCancel = { !alive.get() || activeGeneration.get() != generation },
+            isKnownKeyframe = isKnownKeyframe
+        ) ?: return null
+        if (activeGeneration.get() != generation) return null
+        val syncUs = sample.timeUs
+        if (syncUs < 0L) return null
+        val keyframeMs = syncUs / 1_000L
+        if (sample.data.isEmpty() || isKnownKeyframe(keyframeMs)) {
+            return ScrubFrame(null, keyframeMs)
+        }
+        if (shouldReuseScrubSync(lastSyncUs, syncUs)) {
+            return lastBitmap?.takeIf { !it.isRecycled }?.safeCopy()?.let { ScrubFrame(it, keyframeMs) }
+        }
+        if (decoderUnavailable) return null
+        val format = mkv.mediaFormat ?: return null
+        val renderer = ensureRenderer() ?: return null
+        val codec = ensureCodecForFormat(format, renderer) { mkv.mediaFormat ?: format } ?: return null
+        val budgetNs = if (softwareDecoder) SOFTWARE_DECODE_BUDGET_NS else DECODE_BUDGET_NS
+        val bitmap = decodeRawKeyframe(sample.data, syncUs, codec, renderer, maxEdgePx, budgetNs) ?: run {
+            releaseCodec()
+            return null
+        }
+        lastSyncUs = syncUs
+        lastBitmap?.takeIf { !it.isRecycled }?.recycle()
+        lastBitmap = bitmap
+        return bitmap.safeCopy()?.let { ScrubFrame(it, keyframeMs) }
+    }
+
     /**
      * 打开片源并选中第一条视频轨。已经打开同一地址时什么都不做。
      *
-     * 直链优先走播放器缓存数据源；本地文件直接交给系统。
-     *
-     * @param source 播放地址和请求头
-     * @return 片源可用时为 true
+     * 直链优先走播放器缓存数据源；MKV/WebM 走纯 JVM 的 Media3 [MatroskaKeyframeReader]，
+     * 其余容器走系统 [MediaExtractor]。
      */
-    private fun ensureSource(source: ScrubPreviewSource): Boolean {
+    private fun ensureSource(source: ScrubPreviewSource, generation: Long): Boolean {
         val key = source.uri.toString()
         if (key == sourceKey) {
             if (unsupportedSource) return false
-            if (extractor != null) return true
+            if (extractor != null || matroskaReader != null) return true
         }
         closeSource()
-        if (isMatroskaSource(source.uri, source.container, source.mimeType)) {
-            sourceKey = key
-            unsupportedSource = true
-            Log.i(TAG, "scrub extractor skipped: Matroska container")
-            return false
-        }
+        val shouldCancel = { !alive.get() || activeGeneration.get() != generation }
         val cached = source.dataSourceFactory
             ?.takeIf { source.uri.scheme?.lowercase(Locale.ROOT) in REMOTE_SCHEMES }
             ?.let {
@@ -197,26 +246,52 @@ internal class ScrubFrameGrabber {
                     shouldCancel = { !alive.get() || activeGeneration.get() != currentRequestGeneration }
                 )
             }
+        val knownMatroska = isMatroskaSource(source.uri, source.container, source.mimeType)
+        val detectedMatroska = knownMatroska || if (cached != null) {
+            runCatching { cached.isMatroskaHeader() }.getOrDefault(false)
+        } else {
+            isLocalMatroskaHeader(source.context, source.uri)
+        }
+
+        if (detectedMatroska) {
+            val randomAccess = if (cached != null) {
+                MatroskaKeyframeReader.fromMediaDataSource(cached)
+            } else {
+                MatroskaKeyframeReader.fromLocalUri(source.context, source.uri)
+            }
+            if (randomAccess == null) {
+                cached?.runCatching { close() }
+                sourceKey = key
+                unsupportedSource = true
+                return false
+            }
+            val reader = MatroskaKeyframeReader(randomAccess)
+            val ready = reader.initialize(shouldCancel)
+            if (shouldCancel()) {
+                reader.close()
+                return false
+            }
+            if (!ready) {
+                reader.close()
+                sourceKey = key
+                unsupportedSource = true
+                Log.i(TAG, "scrub matroska reader unsupported or missing Cues index")
+                return false
+            }
+            matroskaReader = reader
+            dataSource = cached
+            sourceKey = key
+            decoderUnavailable = false
+            return true
+        }
+
         var opened: MediaExtractor? = null
         try {
             if (cached != null) {
-                if (cached.isMatroskaHeader()) {
-                    cached.runCatching { close() }
-                    sourceKey = key
-                    unsupportedSource = true
-                    Log.i(TAG, "scrub extractor skipped: Matroska EBML header")
-                    return false
-                }
                 val created = MediaExtractor()
                 opened = created
                 created.setDataSource(cached)
             } else {
-                if (isLocalMatroskaHeader(source.context, source.uri)) {
-                    sourceKey = key
-                    unsupportedSource = true
-                    Log.i(TAG, "scrub extractor skipped: local Matroska EBML header")
-                    return false
-                }
                 val created = MediaExtractor()
                 opened = created
                 val headers = source.requestHeaders.takeIf { it.isNotEmpty() }
@@ -233,6 +308,8 @@ internal class ScrubFrameGrabber {
         if (track < 0) {
             ready.release()
             cached?.runCatching { close() }
+            sourceKey = key
+            unsupportedSource = true
             return false
         }
         ready.selectTrack(track)
@@ -272,13 +349,23 @@ internal class ScrubFrameGrabber {
      * @return 可复用的解码器；这一轨没有硬解时为 null
      */
     private fun ensureCodec(extractor: MediaExtractor, renderer: ScrubFrameRenderer): MediaCodec? {
-        val trackFormat = extractor.getTrackFormat(videoTrack.takeIf { it >= 0 } ?: return null)
-        val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: return null
+        val trackIndex = videoTrack.takeIf { it >= 0 } ?: return null
+        return ensureCodecForFormat(extractor.getTrackFormat(trackIndex), renderer) {
+            extractor.getTrackFormat(trackIndex)
+        }
+    }
+
+    private fun ensureCodecForFormat(
+        baseFormat: MediaFormat,
+        renderer: ScrubFrameRenderer,
+        cloneFormat: () -> MediaFormat
+    ): MediaCodec? {
+        val mime = baseFormat.getString(MediaFormat.KEY_MIME) ?: return null
         codec?.takeIf { codecMime == mime }?.let { return it }
         releaseCodec()
         for (candidateMime in decodeMimeCandidates(mime)) {
             // 每次重新取轨道格式：configure 失败后格式里可能被写入解码器私有键。
-            val format = extractor.getTrackFormat(videoTrack).apply {
+            val format = cloneFormat().apply {
                 setString(MediaFormat.KEY_MIME, candidateMime)
                 // 预览是 best-effort，不要按原始 4K 帧率向系统申请实时解码资源。
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) setInteger(MediaFormat.KEY_PRIORITY, 1)
@@ -308,6 +395,36 @@ internal class ScrubFrameGrabber {
         return null
     }
 
+    private fun decodeRawKeyframe(
+        sampleData: ByteArray,
+        sampleTimeUs: Long,
+        codec: MediaCodec,
+        renderer: ScrubFrameRenderer,
+        maxEdgePx: Int,
+        budgetNs: Long
+    ): Bitmap? {
+        val (dstW, dstH) = scrubPreviewSize(frameWidth, frameHeight, rotationDegrees, maxEdgePx) ?: return null
+        codec.flush()
+        val inputIndex = codec.dequeueInputBuffer(INPUT_WAIT_US)
+        if (inputIndex < 0) return null
+        val inputBuffer = codec.getInputBuffer(inputIndex) ?: return null
+        if (sampleData.size > inputBuffer.capacity()) return null
+        inputBuffer.clear()
+        inputBuffer.put(sampleData)
+        codec.queueInputBuffer(
+            inputIndex,
+            0,
+            sampleData.size,
+            sampleTimeUs,
+            MediaCodec.BUFFER_FLAG_KEY_FRAME
+        )
+        val eosIndex = codec.dequeueInputBuffer(INPUT_WAIT_US)
+        if (eosIndex >= 0) {
+            codec.queueInputBuffer(eosIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        }
+        return drainDecodedBitmap(codec, renderer, dstW, dstH, budgetNs)
+    }
+
     /**
      * 把当前同步样本送进解码器，渲染到 Surface 后缩成预览图。
      *
@@ -331,6 +448,16 @@ internal class ScrubFrameGrabber {
         codec.flush()
         if (!queueSample(extractor, codec, endOfStream = false)) return null
         if (!queueSample(extractor, codec, endOfStream = true)) return null
+        return drainDecodedBitmap(codec, renderer, dstW, dstH, budgetNs)
+    }
+
+    private fun drainDecodedBitmap(
+        codec: MediaCodec,
+        renderer: ScrubFrameRenderer,
+        dstW: Int,
+        dstH: Int,
+        budgetNs: Long
+    ): Bitmap? {
         val deadline = System.nanoTime() + budgetNs
         val info = MediaCodec.BufferInfo()
         while (System.nanoTime() < deadline) {
@@ -387,6 +514,8 @@ internal class ScrubFrameGrabber {
         releaseCodec()
         extractor?.release()
         extractor = null
+        matroskaReader?.close()
+        matroskaReader = null
         dataSource?.runCatching { close() }
         dataSource = null
         videoTrack = -1
@@ -417,8 +546,10 @@ internal class ScrubFrameGrabber {
         private const val TAG = "ScrubFrameGrabber"
         /** 尚未解出过同步样本。 */
         private const val NO_SYNC = -1L
-        /** 等抽帧线程返回的上限，避免解码器卡死时拖死预览。单位毫秒。 */
-        private const val GRAB_WAIT_MS = 2_500L
+        /** 等本地抽帧线程返回的上限，避免解码器卡死时拖死预览。单位毫秒。 */
+        private const val GRAB_WAIT_LOCAL_MS = 2_500L
+        /** 远程 STRM / 直链首次建立 Range 或读 Cues 索引略慢，放宽至 6 秒（仍支持新拖动即时打断）。 */
+        private const val GRAB_WAIT_REMOTE_MS = 6_000L
         /** 单次硬解出图的时间预算，包含等 Surface 收到帧。单位纳秒。 */
         private const val DECODE_BUDGET_NS = 400_000_000L
         /** 软解单帧的出图预算，4K HEVC 关键帧软解通常需要数百毫秒。单位纳秒。 */

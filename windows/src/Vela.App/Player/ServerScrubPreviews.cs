@@ -63,10 +63,11 @@ public sealed class ScrubPreviewCoordinator : IDisposable
         _localFallback.Changed += OnLocalFallbackChanged;
     }
 
-    /// <summary>配置新条目 / 新码流的预览来源；起播后在后台探测服务器 Trickplay / BIF 索引。</summary>
+    /// <summary>配置新条目 / 新码流的预览来源；起播后在后台探测服务器 Trickplay / BIF 索引，无索引时为 STRM/直放温和预热优先节点。</summary>
     public void Configure(
         MediaServerClient? client, string? itemId, MediaSourceInfo? source, Uri? directFallbackUrl, double startTime, bool isMetered,
-        IReadOnlyDictionary<string, string>? directFallbackHeaders = null)
+        IReadOnlyDictionary<string, string>? directFallbackHeaders = null,
+        IReadOnlyList<double>? priorityNodes = null)
     {
         int generation;
         lock (_gate)
@@ -87,13 +88,33 @@ public sealed class ScrubPreviewCoordinator : IDisposable
             Directory.CreateDirectory(_directory);
         }
 
-        _localFallback.Configure(directFallbackUrl, directFallbackHeaders);
+        var cacheKey = !string.IsNullOrEmpty(itemId) && source is not null ? $"{itemId}_{source.Id}" : null;
+        _localFallback.Configure(directFallbackUrl, directFallbackHeaders, cacheKey);
         Clear();
 
+        var warmNodes = BuildPriorityNodes(startTime, priorityNodes);
         if (client is not null && !string.IsNullOrEmpty(itemId) && source is not null)
         {
-            _ = Task.Run(() => PreloadIndexAsync(client, itemId, source, startTime, generation));
+            _ = Task.Run(() => PreloadIndexAsync(client, itemId, source, startTime, warmNodes, isMetered, generation));
         }
+        else if (!isMetered && warmNodes.Count > 0 && _localFallback.IsEnabled)
+        {
+            _localFallback.WarmPriorityNodes(warmNodes);
+        }
+    }
+
+    private static List<double> BuildPriorityNodes(double startTime, IReadOnlyList<double>? priorityNodes)
+    {
+        var nodes = new List<double>();
+        if (double.IsFinite(startTime) && startTime >= 0) nodes.Add(startTime);
+        if (priorityNodes is not null)
+        {
+            foreach (var t in priorityNodes)
+            {
+                if (double.IsFinite(t) && t >= 0) nodes.Add(t);
+            }
+        }
+        return nodes;
     }
 
     public void Request(double time)
@@ -184,7 +205,9 @@ public sealed class ScrubPreviewCoordinator : IDisposable
         ImageTime = time;
     }
 
-    private async Task PreloadIndexAsync(MediaServerClient client, string itemId, MediaSourceInfo source, double startTime, int generation)
+    private async Task PreloadIndexAsync(
+        MediaServerClient client, string itemId, MediaSourceInfo source, double startTime,
+        IReadOnlyList<double> warmNodes, bool isMetered, int generation)
     {
         try
         {
@@ -242,6 +265,16 @@ public sealed class ScrubPreviewCoordinator : IDisposable
         catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
         {
             // 服务器未开启或无预览索引时静默保持本地回退。
+        }
+
+        // 服务器无 Trickplay / BIF（STRM 常见场景）且处于非计费网络时，自动预热起播点与章节关键帧节点。
+        if (!isMetered && warmNodes.Count > 0 && _localFallback.IsEnabled)
+        {
+            lock (_gate)
+            {
+                if (generation != _generation || _disposed || _hasServerPreview) return;
+            }
+            _localFallback.WarmPriorityNodes(warmNodes);
         }
     }
 

@@ -1450,12 +1450,15 @@ final class PlayerSession {
         // STRM 未完成探测时服务端可能返回 container="strm"，此时回退按直链 URL 扩展名判断系统可读性。
         let container = (rawContainer.isEmpty || rawContainer == "strm") ? stream.url.pathExtension.lowercased() : rawContainer
         let systemReadable = controller.engine.kind == .avFoundation || ["mp4", "m4v", "mov"].contains(container)
+        let previewCacheKey = "\(item.id)_\(stream.mediaSource.id)"
         if stream.method == .directPlay, !isPlaylist {
             if systemReadable {
                 controller.scrubPreview.configure(.file(stream.url, headers: stream.httpHeaders), allowsSweep: previewAllowsSweep(stream.url),
+                                                  cacheKey: previewCacheKey,
                                                   serverFrame: serverFrame, serverPreload: serverPreload)
             } else {
                 controller.scrubPreview.configure(.keyframe(stream.url, headers: stream.httpHeaders), allowsSweep: stream.url.isFileURL,
+                                                  cacheKey: previewCacheKey,
                                                   serverFrame: serverFrame, serverPreload: serverPreload)
             }
             return
@@ -1466,7 +1469,7 @@ final class PlayerSession {
         }
         let resolver = app.playbackResolver
         let mediaSourceID = stream.mediaSource.id
-        controller.scrubPreview.configure(allowsSweep: previewAllowsSweep(nil), serverFrame: serverFrame, serverPreload: serverPreload) { [weak self] in
+        controller.scrubPreview.configure(allowsSweep: previewAllowsSweep(nil), cacheKey: previewCacheKey, serverFrame: serverFrame, serverPreload: serverPreload) { [weak self] in
             do {
                 let preview = try await resolver.resolvePreview(item: item, client: client, mediaSourceID: mediaSourceID)
                 guard !Task.isCancelled, let self, self.item?.id == item.id, !self.closed else {
@@ -1646,7 +1649,8 @@ final class PlayerSession {
             controller.showMessage("睡眠定时已到，已暂停播放", symbol: "moon.zzz.fill", duration: .seconds(4))
         }
         if engine.duration > 0, app?.playerPreferences.scrubPreview != .off {
-            controller.scrubPreview.warmup(duration: engine.duration, currentTime: position)
+            let chapterNodes = chapters.map(\.chapter.start)
+            controller.scrubPreview.warmup(duration: engine.duration, currentTime: position, priorityNodes: chapterNodes)
         }
         if engine.pendingSeekPosition == nil {
             autoSkipIfNeeded()

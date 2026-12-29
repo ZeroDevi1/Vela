@@ -107,7 +107,15 @@ public struct PlayerScreen: View {
             case .ready:
                 PlaybackStateOverlay(session: session, isMiniWindow: isMiniWindow, onClose: close)
                 if !isMiniWindow {
+                    #if os(macOS)
+                    if session.controller.isAdjustingSubtitlePosition {
+                        SubtitlePositionAdjustOverlay(controller: session.controller, preferences: app.playerPreferences)
+                    } else {
+                        fullControls
+                    }
+                    #else
                     fullControls
+                    #endif
                 }
             }
         }
@@ -138,6 +146,7 @@ public struct PlayerScreen: View {
             guard let window else { return }
             if mini {
                 panel = nil
+                session.controller.isAdjustingSubtitlePosition = false
                 miniWindow.enter(window, videoSize: session.controller.engine.videoSize)
             } else {
                 miniWindow.exit()
@@ -303,6 +312,11 @@ public struct PlayerScreen: View {
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             guard event.keyCode == 53, event.window === window, panel == nil,
                   event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return event }
+            // 透明字幕调位模式时 Esc 先退出调位，不退出全屏或关闭窗口。
+            if session.controller.isAdjustingSubtitlePosition {
+                session.controller.isAdjustingSubtitlePosition = false
+                return nil
+            }
             // 小窗时 Esc 回到播放器窗口，不关闭。
             if session.controller.isMiniWindow {
                 session.controller.isMiniWindow = false

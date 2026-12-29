@@ -97,7 +97,9 @@ fun GestureIndicators(
     scrubPreviewLoading: Boolean = false,
     chapterMarkers: List<ChapterMarker> = emptyList(),
     holdSpeedLabel: String? = null,
-    controlsVisible: Boolean = false
+    controlsVisible: Boolean = false,
+    videoAspectRatio: Float = 16f / 9f,
+    aspectZoomed: Boolean = false
 ) {
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val motion = MaterialTheme.velaMotion
@@ -157,20 +159,41 @@ fun GestureIndicators(
             }
         }
 
+        val swipeChapterLabel = swipeSeekPositionMs?.let { pos ->
+            chapterMarkers
+                .lastOrNull { it.positionMs <= pos }
+                ?.label
+                ?.takeIf { it.isNotBlank() }
+        }
+        val swipeShowsThumbnail = scrubPreviewFrame != null || scrubPreviewSupported
+        val safeAspect = videoAspectRatio.takeIf { it.isFinite() && it > 0.1f }?.coerceIn(0.4f, 4f) ?: (16f / 9f)
+        val fittedVideoHeight = (maxWidth / safeAspect).coerceAtMost(maxHeight)
+        val portraitVideoTop = (maxHeight - fittedVideoHeight) / 2f
+        val estimatedSwipeHudHeight = when {
+            swipeShowsThumbnail && swipeChapterLabel != null -> 222.dp
+            swipeShowsThumbnail -> 202.dp
+            swipeChapterLabel != null -> 112.dp
+            else -> 92.dp
+        }
+        val placeSwipeAboveVideo = !landscape && !aspectZoomed && portraitVideoTop >= 140.dp
+        val swipeHudModifier = if (placeSwipeAboveVideo) {
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = (portraitVideoTop - estimatedSwipeHudHeight - 16.dp).coerceAtLeast(44.dp))
+        } else {
+            Modifier
+                .align(Alignment.Center)
+                .padding(bottom = if (landscape) 24.dp else 56.dp)
+        }
+
         AnimatedVisibility(
             visible = swipeSeekPositionMs != null && swipeSeekDurationMs > 0L,
             enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), initialScale = 0.92f),
             exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastEffectsSpec(), targetScale = 0.95f),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(bottom = if (landscape) 24.dp else 56.dp)
+            modifier = swipeHudModifier
         ) {
             val position = swipeSeekPositionMs ?: 0L
             val anchor = swipeSeekAnchorMs ?: position
-            val chapterLabel = chapterMarkers
-                .lastOrNull { it.positionMs <= position }
-                ?.label
-                ?.takeIf { it.isNotBlank() }
             SwipeSeekHud(
                 positionMs = position,
                 anchorMs = anchor,
@@ -180,7 +203,7 @@ fun GestureIndicators(
                 previewFrame = scrubPreviewFrame,
                 expectThumbnail = scrubPreviewSupported,
                 previewLoading = scrubPreviewLoading,
-                chapterLabel = chapterLabel,
+                chapterLabel = swipeChapterLabel,
                 accent = accent,
                 landscape = landscape
             )

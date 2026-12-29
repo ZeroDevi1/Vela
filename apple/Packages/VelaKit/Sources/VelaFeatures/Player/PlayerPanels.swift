@@ -192,12 +192,12 @@ private struct PlayerPanelContent: View {
         switch panel {
         case .info: PlaybackInfoPanel(session: session)
         case .audio: AudioPanel(session: session)
-        case .subtitle: SubtitlePanel(session: session)
+        case .subtitle: SubtitlePanel(session: session, onClose: onClose)
         case .episodes: EpisodesPanel(session: session, onPicked: onClose)
         case .parts: PartsPanel(session: session, onPicked: onClose)
         case .chapters: ChaptersPanel(session: session, onPicked: onClose)
         case .episodeInfo: EpisodeInfoPanel(session: session, onPicked: onClose)
-        case .subtitleStyle: SubtitleStyleControls()
+        case .subtitleStyle: SubtitleStyleControls(session: session, onClose: onClose)
         case .subtitleDelay: SubtitleDelayControls(session: session)
         case .quality: QualityPanel(session: session, onPicked: onClose)
         }
@@ -362,6 +362,7 @@ private struct AudioTranscodeModeSelector: View {
 
 private struct SubtitlePanel: View {
     let session: PlayerSession
+    var onClose: () -> Void = {}
     /// 面板内切换到「在线搜索字幕」。
     @State private var isSearching = false
 
@@ -403,7 +404,7 @@ private struct SubtitlePanel: View {
                 if session.hasActiveSubtitle {
                     Divider().overlay(.white.opacity(0.3))
                     SubtitleDelayControls(session: session)
-                    SubtitleStyleControls()
+                    SubtitleStyleControls(session: session, onClose: onClose)
                 }
             }
         }
@@ -457,6 +458,8 @@ private struct SubtitleDelayControls: View {
 
 /// 字幕字号与位置（全局设置，对所有字幕生效）。
 private struct SubtitleStyleControls: View {
+    let session: PlayerSession
+    var onClose: () -> Void = {}
     @Environment(AppModel.self) private var app
 
     var body: some View {
@@ -469,11 +472,27 @@ private struct SubtitleStyleControls: View {
             }
             HStack {
                 Text("位置")
-                Slider(value: $preferences.subtitleBottomOffset, in: 0...200, step: 4)
-                Text("+\(Int(preferences.subtitleBottomOffset))").monospacedDigit().frame(width: 48, alignment: .trailing)
+                Slider(value: $preferences.subtitleBottomOffset, in: -60...200, step: 2)
+                Text(offsetLabel(preferences.subtitleBottomOffset)).monospacedDigit().frame(width: 48, alignment: .trailing)
             }
+            #if os(macOS)
+            Button {
+                onClose()
+                session.controller.isAdjustingSubtitlePosition = true
+            } label: {
+                Label("自由拖拽调整字幕位置", systemImage: "arrow.up.and.down")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            #endif
         }
         .tint(.white)
+    }
+
+    private func offsetLabel(_ offset: Double) -> String {
+        let rounded = Int(offset.rounded())
+        if rounded == 0 { return "默认" }
+        return rounded > 0 ? "+\(rounded)" : "\(rounded)"
     }
 }
 

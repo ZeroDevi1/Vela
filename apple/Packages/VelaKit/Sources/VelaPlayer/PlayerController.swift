@@ -75,6 +75,8 @@ public final class PlayerController {
     public var isMiniWindow = false
     /// macOS 常规播放窗口置顶（浮在其他普通应用窗口之上）；退出画中画小窗后仍保持该状态。
     public var isAlwaysOnTop = false
+    /// macOS 正在使用透明拖拽组件自由调整字幕位置。
+    public var isAdjustingSubtitlePosition = false
     #endif
     /// 当前字幕在码流自带字幕组中的位置（序号与名称，见 `ManifestSubtitleSelecting`）；没有对应轨时返回 nil。
     /// 由会话提供，系统画中画（macOS）开始时据此选中字幕轨。

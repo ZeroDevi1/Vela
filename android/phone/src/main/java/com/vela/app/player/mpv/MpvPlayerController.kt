@@ -127,6 +127,16 @@ class MpvPlayerController(
     private var descriptorFallbackCommand: Array<String>? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+    @Volatile
+    private var zoomEnabled = false
+    @Volatile
+    private var videoRotationDegrees = 0
+    @Volatile
+    private var videoDisplayAspect = PlayerPreferences.DEFAULT_VIDEO_ASPECT
+
+    /** 当前视频在考虑旋转后的有效显示宽高比（供竖屏字幕黑边定位与预览卡片定位共用）。 */
+    val videoAspectRatio: Float
+        get() = effectiveVideoAspect()
     private var subtitleFontFamily: String = "sans-serif"
     private val playerPreferences = PlayerPreferences(context.applicationContext)
     private val isLowMemoryDevice = MpvCodecPolicy.isLowMemoryDevice(appContext)
@@ -402,6 +412,7 @@ class MpvPlayerController(
             surfaceWidth = width
             surfaceHeight = height
             MPVLib.setPropertyString("android-surface-size", "${width}x$height")
+            applySubtitleWindowMargins()
             applySubtitleLayout()
             applyVrAspect()
         }
@@ -412,6 +423,7 @@ class MpvPlayerController(
             surfaceWidth = width
             surfaceHeight = height
             MPVLib.setPropertyString("android-surface-size", "${width}x$height")
+            applySubtitleWindowMargins()
             applySubtitleLayout()
             applyVrAspect()
         }
@@ -440,13 +452,18 @@ class MpvPlayerController(
     /** 画面顺时针旋转角度（0 / 90 / 180 / 270）；mpv 按旋转后的宽高比适配窗口，字幕不随画面旋转。 */
     fun setVideoRotation(degrees: Int) {
         if (released) return
+        videoRotationDegrees = ((degrees % 360) + 360) % 360
         setMpv("video-rotate", degrees.toString())
+        applySubtitleWindowMargins()
+        applySubtitleLayout()
     }
 
     fun setZoomMode(enabled: Boolean) {
         if (released) return
+        zoomEnabled = enabled
         setMpv("panscan", if (enabled) "1" else "0")
         applySubtitleWindowMargins()
+        applySubtitleLayout()
     }
 
     fun applySubtitlePreferences() {
@@ -1351,6 +1368,7 @@ class MpvPlayerController(
                 pendingSubtitleUrls = emptyList()
                 pendingSelectedSubtitleUrl = null
                 pendingSubtitleTrackId = null
+                refreshVideoDisplayAspect()
                 applySubtitlePreferences()
                 applyDolbyDecodeOptions(asOptions = false)
                 applyDolbyRuntimeOptions()
@@ -1398,6 +1416,10 @@ class MpvPlayerController(
                 }
             }
             MpvEvent.MPV_EVENT_VIDEO_RECONFIG -> {
+                if (refreshVideoDisplayAspect()) {
+                    applySubtitleWindowMargins()
+                    applySubtitleLayout()
+                }
                 applyDolbyRuntimeOptions()
                 checkRuntimeSoftwareDecodeRequired()
                 logHwdecColor("VIDEO_RECONFIG")
@@ -1882,20 +1904,59 @@ class MpvPlayerController(
         }
     }
 
+    private fun effectiveVideoAspect(): Float {
+        val raw = videoDisplayAspect.takeIf { it.isFinite() && it > 0.1f } ?: PlayerPreferences.DEFAULT_VIDEO_ASPECT
+        return if (videoRotationDegrees % 180 != 0) (1f / raw).coerceIn(0.2f, 5f) else raw.coerceIn(0.2f, 5f)
+    }
+
+    private fun refreshVideoDisplayAspect(): Boolean {
+        if (released) return false
+        val propAspect = runCatching { MPVLib.getPropertyDouble("video-params/aspect") }.getOrNull()
+        val aspect = when {
+            propAspect != null && propAspect.isFinite() && propAspect > 0.1 -> propAspect.toFloat()
+            else -> {
+                val dw = runCatching { MPVLib.getPropertyInt("dwidth") }.getOrNull()
+                    ?: runCatching { MPVLib.getPropertyInt("video-params/w") }.getOrNull()
+                    ?: 0
+                val dh = runCatching { MPVLib.getPropertyInt("dheight") }.getOrNull()
+                    ?: runCatching { MPVLib.getPropertyInt("video-params/h") }.getOrNull()
+                    ?: 0
+                if (dw > 0 && dh > 0) dw.toFloat() / dh.toFloat() else PlayerPreferences.DEFAULT_VIDEO_ASPECT
+            }
+        }.coerceIn(0.2f, 5f)
+        if (kotlin.math.abs(aspect - videoDisplayAspect) < 0.01f) return false
+        videoDisplayAspect = aspect
+        return true
+    }
+
+    /** 竖屏且画面按比例居中、底部存在足够黑边时，允许 ASS 与 PGS 字幕落入视频下方的黑边区。 */
+    private fun shouldUsePortraitLetterboxMargins(): Boolean {
+        if (zoomEnabled || vrShaderActive) return false
+        if (surfaceWidth <= 0 || surfaceHeight <= surfaceWidth) return false
+        val inset = PlayerPreferences.subtitleViewLetterboxInsetPx(
+            windowWidth = surfaceWidth,
+            windowHeight = surfaceHeight,
+            videoAspect = effectiveVideoAspect()
+        )
+        return inset >= (surfaceHeight * 0.08f).toInt()
+    }
+
     private fun applySubtitleLayout() {
         if (released) return
+        val aspect = effectiveVideoAspect()
         val scale = PlayerPreferences.mpvSubScaleForWindow(
             userScale = playerPreferences.getSubtitleScale(),
             windowWidth = surfaceWidth,
-            windowHeight = surfaceHeight
+            windowHeight = surfaceHeight,
+            videoAspect = aspect
         )
         setMpv(
             "sub-scale",
             String.format(Locale.US, "%.3f", scale)
         )
-        if (playerPreferences.isSubtitleAssCompatible()) {
-            // 兼容模式不使用黑边（sub-use-margins=no），sub-pos 以视频区域为基准；
-            // 只移动对白类字幕，用 \pos 定位的特效字幕保持原位。
+        val usePortraitLetterbox = shouldUsePortraitLetterboxMargins()
+        if (playerPreferences.isSubtitleAssCompatible() && !usePortraitLetterbox) {
+            // 横屏或无黑边时兼容模式保持视频区域坐标系，不破坏 ASS 特效定位。
             setMpv(
                 "sub-pos",
                 PlayerPreferences.mpvSubPosFromBottomPercent(playerPreferences.getSubtitlePosition()).toString()
@@ -1908,20 +1969,23 @@ class MpvPlayerController(
                 bottomPercent = playerPreferences.getSubtitlePosition(),
                 windowWidth = surfaceWidth,
                 windowHeight = surfaceHeight,
-                userScale = playerPreferences.getSubtitleScale()
+                userScale = playerPreferences.getSubtitleScale(),
+                videoAspect = aspect
             ).toString()
         )
     }
 
     private fun applySubtitleWindowMargins() {
         val compatible = playerPreferences.isSubtitleAssCompatible()
-        if (compatible) {
-            setMpv("sub-use-margins", "no")
-            setMpv("sub-ass-force-margins", "no")
-        } else {
-            // 竖屏要把字幕画到视频下方的黑边；横屏无黑边时与视频底边重合。
+        val useMargins = !compatible || shouldUsePortraitLetterboxMargins()
+        if (useMargins) {
+            // 竖屏要把 ASS 对白与 PGS 图形字幕画到视频下方的黑边；横屏无黑边时与视频底边重合。
             setMpv("sub-use-margins", "yes")
             setMpv("sub-ass-force-margins", "yes")
+            setMpv("image-subs-video-resolution", "no")
+        } else {
+            setMpv("sub-use-margins", "no")
+            setMpv("sub-ass-force-margins", "no")
         }
         setMpv("sub-margin-y", "0")
         setMpv("sub-margin-x", "0")

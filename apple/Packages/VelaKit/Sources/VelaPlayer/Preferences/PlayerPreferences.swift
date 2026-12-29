@@ -120,7 +120,17 @@ public final class PlayerPreferences {
     /// 字幕字号倍率，0.6...2.0。
     public var subtitleScale: Double { didSet { save(subtitleScale, "player.subtitle.scale") } }
     /// 字幕距画面底部的额外距离（pt），0...200。
-    public var subtitleBottomOffset: Double { didSet { save(subtitleBottomOffset, "player.subtitle.bottomOffset") } }
+    /// 字幕位置偏移（pt）：0 为默认，正值上移，负值允许向下微调贴近底边或黑边。
+    public var subtitleBottomOffset: Double {
+        didSet {
+            let clamped = min(200, max(-60, subtitleBottomOffset))
+            if clamped != subtitleBottomOffset {
+                subtitleBottomOffset = clamped
+                return
+            }
+            save(clamped, "player.subtitle.bottomOffset")
+        }
+    }
 
     // MARK: - 播放手势
 

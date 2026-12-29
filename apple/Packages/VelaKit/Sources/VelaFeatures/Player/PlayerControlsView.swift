@@ -1462,10 +1462,11 @@ struct PlayerSeekPreviewOverlay: View {
             let compact = proxy.size.width < 520
             ZStack {
                 if controller.isScrubbing, controller.scrubSource == .gesture, let time = controller.scrubTime {
+                    let showThumbnail = controller.preferences.scrubPreview == .window && controller.scrubPreview.isEnabled
                     gestureScrubCard(time: time, compact: compact)
                         .transition(.scale(scale: 0.93).combined(with: .opacity))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .padding(.top, proxy.size.height > proxy.size.width ? proxy.size.height * 0.22 : 42)
+                        .padding(.top, portraitTopPadding(in: proxy, showThumbnail: showThumbnail, hasChapter: chapterTitle(at: time) != nil))
                 } else if !controller.isScrubbing, let jump = controller.jumpPreview {
                     quickJumpCard(jump: jump, compact: compact)
                         .transition(.scale(scale: 0.92).combined(with: .opacity))
@@ -1478,6 +1479,24 @@ struct PlayerSeekPreviewOverlay: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// 竖屏存在上方黑边时把预览卡片紧贴放置在视频画面上边缘之上，避免遮挡居中视频主体。
+    private func portraitTopPadding(in proxy: GeometryProxy, showThumbnail: Bool, hasChapter: Bool) -> CGFloat {
+        guard proxy.size.height > proxy.size.width else { return 42 }
+        let video = controller.engine.videoSize
+        guard controller.videoGravity == .fit, controller.quarterTurns % 2 == 0,
+              video.width > 0, video.height > 0 else {
+            return proxy.size.height * 0.16
+        }
+        let insets = proxy.safeAreaInsets
+        let fullWidth = proxy.size.width + insets.leading + insets.trailing
+        let fullHeight = proxy.size.height + insets.top + insets.bottom
+        let videoHeight = min(fullHeight, fullWidth * video.height / video.width)
+        let videoTopInSafe = (fullHeight - videoHeight) / 2 - insets.top
+        let estimatedHeight: CGFloat = showThumbnail ? (hasChapter ? 216 : 196) : (hasChapter ? 104 : 88)
+        guard videoTopInSafe >= 140 else { return max(20, proxy.size.height * 0.14) }
+        return max(20, videoTopInSafe - estimatedHeight - 16)
     }
 
     @ViewBuilder

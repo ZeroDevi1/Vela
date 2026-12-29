@@ -87,6 +87,13 @@ public sealed class PlayerWindow : Window
     private readonly Border _surfaceHost = new();
     private readonly Border _subtitleBox;
     private readonly TextBlock _subtitleText;
+    private readonly Grid _subtitleAdjustOverlay = new() { Visibility = Visibility.Collapsed, Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x01, 0, 0, 0)) };
+    private Border _subtitleAdjustHandle = null!;
+    private TextBlock _subtitleAdjustLabel = null!;
+    private bool _isAdjustingSubtitlePosition;
+    private bool _isDraggingSubtitleHandle;
+    private double _subtitleDragStartY;
+    private double _subtitleDragStartOffset;
     private readonly Grid _controls = new();
     /// <summary>底部三层控制区（标题行 + 进度行 + 传输/媒体行），无沉重外框，压在柔和底渐变遮罩上。</summary>
     private StackPanel _bottomSection = null!;
@@ -613,7 +620,8 @@ public sealed class PlayerWindow : Window
                 _previewMetaPanel
             }
         };
-        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _previewBox, _controls, _unlockButton, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard])
+        InitializeSubtitleAdjustOverlay();
+        foreach (var layer in (UIElement[])[_surfaceHost, _subtitleBox, _osdBox, input, _previewBox, _controls, _unlockButton, scrubBox, _hudBox, _skipButton, _upNextCard, _loading, _errorCard, _subtitleAdjustOverlay])
         {
             root.Children.Add(layer);
         }
@@ -1490,7 +1498,7 @@ public sealed class PlayerWindow : Window
         }
         root.Children.Add(subActions);
 
-        // 扁平化内联样式控制：字号、底部距离与延迟一步到位，无需二次悬停子菜单。
+        // 扁平化内联样式控制：字号、连续位置滑块、自由拖拽调位与延迟一步到位。
         var sizeCombo = new ComboBox { Header = "字号", HorizontalAlignment = HorizontalAlignment.Stretch };
         var sizes = ((double Scale, string Title)[])[(0.8, "小"), (1.0, "标准"), (1.25, "大"), (1.5, "特大"), (2.0, "最大")];
         sizeCombo.ItemsSource = sizes.Select(s => s.Title).ToList();
@@ -1502,24 +1510,68 @@ public sealed class PlayerWindow : Window
             _session.ApplyDisplayPreferences();
         };
 
-        var posCombo = new ComboBox { Header = "底部距离", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var positions = ((double Offset, string Title)[])[(0, "底部（默认）"), (40, "稍高"), (80, "较高"), (140, "更高"), (200, "最高")];
-        posCombo.ItemsSource = positions.Select(p => p.Title).ToList();
-        posCombo.SelectedIndex = Math.Max(0, Array.FindIndex(positions, p => Math.Abs(_preferences.SubtitleBottomOffset - p.Offset) < 0.5));
-        posCombo.SelectionChanged += (_, _) =>
+        var posValueLabel = new TextBlock
         {
-            if (posCombo.SelectedIndex < 0) return;
-            _preferences.SubtitleBottomOffset = positions[posCombo.SelectedIndex].Offset;
+            Text = FormatSubtitleOffset(_preferences.SubtitleBottomOffset),
+            Style = VelaStyles.CaptionSecondary,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(posValueLabel, FontNumeralAlignment.Tabular);
+        var posHeader = new Grid();
+        posHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        posHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        posHeader.Children.Add(new TextBlock { Text = "字幕位置", Style = VelaStyles.CaptionSecondary, VerticalAlignment = VerticalAlignment.Center });
+        Grid.SetColumn(posValueLabel, 1);
+        posHeader.Children.Add(posValueLabel);
+
+        var posSlider = new Slider
+        {
+            Minimum = -100,
+            Maximum = 200,
+            StepFrequency = 2,
+            Value = _preferences.SubtitleBottomOffset,
+            IsThumbToolTipEnabled = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        posSlider.ValueChanged += (_, args) =>
+        {
+            var next = Math.Round(args.NewValue);
+            if (Math.Abs(_preferences.SubtitleBottomOffset - next) < 0.5) return;
+            _preferences.SubtitleBottomOffset = next;
+            posValueLabel.Text = FormatSubtitleOffset(next);
             _session.ApplyDisplayPreferences();
         };
+        var posPanel = new StackPanel { Spacing = 2, Children = { posHeader, posSlider } };
 
         var styleGrid = new Grid { ColumnSpacing = VelaTheme.SpacingS };
+        styleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
         styleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        styleGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(posCombo, 1);
+        Grid.SetColumn(posPanel, 1);
         styleGrid.Children.Add(sizeCombo);
-        styleGrid.Children.Add(posCombo);
+        styleGrid.Children.Add(posPanel);
         root.Children.Add(styleGrid);
+
+        var dragPosButton = new Button
+        {
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new FontIcon { Glyph = "\uE7C2", FontSize = 13 },
+                    new TextBlock { Text = "自由拖拽调整字幕位置", VerticalAlignment = VerticalAlignment.Center }
+                }
+            },
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        dragPosButton.Click += (_, _) =>
+        {
+            flyout.Hide();
+            EnterSubtitlePositionAdjustMode();
+        };
+        root.Children.Add(dragPosButton);
 
         if (TryGetSubtitleDelayAccess(out var access))
         {
@@ -2285,7 +2337,7 @@ public sealed class PlayerWindow : Window
         if (Title != _session.Title) Title = _session.Title;
         _unlockButton.Visibility = _controller.IsLocked && _controller.ControlsVisible ? Visibility.Visible : Visibility.Collapsed;
 
-        var showControls = _controller.ControlsVisible && !_controller.IsLocked;
+        var showControls = _controller.ControlsVisible && !_controller.IsLocked && !_isAdjustingSubtitlePosition;
         if (showControls != _lastControlsVisible)
         {
             _lastControlsVisible = showControls;
@@ -2495,7 +2547,9 @@ public sealed class PlayerWindow : Window
             _subtitleText.FontSize = targetFontSize;
         }
         // 底栏控制显示时对字幕做克制避让：扣除视频底部黑边与字幕自带边距，避免 ASS/双语字幕跳到画面中下部。
-        var targetSubBottom = (showControls ? 104 : 36) + _preferences.SubtitleBottomOffset;
+        // 处于透明拖拽调位模式时展示真实静息位置，不再叠加底栏抬升。
+        var effectiveShowControls = showControls && !_isAdjustingSubtitlePosition;
+        var targetSubBottom = Math.Max(8.0, (effectiveShowControls ? 104 : 36) + _preferences.SubtitleBottomOffset);
         if (Math.Abs(_lastSubtitleBottomMargin - targetSubBottom) > 0.5)
         {
             _lastSubtitleBottomMargin = targetSubBottom;
@@ -2504,9 +2558,11 @@ public sealed class PlayerWindow : Window
         var activelyResizing = (DateTime.UtcNow - _lastSizeChangedUtc).TotalMilliseconds < ResizeSettleMs;
         if (!activelyResizing && engine is ISubtitleRendering subRenderer)
         {
-            var basePercent = _preferences.SubtitleBottomOffset / 10.0;
+            var rawOffset = _preferences.SubtitleBottomOffset;
+            // 负偏移按 2x 灵敏度映射到 sub-pos（100..120），让用户可直观将偏高的 ASS 压低至黑边。
+            var basePercent = rawOffset < 0 ? rawOffset / 5.0 : rawOffset / 10.0;
             var dockPercent = 0.0;
-            if (showControls && Content is FrameworkElement host && host.ActualHeight > 220)
+            if (effectiveShowControls && Content is FrameworkElement host && host.ActualHeight > 220)
             {
                 var hostH = host.ActualHeight;
                 var hostW = host.ActualWidth;
@@ -2523,7 +2579,9 @@ public sealed class PlayerWindow : Window
                     ? Math.Clamp(extraLiftDip / renderedVideoH * 100.0, 0.0, 10.0)
                     : 0.0;
             }
-            var effectivePercent = Math.Max(basePercent, dockPercent);
+            var effectivePercent = effectiveShowControls && basePercent >= 0
+                ? Math.Max(basePercent, dockPercent)
+                : basePercent;
             var targetStyle = (Engine: (IPlaybackEngine?)engine, Scale: _preferences.SubtitleScale, OffsetPercent: Math.Round(effectivePercent, 1));
             if (targetStyle != _lastAppliedSubStyle)
             {
@@ -2531,6 +2589,7 @@ public sealed class PlayerWindow : Window
                 subRenderer.SetSubtitleStyle(targetStyle.Scale, targetStyle.OffsetPercent);
             }
         }
+        if (_isAdjustingSubtitlePosition) UpdateSubtitleAdjustVisual();
         Show(_hudBox, _hudText, HudText(_controller.Hud));
         // 底部小窗预览卡已带时间码与偏移量胶囊，避免顶部重复弹出第二份相同时间码；无预览卡或全屏预览时保留顶部提示。
         var previewCardShowsTime = _previewBox.Visibility == Visibility.Visible && _previewMetaPanel.Visibility == Visibility.Visible;
@@ -3035,6 +3094,11 @@ public sealed class PlayerWindow : Window
                 ToggleFullScreen();
                 break;
             case VirtualKey.Escape:
+                if (_isAdjustingSubtitlePosition)
+                {
+                    ExitSubtitlePositionAdjustMode();
+                    break;
+                }
                 if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen) ToggleFullScreen();
                 else Close();
                 break;
@@ -3299,5 +3363,189 @@ public sealed class PlayerWindow : Window
         }
         var path = await _session.CaptureScreenshotAsync(explicitPath);
         _controller.ShowMessage(path is null ? "当前内核或画面无法截图" : $"截图已保存到 {path}", seconds: 2.5);
+    }
+
+    private static string FormatSubtitleOffset(double offset)
+    {
+        var rounded = (int)Math.Round(offset);
+        if (rounded == 0) return "默认";
+        return rounded > 0 ? $"+{rounded}" : $"{rounded}";
+    }
+
+    /// <summary>构建透明可拖拽字幕调位浮层：仅负责交互定位，拖动时实时驱动底层 mpv / 文本字幕位置。</summary>
+    private void InitializeSubtitleAdjustOverlay()
+    {
+        _subtitleAdjustOverlay.PointerPressed += (_, args) =>
+        {
+            // 点击手柄外空白区域即退出调位模式。
+            if (!_isDraggingSubtitleHandle)
+            {
+                ExitSubtitlePositionAdjustMode();
+                args.Handled = true;
+            }
+        };
+        _subtitleAdjustOverlay.PointerWheelChanged += (_, args) =>
+        {
+            var delta = args.GetCurrentPoint(_subtitleAdjustOverlay).Properties.MouseWheelDelta;
+            if (delta == 0) return;
+            _preferences.SubtitleBottomOffset = Math.Clamp(Math.Round(_preferences.SubtitleBottomOffset + (delta > 0 ? 4 : -4)), -100, 200);
+            ApplyLiveSubtitlePosition();
+            args.Handled = true;
+        };
+
+        var guideLine = new Border
+        {
+            Height = 1,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)),
+            IsHitTestVisible = false
+        };
+
+        _subtitleAdjustLabel = new TextBlock
+        {
+            Text = "上下拖动调整字幕位置 · 默认",
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Colors.White),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Microsoft.UI.Xaml.Documents.Typography.SetNumeralAlignment(_subtitleAdjustLabel, FontNumeralAlignment.Tabular);
+
+        var resetButton = new Button
+        {
+            Content = "重置",
+            Style = VelaStyles.SubtleButton,
+            Padding = new Thickness(10, 4, 10, 4),
+            CornerRadius = new CornerRadius(999)
+        };
+        resetButton.Click += (_, _) =>
+        {
+            _preferences.SubtitleBottomOffset = 0;
+            ApplyLiveSubtitlePosition();
+        };
+
+        var doneButton = new Button
+        {
+            Content = "完成",
+            Padding = new Thickness(12, 4, 12, 4),
+            CornerRadius = new CornerRadius(999)
+        };
+        doneButton.Click += (_, _) => ExitSubtitlePositionAdjustMode();
+
+        var handleRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new FontIcon { Glyph = "\uE7C2", FontSize = 14, Foreground = _brushAccentLight },
+                _subtitleAdjustLabel,
+                resetButton,
+                doneButton
+            }
+        };
+
+        _subtitleAdjustHandle = new Border
+        {
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0xB8, 0x10, 0x13, 0x18)),
+            BorderBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(0x70, 0xFF, 0xFF, 0xFF)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(14, 8, 10, 8),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = handleRow
+        };
+
+        _subtitleAdjustHandle.PointerPressed += (_, args) =>
+        {
+            // 点在按钮上时不抢占按钮点击。
+            if (IsInsideButton(args.OriginalSource as DependencyObject, _subtitleAdjustHandle)) return;
+            _isDraggingSubtitleHandle = true;
+            _subtitleDragStartY = args.GetCurrentPoint(_subtitleAdjustOverlay).Position.Y;
+            _subtitleDragStartOffset = _preferences.SubtitleBottomOffset;
+            _subtitleAdjustHandle.CapturePointer(args.Pointer);
+            args.Handled = true;
+        };
+        _subtitleAdjustHandle.PointerMoved += (_, args) =>
+        {
+            if (!_isDraggingSubtitleHandle) return;
+            var currentY = args.GetCurrentPoint(_subtitleAdjustOverlay).Position.Y;
+            var deltaUp = _subtitleDragStartY - currentY;
+            var next = Math.Clamp(Math.Round(_subtitleDragStartOffset + deltaUp), -100, 200);
+            if (Math.Abs(_preferences.SubtitleBottomOffset - next) >= 0.5)
+            {
+                _preferences.SubtitleBottomOffset = next;
+                ApplyLiveSubtitlePosition();
+            }
+            args.Handled = true;
+        };
+        void EndDrag(PointerRoutedEventArgs args)
+        {
+            if (!_isDraggingSubtitleHandle) return;
+            _isDraggingSubtitleHandle = false;
+            _subtitleAdjustHandle.ReleasePointerCapture(args.Pointer);
+            args.Handled = true;
+        }
+        _subtitleAdjustHandle.PointerReleased += (_, args) => EndDrag(args);
+        _subtitleAdjustHandle.PointerCanceled += (_, args) => EndDrag(args);
+        _subtitleAdjustHandle.PointerCaptureLost += (_, _) => _isDraggingSubtitleHandle = false;
+
+        var trackContainer = new Grid
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Children = { guideLine, _subtitleAdjustHandle }
+        };
+        _subtitleAdjustOverlay.Children.Add(trackContainer);
+    }
+
+    private static bool IsInsideButton(DependencyObject? node, DependencyObject stopAt)
+    {
+        var current = node;
+        while (current is not null && !ReferenceEquals(current, stopAt))
+        {
+            if (current is Button) return true;
+            current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current);
+        }
+        return false;
+    }
+
+    private void EnterSubtitlePositionAdjustMode()
+    {
+        _isAdjustingSubtitlePosition = true;
+        _isDraggingSubtitleHandle = false;
+        _subtitleAdjustOverlay.Visibility = Visibility.Visible;
+        UpdateSubtitleAdjustVisual();
+        ApplyLiveSubtitlePosition();
+    }
+
+    private void ExitSubtitlePositionAdjustMode()
+    {
+        if (!_isAdjustingSubtitlePosition) return;
+        _isAdjustingSubtitlePosition = false;
+        _isDraggingSubtitleHandle = false;
+        _subtitleAdjustOverlay.Visibility = Visibility.Collapsed;
+        _controller.TouchControls();
+        Refresh();
+    }
+
+    private void ApplyLiveSubtitlePosition()
+    {
+        UpdateSubtitleAdjustVisual();
+        _session.ApplyDisplayPreferences();
+        Refresh();
+    }
+
+    private void UpdateSubtitleAdjustVisual()
+    {
+        var offset = _preferences.SubtitleBottomOffset;
+        _subtitleAdjustLabel.Text = $"上下拖动或滚轮微调字幕 · {FormatSubtitleOffset(offset)}";
+        var bottomMargin = Math.Clamp(36.0 + offset, 12.0, Math.Max(48.0, (Content as FrameworkElement)?.ActualHeight - 72.0 ?? 360.0));
+        if (_subtitleAdjustOverlay.Children.Count > 0 && _subtitleAdjustOverlay.Children[0] is FrameworkElement track)
+        {
+            track.Margin = new Thickness(0, 0, 0, bottomMargin);
+        }
     }
 }
