@@ -314,11 +314,13 @@ class PlayerViewModel @Inject constructor(
                     var streamingUrl: String = initialStreamingUrl
                     var effectiveStreamHeaders = initialPlaybackRequest?.requestHeaders.orEmpty()
                     var streamUri = Uri.parse(streamingUrl)
-                    val initialPlayMethod = getPlayMethod(
-                        streamingUrl = streamingUrl,
-                        fallback = sessionPlayMethod
-                    )
-                    val isDirectIsoUrl = initialPlayMethod != PlayMethod.TRANSCODE && (
+                    val lowerStreamPath = streamUri.encodedPath.orEmpty().lowercase()
+                    val isTranscodingStreamUrl =
+                        lowerStreamPath.endsWith(".m3u8") ||
+                            lowerStreamPath.contains("master.m3u8") ||
+                            lowerStreamPath.contains("transcode") ||
+                            lowerStreamPath.contains("transcoding")
+                    val isDirectIsoUrl = !isTranscodingStreamUrl && (
                         primaryMediaSource?.isIsoImage() == true ||
                             !itemDetails?.isoType.isNullOrBlank() ||
                             streamUri.path?.endsWith(".iso", ignoreCase = true) == true

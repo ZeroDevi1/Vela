@@ -779,11 +779,13 @@ class PlayerViewModel @Inject constructor(
                     var streamingUrl: String = initialStreamingUrl
                     var effectiveStreamHeaders = playbackRequest?.requestHeaders.orEmpty()
                     var streamUri = Uri.parse(streamingUrl)
-                    val initialPlayMethod = getPlayMethod(
-                        streamingUrl = streamingUrl,
-                        fallback = sessionPlayMethod
-                    )
-                    val isDirectIsoUrl = initialPlayMethod != PlayMethod.TRANSCODE && (
+                    val lowerStreamPath = streamUri.encodedPath.orEmpty().lowercase()
+                    val isTranscodingStreamUrl =
+                        lowerStreamPath.endsWith(".m3u8") ||
+                            lowerStreamPath.contains("master.m3u8") ||
+                            lowerStreamPath.contains("transcode") ||
+                            lowerStreamPath.contains("transcoding")
+                    val isDirectIsoUrl = !isTranscodingStreamUrl && (
                         primaryMediaSource?.isIsoImage() == true ||
                             !itemDetails?.isoType.isNullOrBlank() ||
                             streamUri.path?.endsWith(".iso", ignoreCase = true) == true
@@ -1011,10 +1013,12 @@ class PlayerViewModel @Inject constructor(
                         } else {
                             null
                         }
-                        val estimatedBitrateFromSize = if (sourceSize != null && sourceSize > 0L) {
-                            val durationSec = itemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000_000L)
-                            if (durationSec != null && durationSec > 0L) {
-                                ((sourceSize * 8L) / durationSec).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                        val effectiveSize = sourceSize ?: activeIsoProxy?.totalLength?.takeIf { it > 0L }
+                        val estimatedBitrateFromSize = if (effectiveSize != null && effectiveSize > 0L) {
+                            val durationSec = activeIsoProxy?.durationSeconds?.takeIf { it > 1.0 }
+                                ?: itemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000_000.0)
+                            if (durationSec != null && durationSec > 0.0) {
+                                ((effectiveSize * 8.0) / durationSec).toLong().coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                             } else {
                                 null
                             }
