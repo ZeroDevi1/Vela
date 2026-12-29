@@ -53,6 +53,13 @@ public final class AppPreferences {
         }
     }
 
+    /// 移动端隐私模式：当前为私密服务器时，在多任务后台切换界面显示空白保护页，默认开启。
+    public var privacyModeEnabled: Bool {
+        didSet {
+            defaults.set(privacyModeEnabled, forKey: "app.privacy.backgroundShield")
+        }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let rawAppearance = defaults.string(forKey: "app.appearance")
@@ -62,5 +69,6 @@ public final class AppPreferences {
         let resolvedTimeout = storedTimeout > 0 ? storedTimeout : 20
         requestTimeoutSeconds = resolvedTimeout
         HTTPClient.defaultRequestTimeout = TimeInterval(resolvedTimeout)
+        privacyModeEnabled = defaults.object(forKey: "app.privacy.backgroundShield") as? Bool ?? true
     }
 }

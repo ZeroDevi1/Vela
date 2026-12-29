@@ -1104,6 +1104,8 @@
     <string name="settings_section_storage">存储</string>
     <string name="settings_downloads_count">%1$d 项</string>
     <string name="settings_section_privacy">隐私</string>
+    <string name="settings_privacy_mode">隐私模式</string>
+    <string name="settings_privacy_mode_subtitle">当前为私密服务器时，在多任务后台界面隐藏并模糊页面与播放画面</string>
     <string name="settings_lock_private_servers">立即锁定私密服务器</string>
     <string name="settings_private_servers_locked">已锁定私密服务器，下次进入需要重新验证</string>
     <string name="settings_version">版本</string>

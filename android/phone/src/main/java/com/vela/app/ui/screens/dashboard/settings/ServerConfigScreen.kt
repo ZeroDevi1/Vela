@@ -49,7 +49,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.vela.app.ui.components.common.ApplyDialogEdgeToEdgeWindow
 import com.vela.app.ui.components.common.amoledAuthFieldColors
+import com.vela.app.ui.components.privacy.LocalRecentsPrivacyObscured
 import com.vela.app.ui.components.privacy.PrivateServerSession
+import com.vela.app.ui.components.privacy.RecentsPrivacySurface
 import com.vela.app.ui.components.privacy.rememberDeviceCredentialConfirmation
 import com.vela.data.repository.AuthRepository
 import com.vela.shared.R
@@ -104,6 +106,7 @@ internal fun ServerConfigScreen(
         if (enabling) PrivateServerSession.unlock(server.id)
     }
     var advancedExpanded by remember { mutableStateOf(server.preferStrmOriginalPath) }
+    val privacyObscured = LocalRecentsPrivacyObscured.current
 
     BackHandler(enabled = !isBusy) { onDismiss() }
 
@@ -125,6 +128,7 @@ internal fun ServerConfigScreen(
             lightStatusBars = isLightSurface,
             clearDim = true
         )
+        RecentsPrivacySurface(obscured = privacyObscured) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -273,6 +277,7 @@ internal fun ServerConfigScreen(
                     onPreferStrmChange = { preferStrmOriginalPath = it }
                 )
             }
+        }
         }
     }
 }

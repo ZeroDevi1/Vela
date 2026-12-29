@@ -46,6 +46,8 @@ import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.size.Scale
+import com.vela.app.ui.components.privacy.LocalRecentsPrivacyObscured
+import com.vela.app.ui.components.privacy.RecentsPrivacySurface
 import com.vela.shared.R
 
 @Composable
@@ -67,6 +69,7 @@ internal fun ImageViewer(
     var pendingSaveUrl by remember { mutableStateOf<String?>(null) }
     val saveImage = rememberImageSaveAction()
     val haptic = LocalHapticFeedback.current
+    val privacyObscured = LocalRecentsPrivacyObscured.current
     Dialog(
         onDismissRequest = {
             if (pendingSaveUrl != null) pendingSaveUrl = null else onDismiss()
@@ -74,6 +77,7 @@ internal fun ImageViewer(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         ApplyDialogEdgeToEdgeWindow(lightNavigationBars = false)
+        RecentsPrivacySurface(obscured = privacyObscured) {
         Box(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             HorizontalPager(
                 state = pager,
@@ -113,6 +117,7 @@ internal fun ImageViewer(
                     onDismiss = { pendingSaveUrl = null }
                 )
             }
+        }
         }
     }
 }

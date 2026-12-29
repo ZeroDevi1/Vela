@@ -113,6 +113,9 @@ fun Settings(
     val dynamicColorEnabled by preferences.DynamicColorEnabled().collectAsStateWithLifecycle(
         initialValue = preferences.isDynamicColorEnabled()
     )
+    val privacyModeEnabled by preferences.PrivacyModeEnabled().collectAsStateWithLifecycle(
+        initialValue = preferences.isPrivacyModeEnabled()
+    )
     val subscriptionRepo = remember(context) { SubscriptionRepository(context) }
     val traktRepo = remember(context) { TraktRepository.getInstance(context.applicationContext) }
     var moviePilotConnected by remember { mutableStateOf(subscriptionRepo.loggedIn) }
@@ -404,20 +407,36 @@ fun Settings(
                 SettingsGroup(
                     title = stringResource(R.string.settings_section_privacy),
                     dividerInset = IconDividerInset,
-                    rows = listOf {
-                        SettingsRow(
-                            title = stringResource(R.string.settings_lock_private_servers),
-                            icon = Icons.Rounded.Lock,
-                            titleColor = MaterialTheme.colorScheme.primary,
-                            showChevron = false,
-                            enabled = hasUnlockedPrivateServer,
-                            onClick = {
-                                PrivateServerSession.lockAll()
-                                com.vela.app.playback.PlaybackMediaSession.stop(context)
-                                Toast.makeText(context, R.string.settings_private_servers_locked, Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    }
+                    rows = listOf(
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.settings_privacy_mode),
+                                icon = Icons.Rounded.VisibilityOff,
+                                subtitle = stringResource(R.string.settings_privacy_mode_subtitle),
+                                subtitleMaxLines = 2,
+                                trailing = {
+                                    Switch(
+                                        checked = privacyModeEnabled,
+                                        onCheckedChange = preferences::setPrivacyModeEnabled
+                                    )
+                                }
+                            )
+                        },
+                        {
+                            SettingsRow(
+                                title = stringResource(R.string.settings_lock_private_servers),
+                                icon = Icons.Rounded.Lock,
+                                titleColor = MaterialTheme.colorScheme.primary,
+                                showChevron = false,
+                                enabled = hasUnlockedPrivateServer,
+                                onClick = {
+                                    PrivateServerSession.lockAll()
+                                    com.vela.app.playback.PlaybackMediaSession.stop(context)
+                                    Toast.makeText(context, R.string.settings_private_servers_locked, Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                    )
                 )
             }
 

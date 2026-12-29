@@ -35,6 +35,12 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.util.UnstableApi
 import com.vela.app.locale.AppLanguageManager
 import com.vela.app.theme.AppThemeManager
+import com.vela.app.ui.components.privacy.LocalRecentsPrivacyObscured
+import com.vela.app.ui.components.privacy.PrivacyTransitionGuard
+import com.vela.app.ui.components.privacy.RecentsPrivacySurface
+import com.vela.app.ui.components.privacy.applyActivityPrivacyProtection
+import com.vela.app.ui.components.privacy.isPrivateServerActive
+import com.vela.app.ui.screens.music.MusicPlayback
 import com.vela.shared.ui.theme.PosterDisplayPrefs
 import com.vela.shared.ui.theme.VelaTheme
 import com.vela.app.ui.navigation.AppNavigation
@@ -55,6 +61,11 @@ class VelaActivity : ComponentActivity() {
     private var openMusic by mutableStateOf(false)
     private var currentDarkTheme: Boolean = true
     private var appliedWindowBackgroundDarkTheme: Boolean? = null
+    private var appliedPrivacyProtection: Boolean? = null
+    private var isActivityPaused by mutableStateOf(false)
+    private var isActivityStopped by mutableStateOf(false)
+    private var isTopResumed by mutableStateOf(true)
+    private var suppressBlurDuringPlayerLaunch by mutableStateOf(false)
     private var startupSessionSnapshot by mutableStateOf<AuthRepository.ActiveSessionSnapshot?>(null)
 
     override fun onNewIntent(intent: Intent) {
@@ -142,12 +153,35 @@ class VelaActivity : ComponentActivity() {
         }
 
         val preferences = Preferences(this)
+        val authRepository = AuthRepositoryProvider.getInstance(this)
+        val initialPrivacyProtected = preferences.isPrivacyModeEnabled() && (
+            isPrivateServerActive(authRepository.getActiveSessionSnapshot()) ||
+                MusicPlayback.state.value.session?.isPrivate == true
+            )
+        syncPrivacyProtection(initialPrivacyProtected)
         val initialThemeMode = preferences.getThemeMode()
         currentDarkTheme = AppThemeManager.resolveDarkTheme(this, initialThemeMode)
         applyWindowSurfaceBackground(currentDarkTheme)
         applyEdgeToEdgeSystemBars(currentDarkTheme)
 
         setContent {
+            val privacyModeEnabled by preferences.PrivacyModeEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isPrivacyModeEnabled()
+            )
+            val activeSessionSnapshot by remember(authRepository) {
+                authRepository.observeActiveSession()
+            }.collectAsStateWithLifecycle(initialValue = null)
+            val musicState by MusicPlayback.state.collectAsStateWithLifecycle()
+            val resolvedPrivacySession = activeSessionSnapshot
+                ?: startupSessionSnapshot
+                ?: authRepository.getActiveSessionSnapshot()
+            val isPrivateContext = isPrivateServerActive(resolvedPrivacySession) ||
+                musicState.session?.isPrivate == true
+            val shouldProtectRecents = privacyModeEnabled && isPrivateContext
+            val isRecentsObscured = shouldProtectRecents && (
+                isActivityStopped ||
+                    (!suppressBlurDuringPlayerLaunch && (isActivityPaused || !isTopResumed))
+                )
             val themeMode by preferences.ThemeMode().collectAsStateWithLifecycle(
                 initialValue = initialThemeMode
             )
@@ -202,30 +236,35 @@ class VelaActivity : ComponentActivity() {
                     currentDarkTheme = darkTheme
                     applyWindowSurfaceBackground(darkTheme)
                     applyEdgeToEdgeSystemBars(darkTheme)
+                    syncPrivacyProtection(shouldProtectRecents)
                 }
 
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val splashViewModel: SplashViewModel = hiltViewModel()
-                    val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
+                    CompositionLocalProvider(LocalRecentsPrivacyObscured provides isRecentsObscured) {
+                        RecentsPrivacySurface(obscured = isRecentsObscured) {
+                            val splashViewModel: SplashViewModel = hiltViewModel()
+                            val shouldShowSplash by splashViewModel.shouldShowSplash.collectAsState()
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (initialSessionSnapshot != null) {
-                            AppNavigation(
-                                initialSessionSnapshot = initialSessionSnapshot,
-                                openMusic = openMusic,
-                                onMusicOpened = { openMusic = false }
-                            )
-                        }
-                        if (shouldShowSplash) {
-                            SplashScreen(
-                                onSplashComplete = {
-                                    splashViewModel.onSplashComplete()
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (initialSessionSnapshot != null) {
+                                    AppNavigation(
+                                        initialSessionSnapshot = initialSessionSnapshot,
+                                        openMusic = openMusic,
+                                        onMusicOpened = { openMusic = false }
+                                    )
                                 }
-                            )
-                        } 
+                                if (shouldShowSplash) {
+                                    SplashScreen(
+                                        onSplashComplete = {
+                                            splashViewModel.onSplashComplete()
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -234,8 +273,38 @@ class VelaActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        PrivacyTransitionGuard.clear()
+        suppressBlurDuringPlayerLaunch = false
+        isActivityPaused = false
+        isActivityStopped = false
+        if (!isInMultiWindowMode) {
+            isTopResumed = true
+        }
         applyEdgeToEdgeSystemBars(currentDarkTheme)
         window.decorView.post { applyEdgeToEdgeSystemBars(currentDarkTheme) }
+    }
+
+    override fun onPause() {
+        if (PrivacyTransitionGuard.isOpeningPlayer()) {
+            suppressBlurDuringPlayerLaunch = true
+        }
+        isActivityPaused = true
+        super.onPause()
+    }
+
+    override fun onStop() {
+        PrivacyTransitionGuard.clear()
+        suppressBlurDuringPlayerLaunch = false
+        isActivityStopped = true
+        super.onStop()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (!isTopResumedActivity && PrivacyTransitionGuard.isOpeningPlayer()) {
+            suppressBlurDuringPlayerLaunch = true
+        }
+        isTopResumed = isTopResumedActivity
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -243,6 +312,12 @@ class VelaActivity : ComponentActivity() {
         if (hasFocus) {
             applyEdgeToEdgeSystemBars(currentDarkTheme)
         }
+    }
+
+    private fun syncPrivacyProtection(enabled: Boolean) {
+        if (appliedPrivacyProtection == enabled) return
+        appliedPrivacyProtection = enabled
+        applyActivityPrivacyProtection(this, enabled)
     }
 
     private fun applyWindowSurfaceBackground(darkTheme: Boolean) {

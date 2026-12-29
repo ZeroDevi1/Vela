@@ -2,7 +2,6 @@ package com.vela.app.ui.components.privacy
 
 import android.app.Activity
 import android.app.KeyguardManager
-import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,7 +22,6 @@ import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.shared.R
-import java.util.WeakHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,27 +66,6 @@ internal object PrivateServerSession {
      */
     fun lockAll() {
         unlockedServerIds.value = emptySet()
-    }
-}
-
-/** 同一 Activity 内多个私密路由切换过渡时按引用计数维护 FLAG_SECURE，避免退场页面提前清掉防截屏标志。 */
-private val secureWindowCounts = WeakHashMap<Activity, Int>()
-
-private fun acquireSecureWindow(activity: Activity) {
-    val current = secureWindowCounts[activity] ?: 0
-    if (current == 0) {
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    }
-    secureWindowCounts[activity] = current + 1
-}
-
-private fun releaseSecureWindow(activity: Activity) {
-    val next = ((secureWindowCounts[activity] ?: 0) - 1).coerceAtLeast(0)
-    if (next == 0) {
-        secureWindowCounts.remove(activity)
-        activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    } else {
-        secureWindowCounts[activity] = next
     }
 }
 
@@ -231,15 +208,6 @@ internal fun ServerPrivacyGate(
         if (locked && !autoPrompted) {
             autoPrompted = true
             confirm()
-        }
-    }
-    val isPrivate = active?.isPrivate == true
-    DisposableEffect(activity, isPrivate) {
-        if (isPrivate && activity != null) {
-            acquireSecureWindow(activity)
-            onDispose { releaseSecureWindow(activity) }
-        } else {
-            onDispose { }
         }
     }
     if (snapshot == null) {

@@ -200,10 +200,23 @@ struct PrivacySection: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
+        #if os(iOS)
+        @Bindable var appPrefs = app.appPreferences
+        Section {
+            Toggle("隐私模式", isOn: $appPrefs.privacyModeEnabled)
+            Button("立即锁定私密服务器", systemImage: "lock") { app.privacy.lockAll() }
+                .disabled(app.privacy.unlockedServerIDs.isEmpty)
+        } header: {
+            Text("隐私")
+        } footer: {
+            Text("当前为私密服务器时，进入多任务后台界面自动以空白页遮挡浏览、播放与弹窗画面。")
+        }
+        #else
         Section("隐私") {
             Button("立即锁定私密服务器", systemImage: "lock") { app.privacy.lockAll() }
                 .disabled(app.privacy.unlockedServerIDs.isEmpty)
         }
+        #endif
     }
 }
 

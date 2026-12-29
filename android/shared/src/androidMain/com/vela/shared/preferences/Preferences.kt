@@ -40,6 +40,7 @@ class Preferences(context: Context) {
         private const val KEY_DETAIL_SHOW_MEDIA_INFO = "detail_show_media_info"
         private const val KEY_DETAIL_SHOW_EXTERNAL_LINKS = "detail_show_external_links"
         private const val KEY_DETAIL_SHOW_SIMILAR = "detail_show_similar"
+        private const val KEY_PRIVACY_MODE_ENABLED = "privacy_mode_enabled"
 
         const val POSTER_TITLE_ALIGN_CENTER = "center"
         const val POSTER_TITLE_ALIGN_START = "start"
@@ -427,6 +428,11 @@ class Preferences(context: Context) {
     fun isDetailShowSimilarEnabled(): Boolean = prefs.getBoolean(KEY_DETAIL_SHOW_SIMILAR, true)
     fun setDetailShowSimilarEnabled(enabled: Boolean) { prefs.edit().putBoolean(KEY_DETAIL_SHOW_SIMILAR, enabled).apply() }
     fun DetailShowSimilarEnabled(): Flow<Boolean> = booleanFlow(KEY_DETAIL_SHOW_SIMILAR, ::isDetailShowSimilarEnabled)
+
+    /** 移动端隐私模式：当前为私密服务器时，在多任务后台界面保护（模糊/隐藏）页面与播放画面，默认开启。 */
+    fun isPrivacyModeEnabled(): Boolean = prefs.getBoolean(KEY_PRIVACY_MODE_ENABLED, true)
+    fun setPrivacyModeEnabled(enabled: Boolean) { prefs.edit().putBoolean(KEY_PRIVACY_MODE_ENABLED, enabled).apply() }
+    fun PrivacyModeEnabled(): Flow<Boolean> = booleanFlow(KEY_PRIVACY_MODE_ENABLED, ::isPrivacyModeEnabled)
 
     private fun normalizeFeatureCarouselHeight(height: String?): String {
         return when (height) {

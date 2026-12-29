@@ -72,12 +72,17 @@ public struct VelaRootView: View {
             app.reconcileMusicSession()
             app.reconcilePrivateVideoSession()
         }
+        #if os(iOS)
+        // iOS / iPadOS 使用窗口级不透明空白遮罩，同时覆盖主界面、全屏播放器与弹窗。
+        .velaPrivacyCurtain()
+        #else
         // 进入多任务切换器时遮挡私密服务器内容，防止快照泄露。
         .overlay {
             if scenePhase != .active, app.servers.activeServer?.isPrivate == true {
                 Rectangle().fill(.regularMaterial).ignoresSafeArea()
             }
         }
+        #endif
     }
 }
 

@@ -413,7 +413,9 @@ struct MusicArtworkBackdrop: View {
 struct MusicQueueSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
     @Environment(\.scenePhase) private var scenePhase
+    #endif
     @State private var cloudBusy = false
     @State private var cloudMessage: String?
     @State private var confirmQueueUpload = false
@@ -444,12 +446,12 @@ struct MusicQueueSheet: View {
         .presentationDragIndicator(.visible)
         #else
         .frame(minWidth: 515, minHeight: 540)
-        #endif
         .overlay {
             if scenePhase != .active, app.music.source?.isPrivate == true {
                 Rectangle().fill(.regularMaterial).ignoresSafeArea()
             }
         }
+        #endif
         .confirmationDialog("用本机队列覆盖服务器保存的队列？", isPresented: $confirmQueueUpload, titleVisibility: .visible) {
             Button("保存队列") { cloudQueue(save: true) }
         }

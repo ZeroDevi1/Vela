@@ -13,7 +13,9 @@ import androidx.activity.viewModels
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +28,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.vela.app.R
 import com.vela.app.locale.AppLanguageManager
+import com.vela.app.ui.components.privacy.LocalRecentsPrivacyObscured
+import com.vela.app.ui.components.privacy.PrivacyTransitionGuard
+import com.vela.app.ui.components.privacy.RecentsPrivacySurface
+import com.vela.app.ui.components.privacy.applyActivityPrivacyProtection
+import com.vela.app.ui.components.privacy.isPrivateServerActive
 import com.vela.app.ui.screens.player.requestedOrientationFor
 import com.vela.player.preferences.PlayerBehaviorPreferences
 import com.vela.player.preferences.PlayerPreferences
@@ -35,6 +42,7 @@ import com.vela.app.ui.player.findActivity
 import com.vela.app.ui.screens.player.PlayerScreen
 import com.vela.app.ui.screens.player.PlayerViewModel
 import com.vela.data.model.BaseItemDto
+import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
 import com.vela.shared.preferences.Preferences
 import com.vela.shared.ui.theme.VelaTheme
@@ -51,6 +59,10 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
     private val playerViewModel: PlayerViewModel by viewModels()
     private val pipMode = MutableStateFlow(false)
     private val playbackArgs = MutableStateFlow<PlaybackArgs?>(null)
+    private var appliedPrivacyProtection: Boolean? = null
+    private var isActivityPaused by mutableStateOf(false)
+    private var isActivityStopped by mutableStateOf(false)
+    private var isTopResumed by mutableStateOf(true)
 
     override val pictureInPictureMode: StateFlow<Boolean> = pipMode.asStateFlow()
     override var userLeaveHintHandler: (() -> Unit)? = null
@@ -73,11 +85,35 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
         pipMode.value = isInPictureInPictureMode
 
         val preferences = Preferences(this)
+        val authRepository = AuthRepositoryProvider.getInstance(this)
+        syncPrivacyProtection(
+            preferences.isPrivacyModeEnabled() && isPrivateServerActive(authRepository.getActiveSessionSnapshot())
+        )
 
         setContent {
+            val privacyModeEnabled by preferences.PrivacyModeEnabled().collectAsStateWithLifecycle(
+                initialValue = preferences.isPrivacyModeEnabled()
+            )
+            val activeSessionSnapshot by remember(authRepository) {
+                authRepository.observeActiveSession()
+            }.collectAsStateWithLifecycle(
+                initialValue = authRepository.getActiveSessionSnapshot()
+            )
+            val inPip by pipMode.collectAsStateWithLifecycle()
+            val shouldProtectRecents = privacyModeEnabled && isPrivateServerActive(activeSessionSnapshot)
+            val isRecentsObscured = shouldProtectRecents &&
+                !inPip &&
+                !isInPictureInPictureMode &&
+                (isActivityStopped || isActivityPaused || !isTopResumed)
+
             val dynamicColorEnabled by preferences.DynamicColorEnabled().collectAsStateWithLifecycle(
                 initialValue = preferences.isDynamicColorEnabled()
             )
+
+            SideEffect {
+                syncPrivacyProtection(shouldProtectRecents)
+            }
+
             // 播放器固定深色影院模式，同时透传动态配色开关以跟随 Material You 壁纸色。
             VelaTheme(
                 darkTheme = true,
@@ -87,9 +123,16 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
                     modifier = Modifier.fillMaxSize(),
                     color = ComposeColor.Black
                 ) {
-                    val args by playbackArgs.collectAsState()
-                    val current = args ?: return@Surface
-                    PlayerRoute(args = current)
+                    CompositionLocalProvider(LocalRecentsPrivacyObscured provides isRecentsObscured) {
+                        RecentsPrivacySurface(
+                            obscured = isRecentsObscured,
+                            opaqueOnly = true
+                        ) {
+                            val args by playbackArgs.collectAsState()
+                            val current = args ?: return@RecentsPrivacySurface
+                            PlayerRoute(args = current)
+                        }
+                    }
                 }
             }
         }
@@ -100,6 +143,30 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
         val args = PlaybackArgs.from(intent) ?: return
         setIntent(intent)
         playbackArgs.value = args
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isActivityPaused = false
+        isActivityStopped = false
+        if (!isInMultiWindowMode) {
+            isTopResumed = true
+        }
+    }
+
+    override fun onPause() {
+        isActivityPaused = true
+        super.onPause()
+    }
+
+    override fun onStop() {
+        isActivityStopped = true
+        super.onStop()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        isTopResumed = isTopResumedActivity
     }
 
     override fun onUserLeaveHint() {
@@ -114,6 +181,12 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         pipMode.value = isInPictureInPictureMode
         applyEdgeToEdgeSystemBars()
+    }
+
+    private fun syncPrivacyProtection(enabled: Boolean) {
+        if (appliedPrivacyProtection == enabled) return
+        appliedPrivacyProtection = enabled
+        applyActivityPrivacyProtection(this, enabled)
     }
 
     /**
@@ -195,6 +268,9 @@ class PlayerActivity : ComponentActivity(), PictureInPictureHost {
                 if (activity == null) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
+            }
+            if (activity != null) {
+                PrivacyTransitionGuard.markOpeningPlayer()
             }
             context.startActivity(intent)
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {

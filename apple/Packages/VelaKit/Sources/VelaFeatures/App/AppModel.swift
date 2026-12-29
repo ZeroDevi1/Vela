@@ -208,6 +208,23 @@ public final class AppModel {
         return !server.isPrivate || privacy.isUnlocked(server.id)
     }
 
+    /// 当前是否处于私密服务器上下文（活动服务器为私密、正在播放私密音乐，或全屏呈现私密视频）。
+    public var hasPrivateServerContext: Bool {
+        if servers.activeServer?.isPrivate == true { return true }
+        if music.source?.isPrivate == true { return true }
+        if videoPlaybackOwner?.privateServerID != nil { return true }
+        if case .item(let serverID, _) = presentedPlayback?.target,
+           servers.servers.first(where: { $0.id == serverID })?.isPrivate == true {
+            return true
+        }
+        return false
+    }
+
+    /// 移动端进入多任务后台界面时是否应启用空白遮罩保护。
+    public var shouldShieldPrivateBackground: Bool {
+        appPreferences.privacyModeEnabled && hasPrivateServerContext
+    }
+
     public func refreshCapabilities() {
         capabilities = PlaybackCapabilityProbe.current()
     }
