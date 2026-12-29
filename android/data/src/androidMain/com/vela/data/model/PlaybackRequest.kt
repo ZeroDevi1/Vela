@@ -71,7 +71,8 @@ internal data class PlaybackStreamOptions(
     val audioTranscodeMode: AudioTranscodeMode = AudioTranscodeMode.AUTO,
     val includeAccessToken: Boolean = false,
     val preferStrmOriginalPath: Boolean = true,
-    val mediaSourceId: String? = null
+    val mediaSourceId: String? = null,
+    val forceTranscode: Boolean = false
 )
 
 internal object PlaybackUrlBuilder {
@@ -161,8 +162,10 @@ internal object PlaybackUrlBuilder {
         playbackInfo: PlaybackInfoResponse,
         options: PlaybackStreamOptions
     ): PlaybackRequest? {
-        if (!options.preferStrmOriginalPath) return null
+        if (!options.preferStrmOriginalPath || options.forceTranscode) return null
         val mediaSource = playbackInfo.selectedMediaSource(options.mediaSourceId) ?: return null
+        // BDMV / VIDEO_TS 目录类原盘不能直连原始路径，仅单文件 ISO 放行给上层本地 Range 代理拆包。
+        if (mediaSource.isDiscImage() && !mediaSource.isIsoImage()) return null
         val originalUrl = mediaSource.strmOriginalPlaybackUrl() ?: return null
         return PlaybackRequest(
             url = originalUrl,
@@ -218,11 +221,14 @@ internal object PlaybackUrlBuilder {
                 selectedAudioStream = selectedAudioStream
             )
 
+            val mustUseServerTranscode = options.forceTranscode ||
+                (mediaSource.isDiscImage() && !mediaSource.isIsoImage())
             val primaryVideoStream = mediaSource.mediaStreams
                 ?.firstOrNull { it.type.equals("Video", ignoreCase = true) }
             // 原画且无需音频转码时，若只是码率上限挡住了本可直放的源，且实测本机 CPU/GPU 能解码该编码与分辨率，改为直放原始流；
             // 用户选了画质上限则尊重服务端转码。
-            val bypassBitrateOnlyTranscode = !hasQualityCap &&
+            val bypassBitrateOnlyTranscode = !mustUseServerTranscode &&
+                !hasQualityCap &&
                 !needsAudioTranscoding &&
                 mediaSource.hasBitrateTranscodeReason() &&
                 PlaybackDeviceProfileFactory.supportsVideoDirectPlay(
@@ -235,7 +241,8 @@ internal object PlaybackUrlBuilder {
             val serverTranscodingUrl = !mediaSource.transcodingUrl.isNullOrBlank() &&
                 !bypassBitrateOnlyTranscode &&
                 (
-                    needsAudioTranscoding ||
+                    mustUseServerTranscode ||
+                        needsAudioTranscoding ||
                         (mediaSource.supportsDirectPlay != true &&
                             mediaSource.supportsDirectStream != true)
                 )

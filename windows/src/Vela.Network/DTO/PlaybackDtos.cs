@@ -90,21 +90,54 @@ public sealed record MediaSourceInfo
         }
     }
 
+    private static string CleanPath(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "";
+        var withoutFragment = raw.Split('#', 2)[0];
+        var withoutQuery = withoutFragment.Split('?', 2)[0];
+        string decoded;
+        try { decoded = Uri.UnescapeDataString(withoutQuery); }
+        catch (UriFormatException) { decoded = withoutQuery; }
+        return decoded.ToLowerInvariant().Replace('\\', '/');
+    }
+
+    /// <summary>是否为单文件 ISO 镜像（含 STRM 指向的 <c>.iso</c> 远程直链，忽略 URL 查询参数）。</summary>
     /// <summary>
-    /// 蓝光 / DVD 原盘（BDMV、VIDEO_TS 文件夹或 ISO 镜像）。播放器不读取原盘结构，只能由服务器读取后转封装 / 转码。
-    /// 服务器字段缺失时按容器与路径判断。
+    /// 单文件 ISO 镜像（不含目录结构的 BDMV / VIDEO_TS，以及未指明具体 ISO 文件路径/容器的裸 <see cref="IsoType"/>）。
+    /// 此类镜像可通过本地 HTTP Range 代理按 UDF / ISO-9660 拆出主片 <c>.m2ts</c> / <c>.vob</c> 供直放与任意拖拽。
+    /// </summary>
+    public bool IsIsoImage
+    {
+        get
+        {
+            if (string.Equals(VideoType, "iso", StringComparison.OrdinalIgnoreCase)) return true;
+            var containers = (Container ?? "").ToLowerInvariant().Split(',').Select(name => name.Trim());
+            if (containers.Any(name => name == "iso")) return true;
+            if (CleanPath(Path).EndsWith(".iso", StringComparison.Ordinal)) return true;
+            return IsoType is not null
+                && string.Equals(Protocol, "Http", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate(Path, UriKind.Absolute, out var uri)
+                && uri.Scheme is "http" or "https";
+        }
+    }
+
+    /// <summary>
+    /// 蓝光 / DVD 原盘（BDMV、VIDEO_TS 文件夹或 ISO 镜像）。单文件 ISO 优先由本地 Range 代理拆出主片，
+    /// 目录类或加密原盘交由服务器读取后转封装 / 转码。服务器字段缺失时按容器与去查询参数后的路径判断。
     /// </summary>
     public bool IsDiscImage
     {
         get
         {
-            if (VideoType?.ToLowerInvariant() is "iso" or "dvd" or "bluray") return true;
+            if (IsIsoImage) return true;
             if (IsoType is not null) return true;
-            var containers = (Container ?? "").ToLowerInvariant().Split(',');
-            if (containers.Any(name => name is "iso" or "bluray" or "dvd" or "bdmv")) return true;
-            var path = (Path ?? "").ToLowerInvariant().Replace('\\', '/');
-            return path.EndsWith(".iso", StringComparison.Ordinal) || path.EndsWith("/bdmv", StringComparison.Ordinal)
-                || path.Contains("/bdmv/", StringComparison.Ordinal) || path.EndsWith("/video_ts", StringComparison.Ordinal)
+            if (VideoType?.ToLowerInvariant() is "dvd" or "bluray") return true;
+            var containers = (Container ?? "").ToLowerInvariant().Split(',').Select(name => name.Trim());
+            if (containers.Any(name => name is "bluray" or "dvd" or "bdmv")) return true;
+            var path = CleanPath(Path);
+            return path.EndsWith("/bdmv", StringComparison.Ordinal)
+                || path.Contains("/bdmv/", StringComparison.Ordinal)
+                || path.EndsWith("/video_ts", StringComparison.Ordinal)
                 || path.Contains("/video_ts/", StringComparison.Ordinal);
         }
     }

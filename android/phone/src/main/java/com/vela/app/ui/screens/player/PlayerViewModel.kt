@@ -49,7 +49,10 @@ import com.vela.data.model.BaseItemDto
 import com.vela.data.model.MediaSource
 import com.vela.data.model.MediaStream
 import com.vela.data.model.PlaybackRequest
+import com.vela.data.model.isDiscImage
+import com.vela.data.model.isIsoImage
 import com.vela.data.model.selectedMediaSource
+import com.vela.data.playback.IsoHttpProxy
 import com.vela.data.repository.MediaRepository
 import com.vela.data.network.NetworkModule
 import com.vela.detail.CodecCapabilityManager
@@ -209,6 +212,8 @@ class PlayerViewModel @Inject constructor(
     private var serverDownscaleMediaId: String? = null
     private var cachePolicyJob: Job? = null
     private var segmentPrefetcher: PlaybackSegmentPrefetcher? = null
+    private var activeIsoProxy: IsoHttpProxy? = null
+    private var isoResolvedDurationMs: Long = 0L
     private var thermalMonitor: MpvThermalMonitor? = null
     var isThermallyThrottled by mutableStateOf(false)
         private set
@@ -342,6 +347,12 @@ class PlayerViewModel @Inject constructor(
         return activePlayerEngine == PlayerPreferences.PLAYER_ENGINE_MPV
     }
 
+    private fun closeIsoProxy() {
+        activeIsoProxy?.close()
+        activeIsoProxy = null
+        isoResolvedDurationMs = 0L
+    }
+
     private fun isOpticalDiscPlayback(
         itemDetails: BaseItemDto?,
         mediaSource: MediaSource?,
@@ -349,13 +360,16 @@ class PlayerViewModel @Inject constructor(
     ): Boolean {
         val videoType = mediaSource?.videoType.orEmpty()
         val container = mediaSource?.container.orEmpty()
+        val cleanSourcePath = mediaSource?.path.orEmpty().substringBefore('?').substringBefore('#')
         return !itemDetails?.isoType.isNullOrBlank() ||
+            mediaSource?.isDiscImage() == true ||
+            videoType.equals("Iso", ignoreCase = true) ||
             videoType.equals("BluRay", ignoreCase = true) ||
             videoType.equals("Dvd", ignoreCase = true) ||
             container.equals("iso", ignoreCase = true) ||
             container.equals("bluray", ignoreCase = true) ||
             container.equals("dvd", ignoreCase = true) ||
-            mediaSource?.path?.endsWith(".iso", ignoreCase = true) == true ||
+            cleanSourcePath.endsWith(".iso", ignoreCase = true) ||
             mediaUri?.path?.endsWith(".iso", ignoreCase = true) == true
     }
 
@@ -468,6 +482,7 @@ class PlayerViewModel @Inject constructor(
                 currentItemDetails = null
                 cancelNextEpisodePrefetch()
                 stopSegmentPrefetcher()
+                closeIsoProxy()
                 mpvReadFrontierBytes = 0L
                 latestPlaybackPositionMs = 0L
                 latestPlaybackDurationMs = 0L
@@ -756,21 +771,78 @@ class PlayerViewModel @Inject constructor(
                     }
 
                     playbackRequest = playbackRequestResult.getOrNull()
-                    val streamingUrl = playbackRequest?.url
+                    var streamingUrl = playbackRequest?.url
+                    var effectiveStreamHeaders = playbackRequest?.requestHeaders.orEmpty()
                     if (streamingUrl.isNullOrEmpty()) {
                         _playerState.value = _playerState.value.copy(isLoading = false, error = "Failed to get playback URL")
                         return@launch
                     }
-                    val streamUri = Uri.parse(streamingUrl)
+                    var streamUri = Uri.parse(streamingUrl)
+                    val initialPlayMethod = getPlayMethod(
+                        streamingUrl = streamingUrl,
+                        fallback = sessionPlayMethod
+                    )
+                    val isDirectIsoUrl = initialPlayMethod != PlayMethod.TRANSCODE && (
+                        primaryMediaSource?.isIsoImage() == true ||
+                            !itemDetails?.isoType.isNullOrBlank() ||
+                            streamUri.path?.endsWith(".iso", ignoreCase = true) == true
+                        )
+                    if (isDirectIsoUrl) {
+                        val proxy = IsoHttpProxy.tryOpen(
+                            isoUrl = streamingUrl,
+                            requestHeaders = effectiveStreamHeaders
+                        )
+                        try {
+                            ensureActive()
+                        } catch (cancelled: CancellationException) {
+                            proxy?.close()
+                            throw cancelled
+                        }
+                        if (proxy != null) {
+                            closeIsoProxy()
+                            activeIsoProxy = proxy
+                            isoResolvedDurationMs = proxy.durationSeconds?.let { (it * 1000.0).toLong() } ?: 0L
+                            streamingUrl = proxy.playbackUrl
+                            effectiveStreamHeaders = emptyMap()
+                            streamUri = Uri.parse(streamingUrl)
+                            sessionMediaSourceContainer = proxy.container
+                            sessionPlayMethod = PlayMethod.DIRECT_PLAY
+                        } else if (!primaryMediaSource?.transcodingUrl.isNullOrBlank()) {
+                            val fallbackResult = mediaRepository.getPlaybackRequest(
+                                itemId = mediaId,
+                                maxStreamingBitrate = maxStreamingBitrate,
+                                maxStreamingHeight = maxStreamingHeight,
+                                audioStreamIndex = resolvedPreferredAudioStreamIndex,
+                                subtitleStreamIndex = activePreferredSubtitleStreamIndex,
+                                audioTranscodeMode = audioTranscodeMode,
+                                playbackInfo = playbackInfo,
+                                includeAccessToken = isMpvPlayback(),
+                                mediaSourceId = requestedMediaSourceId,
+                                forceTranscode = true
+                            )
+                            ensureActive()
+                            fallbackResult.getOrNull()?.takeIf { it.url.isNotBlank() }?.let { fallbackReq ->
+                                playbackRequest = fallbackReq
+                                streamingUrl = fallbackReq.url
+                                effectiveStreamHeaders = fallbackReq.requestHeaders
+                                streamUri = Uri.parse(streamingUrl)
+                            }
+                        }
+                    }
+
                     val streamPlaySessionId = streamUri.getQueryParameter("PlaySessionId")
                         ?: streamUri.getQueryParameter("playSessionId")
                     if (!streamPlaySessionId.isNullOrBlank()) {
                         sessionPlaySessionId = streamPlaySessionId
                     }
-                    sessionPlayMethod = getPlayMethod(
-                        streamingUrl = streamingUrl,
-                        fallback = sessionPlayMethod
-                    )
+                    sessionPlayMethod = if (activeIsoProxy != null) {
+                        PlayMethod.DIRECT_PLAY
+                    } else {
+                        getPlayMethod(
+                            streamingUrl = streamingUrl,
+                            fallback = sessionPlayMethod
+                        )
+                    }
                     decodePolicyStreams = apiMediaStreams.takeUnless {
                         sessionPlayMethod == PlayMethod.TRANSCODE
                     }
@@ -792,25 +864,31 @@ class PlayerViewModel @Inject constructor(
                         itemId = mediaId,
                         mediaSourceId = sessionMediaSourceId,
                         selectedSubtitleStream = activeSubtitleStream,
-                        requestHeaders = playbackRequest?.requestHeaders.orEmpty()
+                        requestHeaders = playbackRequest?.requestHeaders.orEmpty(),
+                        subtitleBaseUrl = playbackRequest?.url ?: streamingUrl
                     )
                     if (!isMpvPlayback()) {
                         streamingMediaSource = PlayerUtils.createStreamingMediaSource(
                             context = context,
                             mediaItem = streamingMediaItem,
-                            requestHeaders = playbackRequest?.requestHeaders.orEmpty()
+                            requestHeaders = effectiveStreamHeaders
                         )
                     }
                     streamingMediaItem
                 }
+                val activeStreamHeaders = if (activeIsoProxy != null) {
+                    emptyMap()
+                } else {
+                    playbackRequest?.requestHeaders.orEmpty()
+                }
                 configureScrubPreviewSource(
                     context = context,
                     uri = mediaItem.localConfiguration?.uri,
-                    requestHeaders = playbackRequest?.requestHeaders.orEmpty(),
+                    requestHeaders = activeStreamHeaders,
                     warmPositionMs = playerStartPositionMs ?: 0L,
                     cacheKey = mediaItem.localConfiguration?.customCacheKey,
-                    container = primaryMediaSource?.container,
-                    mimeType = mediaItem.localConfiguration?.mimeType
+                    container = activeIsoProxy?.container ?: primaryMediaSource?.container,
+                    mimeType = activeIsoProxy?.mimeType ?: mediaItem.localConfiguration?.mimeType
                 )
 
                 playbackSession = PlaybackSessionContext(
@@ -846,11 +924,12 @@ class PlayerViewModel @Inject constructor(
                 ) ?: vrLayoutFromParts(mediaId)
 
                 if (isMpvPlayback()) {
-                    val opticalDisc = isOpticalDiscPlayback(
+                    val isUnwrappedIso = activeIsoProxy != null
+                    val opticalDisc = !isUnwrappedIso && isOpticalDiscPlayback(
                         itemDetails, primaryMediaSource, mediaItem.localConfiguration?.uri
                     )
                     val source = scrubPreviewSource?.takeIf {
-                        !opticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
+                        !isUnwrappedIso && !opticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
                             it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
                     }
                     // 外挂字幕落地与 Range 长度探测并行执行，显著缩短 MPV 起播等待时间。
@@ -945,7 +1024,7 @@ class PlayerViewModel @Inject constructor(
                             ?: estimatedBitrateFromSize
                         player.load(
                             url = mediaItem.localConfiguration?.uri?.toString().orEmpty(),
-                            requestHeaders = playbackRequest?.requestHeaders.orEmpty(),
+                            requestHeaders = activeStreamHeaders,
                             subtitleUrls = mpvExternalSubtitleUrls.values.toList(),
                             audioTrackId = MPVPlayer.audioTrackId(
                                 apiMediaStreams,
@@ -961,7 +1040,7 @@ class PlayerViewModel @Inject constructor(
                             startPositionMs = playerStartPositionMs,
                             opticalDiscPlayback = opticalDisc,
                             startPlayback = startPlayback,
-                            remoteHttpPlayback = MPVPlayer.isRemoteHttpPlayback(primaryMediaSource),
+                            remoteHttpPlayback = isUnwrappedIso || MPVPlayer.isRemoteHttpPlayback(primaryMediaSource),
                             bitrate = resolvedBitrateBps,
                             descriptor = descriptor,
                             keepVrGpuNext = vrLayout != null
@@ -998,11 +1077,12 @@ class PlayerViewModel @Inject constructor(
 
                         playWhenReady = startPlayback
                     }
-                    val exoOpticalDisc = isOpticalDiscPlayback(
+                    val isUnwrappedIso = activeIsoProxy != null
+                    val exoOpticalDisc = !isUnwrappedIso && isOpticalDiscPlayback(
                         itemDetails, primaryMediaSource, mediaItem.localConfiguration?.uri
                     )
                     val exoSource = scrubPreviewSource?.takeIf {
-                        !exoOpticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
+                        !isUnwrappedIso && !exoOpticalDisc && sessionPlayMethod != PlayMethod.TRANSCODE &&
                             it.dataSourceFactory != null && supportsKeyframeScrub(it.uri)
                     }
                     if (exoSource != null) {
@@ -2144,10 +2224,10 @@ class PlayerViewModel @Inject constructor(
 
     fun getDuration(): Long {
         val playerDuration = exoPlayer?.duration?.coerceAtLeast(0L) ?: mpvPlayer?.duration ?: 0L
-        val resolved = if (playerDuration > 0L) {
-            playerDuration
-        } else {
-            currentItemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000L) ?: 0L
+        val resolved = when {
+            playerDuration > 0L -> playerDuration
+            isoResolvedDurationMs > 0L -> isoResolvedDurationMs
+            else -> currentItemDetails?.runTimeTicks?.takeIf { it > 0L }?.div(10_000L) ?: 0L
         }
         if (resolved > 0L) latestPlaybackDurationMs = resolved
         return resolved
@@ -2870,6 +2950,7 @@ class PlayerViewModel @Inject constructor(
         initializationJob = null
         ActivePlayback.setActive(false)
         stopSegmentPrefetcher()
+        closeIsoProxy()
         thermalMonitor?.stop()
         thermalMonitor = null
         isThermallyThrottled = false

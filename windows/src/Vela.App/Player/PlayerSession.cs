@@ -77,6 +77,10 @@ public sealed partial class PlayerSession : ObservableObject
     private Task? _preloadTask;
     /// <summary>上次发给 Trakt 的暂停状态；null 表示当前条目尚未 scrobble start（结束、切集、关闭时发 stop 并清空）。</summary>
     private bool? _traktPaused;
+    /// <summary>单文件 ISO 镜像的本地回环 Range 代理；仅当前直放已拆包 ISO 时非 null。</summary>
+    private IsoHttpProxy? _isoProxy;
+    /// <summary>从 ISO 原盘播放列表解析出的主片时长（秒）；用于服务器未提供 RunTimeTicks 时补全总时长。</summary>
+    private double? _isoResolvedDuration;
 
     public PlayerController Controller { get; }
     /// <summary>播放器窗口所在的显示器当前是否输出 HDR；创建 mpv 内核时读取。null 时按 SDR。</summary>
@@ -192,16 +196,39 @@ public sealed partial class PlayerSession : ObservableObject
         {
             if (_request.Url is { } url)
             {
-                if (!await UseEngineAsync(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv, generation)) return;
-                Controller.Load(new PlaybackSource
+                IsoHttpProxy? pendingProxy = null;
+                try
                 {
-                    Url = url, Title = _request.Title, ForwardBufferSeconds = _preferences.ForwardBufferSeconds, UsesDefaultSubtitle = true,
-                    // 外部地址没有服务器元数据，只按路径（文件名）识别 VR 排布。
-                    VrLayout = VRLayoutParser.Parse(mediaSourcePath: url.AbsolutePath)
-                });
-                Preview.Configure(null, null, null, MpvEngine.IsAvailable ? url : null, 0, _model.Network.IsMetered);
-                Controller.OnScrubPreview = Preview.Request;
-                return;
+                    var playbackUrl = url;
+                    double expectedDuration = 0;
+                    if (!_mpvUnavailable && IsIsoUrl(url))
+                    {
+                        pendingProxy = await IsoHttpProxy.TryOpenAsync(url, null, _sessionCts.Token);
+                        if (generation != _generation || _closed) return;
+                        if (pendingProxy is not null)
+                        {
+                            playbackUrl = pendingProxy.PlaybackUrl;
+                            expectedDuration = pendingProxy.DurationSeconds ?? 0;
+                        }
+                    }
+                    if (!await UseEngineAsync(_mpvUnavailable ? PlaybackEngineKind.System : PlaybackEngineKind.Mpv, generation)) return;
+                    ReplaceIsoProxy(pendingProxy);
+                    pendingProxy = null;
+                    Controller.Load(new PlaybackSource
+                    {
+                        Url = playbackUrl, Title = _request.Title, ForwardBufferSeconds = _preferences.ForwardBufferSeconds, UsesDefaultSubtitle = true,
+                        ExpectedDuration = expectedDuration,
+                        // 外部地址没有服务器元数据，只按路径（文件名）识别 VR 排布。
+                        VrLayout = VRLayoutParser.Parse(mediaSourcePath: url.AbsolutePath)
+                    });
+                    Preview.Configure(null, null, null, MpvEngine.IsAvailable ? playbackUrl : null, 0, _model.Network.IsMetered);
+                    Controller.OnScrubPreview = Preview.Request;
+                    return;
+                }
+                finally
+                {
+                    pendingProxy?.Dispose();
+                }
             }
             // 在后台线程提前预热 mpv，与下方服务器 Item / PlaybackInfo 网络请求并行执行，消除点击播放卡顿。
             StartMpvWarmupIfNeeded();
@@ -259,15 +286,16 @@ public sealed partial class PlayerSession : ObservableObject
         };
         if (_mpvUnavailable) mode = PlaybackEngineMode.System;
 
-        Task<ResolvedStream> Resolve(PlaybackEngineKind kind, int? audio = null, int? burn = null) => PlaybackResolver.ResolveAsync(
+        Task<ResolvedStream> Resolve(PlaybackEngineKind kind, int? audio = null, int? burn = null, bool allowIsoDirect = true) => PlaybackResolver.ResolveAsync(
             item, _server!, client,
             EffectiveCapabilitiesFor(kind, includeDownscale: true),
             kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
             // 从其他段回到第一段时沿用详情页选中的版本，否则会按「视频首选版本」换到别的版本（例如没有分段的平面版）。
             options.MediaSourceId ?? (_partIds.Count > 0 && _partIds[0] == item.Id ? _partsSourceId : null),
-            _model.LibraryPreferences.PreferredVersion, start, audio, burn);
+            _model.LibraryPreferences.PreferredVersion, start, audio, burn,
+            allowIsoDirect: allowIsoDirect);
 
-        // 1. 按请求内核的能力选流；片源有 mpv 处理不了的特性时改按系统内核。
+        // 1. 按请求内核的能力选流；单文件 ISO 先尝试本地拆包主片由 mpv 直放，失败或非 ISO 原盘再回退系统内核 / 服务器转码。
         var requested = PlaybackEngineChoice.RequestedEngine(mode);
         ResolvedStream stream;
         var fromPreload = false;
@@ -285,110 +313,160 @@ public sealed partial class PlayerSession : ObservableObject
             stream = await Resolve(requested);
         }
         if (generation != _generation) return;
-        var source = stream.MediaSource;
-        var limitation = PlaybackEngineChoice.MpvLimitationFor(
-            new PlaybackEngineChoice.SourceTraits(source.IsDiscImage, source.VideoStream?.DolbyVisionProfile));
-        if (PlaybackEngineChoice.SwitchesToSystemForLimitation(mode, requested, limitation))
-        {
-            requested = PlaybackEngineKind.System;
-            if (fromPreload) StopEncoding(stream);
-            fromPreload = false;
-            stream = await Resolve(requested);
-            if (generation != _generation) return;
-            source = stream.MediaSource;
-        }
 
-        // 2. 定音轨与字幕：同一条目重新选流时沿用当前选择；AudioStreamIndex == -1 表示详情页预选了「关闭（静音）」。
-        int? subtitle, audio;
-        var preselectedMuted = !_tracksChosen && options.AudioStreamIndex == -1;
-        if (_tracksChosen)
+        IsoHttpProxy? pendingIsoProxy = null;
+        var isoUnwrapped = false;
+        try
         {
-            (subtitle, audio) = (SubtitleIndex, AudioIndex);
-        }
-        else
-        {
-            // 图形字幕只有 mpv 直放时能由内核渲染，其余情况要服务器烧录。
-            var graphicNeedsBurnIn = requested == PlaybackEngineKind.System || stream.Method == StreamMethod.Transcode;
-            subtitle = PlaybackRules.InitialSubtitle(
-                source, options.SubtitleStreamIndex,
-                _preferences.RememberSubtitle ? _trackMemory.SubtitleLanguage(item) : null, _preferences.PreferredSubtitleLanguage,
-                candidate => graphicNeedsBurnIn && !candidate.IsTextSubtitle);
-            var defaultAudio = source.DefaultAudioStreamIndex ?? source.AudioStreams.FirstOrDefault()?.Index;
-            var requestedAudio = options.AudioStreamIndex is >= 0 ? options.AudioStreamIndex : null;
-            audio = requestedAudio ?? PlaybackRules.PreferredAudio(
-                source, defaultAudio, _preferences.RememberAudioTrack ? _trackMemory.AudioLanguage(item) : null, _preferences.PreferredAudioLanguage)
-                ?? defaultAudio;
-        }
-        var subtitleStream = source.SubtitleStreams.FirstOrDefault(candidate => candidate.Index == subtitle);
-
-        // 3. 转码流（及系统内核）里的图形字幕要服务器烧录，非默认音轨也要写进转码请求。
-        var burn = subtitleStream is { IsTextSubtitle: false } && (requested == PlaybackEngineKind.System || stream.Method == StreamMethod.Transcode)
-            ? subtitle
-            : null;
-        var transcodeAudio = stream.Method == StreamMethod.Transcode && audio != source.DefaultAudioStreamIndex ? audio : null;
-        if (burn is not null || transcodeAudio is not null)
-        {
-            // 预加载的码流没带这些参数，要换一路：先结束它的转码。
-            if (fromPreload) StopEncoding(stream);
-            stream = await Resolve(requested, transcodeAudio, burn);
-            if (generation != _generation) return;
-            source = stream.MediaSource;
-        }
-        var actual = requested;
-        var directPlay = stream.Method == StreamMethod.DirectPlay;
-
-        // 4. 先结束旧码流的上报（服务器随之结束旧转码进程）：若晚于新码流起播才送达，服务器可能把新转码一并结束。
-        if (_reporter is { } previousReporter)
-        {
-            _reporter = null;
-            await Task.WhenAny(previousReporter.StopAsync(Controller.Engine.CurrentTime), Task.Delay(StopReportTimeout));
-            if (generation != _generation) return;
-        }
-
-        // 5. 转码流：把播放列表裁到起播点，播放器要的第一片就是服务器正在转码的那一片。
-        var playlist = stream.Method == StreamMethod.Transcode ? await TrimmedPlaylistAsync(stream.Url, start) : null;
-        if (generation != _generation) return;
-
-        // 6. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
-        if (!await UseEngineAsync(actual, generation)) return;
-        if (preselectedMuted) Controller.Engine.SetMuted(true);
-        Stream = stream;
-        AudioIndex = audio;
-        SubtitleIndex = subtitle;
-        _tracksChosen = true;
-        _pendingApply = true;
-        _endHandled = false;
-        Controller.Load(
-            new PlaybackSource
+            if (stream.IsIsoDirectCandidate)
             {
-                Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
-                HttpHeaders = stream.HttpHeaders,
-                Bitrate = source.Bitrate,
-                ExpectedDuration = item.RunTimeTicks is > 0 ? Ticks.Seconds(item.RunTimeTicks.Value) : 0,
-                VrLayout = VRLayoutParser.Parse(
-                    source.Path, item.Path, item.Name, source.Name, item.Tags, item.Video3DFormat, source.VideoStream?.Width, source.VideoStream?.Height),
-                HlsPlaylist = playlist?.Text, TimeOffset = playlist?.Offset ?? 0,
-                // 服务器的默认音轨（Emby 会记住上次选择）不一定是文件里标记的默认轨，直放时须明确告诉内核。
-                // 转码流里只有服务器选好的一条音轨，且不带字幕轨：序号只对直放有意义。
-                AudioOrdinal = directPlay && audio is { } audioIndex ? PlaybackRules.EmbeddedOrdinal(source.AudioStreams, audioIndex) : null,
-                SubtitleOrdinal = directPlay && subtitleStream is { IsExternal: not true }
-                    ? PlaybackRules.EmbeddedOrdinal(source.SubtitleStreams, subtitleStream.Index)
-                    : null
-            },
-            resetMetadata);
-        // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧并温和预热章节节点。
-        Preview.Configure(
-            client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered,
-            directFallbackHeaders: stream.HttpHeaders,
-            priorityNodes: item.Chapters.Select(c => c.Start).ToList());
-        Controller.OnScrubPreview = Preview.Request;
-        if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
+                var canUnwrapWithMpv = !_mpvUnavailable
+                    && forceEngine != PlaybackEngineKind.System
+                    && (mode != PlaybackEngineMode.System || stream.IsoFallbackTranscodingUrl is null);
+                if (canUnwrapWithMpv)
+                {
+                    pendingIsoProxy = await IsoHttpProxy.TryOpenAsync(stream.Url, stream.HttpHeaders, _sessionCts.Token);
+                    if (generation != _generation || _closed) return;
+                }
+                if (pendingIsoProxy is not null)
+                {
+                    isoUnwrapped = true;
+                    requested = PlaybackEngineKind.Mpv;
+                    stream = stream with
+                    {
+                        Url = pendingIsoProxy.PlaybackUrl,
+                        Method = StreamMethod.DirectPlay,
+                        HttpHeaders = new Dictionary<string, string>(),
+                        IsIsoDirectCandidate = false
+                    };
+                }
+                else if (stream.IsoFallbackTranscodingUrl is { } fallback)
+                {
+                    stream = stream with
+                    {
+                        Url = fallback,
+                        Method = StreamMethod.Transcode,
+                        HttpHeaders = new Dictionary<string, string>(),
+                        IsIsoDirectCandidate = false
+                    };
+                }
+                else
+                {
+                    throw new PlaybackResolveException(PlaybackResolveErrorKind.DiscNeedsServer);
+                }
+            }
 
-        _reporter = new PlaybackReporter(
-            client,
-            new PlaybackReportState(item.Id, source.Id, stream.PlaySessionId, start, false, stream.ReportPlayMethod, audio, subtitle),
-            stream.Method == StreamMethod.Transcode,
-            onFailure: (name, reason) => _logger.LogWarning("播放上报 {Event} 失败：{Reason}", name, reason));
+            var source = stream.MediaSource;
+            var limitation = PlaybackEngineChoice.MpvLimitationFor(
+                new PlaybackEngineChoice.SourceTraits(!isoUnwrapped && source.IsDiscImage, source.VideoStream?.DolbyVisionProfile));
+            if (PlaybackEngineChoice.SwitchesToSystemForLimitation(mode, requested, limitation))
+            {
+                requested = PlaybackEngineKind.System;
+                if (fromPreload) StopEncoding(stream);
+                fromPreload = false;
+                stream = await Resolve(requested, allowIsoDirect: false);
+                if (generation != _generation) return;
+                source = stream.MediaSource;
+            }
+
+            // 2. 定音轨与字幕：同一条目重新选流时沿用当前选择；AudioStreamIndex == -1 表示详情页预选了「关闭（静音）」。
+            int? subtitle, audio;
+            var preselectedMuted = !_tracksChosen && options.AudioStreamIndex == -1;
+            if (_tracksChosen)
+            {
+                (subtitle, audio) = (SubtitleIndex, AudioIndex);
+            }
+            else
+            {
+                // 图形字幕只有 mpv 直放时能由内核渲染，其余情况要服务器烧录。
+                var graphicNeedsBurnIn = requested == PlaybackEngineKind.System || stream.Method == StreamMethod.Transcode;
+                subtitle = PlaybackRules.InitialSubtitle(
+                    source, options.SubtitleStreamIndex,
+                    _preferences.RememberSubtitle ? _trackMemory.SubtitleLanguage(item) : null, _preferences.PreferredSubtitleLanguage,
+                    candidate => graphicNeedsBurnIn && !candidate.IsTextSubtitle);
+                var defaultAudio = source.DefaultAudioStreamIndex ?? source.AudioStreams.FirstOrDefault()?.Index;
+                var requestedAudio = options.AudioStreamIndex is >= 0 ? options.AudioStreamIndex : null;
+                audio = requestedAudio ?? PlaybackRules.PreferredAudio(
+                    source, defaultAudio, _preferences.RememberAudioTrack ? _trackMemory.AudioLanguage(item) : null, _preferences.PreferredAudioLanguage)
+                    ?? defaultAudio;
+            }
+            var subtitleStream = source.SubtitleStreams.FirstOrDefault(candidate => candidate.Index == subtitle);
+
+            // 3. 转码流（及系统内核）里的图形字幕要服务器烧录，非默认音轨也要写进转码请求。
+            var burn = subtitleStream is { IsTextSubtitle: false } && (requested == PlaybackEngineKind.System || stream.Method == StreamMethod.Transcode)
+                ? subtitle
+                : null;
+            var transcodeAudio = stream.Method == StreamMethod.Transcode && audio != source.DefaultAudioStreamIndex ? audio : null;
+            if (burn is not null || transcodeAudio is not null)
+            {
+                // 预加载的码流没带这些参数，要换一路：先结束它的转码。
+                if (fromPreload) StopEncoding(stream);
+                stream = await Resolve(requested, transcodeAudio, burn, allowIsoDirect: false);
+                if (generation != _generation) return;
+                source = stream.MediaSource;
+            }
+            var actual = requested;
+            var directPlay = stream.Method == StreamMethod.DirectPlay;
+
+            // 4. 先结束旧码流的上报（服务器随之结束旧转码进程）：若晚于新码流起播才送达，服务器可能把新转码一并结束。
+            if (_reporter is { } previousReporter)
+            {
+                _reporter = null;
+                await Task.WhenAny(previousReporter.StopAsync(Controller.Engine.CurrentTime), Task.Delay(StopReportTimeout));
+                if (generation != _generation) return;
+            }
+
+            // 5. 转码流：把播放列表裁到起播点，播放器要的第一片就是服务器正在转码的那一片。
+            var playlist = stream.Method == StreamMethod.Transcode ? await TrimmedPlaylistAsync(stream.Url, start) : null;
+            if (generation != _generation) return;
+
+            // 6. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
+            if (!await UseEngineAsync(actual, generation)) return;
+            ReplaceIsoProxy(pendingIsoProxy);
+            pendingIsoProxy = null;
+            if (preselectedMuted) Controller.Engine.SetMuted(true);
+            Stream = stream;
+            AudioIndex = audio;
+            SubtitleIndex = subtitle;
+            _tracksChosen = true;
+            _pendingApply = true;
+            _endHandled = false;
+            Controller.Load(
+                new PlaybackSource
+                {
+                    Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                    HttpHeaders = stream.HttpHeaders,
+                    Bitrate = source.Bitrate,
+                    ExpectedDuration = _isoResolvedDuration ?? (item.RunTimeTicks is > 0 ? Ticks.Seconds(item.RunTimeTicks.Value) : 0),
+                    VrLayout = VRLayoutParser.Parse(
+                        source.Path, item.Path, item.Name, source.Name, item.Tags, item.Video3DFormat, source.VideoStream?.Width, source.VideoStream?.Height),
+                    HlsPlaylist = playlist?.Text, TimeOffset = playlist?.Offset ?? 0,
+                    // 服务器的默认音轨（Emby 会记住上次选择）不一定是文件里标记的默认轨，直放时须明确告诉内核。
+                    // 转码流里只有服务器选好的一条音轨，且不带字幕轨：序号只对直放有意义。
+                    AudioOrdinal = directPlay && audio is { } audioIndex ? PlaybackRules.EmbeddedOrdinal(source.AudioStreams, audioIndex) : null,
+                    SubtitleOrdinal = directPlay && subtitleStream is { IsExternal: not true }
+                        ? PlaybackRules.EmbeddedOrdinal(source.SubtitleStreams, subtitleStream.Index)
+                        : null
+                },
+                resetMetadata);
+            // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧并温和预热章节节点。
+            Preview.Configure(
+                client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered,
+                directFallbackHeaders: stream.HttpHeaders,
+                priorityNodes: item.Chapters.Select(c => c.Start).ToList());
+            Controller.OnScrubPreview = Preview.Request;
+            if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
+
+            _reporter = new PlaybackReporter(
+                client,
+                new PlaybackReportState(item.Id, source.Id, stream.PlaySessionId, start, false, stream.ReportPlayMethod, audio, subtitle),
+                stream.Method == StreamMethod.Transcode,
+                onFailure: (name, reason) => _logger.LogWarning("播放上报 {Event} 失败：{Reason}", name, reason));
+        }
+        finally
+        {
+            pendingIsoProxy?.Dispose();
+        }
     }
 
     /// <summary>
@@ -976,6 +1054,7 @@ public sealed partial class PlayerSession : ObservableObject
         _reporter = null;
         if (reporter is not null) _ = reporter.StopAsync(Controller.Engine.CurrentTime);
         Controller.Engine.Pause();
+        DisposeIsoProxy();
         Item = null;
         Stream = null;
         CancelNeighboursLoad();
@@ -1125,6 +1204,7 @@ public sealed partial class PlayerSession : ObservableObject
         _reporter = null;
         if (reporter is not null) _ = reporter.StopAsync(Controller.Engine.CurrentTime);
         Controller.Engine.Pause();
+        DisposeIsoProxy();
         _request = PlaybackRequest.ForItem(item, options);
         _tracksChosen = false;
         _retried = false;
@@ -1205,6 +1285,7 @@ public sealed partial class PlayerSession : ObservableObject
         finally
         {
             Preview.Dispose();
+            DisposeIsoProxy();
             DiscardPreloaded();
         }
         if (_reporter is { } reporter)
@@ -1213,6 +1294,19 @@ public sealed partial class PlayerSession : ObservableObject
             await Task.WhenAny(reporter.StopAsync(position), Task.Delay(StopReportTimeout));
         }
     }
+
+    private static bool IsIsoUrl(Uri url) =>
+        Uri.UnescapeDataString(url.AbsolutePath).EndsWith(".iso", StringComparison.OrdinalIgnoreCase);
+
+    private void ReplaceIsoProxy(IsoHttpProxy? next)
+    {
+        var previous = _isoProxy;
+        _isoProxy = next;
+        _isoResolvedDuration = next?.DurationSeconds;
+        if (!ReferenceEquals(previous, next)) previous?.Dispose();
+    }
+
+    private void DisposeIsoProxy() => ReplaceIsoProxy(null);
 
     /// <summary>起播初始化前的轻量占位内核：立即呈现窗口与加载态，待后台线程建好真实内核后无缝替换。</summary>
     private sealed class PendingPlaybackEngine(PlaybackEngineKind kind) : ObservableObject, IPlaybackEngine

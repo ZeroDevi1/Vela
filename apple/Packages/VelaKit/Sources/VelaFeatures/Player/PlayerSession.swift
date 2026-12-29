@@ -112,6 +112,9 @@ final class PlayerSession {
     @ObservationIgnored private var midPlaybackStallTimestamps: [TimeInterval] = []
     /// 拖动预览独立转码会话的 PlaySessionId；切换条目或关闭时需要通知服务器结束转码。
     @ObservationIgnored private var previewPlaySessionID: String?
+    /// ISO 原盘主片本地 Range 代理与解析出的主片时长；切换条目、重选流或关闭时释放。
+    @ObservationIgnored private var isoProxy: IsoHttpProxy?
+    @ObservationIgnored private var isoResolvedDuration: TimeInterval?
     /// 预加载的下一集码流（「预加载下一集」）；切到该集且内核能力档匹配时直接使用，未使用则在关闭时结束其转码会话。
     @ObservationIgnored private var preloaded: (itemID: String, profile: DeviceProfile.Kind, stream: ResolvedStream)?
     @ObservationIgnored private var preloadTask: Task<Void, Never>?
@@ -168,9 +171,21 @@ final class PlayerSession {
         phase = .preparing
         do {
             switch request.target {
-            case .url(let url):
+            case .url(let rawURL):
+                var url = rawURL
+                if rawURL.pathExtension.lowercased() == "iso",
+                   let proxy = await IsoHttpProxy.tryOpen(url: rawURL) {
+                    guard !closed else {
+                        proxy.close()
+                        return
+                    }
+                    stopIsoProxy()
+                    isoProxy = proxy
+                    isoResolvedDuration = proxy.durationSeconds
+                    url = proxy.playbackURL
+                }
                 // 设置为 KSPlayer 时外部地址与离线文件都用它；
-                // 否则离线文件中系统框架打不开的容器（MKV 等）交给 KSPlayer。
+                // 否则离线文件中系统框架打不开的容器（MKV / 拆包后的 M2TS 等）交给 KSPlayer。
                 var mode = preferences.engineMode
                 #if DEBUG
                 // 仅 Debug：`VELA_DEBUG_ENGINE=<auto|system|ksplayer>` 指定外部地址使用的内核（内核对比测试）。
@@ -179,14 +194,17 @@ final class PlayerSession {
                 }
                 #endif
                 let preferred = PlaybackEngineChoice.requestedEngine(mode: mode, serverDownscaled: false)
-                if preferred.directPlaysOriginal {
+                if isoProxy != nil {
+                    useEngine(.ksPlayer)
+                } else if preferred.directPlaysOriginal {
                     useEngine(preferred)
                 } else if url.isFileURL, !OfflinePlayback.prefersSystemEngine(for: url) {
                     useEngine(.ksPlayer)
                 }
-                // 离线 / 外部地址没有服务器元数据，只按路径（文件名）识别 VR 排布。
-                let vrLayout = VRLayoutParser.parse(mediaSourcePath: url.path)
+                // 离线 / 外部地址没有服务器元数据，只按原始路径（文件名）识别 VR 排布。
+                let vrLayout = VRLayoutParser.parse(mediaSourcePath: rawURL.path)
                 let isMetered = app.network.isMetered
+                let isLocalOrLoopback = url.isFileURL || isoProxy != nil
                 let forwardBufferDuration: TimeInterval
                 if url.isFileURL {
                     forwardBufferDuration = 0
@@ -195,17 +213,18 @@ final class PlayerSession {
                         ? preferences.avPlayerForwardBufferDuration(isMetered: isMetered)
                         : preferences.forwardBufferDuration(bitrate: nil, isMetered: isMetered)
                 }
-                let diskLimit = url.isFileURL ? 0 : preferences.diskCacheByteLimit(bitrate: nil, isMetered: isMetered)
+                let diskLimit = isLocalOrLoopback ? 0 : preferences.diskCacheByteLimit(bitrate: nil, isMetered: isMetered)
                 controller.load(PlaybackSource(
                     url: url,
                     title: request.title,
+                    knownDuration: isoResolvedDuration ?? 0,
                     vrLayout: vrLayout,
                     forwardBufferDuration: forwardBufferDuration,
                     allowsByteRangeCaching: diskLimit > 0,
                     isMetered: isMetered,
                     packetBufferByteLimit: preferences.packetBufferByteLimit(isMetered: isMetered),
                     diskCacheByteLimit: diskLimit,
-                    allowsBackgroundPrefetch: !url.isFileURL && preferences.allowsBackgroundPrefetch(isMetered: isMetered)
+                    allowsBackgroundPrefetch: !isLocalOrLoopback && preferences.allowsBackgroundPrefetch(isMetered: isMetered)
                 ))
                 // 外部地址不涉及服务器转码会话，预览可以直接用同一地址。
                 let ext = url.pathExtension.lowercased()
@@ -263,6 +282,45 @@ final class PlayerSession {
         stopPreviewEncoding()
         nowPlaying.deactivate()
         controller.shutdown()
+        stopIsoProxy()
+    }
+
+    private func stopIsoProxy() {
+        isoProxy?.close()
+        isoProxy = nil
+        isoResolvedDuration = nil
+    }
+
+    /// 若选流结果为单文件 ISO 直连候选，尝试启动本地回环 Range 代理拆包出主片 `.m2ts`/`.vob`；
+    /// 失败时无缝回退到服务器转码地址（若无则抛出 `discNeedsServer`）。
+    private func resolveIsoProxyIfNeeded(_ stream: ResolvedStream) async throws -> ResolvedStream {
+        guard stream.isIsoDirectCandidate else {
+            stopIsoProxy()
+            return stream
+        }
+        var updated = stream
+        updated.isIsoDirectCandidate = false
+        if let proxy = await IsoHttpProxy.tryOpen(url: stream.url, headers: stream.httpHeaders) {
+            guard !closed, !Task.isCancelled else {
+                proxy.close()
+                throw CancellationError()
+            }
+            stopIsoProxy()
+            isoProxy = proxy
+            isoResolvedDuration = proxy.durationSeconds
+            updated.url = proxy.playbackURL
+            updated.httpHeaders = [:]
+            updated.method = .directPlay
+            return updated
+        }
+        stopIsoProxy()
+        if let fallback = stream.isoFallbackTranscodingURL {
+            updated.url = fallback
+            updated.httpHeaders = [:]
+            updated.method = .transcode
+            return updated
+        }
+        throw PlaybackResolveError.discNeedsServer
     }
 
     /// 当前视频会话所属的私密服务器 ID；非私密服务器或外部地址为 nil。
@@ -309,7 +367,7 @@ final class PlayerSession {
         let downscaled = maxVideoWidthOverride?.itemID == item.id
         var requested = PlaybackEngineChoice.requestedEngine(mode: mode, serverDownscaled: downscaled)
         var profile: DeviceProfile.Kind { requested.directPlaysOriginal ? .ksPlayer : .avFoundation }
-        func resolve(_ profile: DeviceProfile.Kind) async throws -> ResolvedStream {
+        func resolve(_ profile: DeviceProfile.Kind, allowIsoDirect: Bool = true) async throws -> ResolvedStream {
             let stream = try await app.playbackResolver.resolve(
                 item: item, server: server, client: client,
                 capabilities: capabilities(for: item),
@@ -317,7 +375,8 @@ final class PlayerSession {
                 versionPreference: app.libraryPreferences.preferredVersion,
                 startTime: startTime,
                 audioStreamIndex: options.audioStreamIndex,
-                profile: profile
+                profile: profile,
+                allowIsoDirect: allowIsoDirect
             )
             guard !closed else {
                 if stream.method == .transcode, let session = stream.playSessionID {
@@ -334,9 +393,18 @@ final class PlayerSession {
             self.preloaded = nil
         } else {
             discardPreloaded()
-            stream = try await resolve(profile)
+            stream = try await resolve(profile, allowIsoDirect: engineOverride != .system)
         }
-        preferredStreamEngine = requested
+        if engineOverride == .system, stream.isIsoDirectCandidate, let fallback = stream.isoFallbackTranscodingURL {
+            stopIsoProxy()
+            stream.isIsoDirectCandidate = false
+            stream.url = fallback
+            stream.httpHeaders = [:]
+            stream.method = .transcode
+        } else {
+            stream = try await resolveIsoProxyIfNeeded(stream)
+        }
+        preferredStreamEngine = isoProxy != nil ? .ksPlayer : requested
         let sourceAudioIndex = options.audioStreamIndex ?? stream.audioStreamIndex ?? stream.mediaSource.defaultAudioStreamIndex
         let sourceAudio = stream.mediaSource.audioStreams.first { $0.index == sourceAudioIndex } ?? stream.mediaSource.audioStreams.first
         if requested == .system, stream.method == .transcode, PlaybackEngineChoice.switchesToKSPlayerForHighBitrateRemux(
@@ -367,8 +435,11 @@ final class PlayerSession {
             configureTracks(for: stream)
             initialSubtitle = initialSubtitleChoice(for: stream, preferredSubtitle: options.subtitleStreamIndex ?? subtitle)
         }
-        // 服务器即使按直放能力也要求转码（编码不支持等）时，HLS 交给能效更高的系统内核。
-        let engine = PlaybackEngineChoice.playbackEngine(requested: requested, isDirectPlay: stream.method == .directPlay)
+        // 服务器即使按直放能力也要求转码（编码不支持等）时，HLS 交给能效更高的系统内核；
+        // ISO 已在本地拆包为主片 `.m2ts`/`.vob` 时由 KSPlayer 原生解封装播放。
+        let engine: PlaybackEngineChoice.Engine = isoProxy != nil
+            ? .ksPlayer
+            : PlaybackEngineChoice.playbackEngine(requested: requested, isDirectPlay: stream.method == .directPlay)
         useEngine(engine)
         if options.startMuted {
             controller.engine.setMuted(true)
@@ -531,7 +602,9 @@ final class PlayerSession {
         let preferences = app?.playerPreferences
         let isMetered = app?.network.isMetered ?? true
         let bitrate = stream.mediaSource.bitrate
-        let diskLimit = stream.method == .directPlay ? (preferences?.diskCacheByteLimit(bitrate: bitrate, isMetered: isMetered) ?? 0) : 0
+        let diskLimit = stream.method == .directPlay && isoProxy == nil
+            ? (preferences?.diskCacheByteLimit(bitrate: bitrate, isMetered: isMetered) ?? 0)
+            : 0
         let forwardBufferDuration: TimeInterval
         if let preferences {
             forwardBufferDuration = controller.engine.kind == .avFoundation
@@ -552,7 +625,7 @@ final class PlayerSession {
                 title: item.seriesName ?? item.name,
                 subtitle: item.episodeLabel.map { "\($0) · \(item.name)" },
                 startTime: startTime,
-                knownDuration: item.runTimeTicks.map(Ticks.seconds) ?? 0,
+                knownDuration: isoResolvedDuration ?? item.runTimeTicks.map(Ticks.seconds) ?? 0,
                 httpHeaders: stream.httpHeaders,
                 vrLayout: vrLayout,
                 forwardBufferDuration: forwardBufferDuration,
@@ -561,7 +634,7 @@ final class PlayerSession {
                 isMetered: isMetered,
                 packetBufferByteLimit: preferences?.packetBufferByteLimit(isMetered: isMetered) ?? 0,
                 diskCacheByteLimit: diskLimit,
-                allowsBackgroundPrefetch: preferences?.allowsBackgroundPrefetch(isMetered: isMetered) ?? true,
+                allowsBackgroundPrefetch: isoProxy == nil && (preferences?.allowsBackgroundPrefetch(isMetered: isMetered) ?? true),
                 initialAudioOrdinal: initialAudioOrdinal
             ),
             resetMetadata: resetMetadata
@@ -993,16 +1066,16 @@ final class PlayerSession {
         let audioIndex = audioStreamIndex ?? stream.audioStreamIndex ?? source.defaultAudioStreamIndex
         let audio = source.audioStreams.first { $0.index == audioIndex } ?? source.audioStreams.first
         let traits = PlaybackEngineChoice.SourceTraits(
-            isDiscImage: source.isDiscImage,
+            isDiscImage: source.isDiscImage && isoProxy == nil,
             dolbyVisionProfile: source.videoStream?.dolbyVisionProfile,
             isAtmosEAC3: audio.map { $0.isDolbyAtmos && $0.codec?.lowercased() == "eac3" } ?? false
         )
         return PlaybackEngineChoice.ksPlayerLimitation(traits, passthrough: app?.playerPreferences.enableAtmos ?? true)
     }
 
-    /// 原盘只能由服务器转封装后用系统内核播放，不能换到 KSPlayer。
+    /// 目录类原盘或未能本地拆包的 ISO 只能由服务器转封装后用系统内核播放，不能换到 KSPlayer。
     private func refusesKSPlayerForDisc() -> Bool {
-        guard let stream, stream.mediaSource.isDiscImage else { return false }
+        guard isoProxy == nil, let stream, stream.mediaSource.isDiscImage else { return false }
         controller.showMessage(KSPlayerLimitation.discImage.message, symbol: "info.circle", duration: .seconds(4))
         return true
     }
@@ -1326,15 +1399,17 @@ final class PlayerSession {
         defer { isSwitchingStream = false }
         let position = controller.engine.currentTime
         do {
-            let newStream = try await app.playbackResolver.resolve(
+            var newStream = try await app.playbackResolver.resolve(
                 item: item, server: server, client: client,
                 capabilities: capabilities(for: item),
                 mediaSourceID: stream.mediaSource.id,
                 startTime: position,
                 audioStreamIndex: audioStreamIndex,
                 burnSubtitleIndex: burnSubtitleIndex,
-                profile: burnSubtitleIndex == nil && preferredStreamEngine == .ksPlayer ? .ksPlayer : .avFoundation
+                profile: burnSubtitleIndex == nil && preferredStreamEngine == .ksPlayer ? .ksPlayer : .avFoundation,
+                allowIsoDirect: isoProxy != nil && engineOverride != .system
             )
+            newStream = try await resolveIsoProxyIfNeeded(newStream)
             guard !closed, !Task.isCancelled else {
                 if newStream.method == .transcode, let session = newStream.playSessionID {
                     try? await client.stopActiveEncodings(playSessionID: session)
@@ -1342,7 +1417,10 @@ final class PlayerSession {
                 return
             }
             reporter?.stop(position: position)
-            useEngine(PlaybackEngineChoice.playbackEngine(requested: preferredStreamEngine, isDirectPlay: newStream.method == .directPlay))
+            let targetEngine: PlaybackEngineChoice.Engine = isoProxy != nil
+                ? .ksPlayer
+                : PlaybackEngineChoice.playbackEngine(requested: preferredStreamEngine, isDirectPlay: newStream.method == .directPlay)
+            useEngine(targetEngine)
             configureTracks(for: newStream)
             apply(stream: newStream, item: item, startTime: position, resetMetadata: false)
         } catch {
@@ -1371,6 +1449,7 @@ final class PlayerSession {
         reporter?.stop(position: controller.engine.currentTime)
         reporter = nil
         stopPreviewEncoding()
+        stopIsoProxy()
         Task {
             phase = .preparing
             do {
@@ -1446,7 +1525,8 @@ final class PlayerSession {
             serverFrame = nil
             serverPreload = nil
         }
-        let rawContainer = stream.mediaSource.container?.split(separator: ",").first.map { String($0).lowercased() } ?? ""
+        let rawContainer = isoProxy?.container
+            ?? stream.mediaSource.container?.split(separator: ",").first.map { String($0).lowercased() } ?? ""
         // STRM 未完成探测时服务端可能返回 container="strm"，此时回退按直链 URL 扩展名判断系统可读性。
         let container = (rawContainer.isEmpty || rawContainer == "strm") ? stream.url.pathExtension.lowercased() : rawContainer
         let systemReadable = controller.engine.kind == .avFoundation || ["mp4", "m4v", "mov"].contains(container)

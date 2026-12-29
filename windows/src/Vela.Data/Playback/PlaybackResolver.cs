@@ -24,6 +24,10 @@ public sealed record ResolvedStream
     public int? BurnedSubtitleIndex { get; init; }
     /// <summary>STRM / 外部直链所需的 HTTP 请求头（含统一 User-Agent）。</summary>
     public IReadOnlyDictionary<string, string> HttpHeaders { get; init; } = new Dictionary<string, string>();
+    /// <summary>单文件 ISO 镜像的直连候选：会话层先尝试用 <see cref="IsoHttpProxy"/> 拆包主片，失败时回退到 <see cref="IsoFallbackTranscodingUrl"/>。</summary>
+    public bool IsIsoDirectCandidate { get; init; }
+    /// <summary><see cref="IsIsoDirectCandidate"/> 拆包失败时的服务器转码回退地址；服务器未给出时为 null。</summary>
+    public Uri? IsoFallbackTranscodingUrl { get; init; }
 
     /// <summary>上报给服务器的 PlayMethod。</summary>
     public string ReportPlayMethod => Method == StreamMethod.DirectPlay ? "DirectPlay" : "Transcode";
@@ -106,12 +110,13 @@ public static class PlaybackResolver
     /// <param name="mediaSourceId">指定版本；null 时按 <paramref name="versionPreference"/> 挑选。</param>
     /// <param name="startTime">起播位置（秒），转码时服务器从这里开始。</param>
     /// <param name="burnSubtitleIndex">要烧录进画面的图形字幕；非 null 时服务器不会给出直放。</param>
+    /// <param name="allowIsoDirect">是否允许返回单文件 ISO 的直连候选（改按系统内核或强制转码重选流时传 false）。</param>
     /// <exception cref="ApiException">PlaybackInfo 请求失败。</exception>
     /// <exception cref="PlaybackResolveException">没有媒体源、原盘没有转码地址，或既不能直放也没有转码地址。</exception>
     public static async Task<ResolvedStream> ResolveAsync(
         MediaItem item, SavedServer server, MediaServerClient client, PlaybackCapabilities capabilities, DeviceProfileKind profile,
         string? mediaSourceId = null, MediaVersionPreference versionPreference = MediaVersionPreference.ServerDefault, double startTime = 0,
-        int? audioStreamIndex = null, int? burnSubtitleIndex = null, CancellationToken cancellationToken = default)
+        int? audioStreamIndex = null, int? burnSubtitleIndex = null, CancellationToken cancellationToken = default, bool allowIsoDirect = true)
     {
         var info = await client.PlaybackInfoAsync(
             item.Id, capabilities, profile, mediaSourceId, Ticks.FromSeconds(startTime), audioStreamIndex, burnSubtitleIndex, cancellationToken).ConfigureAwait(false);
@@ -126,8 +131,30 @@ public static class PlaybackResolver
 
         if (source.IsDiscImage)
         {
-            return source.TranscodingUrl is { } relative
-                ? Stream(client.AbsoluteUrl(relative), StreamMethod.Transcode)
+            var fallbackTranscode = source.TranscodingUrl is { } relative ? client.AbsoluteUrl(relative) : null;
+            if (allowIsoDirect && source.IsIsoImage && burnSubtitleIndex is null)
+            {
+                if (server.PreferStrmOriginalPath && source.Protocol == "Http"
+                    && Uri.TryCreate(source.Path, UriKind.Absolute, out var originalStrm) && originalStrm.Scheme is "http" or "https")
+                {
+                    return Stream(originalStrm, StreamMethod.DirectPlay) with
+                    {
+                        HttpHeaders = source.StrmPlaybackHeaders,
+                        IsIsoDirectCandidate = true,
+                        IsoFallbackTranscodingUrl = fallbackTranscode
+                    };
+                }
+                if (fallbackTranscode is null || source.SupportsDirectPlay)
+                {
+                    return Stream(client.DirectStreamUrl(item.Id, source.Id, info.PlaySessionId, "iso"), StreamMethod.DirectPlay) with
+                    {
+                        IsIsoDirectCandidate = true,
+                        IsoFallbackTranscodingUrl = fallbackTranscode
+                    };
+                }
+            }
+            return fallbackTranscode is not null
+                ? Stream(fallbackTranscode, StreamMethod.Transcode)
                 : throw new PlaybackResolveException(PlaybackResolveErrorKind.DiscNeedsServer);
         }
         // STRM：Path 是 http(s) 时按用户偏好直接播放原始地址，不经服务器中转，同时透传 STRM 所需请求头（含固定 User-Agent）。

@@ -155,16 +155,42 @@ public struct MediaSourceInfo: Decodable, Sendable, Identifiable {
         return headers
     }
 
+    private static func cleanedPath(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let withoutFragment = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw
+        let withoutQuery = withoutFragment.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? withoutFragment
+        let decoded = withoutQuery.removingPercentEncoding ?? withoutQuery
+        return decoded.lowercased().replacingOccurrences(of: "\\", with: "/")
+    }
+
+    /// 是否为单文件 ISO 镜像（含 STRM 指向的 `.iso` 远程直链，忽略 URL 查询参数）。
+    public var isIsoImage: Bool {
+        if videoType?.lowercased() == "iso" { return true }
+        let containers = (container ?? "").lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if containers.contains("iso") { return true }
+        if Self.cleanedPath(path).hasSuffix(".iso") { return true }
+        if isoType != nil,
+           `protocol`?.caseInsensitiveCompare("Http") == .orderedSame,
+           let path,
+           let url = URL(string: path),
+           url.scheme == "http" || url.scheme == "https" {
+            return true
+        }
+        return false
+    }
+
     /// 蓝光 / DVD 原盘（BDMV、VIDEO_TS 文件夹或 ISO 镜像）。播放器读不了原盘结构（KSPlayer GPL 版不含蓝光读取，
-    /// iOS 的 FFmpegKit 也没有 libbluray），只能由服务器读取后转封装 / 转码。服务器字段缺失时按容器与路径判断。
+    /// iOS 的 FFmpegKit 也没有 libbluray），单文件 ISO 由本地 Range 代理拆出主片，目录类或加密原盘交由服务器转封装 / 转码。
+    /// 服务器字段缺失时按容器与去查询参数后的路径判断。
     public var isDiscImage: Bool {
-        if let videoType, ["iso", "dvd", "bluray"].contains(videoType.lowercased()) { return true }
+        if isIsoImage { return true }
         if isoType != nil { return true }
-        let containers = (container ?? "").lowercased().split(separator: ",").map(String.init)
-        if containers.contains(where: { ["iso", "bluray", "dvd", "bdmv"].contains($0) }) { return true }
-        let path = (path ?? "").lowercased().replacingOccurrences(of: "\\", with: "/")
-        return path.hasSuffix(".iso") || path.hasSuffix("/bdmv") || path.contains("/bdmv/") || path.hasSuffix("/video_ts")
-            || path.contains("/video_ts/")
+        if let videoType, ["dvd", "bluray"].contains(videoType.lowercased()) { return true }
+        let containers = (container ?? "").lowercased().split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if containers.contains(where: { ["bluray", "dvd", "bdmv"].contains($0) }) { return true }
+        let cleaned = Self.cleanedPath(path)
+        return cleaned.hasSuffix("/bdmv") || cleaned.contains("/bdmv/") || cleaned.hasSuffix("/video_ts")
+            || cleaned.contains("/video_ts/")
     }
 
     public var videoStream: MediaStreamInfo? { mediaStreams.first { $0.type == "Video" } }

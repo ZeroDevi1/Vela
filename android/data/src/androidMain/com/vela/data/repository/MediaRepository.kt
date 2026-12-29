@@ -2751,7 +2751,8 @@ class MediaRepository(private val context: Context) {
         audioTranscodeMode: AudioTranscodeMode = AudioTranscodeMode.AUTO,
         playbackInfo: com.vela.data.model.PlaybackInfoResponse? = null,
         includeAccessToken: Boolean = false,
-        mediaSourceId: String? = null
+        mediaSourceId: String? = null,
+        forceTranscode: Boolean = false
     ): Result<PlaybackRequest> {
         val config = getSessionConfig() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
         if (config.serverType == ServerType.PEACH) {
@@ -2789,7 +2790,8 @@ class MediaRepository(private val context: Context) {
                 audioTranscodeMode = audioTranscodeMode,
                 includeAccessToken = includeAccessToken,
                 preferStrmOriginalPath = activePreferStrmOriginalPath(),
-                mediaSourceId = mediaSourceId
+                mediaSourceId = mediaSourceId,
+                forceTranscode = forceTranscode
             )
         )
     }

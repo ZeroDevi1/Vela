@@ -18,7 +18,8 @@ internal fun streamingMediaItem(
     itemId: String? = null,
     mediaSourceId: String? = null,
     selectedSubtitleStream: MediaStream? = null,
-    requestHeaders: Map<String, String> = emptyMap()
+    requestHeaders: Map<String, String> = emptyMap(),
+    subtitleBaseUrl: String = streamingUrl
 ): MediaItem {
     val streamUri = Uri.parse(streamingUrl)
 
@@ -30,7 +31,7 @@ internal fun streamingMediaItem(
     if (selectedSubtitleStream != null) {
         if (selectedSubtitleStream.requiresExternalSubtitleLoad()) {
             val subtitleConfiguration = subtitleConfiguration(
-                streamingUrl = streamingUrl,
+                streamingUrl = subtitleBaseUrl,
                 itemId = itemId,
                 mediaSourceId = mediaSourceId,
                 subtitleStream = selectedSubtitleStream,

@@ -21,6 +21,10 @@ public struct ResolvedStream: Sendable {
     public var burnedSubtitleIndex: Int?
     /// STRM / 外部直链所需的 HTTP 请求头（含统一 User-Agent）。
     public var httpHeaders: [String: String] = [:]
+    /// 单文件 ISO 镜像的直连候选：会话层先尝试用 `IsoHttpProxy` 拆包主片 `.m2ts`/`.vob`，失败时回退到 `isoFallbackTranscodingURL`。
+    public var isIsoDirectCandidate: Bool = false
+    /// `isIsoDirectCandidate` 拆包失败时的服务器转码回退地址；无转码权限或服务器未给出时为 nil。
+    public var isoFallbackTranscodingURL: URL? = nil
 
     /// 上报给服务器的 PlayMethod。
     public var reportPlayMethod: String { method == .directPlay ? "DirectPlay" : "Transcode" }
@@ -87,7 +91,8 @@ public struct PlaybackResolver: Sendable {
         startTime: TimeInterval = 0,
         audioStreamIndex: Int? = nil,
         burnSubtitleIndex: Int? = nil,
-        profile: DeviceProfile.Kind = .avFoundation
+        profile: DeviceProfile.Kind = .avFoundation,
+        allowIsoDirect: Bool = true
     ) async throws -> ResolvedStream {
         let info = try await client.playbackInfo(
             itemID: item.id,
@@ -102,9 +107,38 @@ public struct PlaybackResolver: Sendable {
         guard let source else { throw PlaybackResolveError.noMediaSource }
 
         if source.isDiscImage {
-            guard let relative = source.transcodingURL else { throw PlaybackResolveError.discNeedsServer }
-            let url = try client.transcodingURL(forServerRelative: relative, burningSubtitles: burnSubtitleIndex != nil)
-            return ResolvedStream(url: url, method: .transcode, mediaSource: source, playSessionID: info.playSessionID,
+            let fallbackTranscode: URL? = if let relative = source.transcodingURL {
+                try client.transcodingURL(forServerRelative: relative, burningSubtitles: burnSubtitleIndex != nil)
+            } else {
+                nil
+            }
+            // 单文件 ISO 且无需服务端烧录字幕时：STRM 优先原始直链，或服务端无转码地址/允许直放时尝试原盘直连拆包。
+            if allowIsoDirect, source.isIsoImage, burnSubtitleIndex == nil {
+                if server.preferStrmOriginalPath,
+                   source.protocol == "Http",
+                   let path = source.path,
+                   let originalURL = URL(string: path),
+                   originalURL.scheme == "http" || originalURL.scheme == "https" {
+                    return ResolvedStream(
+                        url: originalURL, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID,
+                        audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil,
+                        httpHeaders: source.strmPlaybackHeaders,
+                        isIsoDirectCandidate: true, isoFallbackTranscodingURL: fallbackTranscode
+                    )
+                }
+                if fallbackTranscode == nil || source.supportsDirectPlay {
+                    let directURL = try client.directStreamURL(
+                        itemID: item.id, mediaSourceID: source.id, playSessionID: info.playSessionID, container: "iso"
+                    )
+                    return ResolvedStream(
+                        url: directURL, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID,
+                        audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil,
+                        isIsoDirectCandidate: true, isoFallbackTranscodingURL: fallbackTranscode
+                    )
+                }
+            }
+            guard let fallbackTranscode else { throw PlaybackResolveError.discNeedsServer }
+            return ResolvedStream(url: fallbackTranscode, method: .transcode, mediaSource: source, playSessionID: info.playSessionID,
                                   audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: burnSubtitleIndex)
         }
 

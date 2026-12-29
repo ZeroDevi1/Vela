@@ -71,6 +71,8 @@ data class MediaSource(
     val supportsProbing: Boolean? = null,
     @SerialName("VideoType")
     val videoType: String? = null,
+    @SerialName("IsoType")
+    val isoType: String? = null,
     @SerialName("MediaStreams")
     val mediaStreams: List<MediaStream>? = null,
     @SerialName("MediaAttachments")
@@ -133,6 +135,43 @@ fun MediaSource.isStrmSource(): Boolean {
     return containerName.equals("strm", ignoreCase = true) ||
         sourcePath.endsWith(".strm", ignoreCase = true) ||
         sourceName.endsWith(".strm", ignoreCase = true)
+}
+
+private fun cleanMediaPathForMatch(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw.substringBefore('?').substringBefore('#').replace('\\', '/').trim().lowercase()
+}
+
+/**
+ * 是否为单文件 ISO 光盘镜像（含 STRM 指向的 `.iso` 远程直链，忽略 URL 查询参数）。
+ */
+fun MediaSource.isIsoImage(): Boolean {
+    if (videoType.equals("iso", ignoreCase = true)) return true
+    val containers = container.orEmpty().lowercase().split(',').map { it.trim() }
+    if (containers.any { it == "iso" }) return true
+    val cleanedPath = cleanMediaPathForMatch(path)
+    if (cleanedPath.endsWith(".iso")) return true
+    val rawPath = path.orEmpty()
+    return !isoType.isNullOrBlank() &&
+        protocol.equals("Http", ignoreCase = true) &&
+        (rawPath.startsWith("http://", ignoreCase = true) || rawPath.startsWith("https://", ignoreCase = true))
+}
+
+/**
+ * 是否为蓝光 / DVD 原盘（ISO 镜像、BDMV 或 VIDEO_TS 目录；匹配路径前先剥离 `?query` 与 `#fragment`）。
+ */
+fun MediaSource.isDiscImage(): Boolean {
+    if (isIsoImage()) return true
+    if (!isoType.isNullOrBlank()) return true
+    val vt = videoType.orEmpty().lowercase()
+    if (vt == "bluray" || vt == "dvd") return true
+    val containers = container.orEmpty().lowercase().split(',').map { it.trim() }
+    if (containers.any { it == "bluray" || it == "dvd" || it == "bdmv" }) return true
+    val cleanedPath = cleanMediaPathForMatch(path)
+    return cleanedPath.endsWith("/bdmv") ||
+        cleanedPath.contains("/bdmv/") ||
+        cleanedPath.endsWith("/video_ts") ||
+        cleanedPath.contains("/video_ts/")
 }
 
 /** 与码率上限有关的转码原因（Jellyfin / Emby 共用命名）。 */

@@ -20,6 +20,8 @@ import com.vela.data.model.AudioTranscodeMode
 import com.vela.data.model.BaseItemDto
 import com.vela.data.model.MediaSource
 import com.vela.data.model.MediaStream
+import com.vela.data.model.isIsoImage
+import com.vela.data.playback.IsoHttpProxy
 import com.vela.data.repository.MediaRepository
 import com.vela.detail.CodecCapabilityManager
 import com.vela.player.audio.SpatializerHelper
@@ -86,6 +88,12 @@ class PlayerViewModel @Inject constructor(
     private var nextEpisodePrefetchSignature: String? = null
     private var hasRenderedFirstFrame = false
     private var renderersFactory: HardwareAcceleration? = null
+    private var activeIsoProxy: IsoHttpProxy? = null
+
+    private fun closeIsoProxy() {
+        activeIsoProxy?.close()
+        activeIsoProxy = null
+    }
 
     fun initializePlayer(
         context: Context,
@@ -118,6 +126,7 @@ class PlayerViewModel @Inject constructor(
                 )
 
                 playerContext = context
+                closeIsoProxy()
                 hasHandledPlaybackCompletion = false
                 val playerPreferences = com.vela.player.preferences.PlayerPreferences(context)
                 var resolvedPreferredAudioStreamIndex = preferredAudioStreamIndex
@@ -296,22 +305,68 @@ class PlayerViewModel @Inject constructor(
                         return@launch
                     }
 
-                    val playbackRequest = playbackRequestResult.getOrNull()
-                    val streamingUrl = playbackRequest?.url
+                    var playbackRequest = playbackRequestResult.getOrNull()
+                    var streamingUrl = playbackRequest?.url
+                    var effectiveStreamHeaders = playbackRequest?.requestHeaders.orEmpty()
                     if (streamingUrl.isNullOrEmpty()) {
                         _playerState.value = _playerState.value.copy(isLoading = false, error = "Failed to get playback URL")
                         return@launch
                     }
-                    val streamUri = Uri.parse(streamingUrl)
+                    var streamUri = Uri.parse(streamingUrl)
+                    val initialPlayMethod = getPlayMethod(
+                        streamingUrl = streamingUrl,
+                        fallback = sessionPlayMethod
+                    )
+                    val isDirectIsoUrl = initialPlayMethod != PlayMethod.TRANSCODE && (
+                        primaryMediaSource?.isIsoImage() == true ||
+                            !itemDetails?.isoType.isNullOrBlank() ||
+                            streamUri.path?.endsWith(".iso", ignoreCase = true) == true
+                        )
+                    if (isDirectIsoUrl) {
+                        val proxy = IsoHttpProxy.tryOpen(
+                            isoUrl = streamingUrl,
+                            requestHeaders = effectiveStreamHeaders
+                        )
+                        if (proxy != null) {
+                            closeIsoProxy()
+                            activeIsoProxy = proxy
+                            streamingUrl = proxy.playbackUrl
+                            effectiveStreamHeaders = emptyMap()
+                            streamUri = Uri.parse(streamingUrl)
+                            sessionMediaSourceContainer = proxy.container
+                            sessionPlayMethod = PlayMethod.DIRECT_PLAY
+                        } else if (!primaryMediaSource?.transcodingUrl.isNullOrBlank()) {
+                            mediaRepository.getPlaybackRequest(
+                                itemId = mediaId,
+                                maxStreamingBitrate = maxStreamingBitrate,
+                                maxStreamingHeight = maxStreamingHeight,
+                                audioStreamIndex = resolvedPreferredAudioStreamIndex,
+                                subtitleStreamIndex = activePreferredSubtitleStreamIndex,
+                                audioTranscodeMode = audioTranscodeMode,
+                                playbackInfo = playbackInfo,
+                                forceTranscode = true
+                            ).getOrNull()?.takeIf { it.url.isNotBlank() }?.let { fallbackReq ->
+                                playbackRequest = fallbackReq
+                                streamingUrl = fallbackReq.url
+                                effectiveStreamHeaders = fallbackReq.requestHeaders
+                                streamUri = Uri.parse(streamingUrl)
+                            }
+                        }
+                    }
+
                     val streamPlaySessionId = streamUri.getQueryParameter("PlaySessionId")
                         ?: streamUri.getQueryParameter("playSessionId")
                     if (!streamPlaySessionId.isNullOrBlank()) {
                         sessionPlaySessionId = streamPlaySessionId
                     }
-                    sessionPlayMethod = getPlayMethod(
-                        streamingUrl = streamingUrl,
-                        fallback = sessionPlayMethod
-                    )
+                    sessionPlayMethod = if (activeIsoProxy != null) {
+                        PlayMethod.DIRECT_PLAY
+                    } else {
+                        getPlayMethod(
+                            streamingUrl = streamingUrl,
+                            fallback = sessionPlayMethod
+                        )
+                    }
 
                     val activeSubtitleStreamIndex = (
                         activePreferredSubtitleStreamIndex
@@ -331,7 +386,7 @@ class PlayerViewModel @Inject constructor(
                     streamingMediaSource = PlayerUtils.createStreamingMediaSource(
                         context = context,
                         mediaItem = streamingMediaItem,
-                        requestHeaders = playbackRequest.requestHeaders
+                        requestHeaders = effectiveStreamHeaders
                     )
                     streamingMediaItem
                 }
@@ -733,6 +788,7 @@ class PlayerViewModel @Inject constructor(
         }
         exoPlayer = null
         renderersFactory = null
+        closeIsoProxy()
         spatializerHelper?.cleanup()
         spatializerHelper = null
         playbackSession = PlaybackSessionContext()
