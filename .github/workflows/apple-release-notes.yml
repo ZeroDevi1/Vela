@@ -1,0 +1,31 @@
+name: Apple Release Notes Check
+
+on:
+  pull_request:
+    paths:
+      - 'apple/docs/release-notes.md'
+      - 'apple/Vela.xcodeproj/project.pbxproj'
+      - 'apple/scripts/release-notes.sh'
+      - '.github/workflows/apple-release-notes.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'apple/docs/release-notes.md'
+      - 'apple/Vela.xcodeproj/project.pbxproj'
+      - 'apple/scripts/release-notes.sh'
+      - '.github/workflows/apple-release-notes.yml'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check user-facing release notes
+        run: |
+          chmod +x scripts/release-notes.sh
+          ./scripts/release-notes.sh --self-test
+          ./scripts/release-notes.sh --check

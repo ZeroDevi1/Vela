@@ -1,0 +1,31 @@
+name: Windows Release Notes Check
+
+on:
+  pull_request:
+    paths:
+      - 'windows/docs/release-notes.md'
+      - 'windows/Directory.Build.props'
+      - 'windows/scripts/Release-Notes.ps1'
+      - '.github/workflows/windows-release-notes.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'windows/docs/release-notes.md'
+      - 'windows/Directory.Build.props'
+      - 'windows/scripts/Release-Notes.ps1'
+      - '.github/workflows/windows-release-notes.yml'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check user-facing release notes
+        run: |
+          ./scripts/Release-Notes.ps1 -SelfTest
+          ./scripts/Release-Notes.ps1 -Check

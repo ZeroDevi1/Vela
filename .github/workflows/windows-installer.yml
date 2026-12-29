@@ -148,22 +148,58 @@ jobs:
             exit 0
           }
 
-          $generated = ""
+          $primaryNotes = ""
+          if (Test-Path "scripts/Release-Notes.ps1") {
+            $primaryNotes = ((& ./scripts/Release-Notes.ps1 -Version $env:VERSION -AllowMissing) -join "`n").Trim()
+          }
+          if (-not $primaryNotes) {
+            try {
+              $objType = (gh api "repos/$($env:GH_REPO)/git/ref/tags/$($env:TAG)" --jq '.object.type // empty' 2>$null | Out-String).Trim()
+              if ($objType -eq 'tag') {
+                $objSha = (gh api "repos/$($env:GH_REPO)/git/ref/tags/$($env:TAG)" --jq '.object.sha // empty' 2>$null | Out-String).Trim()
+                if ($objSha) {
+                  $primaryNotes = (gh api "repos/$($env:GH_REPO)/git/tags/$objSha" --jq '.message // empty' 2>$null | Out-String).Trim()
+                }
+              }
+            } catch {}
+          }
+
+          $prevTag = ""
           try {
-            $generated = gh api "repos/$($env:GH_REPO)/releases/generate-notes" -f "tag_name=$($env:TAG)" --jq '.body'
+            $jqFilter = '[.[] | select(.draft == false) | select(.tag_name | startswith("windows-v")) | select(.tag_name != "' + $env:TAG + '")] | .[0].tag_name // empty'
+            $prevTag = (gh api "repos/$($env:GH_REPO)/releases?per_page=100" --jq $jqFilter 2>$null | Out-String).Trim()
           } catch {}
 
-          $notes = @"
-          $generated
-
+          $installSection = @"
           ### Windows 安装说明（x64）
           - **推荐安装包**：下载 ``Vela-$($env:VERSION)-win-x64-Setup.exe``，双击即可安装或覆盖升级（默认当前用户目录，免管理员权限，已内置 WinUI 3 运行时与 libmpv）。
           - **MSI 安装包**：``Vela-$($env:VERSION)-win-x64.msi``，适合标准 Windows Installer 部署。
           - **绿色便携版**：``Vela-$($env:VERSION)-win-x64-portable.zip``，解压后运行 ``Vela.App.exe``。
           - 安装包未做商业代码签名，首次运行若弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可。
           "@
+
+          if ($primaryNotes) {
+            $sections = [System.Collections.Generic.List[string]]::new()
+            $sections.Add($primaryNotes)
+            $sections.Add($installSection)
+            if ($prevTag) {
+              $sections.Add("**Full Changelog**: https://github.com/$($env:GH_REPO)/compare/$prevTag...$($env:TAG)")
+            }
+            $notes = ($sections -join "`n`n") + "`n"
+          } else {
+            $generated = ""
+            try {
+              if ($prevTag) {
+                $generated = (gh api "repos/$($env:GH_REPO)/releases/generate-notes" -f "tag_name=$($env:TAG)" -f "previous_tag_name=$prevTag" --jq '.body' | Out-String).Trim()
+              } else {
+                $generated = (gh api "repos/$($env:GH_REPO)/releases/generate-notes" -f "tag_name=$($env:TAG)" --jq '.body' | Out-String).Trim()
+              }
+            } catch {}
+            $notes = if ($generated) { "$generated`n`n$installSection`n" } else { "$installSection`n" }
+          }
+
           $notesPath = "artifacts/release-notes.md"
-          $notes | Set-Content -Encoding utf8 $notesPath
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) $notesPath), $notes, [System.Text.UTF8Encoding]::new($false))
 
           $extra = @()
           if ($env:VERSION -like '*-*') { $extra += '--prerelease' }
