@@ -191,6 +191,7 @@ public struct MediaServerClient: Sendable {
         case .ksPlayer: 1
         }
         let exactKey = PlaybackInfoCache.ExactKey(
+            scopeID: http.cacheScopeID,
             baseURL: baseURL.absoluteString,
             userID: userID,
             itemID: itemID,
@@ -202,6 +203,7 @@ public struct MediaServerClient: Sendable {
             profileKey: profileKey
         )
         let itemKey = PlaybackInfoCache.ItemKey(
+            scopeID: http.cacheScopeID,
             baseURL: baseURL.absoluteString,
             userID: userID,
             itemID: itemID
@@ -607,6 +609,7 @@ private actor PlaybackInfoCache {
     private static let maxEntries = 32
 
     struct ExactKey: Hashable, Sendable {
+        let scopeID: ObjectIdentifier
         let baseURL: String
         let userID: String
         let itemID: String
@@ -619,6 +622,7 @@ private actor PlaybackInfoCache {
     }
 
     struct ItemKey: Hashable, Sendable {
+        let scopeID: ObjectIdentifier
         let baseURL: String
         let userID: String
         let itemID: String

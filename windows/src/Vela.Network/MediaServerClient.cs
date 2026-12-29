@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Vela.Core;
 
@@ -178,7 +179,7 @@ public sealed partial class MediaServerClient(
             && audioStreamIndex is null
             && subtitleStreamIndex is null;
 
-        return PlaybackInfoCache.ResolveAsync(
+        return PlaybackInfoCache.ForScope(_http.CacheScope).ResolveAsync(
             exactKey,
             itemKey,
             mediaSourceId,
@@ -388,11 +389,16 @@ public sealed partial class MediaServerClient(
 /// <summary>
 /// 短时复用刚完成的 PlaybackInfo（如详情页静默探测后紧接着点播）并合并同条目并发请求，
 /// 避免对 Jellyfin STRM 连续重复触发服务端 ffprobe 与元数据刷新。
+/// 按 <see cref="HttpApiClient.CacheScope"/> 隔离，保证生产跨页命中且单元测试互不干扰。
 /// </summary>
-internal static class PlaybackInfoCache
+internal sealed class PlaybackInfoCache
 {
     private const long TtlMs = 30_000L;
     private const int MaxEntries = 32;
+
+    private static readonly ConditionalWeakTable<object, PlaybackInfoCache> Scopes = new();
+
+    internal static PlaybackInfoCache ForScope(object scope) => Scopes.GetOrCreateValue(scope);
 
     internal readonly record struct ExactKey(
         string BaseUrl,
@@ -420,10 +426,10 @@ internal static class PlaybackInfoCache
 
     private sealed record CacheEntry(PlaybackInfoResponse Response, long CachedAtMs);
 
-    private static readonly ConcurrentDictionary<ExactKey, CacheEntry> ExactCache = new();
-    private static readonly ConcurrentDictionary<ItemKey, CacheEntry> StrmCache = new();
-    private static readonly ConcurrentDictionary<ExactKey, Task<PlaybackInfoResponse>> InFlightExact = new();
-    private static readonly ConcurrentDictionary<ItemKey, Task<PlaybackInfoResponse>> InFlightItem = new();
+    private readonly ConcurrentDictionary<ExactKey, CacheEntry> _exactCache = new();
+    private readonly ConcurrentDictionary<ItemKey, CacheEntry> _strmCache = new();
+    private readonly ConcurrentDictionary<ExactKey, Task<PlaybackInfoResponse>> _inFlightExact = new();
+    private readonly ConcurrentDictionary<ItemKey, Task<PlaybackInfoResponse>> _inFlightItem = new();
 
     internal static ExactKey CreateExactKey(
         Uri baseUrl,
@@ -494,7 +500,7 @@ internal static class PlaybackInfoCache
         if (oldest.Value is not null) cache.TryRemove(oldest.Key, out _);
     }
 
-    internal static async Task<PlaybackInfoResponse> ResolveAsync(
+    internal async Task<PlaybackInfoResponse> ResolveAsync(
         ExactKey exactKey,
         ItemKey itemKey,
         string? mediaSourceId,
@@ -503,12 +509,12 @@ internal static class PlaybackInfoCache
         CancellationToken cancellationToken)
     {
         var nowMs = Environment.TickCount64;
-        if (ExactCache.TryGetValue(exactKey, out var exactEntry))
+        if (_exactCache.TryGetValue(exactKey, out var exactEntry))
         {
             if (nowMs - exactEntry.CachedAtMs <= TtlMs) return exactEntry.Response;
-            ExactCache.TryRemove(exactKey, out _);
+            _exactCache.TryRemove(exactKey, out _);
         }
-        if (allowStrmReuse && StrmCache.TryGetValue(itemKey, out var strmEntry))
+        if (allowStrmReuse && _strmCache.TryGetValue(itemKey, out var strmEntry))
         {
             if (nowMs - strmEntry.CachedAtMs <= TtlMs)
             {
@@ -516,14 +522,14 @@ internal static class PlaybackInfoCache
             }
             else
             {
-                StrmCache.TryRemove(itemKey, out _);
+                _strmCache.TryRemove(itemKey, out _);
             }
         }
-        if (InFlightExact.TryGetValue(exactKey, out var existingTask))
+        if (_inFlightExact.TryGetValue(exactKey, out var existingTask))
         {
             return await existingTask.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        if (allowStrmReuse && InFlightItem.TryGetValue(itemKey, out var itemTask))
+        if (allowStrmReuse && _inFlightItem.TryGetValue(itemKey, out var itemTask))
         {
             try
             {
@@ -537,18 +543,18 @@ internal static class PlaybackInfoCache
         }
 
         var tcs = new TaskCompletionSource<PlaybackInfoResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var sharedTask = InFlightExact.GetOrAdd(exactKey, tcs.Task);
+        var sharedTask = _inFlightExact.GetOrAdd(exactKey, tcs.Task);
         if (!ReferenceEquals(sharedTask, tcs.Task))
         {
             return await sharedTask.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        var registeredItemTask = InFlightItem.TryAdd(itemKey, tcs.Task);
+        var registeredItemTask = _inFlightItem.TryAdd(itemKey, tcs.Task);
         _ = RunFetchAsync(exactKey, itemKey, registeredItemTask, fetch, tcs);
         return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task RunFetchAsync(
+    private async Task RunFetchAsync(
         ExactKey exactKey,
         ItemKey itemKey,
         bool registeredItemTask,
@@ -559,12 +565,12 @@ internal static class PlaybackInfoCache
         {
             var response = await fetch().ConfigureAwait(false);
             var storedAt = Environment.TickCount64;
-            PruneIfNeeded(ExactCache, storedAt);
-            ExactCache[exactKey] = new CacheEntry(response, storedAt);
+            PruneIfNeeded(_exactCache, storedAt);
+            _exactCache[exactKey] = new CacheEntry(response, storedAt);
             if (response.MediaSources.Count > 0 && response.MediaSources.All(IsDirectHttpStrm))
             {
-                PruneIfNeeded(StrmCache, storedAt);
-                StrmCache[itemKey] = new CacheEntry(response, storedAt);
+                PruneIfNeeded(_strmCache, storedAt);
+                _strmCache[itemKey] = new CacheEntry(response, storedAt);
             }
             tcs.TrySetResult(response);
         }
@@ -574,10 +580,10 @@ internal static class PlaybackInfoCache
         }
         finally
         {
-            InFlightExact.TryRemove(new KeyValuePair<ExactKey, Task<PlaybackInfoResponse>>(exactKey, tcs.Task));
+            _inFlightExact.TryRemove(new KeyValuePair<ExactKey, Task<PlaybackInfoResponse>>(exactKey, tcs.Task));
             if (registeredItemTask)
             {
-                InFlightItem.TryRemove(new KeyValuePair<ItemKey, Task<PlaybackInfoResponse>>(itemKey, tcs.Task));
+                _inFlightItem.TryRemove(new KeyValuePair<ItemKey, Task<PlaybackInfoResponse>>(itemKey, tcs.Task));
             }
         }
     }

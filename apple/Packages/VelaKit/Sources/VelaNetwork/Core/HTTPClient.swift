@@ -105,6 +105,9 @@ public struct HTTPClient: Sendable {
         self.onTransportFailure = onTransportFailure
     }
 
+    /// 按底层 URLSession 隔离缓存作用域：生产共用 `.shared`，单测注入独立 session 时天然隔离。
+    var cacheScopeID: ObjectIdentifier { ObjectIdentifier(session) }
+
     public func data(
         _ request: APIRequest,
         baseURL: URL,

@@ -70,6 +70,9 @@ public sealed class HttpApiClient(HttpMessageHandler? handler = null, Action<Uri
         ? Shared
         : new HttpClient(handler, disposeHandler: false) { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
 
+    /// <summary>按底层传输池隔离缓存作用域：生产共用 <see cref="Shared"/>，单测注入独立 handler 时天然隔离。</summary>
+    internal object CacheScope => _http;
+
     /// <summary>发送请求并读完正文；非 2xx 状态码按类别抛出。</summary>
     /// <exception cref="ApiException">地址无效、连接失败、401 或其他非 2xx 状态码。</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> 被取消。</exception>
