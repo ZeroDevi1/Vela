@@ -30,8 +30,8 @@ interface IsoRandomAccessSource {
 
 /**
  * 纯 Kotlin 只读 ISO 光盘镜像主片解析器：
- * - 蓝光原盘（UDF 1.02 / 2.01 / 2.50 / 2.60，含 Type 2 Metadata Partition）：解析 `BDMV/PLAYLIST/*.mpls`
- *   选出主片播放列表，并映射对应 `BDMV/STREAM/*.m2ts` 的物理字节区间；
+ * - 蓝光原盘（UDF 1.02 / 2.01 / 2.50 / 2.60，含 Type 2 Metadata Partition）：解析 `BDMV/PLAYLIST` 下的 `.mpls`
+ *   选出主片播放列表，并映射对应 `BDMV/STREAM` 下的 `.m2ts` 物理字节区间；
  * - DVD 原盘（UDF 或 ISO-9660）：解析 `VIDEO_TS/VTS_XX_1..9.VOB` 选出主标题集并串联其物理字节区间；
  * - 仅用于未加密原盘，自动校验 MPEG-TS / MPEG-PS 同步头与加密标志，加密或无法识别时返回 null 交由上层回退。
  */
