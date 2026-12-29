@@ -7,7 +7,7 @@ on:
       - "android-v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -160,9 +160,11 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.build.outputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}
           TARGET_SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -172,12 +174,17 @@ jobs:
             exit 1
           fi
 
+          target_args=()
+          if [ "$REF_TYPE" != "tag" ]; then
+            target_args=(--target "$TARGET_SHA")
+          fi
+
           publish_once() {
             if gh release view "$TAG" >/dev/null 2>&1; then
               gh release upload "$TAG" "${apks[@]}" --clobber
             else
               gh release create "$TAG" "${apks[@]}" \
-                --target "$TARGET_SHA" \
+                "${target_args[@]}" \
                 --title "Vela Android v${VERSION}" \
                 --notes-file "$RUNNER_TEMP/release-body.md"
             fi
