@@ -305,13 +305,14 @@ class PlayerViewModel @Inject constructor(
                         return@launch
                     }
 
-                    var playbackRequest = playbackRequestResult.getOrNull()
-                    var streamingUrl = playbackRequest?.url
-                    var effectiveStreamHeaders = playbackRequest?.requestHeaders.orEmpty()
-                    if (streamingUrl.isNullOrEmpty()) {
+                    val initialPlaybackRequest = playbackRequestResult.getOrNull()
+                    val initialStreamingUrl = initialPlaybackRequest?.url
+                    if (initialStreamingUrl.isNullOrEmpty()) {
                         _playerState.value = _playerState.value.copy(isLoading = false, error = "Failed to get playback URL")
                         return@launch
                     }
+                    var streamingUrl: String = initialStreamingUrl
+                    var effectiveStreamHeaders = initialPlaybackRequest?.requestHeaders.orEmpty()
                     var streamUri = Uri.parse(streamingUrl)
                     val initialPlayMethod = getPlayMethod(
                         streamingUrl = streamingUrl,
@@ -336,7 +337,7 @@ class PlayerViewModel @Inject constructor(
                             sessionMediaSourceContainer = proxy.container
                             sessionPlayMethod = PlayMethod.DIRECT_PLAY
                         } else if (!primaryMediaSource?.transcodingUrl.isNullOrBlank()) {
-                            mediaRepository.getPlaybackRequest(
+                            val fallbackReq = mediaRepository.getPlaybackRequest(
                                 itemId = mediaId,
                                 maxStreamingBitrate = maxStreamingBitrate,
                                 maxStreamingHeight = maxStreamingHeight,
@@ -345,8 +346,8 @@ class PlayerViewModel @Inject constructor(
                                 audioTranscodeMode = audioTranscodeMode,
                                 playbackInfo = playbackInfo,
                                 forceTranscode = true
-                            ).getOrNull()?.takeIf { it.url.isNotBlank() }?.let { fallbackReq ->
-                                playbackRequest = fallbackReq
+                            ).getOrNull()?.takeIf { it.url.isNotBlank() }
+                            if (fallbackReq != null) {
                                 streamingUrl = fallbackReq.url
                                 effectiveStreamHeaders = fallbackReq.requestHeaders
                                 streamUri = Uri.parse(streamingUrl)

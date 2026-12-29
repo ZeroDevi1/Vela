@@ -771,12 +771,13 @@ class PlayerViewModel @Inject constructor(
                     }
 
                     playbackRequest = playbackRequestResult.getOrNull()
-                    var streamingUrl = playbackRequest?.url
-                    var effectiveStreamHeaders = playbackRequest?.requestHeaders.orEmpty()
-                    if (streamingUrl.isNullOrEmpty()) {
+                    val initialStreamingUrl = playbackRequest?.url
+                    if (initialStreamingUrl.isNullOrEmpty()) {
                         _playerState.value = _playerState.value.copy(isLoading = false, error = "Failed to get playback URL")
                         return@launch
                     }
+                    var streamingUrl: String = initialStreamingUrl
+                    var effectiveStreamHeaders = playbackRequest?.requestHeaders.orEmpty()
                     var streamUri = Uri.parse(streamingUrl)
                     val initialPlayMethod = getPlayMethod(
                         streamingUrl = streamingUrl,
@@ -821,7 +822,8 @@ class PlayerViewModel @Inject constructor(
                                 forceTranscode = true
                             )
                             ensureActive()
-                            fallbackResult.getOrNull()?.takeIf { it.url.isNotBlank() }?.let { fallbackReq ->
+                            val fallbackReq = fallbackResult.getOrNull()?.takeIf { it.url.isNotBlank() }
+                            if (fallbackReq != null) {
                                 playbackRequest = fallbackReq
                                 streamingUrl = fallbackReq.url
                                 effectiveStreamHeaders = fallbackReq.requestHeaders
