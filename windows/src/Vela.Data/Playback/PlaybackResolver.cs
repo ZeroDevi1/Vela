@@ -211,7 +211,7 @@ public static class PlaybackResolver
             SupportsAV1 = false, SupportsHEVC = false, SupportsDolbyVision = false, SupportsHDR10 = false, MaxAudioChannels = 2,
             MaxStreamingBitrate = PreviewBitrate
         };
-        var info = await client.PlaybackInfoAsync(item.Id, capabilities, DeviceProfileKind.MediaPlayer, mediaSourceId, cancellationToken: cancellationToken).ConfigureAwait(false);
+        var info = await client.PlaybackInfoAsync(item.Id, capabilities, DeviceProfileKind.MediaPlayer, mediaSourceId, cancellationToken: cancellationToken, bypassCache: true).ConfigureAwait(false);
         var source = info.MediaSources.FirstOrDefault(candidate => candidate.Id == mediaSourceId) ?? info.MediaSources.FirstOrDefault()
             ?? throw new PlaybackResolveException(PlaybackResolveErrorKind.NoMediaSource);
         if (source.TranscodingUrl is { } relative)

@@ -228,7 +228,8 @@ public struct PlaybackResolver: Sendable {
         let info = try await client.playbackInfo(
             itemID: item.id,
             mediaSourceID: mediaSourceID,
-            capabilities: capabilities
+            capabilities: capabilities,
+            bypassCache: true
         )
         let source = info.mediaSources.first { $0.id == mediaSourceID } ?? info.mediaSources.first
         guard let source else { throw PlaybackResolveError.noMediaSource }

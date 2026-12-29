@@ -62,8 +62,12 @@ import com.vela.data.util.buildServerUrl
 import com.vela.data.util.getServerUrl
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -97,6 +101,9 @@ class MediaRepository(private val context: Context) {
         private const val LONG_METADATA_CONNECT_TIMEOUT_MS = 15_000
         /** STRM / 云挂载盘在 PlaybackInfo 期间可能同步触发服务端 ffprobe 或元数据刷新，常规 10s socket 超时极易断连。 */
         private const val PLAYBACK_INFO_TIMEOUT_MS = 60_000
+        /** 短时复用刚完成的 PlaybackInfo（如详情页静默探测后紧接着点播），避免对 Jellyfin STRM 连续重复触发 ffprobe。 */
+        private const val PLAYBACK_INFO_CACHE_TTL_MS = 30_000L
+        private const val PLAYBACK_INFO_CACHE_MAX_SIZE = 32
         /** Jellyfin 条目 ID 的形态（无连字符 GUID）；Emby 的条目 ID 是纯数字，媒体源 ID 是 `mediasource_N`。 */
         private val JELLYFIN_ITEM_ID = Regex("[0-9a-fA-F]{32}")
     }
@@ -151,6 +158,26 @@ class MediaRepository(private val context: Context) {
         val isTranscodeResume: Boolean = false,
         val serverType: ServerType? = null
     )
+
+    private data class PlaybackInfoCacheKey(
+        val baseUrl: String,
+        val userId: String,
+        val itemId: String,
+        val mediaSourceId: String?,
+        val maxStreamingBitrate: Int?,
+        val audioStreamIndex: Int?,
+        val subtitleStreamIndex: Int?,
+        val audioTranscodeMode: AudioTranscodeMode,
+        val maxVideoWidth: Int?
+    )
+
+    private data class PlaybackInfoCacheEntry(
+        val response: PlaybackInfoResponse,
+        val cachedAtMs: Long
+    )
+
+    private val playbackInfoCache = ConcurrentHashMap<PlaybackInfoCacheKey, PlaybackInfoCacheEntry>()
+    private val inFlightPlaybackInfo = ConcurrentHashMap<PlaybackInfoCacheKey, CompletableDeferred<Result<PlaybackInfoResponse>>>()
 
     @Volatile
     private var cachedSession: ApiSession? = null
@@ -2332,6 +2359,56 @@ class MediaRepository(private val context: Context) {
 
     // Player-related methods
 
+    private fun findCachedPlaybackInfo(
+        key: PlaybackInfoCacheKey,
+        nowMs: Long = System.currentTimeMillis()
+    ): PlaybackInfoResponse? {
+        playbackInfoCache[key]?.let { entry ->
+            if (nowMs - entry.cachedAtMs <= PLAYBACK_INFO_CACHE_TTL_MS) {
+                return entry.response
+            }
+            playbackInfoCache.remove(key, entry)
+        }
+        // 详情页静默探测未指定 mediaSourceId 时，若紧接着按版本原画直放 STRM，可直接复用已探测结果。
+        if (
+            key.mediaSourceId != null &&
+            key.maxStreamingBitrate == null &&
+            key.maxVideoWidth == null &&
+            key.audioStreamIndex == null &&
+            key.subtitleStreamIndex == null &&
+            key.audioTranscodeMode == AudioTranscodeMode.AUTO
+        ) {
+            val baseKey = key.copy(mediaSourceId = null)
+            playbackInfoCache[baseKey]?.let { entry ->
+                if (nowMs - entry.cachedAtMs <= PLAYBACK_INFO_CACHE_TTL_MS) {
+                    val sources = entry.response.mediaSources.orEmpty()
+                    val matched = sources.firstOrNull { it.id == key.mediaSourceId }
+                    if (matched != null && matched.strmOriginalPlaybackUrl() != null) {
+                        return entry.response
+                    }
+                } else {
+                    playbackInfoCache.remove(baseKey, entry)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun storeCachedPlaybackInfo(
+        key: PlaybackInfoCacheKey,
+        response: PlaybackInfoResponse,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (playbackInfoCache.size >= PLAYBACK_INFO_CACHE_MAX_SIZE) {
+            playbackInfoCache.entries.removeIf { nowMs - it.value.cachedAtMs > PLAYBACK_INFO_CACHE_TTL_MS }
+            if (playbackInfoCache.size >= PLAYBACK_INFO_CACHE_MAX_SIZE) {
+                val oldest = playbackInfoCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+                if (oldest != null) playbackInfoCache.remove(oldest)
+            }
+        }
+        playbackInfoCache[key] = PlaybackInfoCacheEntry(response = response, cachedAtMs = nowMs)
+    }
+
     /**
      * Get playback information for a media item
      */
@@ -2351,72 +2428,149 @@ class MediaRepository(private val context: Context) {
             val serverUrl = session.baseUrl
             val normalizedAudioStreamIndex = audioStreamIndex?.takeIf { it >= 0 }
             val normalizedSubtitleStreamIndex = normalizeSubtitleStreamIndex(subtitleStreamIndex)
-            // 最大码率只是服务端决策的上限，不能因此无条件关闭直播放能力。
-            // 否则所有配置过码率上限的媒体都会变成 HLS，内嵌字幕轨和容器 PTS 随之丢失。
-            val enableDirectPlay = true
-            val enableDirectStream = true
-            val enableTranscoding = true
-            val deviceProfile = PlaybackDeviceProfileFactory.create(
-                maxStreamingBitrate = maxStreamingBitrate?.toLong(),
-                audioTranscodeMode = audioTranscodeMode,
-                maxVideoWidth = maxVideoWidth,
-                capabilities = DeviceDecodeCapabilityProbe.probe(context)
-            )
-            // POST 携带 DeviceProfile，是字幕交付方式与直播放能力的唯一事实源；GET 仅用于旧服务端回退。
-            val playbackInfoRequest = PlaybackInfoRequest(
+            val cacheKey = PlaybackInfoCacheKey(
+                baseUrl = serverUrl,
                 userId = userId,
+                itemId = itemId,
                 mediaSourceId = mediaSourceId,
-                maxStreamingBitrate = maxStreamingBitrate?.toLong(),
+                maxStreamingBitrate = maxStreamingBitrate,
                 audioStreamIndex = normalizedAudioStreamIndex,
                 subtitleStreamIndex = normalizedSubtitleStreamIndex,
-                enableDirectPlay = enableDirectPlay,
-                enableDirectStream = enableDirectStream,
-                enableTranscoding = enableTranscoding,
-                deviceProfile = deviceProfile
+                audioTranscodeMode = audioTranscodeMode,
+                maxVideoWidth = maxVideoWidth
             )
-
-            // PlaybackInfo 在 STRM/挂载盘下慢响应属于服务端探测耗时，不计入多线路故障切换。
-            val postResponse = NetworkModule.withoutLineFailover {
-                api.getPlaybackInfoPost(
-                    itemId = itemId,
-                    request = playbackInfoRequest
-                )
+            findCachedPlaybackInfo(cacheKey)?.let { cached ->
+                return Result.success(cached)
             }
 
-            if (postResponse.isSuccessful && postResponse.body() != null) {
-                val responseBody = PlaybackUrlBuilder.playbackInfoUrls(
-                    serverUrl = serverUrl,
-                    playbackInfo = postResponse.body()!!
-                )
-                return Result.success(responseBody)
+            // 合并并发中的同参数请求（如详情页后台探测未返回时用户立即点击播放）。
+            val existingDeferred = inFlightPlaybackInfo[cacheKey]
+            if (existingDeferred != null) {
+                try {
+                    return existingDeferred.await()
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                    // 前序发起方（如退出详情页）被取消时，当前协程继续独立发起请求。
+                }
+            }
+            if (
+                mediaSourceId != null &&
+                maxStreamingBitrate == null &&
+                maxVideoWidth == null &&
+                normalizedAudioStreamIndex == null &&
+                normalizedSubtitleStreamIndex == null &&
+                audioTranscodeMode == AudioTranscodeMode.AUTO
+            ) {
+                val baseDeferred = inFlightPlaybackInfo[cacheKey.copy(mediaSourceId = null)]
+                if (baseDeferred != null) {
+                    try {
+                        val probed = baseDeferred.await().getOrNull()
+                        val matched = probed?.mediaSources.orEmpty().firstOrNull { it.id == mediaSourceId }
+                        if (probed != null && matched != null && matched.strmOriginalPlaybackUrl() != null) {
+                            return Result.success(probed)
+                        }
+                    } catch (e: CancellationException) {
+                        if (!currentCoroutineContext().isActive) throw e
+                    }
+                }
+            }
+            val deferred = CompletableDeferred<Result<PlaybackInfoResponse>>()
+            val raced = inFlightPlaybackInfo.putIfAbsent(cacheKey, deferred)
+            if (raced != null) {
+                try {
+                    return raced.await()
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                }
             }
 
-            val getResponse = NetworkModule.withoutLineFailover {
-                api.getPlaybackInfoGet(
-                    itemId = itemId,
+            val result = try {
+                // 最大码率只是服务端决策的上限，不能因此无条件关闭直播放能力。
+                // 否则所有配置过码率上限的媒体都会变成 HLS，内嵌字幕轨和容器 PTS 随之丢失。
+                val enableDirectPlay = true
+                val enableDirectStream = true
+                val enableTranscoding = true
+                val deviceProfile = PlaybackDeviceProfileFactory.create(
+                    maxStreamingBitrate = maxStreamingBitrate?.toLong(),
+                    audioTranscodeMode = audioTranscodeMode,
+                    maxVideoWidth = maxVideoWidth,
+                    capabilities = DeviceDecodeCapabilityProbe.probe(context)
+                )
+                // POST 携带 DeviceProfile，是字幕交付方式与直播放能力的唯一事实源；GET 仅用于旧服务端回退。
+                val playbackInfoRequest = PlaybackInfoRequest(
                     userId = userId,
-                    maxStreamingBitrate = maxStreamingBitrate,
+                    mediaSourceId = mediaSourceId,
+                    maxStreamingBitrate = maxStreamingBitrate?.toLong(),
                     audioStreamIndex = normalizedAudioStreamIndex,
                     subtitleStreamIndex = normalizedSubtitleStreamIndex,
                     enableDirectPlay = enableDirectPlay,
                     enableDirectStream = enableDirectStream,
-                    enableTranscoding = enableTranscoding
+                    enableTranscoding = enableTranscoding,
+                    deviceProfile = deviceProfile
                 )
-            }
 
-            if (getResponse.isSuccessful && getResponse.body() != null) {
-                val responseBody = PlaybackUrlBuilder.playbackInfoUrls(
-                    serverUrl = serverUrl,
-                    playbackInfo = getResponse.body()!!
-                )
-                Result.success(responseBody)
-            } else {
-                Result.failure(
-                    Exception(
-                        "Failed to fetch playback info: POST ${postResponse.code()} / GET ${getResponse.code()}"
+                // PlaybackInfo 在 STRM/挂载盘下慢响应属于服务端探测耗时，不计入多线路故障切换。
+                val postResponse = NetworkModule.withoutLineFailover {
+                    api.getPlaybackInfoPost(
+                        itemId = itemId,
+                        request = playbackInfoRequest
                     )
-                )
+                }
+
+                val fetched = if (postResponse.isSuccessful && postResponse.body() != null) {
+                    val responseBody = PlaybackUrlBuilder.playbackInfoUrls(
+                        serverUrl = serverUrl,
+                        playbackInfo = postResponse.body()!!
+                    )
+                    storeCachedPlaybackInfo(cacheKey, responseBody)
+                    Result.success(responseBody)
+                } else {
+                    val getResponse = NetworkModule.withoutLineFailover {
+                        api.getPlaybackInfoGet(
+                            itemId = itemId,
+                            userId = userId,
+                            maxStreamingBitrate = maxStreamingBitrate,
+                            audioStreamIndex = normalizedAudioStreamIndex,
+                            subtitleStreamIndex = normalizedSubtitleStreamIndex,
+                            enableDirectPlay = enableDirectPlay,
+                            enableDirectStream = enableDirectStream,
+                            enableTranscoding = enableTranscoding
+                        )
+                    }
+
+                    if (getResponse.isSuccessful && getResponse.body() != null) {
+                        val responseBody = PlaybackUrlBuilder.playbackInfoUrls(
+                            serverUrl = serverUrl,
+                            playbackInfo = getResponse.body()!!
+                        )
+                        storeCachedPlaybackInfo(cacheKey, responseBody)
+                        Result.success(responseBody)
+                    } else {
+                        Result.failure(
+                            Exception(
+                                "Failed to fetch playback info: POST ${postResponse.code()} / GET ${getResponse.code()}"
+                            )
+                        )
+                    }
+                }
+                deferred.complete(fetched)
+                fetched
+            } catch (e: CancellationException) {
+                deferred.cancel(e)
+                throw e
+            } catch (e: Exception) {
+                val failure = Result.failure<PlaybackInfoResponse>(e)
+                deferred.complete(failure)
+                failure
+            } finally {
+                inFlightPlaybackInfo.remove(cacheKey, deferred)
+                if (!deferred.isCompleted) {
+                    deferred.cancel()
+                }
             }
+            result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }

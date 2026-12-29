@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Vela.Core;
@@ -139,9 +140,10 @@ public sealed partial class MediaServerClient(
 
     /// <summary>向服务器请求播放信息；服务器按 <paramref name="profile"/> 对应内核的能力决定直放、转封装或转码。</summary>
     /// <param name="subtitleStreamIndex">null 时发送 -1（不选字幕）。</param>
+    /// <param name="bypassCache">为 true 时绕过短时缓存（如拖动预览流需要独立的转码 PlaySessionId）。</param>
     public Task<PlaybackInfoResponse> PlaybackInfoAsync(
         string itemId, PlaybackCapabilities capabilities, DeviceProfileKind profile, string? mediaSourceId = null, long startTicks = 0,
-        int? audioStreamIndex = null, int? subtitleStreamIndex = null, CancellationToken cancellationToken = default)
+        int? audioStreamIndex = null, int? subtitleStreamIndex = null, CancellationToken cancellationToken = default, bool bypassCache = false)
     {
         var body = new PlaybackInfoBody
         {
@@ -161,7 +163,28 @@ public sealed partial class MediaServerClient(
             Timeout = timeout,
             ReportsTransportFailure = false
         };
-        return _http.DecodeAsync<PlaybackInfoResponse>(request, BaseUrl, Headers, cancellationToken);
+        if (bypassCache)
+        {
+            return _http.DecodeAsync<PlaybackInfoResponse>(request, BaseUrl, Headers, cancellationToken);
+        }
+
+        var exactKey = PlaybackInfoCache.CreateExactKey(
+            BaseUrl, UserId, itemId, mediaSourceId, startTicks, audioStreamIndex, subtitleStreamIndex, capabilities, profile);
+        var itemKey = new PlaybackInfoCache.ItemKey(BaseUrl.AbsoluteUri, UserId, itemId);
+        var allowStrmReuse = capabilities.MaxStreamingBitrate >= 160_000_000
+            && capabilities.MaxVideoWidth is null
+            && capabilities.MaxVideoHeight is null
+            && capabilities.AudioTranscodeMode == AudioTranscodeMode.Auto
+            && audioStreamIndex is null
+            && subtitleStreamIndex is null;
+
+        return PlaybackInfoCache.ResolveAsync(
+            exactKey,
+            itemKey,
+            mediaSourceId,
+            allowStrmReuse,
+            () => _http.DecodeAsync<PlaybackInfoResponse>(request, BaseUrl, Headers, CancellationToken.None),
+            cancellationToken);
     }
 
     /// <summary>直放地址。播放内核不一定能为每个请求注入鉴权头，因此 token 走查询参数；返回值不得写入日志。</summary>
@@ -359,5 +382,203 @@ public sealed partial class MediaServerClient(
             query.Add(Q("EnableImageEnhancers", "false"));
         }
         return HttpApiClient.MakeUrl(BaseUrl, $"/Items/{itemId}/Images/{path}", query);
+    }
+}
+
+/// <summary>
+/// 短时复用刚完成的 PlaybackInfo（如详情页静默探测后紧接着点播）并合并同条目并发请求，
+/// 避免对 Jellyfin STRM 连续重复触发服务端 ffprobe 与元数据刷新。
+/// </summary>
+internal static class PlaybackInfoCache
+{
+    private const long TtlMs = 30_000L;
+    private const int MaxEntries = 32;
+
+    internal readonly record struct ExactKey(
+        string BaseUrl,
+        string UserId,
+        string ItemId,
+        string? MediaSourceId,
+        long StartTicks,
+        int? AudioStreamIndex,
+        int? SubtitleStreamIndex,
+        bool SupportsAV1,
+        bool SupportsHEVC,
+        bool SupportsDolbyVision,
+        bool SupportsHDR10,
+        int MaxAudioChannels,
+        bool SupportsEAC3,
+        int MaxStreamingBitrate,
+        int? MaxVideoWidth,
+        int? MaxVideoHeight,
+        AudioTranscodeMode AudioTranscodeMode,
+        CpuDecodeTier CpuTier,
+        string VideoCodecsKey,
+        DeviceProfileKind Profile);
+
+    internal readonly record struct ItemKey(string BaseUrl, string UserId, string ItemId);
+
+    private sealed record CacheEntry(PlaybackInfoResponse Response, long CachedAtMs);
+
+    private static readonly ConcurrentDictionary<ExactKey, CacheEntry> ExactCache = new();
+    private static readonly ConcurrentDictionary<ItemKey, CacheEntry> StrmCache = new();
+    private static readonly ConcurrentDictionary<ExactKey, Task<PlaybackInfoResponse>> InFlightExact = new();
+    private static readonly ConcurrentDictionary<ItemKey, Task<PlaybackInfoResponse>> InFlightItem = new();
+
+    internal static ExactKey CreateExactKey(
+        Uri baseUrl,
+        string userId,
+        string itemId,
+        string? mediaSourceId,
+        long startTicks,
+        int? audioStreamIndex,
+        int? subtitleStreamIndex,
+        PlaybackCapabilities capabilities,
+        DeviceProfileKind profile)
+    {
+        var codecsKey = capabilities.VideoCodecs is { Count: > 0 } codecs
+            ? string.Join('|', codecs.Select(c => $"{c.Codec}:{(c.HardwareAccelerated ? 1 : 0)}:{c.MaxWidth}:{(c.Supports10Bit ? 1 : 0)}"))
+            : "";
+        return new ExactKey(
+            baseUrl.AbsoluteUri,
+            userId,
+            itemId,
+            mediaSourceId,
+            startTicks,
+            audioStreamIndex,
+            subtitleStreamIndex,
+            capabilities.SupportsAV1,
+            capabilities.SupportsHEVC,
+            capabilities.SupportsDolbyVision,
+            capabilities.SupportsHDR10,
+            capabilities.MaxAudioChannels,
+            capabilities.SupportsEAC3,
+            capabilities.MaxStreamingBitrate,
+            capabilities.MaxVideoWidth,
+            capabilities.MaxVideoHeight,
+            capabilities.AudioTranscodeMode,
+            capabilities.CpuTier,
+            codecsKey,
+            profile);
+    }
+
+    private static bool IsDirectHttpStrm(MediaSourceInfo source)
+    {
+        if (!string.Equals(source.Protocol, "Http", StringComparison.OrdinalIgnoreCase)) return false;
+        var path = source.Path?.Trim();
+        return path is not null
+            && (path.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool MatchesStrmReuse(PlaybackInfoResponse response, string? mediaSourceId)
+    {
+        if (response.MediaSources.Count == 0) return false;
+        if (mediaSourceId is not null)
+        {
+            var matched = response.MediaSources.FirstOrDefault(s => string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase));
+            return matched is not null && IsDirectHttpStrm(matched);
+        }
+        return response.MediaSources.All(IsDirectHttpStrm);
+    }
+
+    private static void PruneIfNeeded<TKey>(ConcurrentDictionary<TKey, CacheEntry> cache, long nowMs) where TKey : notnull
+    {
+        if (cache.Count < MaxEntries) return;
+        foreach (var pair in cache)
+        {
+            if (nowMs - pair.Value.CachedAtMs > TtlMs) cache.TryRemove(pair.Key, out _);
+        }
+        if (cache.Count < MaxEntries) return;
+        var oldest = cache.OrderBy(pair => pair.Value.CachedAtMs).FirstOrDefault();
+        if (oldest.Value is not null) cache.TryRemove(oldest.Key, out _);
+    }
+
+    internal static async Task<PlaybackInfoResponse> ResolveAsync(
+        ExactKey exactKey,
+        ItemKey itemKey,
+        string? mediaSourceId,
+        bool allowStrmReuse,
+        Func<Task<PlaybackInfoResponse>> fetch,
+        CancellationToken cancellationToken)
+    {
+        var nowMs = Environment.TickCount64;
+        if (ExactCache.TryGetValue(exactKey, out var exactEntry))
+        {
+            if (nowMs - exactEntry.CachedAtMs <= TtlMs) return exactEntry.Response;
+            ExactCache.TryRemove(exactKey, out _);
+        }
+        if (allowStrmReuse && StrmCache.TryGetValue(itemKey, out var strmEntry))
+        {
+            if (nowMs - strmEntry.CachedAtMs <= TtlMs)
+            {
+                if (MatchesStrmReuse(strmEntry.Response, mediaSourceId)) return strmEntry.Response;
+            }
+            else
+            {
+                StrmCache.TryRemove(itemKey, out _);
+            }
+        }
+        if (InFlightExact.TryGetValue(exactKey, out var existingTask))
+        {
+            return await existingTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        if (allowStrmReuse && InFlightItem.TryGetValue(itemKey, out var itemTask))
+        {
+            try
+            {
+                var probed = await itemTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (MatchesStrmReuse(probed, mediaSourceId)) return probed;
+            }
+            catch when (!cancellationToken.IsCancellationRequested)
+            {
+                // 前序后台探测失败时继续按当前请求参数发起独立请求。
+            }
+        }
+
+        var tcs = new TaskCompletionSource<PlaybackInfoResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sharedTask = InFlightExact.GetOrAdd(exactKey, tcs.Task);
+        if (!ReferenceEquals(sharedTask, tcs.Task))
+        {
+            return await sharedTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var registeredItemTask = InFlightItem.TryAdd(itemKey, tcs.Task);
+        _ = RunFetchAsync(exactKey, itemKey, registeredItemTask, fetch, tcs);
+        return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task RunFetchAsync(
+        ExactKey exactKey,
+        ItemKey itemKey,
+        bool registeredItemTask,
+        Func<Task<PlaybackInfoResponse>> fetch,
+        TaskCompletionSource<PlaybackInfoResponse> tcs)
+    {
+        try
+        {
+            var response = await fetch().ConfigureAwait(false);
+            var storedAt = Environment.TickCount64;
+            PruneIfNeeded(ExactCache, storedAt);
+            ExactCache[exactKey] = new CacheEntry(response, storedAt);
+            if (response.MediaSources.Count > 0 && response.MediaSources.All(IsDirectHttpStrm))
+            {
+                PruneIfNeeded(StrmCache, storedAt);
+                StrmCache[itemKey] = new CacheEntry(response, storedAt);
+            }
+            tcs.TrySetResult(response);
+        }
+        catch (Exception ex)
+        {
+            tcs.TrySetException(ex);
+        }
+        finally
+        {
+            InFlightExact.TryRemove(new KeyValuePair<ExactKey, Task<PlaybackInfoResponse>>(exactKey, tcs.Task));
+            if (registeredItemTask)
+            {
+                InFlightItem.TryRemove(new KeyValuePair<ItemKey, Task<PlaybackInfoResponse>>(itemKey, tcs.Task));
+            }
+        }
     }
 }

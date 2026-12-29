@@ -183,8 +183,37 @@ public struct MediaServerClient: Sendable {
         audioStreamIndex: Int? = nil,
         subtitleStreamIndex: Int? = nil,
         capabilities: PlaybackCapabilities,
-        profile: DeviceProfile.Kind = .avFoundation
+        profile: DeviceProfile.Kind = .avFoundation,
+        bypassCache: Bool = false
     ) async throws -> PlaybackInfoResponse {
+        let profileKey: Int = switch profile {
+        case .avFoundation: 0
+        case .ksPlayer: 1
+        }
+        let exactKey = PlaybackInfoCache.ExactKey(
+            baseURL: baseURL.absoluteString,
+            userID: userID,
+            itemID: itemID,
+            mediaSourceID: mediaSourceID,
+            startTicks: startTicks,
+            audioStreamIndex: audioStreamIndex,
+            subtitleStreamIndex: subtitleStreamIndex,
+            capabilities: capabilities,
+            profileKey: profileKey
+        )
+        let itemKey = PlaybackInfoCache.ItemKey(
+            baseURL: baseURL.absoluteString,
+            userID: userID,
+            itemID: itemID
+        )
+        let allowStrmReuse = !bypassCache
+            && capabilities.maxStreamingBitrate >= 160_000_000
+            && capabilities.maxVideoWidth == nil
+            && capabilities.maxVideoHeight == nil
+            && capabilities.audioTranscodeMode == .auto
+            && audioStreamIndex == nil
+            && subtitleStreamIndex == nil
+
         let body = PlaybackInfoBody(
             userID: userID,
             maxStreamingBitrate: capabilities.maxStreamingBitrate,
@@ -204,12 +233,34 @@ public struct MediaServerClient: Sendable {
         request.timeout = max(HTTPClient.defaultRequestTimeout, 60)
         request.reportsTransportFailure = false
         request.retriesOnConnectionLost = true
-        return try await http.decode(
-            PlaybackInfoResponse.self,
-            request,
-            baseURL: baseURL,
-            headers: headers
-        )
+
+        let capturedHTTP = http
+        let capturedBaseURL = baseURL
+        let capturedHeaders = headers
+        let capturedRequest = request
+
+        if bypassCache {
+            return try await capturedHTTP.decode(
+                PlaybackInfoResponse.self,
+                capturedRequest,
+                baseURL: capturedBaseURL,
+                headers: capturedHeaders
+            )
+        }
+
+        return try await PlaybackInfoCache.shared.resolve(
+            exactKey: exactKey,
+            itemKey: itemKey,
+            mediaSourceID: mediaSourceID,
+            allowStrmReuse: allowStrmReuse
+        ) {
+            try await capturedHTTP.decode(
+                PlaybackInfoResponse.self,
+                capturedRequest,
+                baseURL: capturedBaseURL,
+                headers: capturedHeaders
+            )
+        }
     }
 
     /// 直放地址。AVPlayer 无法为每个分片请求注入鉴权头，因此 token 走查询参数。
@@ -544,5 +595,138 @@ public enum MediaServerProbe {
         } catch APIError.unauthorized {
             throw APIError.invalidCredentials
         }
+    }
+}
+
+/// 短时复用刚完成的 PlaybackInfo（如详情页静默探测后紧接着点播）并合并同条目并发请求，
+/// 避免对 Jellyfin STRM 连续重复触发服务端 ffprobe 与元数据刷新。
+private actor PlaybackInfoCache {
+    static let shared = PlaybackInfoCache()
+
+    private static let ttlSeconds: TimeInterval = 30
+    private static let maxEntries = 32
+
+    struct ExactKey: Hashable, Sendable {
+        let baseURL: String
+        let userID: String
+        let itemID: String
+        let mediaSourceID: String?
+        let startTicks: Int64
+        let audioStreamIndex: Int?
+        let subtitleStreamIndex: Int?
+        let capabilities: PlaybackCapabilities
+        let profileKey: Int
+    }
+
+    struct ItemKey: Hashable, Sendable {
+        let baseURL: String
+        let userID: String
+        let itemID: String
+    }
+
+    private struct CacheEntry {
+        let response: PlaybackInfoResponse
+        let cachedAt: TimeInterval
+    }
+
+    private var exactCache: [ExactKey: CacheEntry] = [:]
+    private var strmCache: [ItemKey: CacheEntry] = [:]
+    private var inFlightExact: [ExactKey: Task<PlaybackInfoResponse, Error>] = [:]
+    private var inFlightItem: [ItemKey: Task<PlaybackInfoResponse, Error>] = [:]
+
+    private static func now() -> TimeInterval {
+        ProcessInfo.processInfo.systemUptime
+    }
+
+    private static func isDirectHttpStrm(_ source: MediaSourceInfo) -> Bool {
+        guard source.protocol?.caseInsensitiveCompare("Http") == .orderedSame,
+              let path = source.path?.trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return false }
+        let lower = path.lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+    }
+
+    private static func matchesStrmReuse(_ response: PlaybackInfoResponse, mediaSourceID: String?) -> Bool {
+        guard !response.mediaSources.isEmpty else { return false }
+        if let mediaSourceID {
+            guard let matched = response.mediaSources.first(where: { $0.id == mediaSourceID }) else { return false }
+            return isDirectHttpStrm(matched)
+        }
+        return response.mediaSources.allSatisfy(isDirectHttpStrm)
+    }
+
+    private func pruneIfNeeded(now: TimeInterval) {
+        if exactCache.count >= Self.maxEntries {
+            exactCache = exactCache.filter { now - $0.value.cachedAt <= Self.ttlSeconds }
+            if exactCache.count >= Self.maxEntries,
+               let oldest = exactCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+                exactCache.removeValue(forKey: oldest)
+            }
+        }
+        if strmCache.count >= Self.maxEntries {
+            strmCache = strmCache.filter { now - $0.value.cachedAt <= Self.ttlSeconds }
+            if strmCache.count >= Self.maxEntries,
+               let oldest = strmCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+                strmCache.removeValue(forKey: oldest)
+            }
+        }
+    }
+
+    func resolve(
+        exactKey: ExactKey,
+        itemKey: ItemKey,
+        mediaSourceID: String?,
+        allowStrmReuse: Bool,
+        fetch: @escaping @Sendable () async throws -> PlaybackInfoResponse
+    ) async throws -> PlaybackInfoResponse {
+        let timestamp = Self.now()
+        if let entry = exactCache[exactKey] {
+            if timestamp - entry.cachedAt <= Self.ttlSeconds {
+                return entry.response
+            }
+            exactCache.removeValue(forKey: exactKey)
+        }
+        if allowStrmReuse, let entry = strmCache[itemKey] {
+            if timestamp - entry.cachedAt <= Self.ttlSeconds {
+                if Self.matchesStrmReuse(entry.response, mediaSourceID: mediaSourceID) {
+                    return entry.response
+                }
+            } else {
+                strmCache.removeValue(forKey: itemKey)
+            }
+        }
+        if let existing = inFlightExact[exactKey] {
+            return try await existing.value
+        }
+        if allowStrmReuse, let itemTask = inFlightItem[itemKey] {
+            if let probed = try? await itemTask.value,
+               Self.matchesStrmReuse(probed, mediaSourceID: mediaSourceID) {
+                return probed
+            }
+        }
+
+        let task = Task<PlaybackInfoResponse, Error> {
+            try await fetch()
+        }
+        inFlightExact[exactKey] = task
+        let registeredItemTask = inFlightItem[itemKey] == nil
+        if registeredItemTask {
+            inFlightItem[itemKey] = task
+        }
+        defer {
+            inFlightExact.removeValue(forKey: exactKey)
+            if registeredItemTask {
+                inFlightItem.removeValue(forKey: itemKey)
+            }
+        }
+
+        let response = try await task.value
+        let storedAt = Self.now()
+        pruneIfNeeded(now: storedAt)
+        exactCache[exactKey] = CacheEntry(response: response, cachedAt: storedAt)
+        if !response.mediaSources.isEmpty, response.mediaSources.allSatisfy(Self.isDirectHttpStrm) {
+            strmCache[itemKey] = CacheEntry(response: response, cachedAt: storedAt)
+        }
+        return response
     }
 }
