@@ -52,6 +52,7 @@ import com.vela.data.peach.PeachCredential
 import com.vela.data.peach.PeachIds
 import com.vela.data.peach.PeachImageUrls
 import com.vela.data.peach.PeachMediaServerApi
+import com.vela.data.network.sameServerUrl
 import com.vela.data.network.trimTrailingSlash
 import com.vela.data.preferences.NetworkPreferences
 import com.vela.data.preferences.NetworkTimeoutConfig
@@ -65,16 +66,22 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -188,8 +195,6 @@ class MediaRepository(private val context: Context) {
     @Volatile
     private var cachedSessionConfig: SessionConfig? = null
 
-    private val imageAuthCacheTtlMs = 5_000L
-
     /** 剧集按季、集序号排列，用来确定上一集和下一集。 */
     private val episodeOrder = compareBy<BaseItemDto>(
         { it.parentIndexNumber ?: Int.MAX_VALUE },
@@ -201,8 +206,10 @@ class MediaRepository(private val context: Context) {
     @Volatile
     private var cachedImageAuthState: ImageAuthState? = null
 
-    @Volatile
-    private var cachedImageAuthAt: Long = 0L
+    private val _imageServerKey = MutableStateFlow<String?>(null)
+    val imageServerKey: StateFlow<String?> = _imageServerKey.asStateFlow()
+
+    private val sessionObserverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val homeSnapshotStore = HomeSnapshotStore(context.filesDir)
     private val theIntroDbClient = TheIntroDbClient(
@@ -215,11 +222,56 @@ class MediaRepository(private val context: Context) {
     private val imageAuthStateFlow: Flow<ImageAuthState> = dataStore.data
         .map { preferences ->
             ImageAuthState(
-                serverUrl = preferences[SERVER_URL_KEY],
+                serverUrl = preferences[SERVER_URL_KEY]?.takeIf { it.isNotBlank() },
                 serverType = serverTypeOf(preferences[SERVER_TYPE_KEY])
             )
         }
         .distinctUntilChanged()
+
+    init {
+        sessionObserverScope.launch {
+            imageAuthStateFlow.collect { state ->
+                updateCachedImageAuthState(state.serverUrl, state.serverType)
+            }
+        }
+    }
+
+    private fun ImageAuthState.toServerKey(): String? {
+        val normalizedUrl = serverUrl?.trim()?.takeIf { it.isNotBlank() }?.let(::trimTrailingSlash)
+            ?: return null
+        return "$normalizedUrl|${serverType?.name.orEmpty()}"
+    }
+
+    private fun updateCachedImageAuthState(
+        serverUrl: String?,
+        serverType: ServerType?
+    ): ImageAuthState {
+        val normalizedUrl = serverUrl?.trim()?.takeIf { it.isNotBlank() }
+        val state = ImageAuthState(
+            serverUrl = normalizedUrl,
+            serverType = if (normalizedUrl != null) serverType else null
+        )
+        cachedImageAuthState = state
+        _imageServerKey.value = state.toServerKey()
+        return state
+    }
+
+    /** 切换服务器、切换线路或退出登录后立即同步会话缓存，避免图片 URL 短暂命中旧服务器地址。 */
+    internal fun syncSessionState(
+        serverUrl: String?,
+        serverType: ServerType?
+    ) {
+        synchronized(this) {
+            cachedSession = null
+            cachedSessionKey = null
+            cachedSessionConfig = null
+        }
+        updateCachedImageAuthState(serverUrl, serverType)
+    }
+
+    suspend fun resolveImageServerKey(): String {
+        return getImageAuthState().toServerKey().orEmpty()
+    }
 
     /** 创建固定账户的阅读/音乐会话，调用方负责在退出账户时结束播放。 */
     suspend fun openLibrarySession(): LibraryMediaSession {
@@ -297,12 +349,14 @@ class MediaRepository(private val context: Context) {
 
     private suspend fun getSessionConfig(): SessionConfig? {
         val preferences = dataStore.data.first()
-        val serverUrl = preferences[SERVER_URL_KEY] ?: return null
-        val userId = preferences[USER_ID_KEY] ?: return null
+        val serverUrl = preferences[SERVER_URL_KEY]?.takeIf { it.isNotBlank() }
         val serverTypeRaw = preferences[SERVER_TYPE_KEY]
         val serverType = serverTypeRaw?.let {
             runCatching { ServerType.valueOf(it) }.getOrNull()
         }
+        updateCachedImageAuthState(serverUrl, serverType)
+        if (serverUrl == null) return null
+        val userId = preferences[USER_ID_KEY]?.takeIf { it.isNotBlank() } ?: return null
         val activeServerId = preferences[ACTIVE_SERVER_ID_KEY]?.takeIf { it.isNotBlank() }
         val accessToken = activeServerId?.let { secureSessionStore.getToken(it) }
             ?: secureSessionStore.getToken(AuthSessionIds.buildServerId(serverUrl, userId))
@@ -1562,26 +1616,16 @@ class MediaRepository(private val context: Context) {
     }
 
     private suspend fun getImageAuthState(): ImageAuthState {
-        val now = System.currentTimeMillis()
-        cachedImageAuthState?.let { cached ->
-            if (now - cachedImageAuthAt < imageAuthCacheTtlMs) {
-                return cached
-            }
-        }
-
-        val config = getSessionConfig()
-        val state = ImageAuthState(
-            serverUrl = config?.serverUrl,
-            serverType = config?.serverType
+        val preferences = dataStore.data.first()
+        return updateCachedImageAuthState(
+            serverUrl = preferences[SERVER_URL_KEY]?.takeIf { it.isNotBlank() },
+            serverType = serverTypeOf(preferences[SERVER_TYPE_KEY])
         )
-        cachedImageAuthState = state
-        cachedImageAuthAt = now
-        return state
     }
 
     /**
      * 零协程同步构建图片 URL 快路径：直接读取内存会话快照，避免每张海报卡片在滚动时额外启动 IO 协程与二次重组。
-     * 仅在冷启动尚未预热会话时返回 null，由调用方回退到挂起版 [getImageUrlString]。
+     * 仅在冷启动尚未预热会话或切换服务器瞬态不一致时返回 null，由调用方回退到挂起版 [getImageUrlString]。
      */
     fun getImageUrlStringFast(
         itemId: String,
@@ -1593,12 +1637,26 @@ class MediaRepository(private val context: Context) {
         imageTag: String? = null
     ): String? {
         if (itemId.isBlank()) return null
-        val authState = cachedImageAuthState
-            ?: cachedSessionConfig?.let { ImageAuthState(it.serverUrl, it.serverType) }
-            ?: AuthRepositoryProvider.getInstance(context).getActiveSessionSnapshot().let { snap ->
-                val url = snap.serverUrl?.takeIf { it.isNotBlank() } ?: return null
-                ImageAuthState(serverUrl = url, serverType = serverTypeOf(snap.serverType))
+        val snapshot = AuthRepositoryProvider.getInstance(context).getActiveSessionSnapshot()
+        val snapshotUrl = snapshot.serverUrl?.takeIf { it.isNotBlank() }
+        val snapshotType = serverTypeOf(snapshot.serverType)
+        val cached = cachedImageAuthState
+        val authState = when {
+            cached != null && !cached.serverUrl.isNullOrBlank() -> {
+                if (
+                    snapshotUrl != null &&
+                    (
+                        !sameServerUrl(cached.serverUrl, snapshotUrl) ||
+                            (snapshotType != null && cached.serverType != null && cached.serverType != snapshotType)
+                        )
+                ) {
+                    return null
+                }
+                cached
             }
+            snapshotUrl != null -> ImageAuthState(serverUrl = snapshotUrl, serverType = snapshotType)
+            else -> cachedSessionConfig?.let { ImageAuthState(it.serverUrl, it.serverType) } ?: return null
+        }
         return buildImageUrlString(
             authState = authState,
             itemId = itemId,

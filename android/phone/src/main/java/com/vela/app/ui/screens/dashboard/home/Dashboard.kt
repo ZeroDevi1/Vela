@@ -315,6 +315,17 @@ object ImagePreloader {
     private val preferredImageTypeCache = ConcurrentHashMap<String, String>()
     private val lastRenderedImageUrlCache = ConcurrentHashMap<String, String>()
     private val prefetchSemaphore = Semaphore(8)
+    @Volatile
+    private var activeSessionScope: String? = null
+
+    fun syncSessionScope(scopeKey: String?) {
+        val normalized = scopeKey?.trim()?.takeIf { it.isNotBlank() } ?: return
+        val previous = activeSessionScope
+        if (previous != null && previous != normalized) {
+            clearAll()
+        }
+        activeSessionScope = normalized
+    }
 
     fun clearAll() {
         preloadedUrls.clear()
@@ -333,6 +344,7 @@ object ImagePreloader {
     private const val libraryLandscapeQuality = LibraryImageRequest.LANDSCAPE_QUALITY
 
     private fun imageCacheKey(
+        serverScope: String = "",
         itemId: String,
         imageType: String,
         width: Int,
@@ -340,9 +352,10 @@ object ImagePreloader {
         quality: Int,
         hasImageEnhancers: Boolean = true,
         imageTag: String? = null
-    ): String = "$itemId|$imageType|$width|$height|$quality|enhancers=$hasImageEnhancers|tag=${imageTag.orEmpty()}"
+    ): String = "$serverScope|$itemId|$imageType|$width|$height|$quality|enhancers=$hasImageEnhancers|tag=${imageTag.orEmpty()}"
 
     fun getCachedImageUrl(
+        serverScope: String = "",
         itemId: String,
         imageType: String,
         width: Int,
@@ -353,6 +366,7 @@ object ImagePreloader {
     ): String? {
         return imageUrlCache[
             imageCacheKey(
+                serverScope = serverScope,
                 itemId = itemId,
                 imageType = imageType,
                 width = width,
@@ -365,6 +379,7 @@ object ImagePreloader {
     }
 
     fun putCachedImageUrl(
+        serverScope: String = "",
         itemId: String,
         imageType: String,
         width: Int,
@@ -376,6 +391,7 @@ object ImagePreloader {
     ) {
         imageUrlCache[
             imageCacheKey(
+                serverScope = serverScope,
                 itemId = itemId,
                 imageType = imageType,
                 width = width,
@@ -388,6 +404,7 @@ object ImagePreloader {
     }
 
     fun getLastRenderedImageUrl(
+        serverScope: String = "",
         itemId: String,
         imageType: String,
         width: Int,
@@ -398,6 +415,7 @@ object ImagePreloader {
     ): String? {
         return lastRenderedImageUrlCache[
             imageCacheKey(
+                serverScope = serverScope,
                 itemId = itemId,
                 imageType = imageType,
                 width = width,
@@ -410,6 +428,7 @@ object ImagePreloader {
     }
 
     fun putLastRenderedImageUrl(
+        serverScope: String = "",
         itemId: String,
         imageType: String,
         width: Int,
@@ -421,6 +440,7 @@ object ImagePreloader {
     ) {
         lastRenderedImageUrlCache[
             imageCacheKey(
+                serverScope = serverScope,
                 itemId = itemId,
                 imageType = imageType,
                 width = width,
@@ -433,16 +453,18 @@ object ImagePreloader {
     }
 
     private fun imageTypePreferenceKey(
+        serverScope: String = "",
         itemId: String?,
         seriesId: String?,
         itemType: String?,
         imageType: String,
         fallbackImageType: String?
     ): String {
-        return "${itemId.orEmpty()}|${seriesId.orEmpty()}|${itemType.orEmpty()}|$imageType|${fallbackImageType.orEmpty()}"
+        return "$serverScope|${itemId.orEmpty()}|${seriesId.orEmpty()}|${itemType.orEmpty()}|$imageType|${fallbackImageType.orEmpty()}"
     }
 
     fun getPreferredImageType(
+        serverScope: String = "",
         itemId: String?,
         seriesId: String?,
         itemType: String?,
@@ -451,6 +473,7 @@ object ImagePreloader {
     ): String? {
         return preferredImageTypeCache[
             imageTypePreferenceKey(
+                serverScope = serverScope,
                 itemId = itemId,
                 seriesId = seriesId,
                 itemType = itemType,
@@ -461,6 +484,7 @@ object ImagePreloader {
     }
 
     fun setPreferredImageType(
+        serverScope: String = "",
         itemId: String?,
         seriesId: String?,
         itemType: String?,
@@ -470,6 +494,7 @@ object ImagePreloader {
     ) {
         preferredImageTypeCache[
             imageTypePreferenceKey(
+                serverScope = serverScope,
                 itemId = itemId,
                 seriesId = seriesId,
                 itemType = itemType,
@@ -485,6 +510,8 @@ object ImagePreloader {
         context: android.content.Context,
         maxItems: Int = 8
     ) = coroutineScope {
+        val serverScope = mediaRepository.resolveImageServerKey()
+        if (serverScope.isBlank()) return@coroutineScope
         val imageLoader = context.imageLoader
         items
             .asSequence()
@@ -494,7 +521,7 @@ object ImagePreloader {
             .map { itemId ->
                 async(Dispatchers.IO) {
                     prefetchSemaphore.withPermit {
-                        val key = "preload_$itemId"
+                        val key = "${serverScope}|preload_$itemId"
                         if (!preloadedUrls.add(key)) return@withPermit
 
                         try {
@@ -505,9 +532,14 @@ object ImagePreloader {
                                 height = posterHeight,
                                 quality = posterQuality
                             )
+                            if (mediaRepository.imageServerKey.value != serverScope) {
+                                preloadedUrls.remove(key)
+                                return@withPermit
+                            }
                             if (!imageUrl.isNullOrBlank()) {
                                 imageUrlCache[
                                     imageCacheKey(
+                                        serverScope = serverScope,
                                         itemId = itemId,
                                         imageType = "Primary",
                                         width = posterWidth,
@@ -565,6 +597,8 @@ object ImagePreloader {
         maxItems: Int = 24,
         priorityCount: Int = 8
     ) = coroutineScope {
+        val serverScope = mediaRepository.resolveImageServerKey()
+        if (serverScope.isBlank()) return@coroutineScope
         val imageLoader = context.imageLoader
         val orderedItems = items
             .asSequence()
@@ -580,6 +614,7 @@ object ImagePreloader {
         // Prioritize first visible cards in order for faster perceived load.
         for (item in prioritized) {
             preloadContinueWatchingItem(
+                serverScope = serverScope,
                 item = item,
                 mediaRepository = mediaRepository,
                 imageLoader = imageLoader,
@@ -592,6 +627,7 @@ object ImagePreloader {
                 async(Dispatchers.IO) {
                     prefetchSemaphore.withPermit {
                         preloadContinueWatchingItem(
+                            serverScope = serverScope,
                             item = item,
                             mediaRepository = mediaRepository,
                             imageLoader = imageLoader,
@@ -610,6 +646,8 @@ object ImagePreloader {
         context: android.content.Context,
         maxItems: Int = 32
     ) = coroutineScope {
+        val serverScope = mediaRepository.resolveImageServerKey()
+        if (serverScope.isBlank()) return@coroutineScope
         val imageLoader = context.imageLoader
         libraries
             .asSequence()
@@ -619,7 +657,7 @@ object ImagePreloader {
             .map { (itemId, item) ->
                 async(Dispatchers.IO) {
                     prefetchSemaphore.withPermit {
-                        val preloadKey = "my_media_landscape_preload_$itemId"
+                        val preloadKey = "${serverScope}|my_media_landscape_preload_$itemId"
                         if (!preloadedUrls.add(preloadKey)) return@withPermit
                         try {
                             val imageTypes = listOf("Thumb", "Backdrop", "Primary")
@@ -628,6 +666,7 @@ object ImagePreloader {
 
                             for (type in imageTypes) {
                                 val cached = getCachedImageUrl(
+                                    serverScope = serverScope,
                                     itemId = itemId,
                                     imageType = type,
                                     width = libraryLandscapeWidth,
@@ -647,8 +686,13 @@ object ImagePreloader {
                                     height = libraryLandscapeHeight,
                                     quality = libraryLandscapeQuality
                                 )
+                                if (mediaRepository.imageServerKey.value != serverScope) {
+                                    preloadedUrls.remove(preloadKey)
+                                    return@withPermit
+                                }
                                 if (!Url.isNullOrBlank()) {
                                     putCachedImageUrl(
+                                        serverScope = serverScope,
                                         itemId = itemId,
                                         imageType = type,
                                         width = libraryLandscapeWidth,
@@ -664,6 +708,7 @@ object ImagePreloader {
 
                             if (!selectedType.isNullOrBlank() && !selectedUrl.isNullOrBlank()) {
                                 setPreferredImageType(
+                                    serverScope = serverScope,
                                     itemId = item.id,
                                     seriesId = item.seriesId,
                                     itemType = item.type,
@@ -695,6 +740,7 @@ object ImagePreloader {
     }
 
     private suspend fun preloadContinueWatchingItem(
+        serverScope: String,
         item: BaseItemDto,
         mediaRepository: MediaRepository,
         imageLoader: coil3.ImageLoader,
@@ -703,7 +749,7 @@ object ImagePreloader {
         val itemId = item.id ?: return
         val itemType = item.type
         val requestIds = listOfNotNull(itemId, item.seriesId).distinct()
-        val preloadKey = "cw_preload_${itemId}_${item.seriesId.orEmpty()}"
+        val preloadKey = "${serverScope}|cw_preload_${itemId}_${item.seriesId.orEmpty()}"
         if (!preloadedUrls.add(preloadKey)) return
 
         try {
@@ -721,6 +767,7 @@ object ImagePreloader {
                 }
                 for (requestId in requestIdsForType) {
                     val cached = getCachedImageUrl(
+                        serverScope = serverScope,
                         itemId = requestId,
                         imageType = type,
                         width = continueWatchingWidth,
@@ -740,8 +787,13 @@ object ImagePreloader {
                         height = continueWatchingHeight,
                         quality = continueWatchingQuality
                     )
+                    if (mediaRepository.imageServerKey.value != serverScope) {
+                        preloadedUrls.remove(preloadKey)
+                        return
+                    }
                     if (!Url.isNullOrBlank()) {
                         putCachedImageUrl(
+                            serverScope = serverScope,
                             itemId = requestId,
                             imageType = type,
                             width = continueWatchingWidth,
@@ -759,6 +811,7 @@ object ImagePreloader {
 
             if (!selectedType.isNullOrBlank() && !selectedUrl.isNullOrBlank()) {
                 setPreferredImageType(
+                    serverScope = serverScope,
                     itemId = item.id,
                     seriesId = item.seriesId,
                     itemType = itemType,
@@ -785,6 +838,9 @@ object ImagePreloader {
     }
 
 }
+
+private val LocalImageRefreshVersion = compositionLocalOf { 0 }
+
 @Composable
 fun ImageLoader(
     itemId: String?,
@@ -806,6 +862,10 @@ fun ImageLoader(
     hasImageEnhancers: Boolean = true,
     imageTag: String? = null
 ) {
+    val activeServerScope by mediaRepository.imageServerKey.collectAsState()
+    val serverScope = activeServerScope.orEmpty()
+    val imageRefreshVersion = LocalImageRefreshVersion.current
+
     val imageTypes = remember(imageType, fallbackImageType, extraFallbackImageTypes) {
         buildList {
             add(imageType)
@@ -821,16 +881,21 @@ fun ImageLoader(
                 }
         }
     }
-    val preferredImageType = remember(itemId, seriesId, itemType, imageType, fallbackImageType) {
-        ImagePreloader.getPreferredImageType(
-            itemId = itemId,
-            seriesId = seriesId,
-            itemType = itemType,
-            imageType = imageType,
-            fallbackImageType = fallbackImageType
-        )
+    val preferredImageType = remember(serverScope, imageRefreshVersion, itemId, seriesId, itemType, imageType, fallbackImageType) {
+        if (serverScope.isBlank()) {
+            null
+        } else {
+            ImagePreloader.getPreferredImageType(
+                serverScope = serverScope,
+                itemId = itemId,
+                seriesId = seriesId,
+                itemType = itemType,
+                imageType = imageType,
+                fallbackImageType = fallbackImageType
+            )
+        }
     }
-    var imageTypeIndex by remember(itemId, seriesId, itemType, imageType, fallbackImageType) {
+    var imageTypeIndex by remember(serverScope, imageRefreshVersion, itemId, seriesId, itemType, imageType, fallbackImageType) {
         val preferredIndex = imageTypes.indexOfFirst { it.equals(preferredImageType, ignoreCase = true) }
         mutableStateOf(if (preferredIndex >= 0) preferredIndex else 0)
     }
@@ -863,6 +928,8 @@ fun ImageLoader(
         ) ?: imageTag
     }
     val initialFastUrl = remember(
+        serverScope,
+        imageRefreshVersion,
         actualItemId,
         currentImageType,
         width,
@@ -871,10 +938,11 @@ fun ImageLoader(
         hasImageEnhancers,
         selectedImageTag
     ) {
-        if (actualItemId.isNullOrBlank()) {
+        if (actualItemId.isNullOrBlank() || serverScope.isBlank()) {
             null
         } else {
             ImagePreloader.getLastRenderedImageUrl(
+                serverScope = serverScope,
                 itemId = actualItemId,
                 imageType = currentImageType,
                 width = width,
@@ -883,6 +951,7 @@ fun ImageLoader(
                 hasImageEnhancers = hasImageEnhancers,
                 imageTag = selectedImageTag
             ) ?: ImagePreloader.getCachedImageUrl(
+                serverScope = serverScope,
                 itemId = actualItemId,
                 imageType = currentImageType,
                 width = width,
@@ -900,6 +969,7 @@ fun ImageLoader(
                 imageTag = selectedImageTag
             )?.also { fastUrl ->
                 ImagePreloader.putCachedImageUrl(
+                    serverScope = serverScope,
                     itemId = actualItemId,
                     imageType = currentImageType,
                     width = width,
@@ -912,17 +982,17 @@ fun ImageLoader(
             }
         }
     }
-    var imageUrl by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(initialFastUrl) }
-    var hasError by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(false) }
-    var isImageLoaded by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
+    var imageUrl by remember(serverScope, imageRefreshVersion, actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(initialFastUrl) }
+    var hasError by remember(serverScope, imageRefreshVersion, actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) { mutableStateOf(false) }
+    var isImageLoaded by remember(serverScope, imageRefreshVersion, actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
         mutableStateOf(!initialFastUrl.isNullOrBlank())
     }
-    var hasRenderedSuccess by remember(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
+    var hasRenderedSuccess by remember(serverScope, imageRefreshVersion, actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
         mutableStateOf(!initialFastUrl.isNullOrBlank())
     }
     val context = LocalContext.current
 
-    LaunchedEffect(actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
+    LaunchedEffect(serverScope, imageRefreshVersion, actualItemId, currentImageType, hasImageEnhancers, selectedImageTag) {
         if (actualItemId != null) {
             hasError = false
             if (!imageUrl.isNullOrBlank()) {
@@ -931,18 +1001,27 @@ fun ImageLoader(
             }
             isImageLoaded = false
             try {
-                val cachedUrl = ImagePreloader.getCachedImageUrl(
-                    itemId = actualItemId,
-                    imageType = currentImageType,
-                    width = width,
-                    height = height,
-                    quality = quality,
-                    hasImageEnhancers = hasImageEnhancers,
-                    imageTag = selectedImageTag
-                )
+                val resolvedServerScope = serverScope.ifBlank {
+                    withContext(Dispatchers.IO) { mediaRepository.resolveImageServerKey() }
+                }
+                val cachedUrl = if (resolvedServerScope.isNotBlank()) {
+                    ImagePreloader.getCachedImageUrl(
+                        serverScope = resolvedServerScope,
+                        itemId = actualItemId,
+                        imageType = currentImageType,
+                        width = width,
+                        height = height,
+                        quality = quality,
+                        hasImageEnhancers = hasImageEnhancers,
+                        imageTag = selectedImageTag
+                    )
+                } else {
+                    null
+                }
                 if (!cachedUrl.isNullOrBlank()) {
                     imageUrl = cachedUrl
                     ImagePreloader.setPreferredImageType(
+                        serverScope = resolvedServerScope,
                         itemId = itemId,
                         seriesId = seriesId,
                         itemType = itemType,
@@ -963,26 +1042,31 @@ fun ImageLoader(
                         imageTag = selectedImageTag
                     )
                 }
+                val latestScope = mediaRepository.imageServerKey.value.orEmpty().ifBlank { resolvedServerScope }
                 if (!Url.isNullOrBlank()) {
                     imageUrl = Url
-                    ImagePreloader.putCachedImageUrl(
-                        itemId = actualItemId,
-                        imageType = currentImageType,
-                        width = width,
-                        height = height,
-                        quality = quality,
-                        hasImageEnhancers = hasImageEnhancers,
-                        imageTag = selectedImageTag,
-                        imageUrl = Url
-                    )
-                    ImagePreloader.setPreferredImageType(
-                        itemId = itemId,
-                        seriesId = seriesId,
-                        itemType = itemType,
-                        imageType = imageType,
-                        fallbackImageType = fallbackImageType,
-                        preferredImageType = currentImageType
-                    )
+                    if (latestScope.isNotBlank()) {
+                        ImagePreloader.putCachedImageUrl(
+                            serverScope = latestScope,
+                            itemId = actualItemId,
+                            imageType = currentImageType,
+                            width = width,
+                            height = height,
+                            quality = quality,
+                            hasImageEnhancers = hasImageEnhancers,
+                            imageTag = selectedImageTag,
+                            imageUrl = Url
+                        )
+                        ImagePreloader.setPreferredImageType(
+                            serverScope = latestScope,
+                            itemId = itemId,
+                            seriesId = seriesId,
+                            itemType = itemType,
+                            imageType = imageType,
+                            fallbackImageType = fallbackImageType,
+                            preferredImageType = currentImageType
+                        )
+                    }
                 } else if (hasMoreFallbacks) {
                     imageTypeIndex += 1
                 } else {
@@ -1038,8 +1122,10 @@ fun ImageLoader(
                             hasRenderedSuccess = true
                             val renderedItemId = actualItemId
                             val renderedUrl = imageUrl
-                            if (!renderedItemId.isNullOrBlank() && !renderedUrl.isNullOrBlank()) {
+                            val renderedScope = serverScope.ifBlank { mediaRepository.imageServerKey.value.orEmpty() }
+                            if (renderedScope.isNotBlank() && !renderedItemId.isNullOrBlank() && !renderedUrl.isNullOrBlank()) {
                                 ImagePreloader.putLastRenderedImageUrl(
+                                    serverScope = renderedScope,
                                     itemId = renderedItemId,
                                     imageType = currentImageType,
                                     width = width,
@@ -1368,8 +1454,10 @@ fun Dashboard(
         noCarouselProfileImageUrl = profileUrl
     }
     val queryManager = remember(dashboardSessionKey) {
+        ImagePreloader.syncSessionScope(dashboardSessionKey)
         DashboardHomeQueryStore.get(dashboardSessionKey)
     }
+    var imageRefreshVersion by remember(dashboardSessionKey) { mutableIntStateOf(0) }
     var previousSessionKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(dashboardSessionKey, isNetworkAvailable) {
@@ -1440,7 +1528,10 @@ fun Dashboard(
 
     val lazyColumnState = dashboardScrollState ?: rememberLazyListState()
 
-    CompositionLocalProvider(LocalQueryManager provides queryManager) {
+    CompositionLocalProvider(
+        LocalQueryManager provides queryManager,
+        LocalImageRefreshVersion provides imageRefreshVersion
+    ) {
 
         val featuredQuery = useQuery(
             key = "featured_$selectedCategory",
@@ -1896,6 +1987,8 @@ fun Dashboard(
                 isRefreshing = isManualRefreshing,
                 onRefresh = {
                     isManualRefreshing = true
+                    ImagePreloader.clearAll()
+                    imageRefreshVersion += 1
                     if (featureCarouselEnabled) {
                         queryManager.invalidateQuery("featured_$selectedCategory")
                     }

@@ -197,19 +197,21 @@ fun MyMedia(
         }
     }
 
-    LaunchedEffect(sessionSnapshot.activeServerId, disablePosterEnhancers) {
+    val activeImageServerKey by mediaRepository.imageServerKey.collectAsStateWithLifecycle()
+
+    LaunchedEffect(sessionSnapshot.activeServerId, sessionSnapshot.serverUrl, disablePosterEnhancers) {
         libraryImageUrls.clear()
         loadLibraries()
     }
 
-    LaunchedEffect(libraryViews, disablePosterEnhancers) {
+    LaunchedEffect(sessionSnapshot.activeServerId, sessionSnapshot.serverUrl, activeImageServerKey, libraryViews, disablePosterEnhancers) {
         val idsToLoad = libraryViews
             .mapNotNull { it.id }
             .filterNot { libraryImageUrls.containsKey(it) }
 
         if (idsToLoad.isEmpty()) return@LaunchedEffect
 
-        // 先走零协程同步快路径瞬间解析全部封面 URL，仅在冷启动未命中时回退异步 IO。
+        // 先走零协程同步快路径瞬间解析全部封面 URL，仅在冷启动未命中或切服瞬态时回退异步 IO。
         val unresolved = ArrayList<String>()
         for (itemId in idsToLoad) {
             val fastUrl = mediaRepository.getImageUrlStringFast(

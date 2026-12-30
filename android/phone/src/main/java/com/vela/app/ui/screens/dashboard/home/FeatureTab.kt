@@ -142,6 +142,7 @@ internal object CachedData {
         featuredItems = emptyList()
         lastLoadTime = 0
         _isCurrentlyLoading = false
+        ImagePreloader.clearAll()
         DetailPageCache.clear()
     }
 

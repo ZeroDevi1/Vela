@@ -16,8 +16,10 @@ import com.vela.data.datastore.DataStoreProvider
 import com.vela.data.model.AuthHeaderDto
 import com.vela.data.network.ServerTrust.applyServerTrust
 import com.vela.data.network.ServerType
+import com.vela.data.network.sameServerUrl
 import com.vela.data.peach.PeachCredential
 import com.vela.data.preferences.NetworkPreferences
+import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.security.AuthSessionIds
 import com.vela.data.security.LEGACY_ACCESS_TOKEN_KEY
 import com.vela.data.security.SecureSessionStore
@@ -32,6 +34,7 @@ import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okio.Path.Companion.toOkioPath
 import java.io.File
 import java.util.UUID
@@ -117,6 +120,9 @@ object ImageLoaderConfig {
     }
 
     private data class CachedImageAuth(
+        val activeServerId: String?,
+        val serverUrl: String?,
+        val serverTypeRaw: String?,
         val headers: Map<String, String>,
         val peachHost: String?
     )
@@ -125,26 +131,31 @@ object ImageLoaderConfig {
         val appContext = context.applicationContext
         val dataStore = DataStoreProvider.getDataStore(appContext)
         val secureSessionStore = SecureSessionStore(appContext)
+        val authRepository = AuthRepositoryProvider.getInstance(appContext)
         val authHeaderLock = Any()
         val cachedAuth = AtomicReference<CachedImageAuth?>(null)
 
         fun computeAuth(preferences: androidx.datastore.preferences.core.Preferences?): CachedImageAuth {
-            val serverUrl = preferences?.get(SERVER_URL_KEY)
-            val userId = preferences?.get(USER_ID_KEY)
-            val accessToken = preferences?.get(ACTIVE_SERVER_ID_KEY)
-                ?.takeIf { it.isNotBlank() }
+            val serverUrl = preferences?.get(SERVER_URL_KEY)?.takeIf { it.isNotBlank() }
+            val userId = preferences?.get(USER_ID_KEY)?.takeIf { it.isNotBlank() }
+            val activeServerId = preferences?.get(ACTIVE_SERVER_ID_KEY)?.takeIf { it.isNotBlank() }
+            val accessToken = activeServerId
                 ?.let { secureSessionStore.getToken(it) }
                 ?: if (!serverUrl.isNullOrBlank() && !userId.isNullOrBlank()) {
                     secureSessionStore.getToken(AuthSessionIds.buildServerId(serverUrl, userId))
                 } else {
                     null
                 } ?: preferences?.get(LEGACY_ACCESS_TOKEN_KEY)
-            val serverType = preferences?.get(SERVER_TYPE_KEY)?.let {
+            val serverTypeRaw = preferences?.get(SERVER_TYPE_KEY)?.takeIf { it.isNotBlank() }
+            val serverType = serverTypeRaw?.let {
                 runCatching { ServerType.valueOf(it) }.getOrNull()
             }
             return if (serverType == ServerType.PEACH) {
                 // Peach 的封面、预览与实体图都要鉴权：带口令头或会话 Cookie，只发给 Peach 自己的主机。
                 CachedImageAuth(
+                    activeServerId = activeServerId,
+                    serverUrl = serverUrl,
+                    serverTypeRaw = serverTypeRaw,
                     headers = (PeachCredential.decode(accessToken) ?: PeachCredential.Open).headers(),
                     peachHost = serverUrl?.toHttpUrlOrNull()?.host
                 )
@@ -156,25 +167,52 @@ object ImageLoaderConfig {
                     accessToken = accessToken
                 ).asHeaderValue()
                 CachedImageAuth(
+                    activeServerId = activeServerId,
+                    serverUrl = serverUrl,
+                    serverTypeRaw = serverTypeRaw,
                     headers = mapOf("Authorization" to header, "X-Emby-Authorization" to header),
                     peachHost = null
                 )
             }
         }
 
-        // 后台持续订阅会话变更并刷新内存快照：图片请求热路径零锁竞争、零 runBlocking、零重复 AES 解密。
+        fun matchesActiveSnapshot(auth: CachedImageAuth): Boolean {
+            val snapshot = authRepository.getActiveSessionSnapshot()
+            val expectedServerId = snapshot.activeServerId?.takeIf { it.isNotBlank() }
+            val expectedServerUrl = snapshot.serverUrl?.takeIf { it.isNotBlank() }
+            val expectedServerType = snapshot.serverType?.takeIf { it.isNotBlank() }
+            if (expectedServerId == null && expectedServerUrl == null) {
+                return true
+            }
+            if (expectedServerId != null && auth.activeServerId != expectedServerId) {
+                return false
+            }
+            if (expectedServerUrl != null && !sameServerUrl(auth.serverUrl.orEmpty(), expectedServerUrl)) {
+                return false
+            }
+            if (expectedServerType != null && !auth.serverTypeRaw.equals(expectedServerType, ignoreCase = true)) {
+                return false
+            }
+            return true
+        }
+
+        // 后台持续订阅会话变更并刷新内存快照：单次异常隔离在 collect 内部，避免订阅循环永久退出。
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching {
-                dataStore.data.collect { prefs ->
+            dataStore.data.collect { prefs ->
+                runCatching {
                     cachedAuth.set(computeAuth(prefs))
                 }
             }
         }
 
-        fun resolveAuth(): CachedImageAuth {
-            cachedAuth.get()?.let { return it }
+        fun resolveAuth(forceRefresh: Boolean = false): CachedImageAuth {
+            if (!forceRefresh) {
+                cachedAuth.get()?.takeIf(::matchesActiveSnapshot)?.let { return it }
+            }
             synchronized(authHeaderLock) {
-                cachedAuth.get()?.let { return it }
+                if (!forceRefresh) {
+                    cachedAuth.get()?.takeIf(::matchesActiveSnapshot)?.let { return it }
+                }
                 val preferences = runBlocking {
                     runCatching { dataStore.data.first() }.getOrNull()
                 }
@@ -182,23 +220,37 @@ object ImageLoaderConfig {
             }
         }
 
-        val authInterceptor = Interceptor { chain ->
-            val originalRequest = chain.request()
+        fun applyAuthHeaders(originalRequest: Request, auth: CachedImageAuth): Request {
             val requestBuilder = originalRequest.newBuilder()
-            val auth = resolveAuth()
             val peachHost = auth.peachHost
             if (peachHost == null || originalRequest.url.host.equals(peachHost, ignoreCase = true)) {
-                auth.headers.forEach { (name, value) -> requestBuilder.addHeader(name, value) }
+                auth.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
             }
-            val newRequest = requestBuilder.build()
+            return requestBuilder.build()
+        }
 
-            var response = chain.proceed(newRequest)
+        val authInterceptor = Interceptor { chain ->
+            val originalRequest = chain.request()
+            var currentAuth = resolveAuth()
+            var currentRequest = applyAuthHeaders(originalRequest, currentAuth)
+            var response = chain.proceed(currentRequest)
+
+            // 切服瞬间若鉴权头仍短暂落于旧会话并收到 401/403，强刷一次最新凭据后重试。
+            if (!response.isSuccessful && (response.code == 401 || response.code == 403)) {
+                val refreshedAuth = resolveAuth(forceRefresh = true)
+                if (refreshedAuth != currentAuth) {
+                    response.close()
+                    currentAuth = refreshedAuth
+                    currentRequest = applyAuthHeaders(originalRequest, currentAuth)
+                    response = chain.proceed(currentRequest)
+                }
+            }
+
             var retryCount = 0
-
             while (!response.isSuccessful && response.code >= 500 && retryCount < 2) {
                 response.close()
                 retryCount++
-                response = chain.proceed(newRequest)
+                response = chain.proceed(currentRequest)
             }
 
             response

@@ -394,8 +394,7 @@ class AuthRepository(private val context: Context) {
         preferences[USERNAME_KEY]
     }
 
-    fun observeActiveSession(): Flow<ActiveSessionSnapshot> = dataStore.data.map { preferences ->
-        legacyStorageMigrated()
+    private fun buildActiveSessionSnapshot(preferences: Preferences): ActiveSessionSnapshot {
         val storedServers = savedServers(preferences[SAVED_SERVERS_KEY])
         val activeServer = activeServer(preferences)
         val currentSavedServers = if (activeServer != null && storedServers.none { it.id == activeServer.id }) {
@@ -414,7 +413,7 @@ class AuthRepository(private val context: Context) {
             }
             ?: activeServer
 
-        ActiveSessionSnapshot(
+        return ActiveSessionSnapshot(
             serverName = preferences[SERVER_NAME_KEY]
                 ?.takeIf { it.isNotBlank() }
                 ?: resolvedActiveServer?.serverName,
@@ -430,6 +429,20 @@ class AuthRepository(private val context: Context) {
             savedServers = currentSavedServers,
             activeServerId = selectedServerId
         )
+    }
+
+    private fun syncActiveSessionCaches(preferences: Preferences) {
+        val snapshot = buildActiveSessionSnapshot(preferences)
+        cachedSnapshot = snapshot
+        MediaRepositoryProvider.syncSessionStateIfInitialized(
+            serverUrl = snapshot.serverUrl,
+            serverType = serverTypeOf(snapshot.serverType)
+        )
+    }
+
+    fun observeActiveSession(): Flow<ActiveSessionSnapshot> = dataStore.data.map { preferences ->
+        legacyStorageMigrated()
+        buildActiveSessionSnapshot(preferences)
     }.onEach { snapshot ->
         cachedSnapshot = snapshot
     }
@@ -509,7 +522,7 @@ class AuthRepository(private val context: Context) {
 
             val switchedServer = targetServer.copy(lastUsedAt = System.currentTimeMillis())
 
-            dataStore.edit { prefs ->
+            val updatedPrefs = dataStore.edit { prefs ->
                 val latestServers = savedServers(prefs[SAVED_SERVERS_KEY])
                 val updatedServers = upsertSavedServer(latestServers, switchedServer)
                 prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
@@ -523,6 +536,7 @@ class AuthRepository(private val context: Context) {
                 prefs[IS_AUTHENTICATED_KEY] = accessToken.isNotBlank() &&
                     switchedServer.userId.isNotBlank()
             }
+            syncActiveSessionCaches(updatedPrefs)
 
             val routedServer = if (
                 switchedServer.autoRouteEnabled &&
@@ -564,7 +578,7 @@ class AuthRepository(private val context: Context) {
                 .filterNot { it.id == removeServer.id }
                 .sortedByDescending { it.lastUsedAt }
 
-            dataStore.edit { prefs ->
+            val updatedPrefs = dataStore.edit { prefs ->
                 prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
                 if (removingActive) {
                     clearActiveSessionKeys(prefs)
@@ -574,6 +588,9 @@ class AuthRepository(private val context: Context) {
             }
             secureSessionStore.removeToken(removeServer.id)
             seerrRepository.disconnect(removeServer.id)
+            if (removingActive) {
+                syncActiveSessionCaches(updatedPrefs)
+            }
 
             Result.success(Unit)
         } catch (e: Exception) {
@@ -1044,7 +1061,7 @@ class AuthRepository(private val context: Context) {
 
                 secureSessionStore.putToken(savedServer.id, authResult.accessToken)
                 try {
-                    dataStore.edit { prefs ->
+                    val updatedPrefs = dataStore.edit { prefs ->
                         val existingServers = savedServers(prefs[SAVED_SERVERS_KEY])
                         val updatedServers = upsertSavedServer(existingServers, savedServer)
                         prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
@@ -1057,6 +1074,7 @@ class AuthRepository(private val context: Context) {
                         prefs[USERNAME_KEY] = username
                         prefs[IS_AUTHENTICATED_KEY] = true
                     }
+                    syncActiveSessionCaches(updatedPrefs)
                 } catch (error: Exception) {
                     secureSessionStore.removeToken(savedServer.id)
                     throw error
@@ -1140,7 +1158,7 @@ class AuthRepository(private val context: Context) {
         val serverName = serverName(peachEndpoint.serverInfo, ServerType.PEACH)
         secureSessionStore.putToken(savedServer.id, credential.encode())
         try {
-            dataStore.edit { prefs ->
+            val updatedPrefs = dataStore.edit { prefs ->
                 val updatedServers = upsertSavedServer(savedServers(prefs[SAVED_SERVERS_KEY]), savedServer)
                 prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
                 prefs[ACTIVE_SERVER_ID_KEY] = savedServer.id
@@ -1152,6 +1170,7 @@ class AuthRepository(private val context: Context) {
                 prefs[USERNAME_KEY] = displayName
                 prefs[IS_AUTHENTICATED_KEY] = true
             }
+            syncActiveSessionCaches(updatedPrefs)
         } catch (error: Exception) {
             secureSessionStore.removeToken(savedServer.id)
             return Result.failure(error)
@@ -1248,7 +1267,7 @@ class AuthRepository(private val context: Context) {
 
                 secureSessionStore.putToken(savedServer.id, authResult.accessToken)
                 try {
-                    dataStore.edit { prefs ->
+                    val updatedPrefs = dataStore.edit { prefs ->
                         val existingServers = savedServers(prefs[SAVED_SERVERS_KEY])
                         val updatedServers = upsertSavedServer(existingServers, savedServer)
                         prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
@@ -1261,6 +1280,7 @@ class AuthRepository(private val context: Context) {
                         prefs[USERNAME_KEY] = persistedUsername
                         prefs[IS_AUTHENTICATED_KEY] = true
                     }
+                    syncActiveSessionCaches(updatedPrefs)
                 } catch (error: Exception) {
                     secureSessionStore.removeToken(savedServer.id)
                     throw error
@@ -1277,7 +1297,7 @@ class AuthRepository(private val context: Context) {
     suspend fun logout() {
         legacyStorageMigrated()
         var loggedOutServerId: String? = null
-        dataStore.edit { preferences ->
+        val updatedPrefs = dataStore.edit { preferences ->
             val activeServerId = currentServerId(preferences)
             if (activeServerId != null) {
                 loggedOutServerId = activeServerId
@@ -1289,6 +1309,7 @@ class AuthRepository(private val context: Context) {
             clearActiveSessionKeys(preferences)
         }
         seerrRepository.disconnect(loggedOutServerId)
+        syncActiveSessionCaches(updatedPrefs)
     }
 
     private fun clearActiveSessionKeys(preferences: MutablePreferences) {
@@ -1377,7 +1398,7 @@ class AuthRepository(private val context: Context) {
         savedServer: SavedServer,
         activate: Boolean
     ) {
-        dataStore.edit { prefs ->
+        val updatedPrefs = dataStore.edit { prefs ->
             val updatedServers = upsertSavedServer(
                 existing = savedServers(prefs[SAVED_SERVERS_KEY]),
                 incoming = savedServer
@@ -1394,6 +1415,9 @@ class AuthRepository(private val context: Context) {
                 prefs[IS_AUTHENTICATED_KEY] = secureSessionStore.hasToken(savedServer.id) &&
                     savedServer.userId.isNotBlank()
             }
+        }
+        if (activate) {
+            syncActiveSessionCaches(updatedPrefs)
         }
     }
 
