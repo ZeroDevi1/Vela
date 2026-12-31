@@ -4,6 +4,16 @@
 
 写法对齐已发布的 `Vela v1.0.0`：一句简介、若干要点、结尾提示选架构。不要写 commit / PR changelog。
 
+## 1.4.22
+
+本次更新针对挂载盘 302 直链场景全面优化 Android 手机与 TV 端的起播速度、缓存命中率与跨组件直链复用表现。
+
+- **统一直放请求头与 302 缓存键规范化**：为所有直放流统一默认 `User-Agent`，并在 MPV 中改用独立 `user-agent` 属性避免重复请求头；`PlayerCacheManager` 302 缓存拦截器剔除 `DeviceId`、`PlaySessionId` 与 `api_key` 等易变参数并按 UA 隔离，确保下一集预取、MPV 探测、后台预读与主播放直接复用同一条 CDN 直链。
+- **修复 MPV 下一集预取与磁盘缓存键失配**：手机与 TV 端的 `streamCacheKey` 剔除 `api_key` / `apikey`，`prefetchNextEpisode` 同步匹配 MPV 鉴权模式，命中已落盘预取数据时跳过额外的网络 `Range` 长度探测实现零延迟接管；同步将 MPV 缓存块提升至 1 MiB 降低高码率 4K 边界切换开销。
+- **挂载盘识别加固与 `PlaybackInfo` 直放复用**：云盘挂载路径纳入 MPV 远程流识别，服务端隐藏路径（非管理员场景）不再误走 `/Items/{Id}/Download` 而稳定走 `/Videos/{Id}/stream` 命中 302 插件；详情页预探测的直放结果在 45 秒内可直接复用于原画起播，ISO 代理跨站跳转自动剥离服务器鉴权头。
+
+请根据设备架构选择对应 APK。
+
 ## 1.4.21
 
 本次更新修复 Android 手机与 TV 端在来回切换服务器或线路后，首页及媒体库视频封面偶发空白加载失败的问题。
