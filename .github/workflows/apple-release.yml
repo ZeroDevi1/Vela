@@ -78,6 +78,15 @@ jobs:
           bash scripts/fetch-ksplayer.sh
           python3 scripts/test-detail-stills.py
 
+      - name: Pin known-good iDroid commit
+        run: |
+          # 锁定 2026-12-29 实测通过的 tiann/iDroid 提交，避免上游 HEAD 变动导致无头 launchd 异常退出。
+          mkdir -p /tmp/idroid-work/iDroid
+          git -C /tmp/idroid-work/iDroid init -q
+          git -C /tmp/idroid-work/iDroid remote add origin https://github.com/tiann/iDroid.git
+          git -C /tmp/idroid-work/iDroid fetch --depth 1 origin e0f0716fbf9562904521694b412dae169be5529a
+          git -C /tmp/idroid-work/iDroid checkout -q --detach FETCH_HEAD
+
       - name: Build with Xcode on ARM64 Linux (iDroid)
         id: xcode
         uses: owngoal-dev/xcodebuild-linux-action-arm64@v1
