@@ -71,6 +71,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
     private var closed = false
 
     private var resolvedURL: URL
+    private var resolvedUserAgent: String?
     private var contentLength: Int64 = -1
     private var resolvedContentTypeUTI: String?
     private var probeStarted = false
@@ -135,7 +136,13 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         unlink(tempPath)
 
         self.originalURL = url
-        self.resolvedURL = DirectRedirectCache.shared.lookup(originalURL: url, headers: httpHeaders) ?? url
+        if let cached = DirectRedirectCache.shared.lookupTarget(originalURL: url, headers: httpHeaders) {
+            self.resolvedURL = cached.url
+            self.resolvedUserAgent = cached.overrideUserAgent
+        } else {
+            self.resolvedURL = url
+            self.resolvedUserAgent = nil
+        }
         self.httpHeaders = httpHeaders
         self.preferredMIMEType = mimeType
         self.maxSlots = computedSlots
@@ -617,9 +624,17 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        let effectiveHeaders = DirectRedirectCache.strippedCrossHostHeaders(httpHeaders, from: originalURL, to: url)
+        let effectiveHeaders = DirectRedirectCache.applyHeaders(
+            httpHeaders,
+            from: originalURL,
+            to: url,
+            overrideUserAgent: url == originalURL ? nil : resolvedUserAgent
+        )
         for (key, value) in effectiveHeaders {
             request.setValue(value, forHTTPHeaderField: key)
+        }
+        if url == originalURL {
+            request.setValue("1", forHTTPHeaderField: DirectRedirectCache.acceptRedirectUAHeader)
         }
         request.setValue("bytes=\(start)-\(endInclusive)", forHTTPHeaderField: "Range")
         // 避免服务器对媒体流做 gzip 压缩破坏字节偏移。
@@ -692,6 +707,56 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
 extension AVMediaRangeCache: URLSessionDataDelegate {
     func urlSession(
         _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let nextURL = request.url else {
+            completionHandler(request)
+            return
+        }
+        let redirectUA = response.value(forHTTPHeaderField: DirectRedirectCache.redirectUAHeader)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedUA = redirectUA?.isEmpty == false ? redirectUA : nil
+
+        cond.lock()
+        let effectiveUA = cleanedUA ?? resolvedUserAgent
+        if let scheme = nextURL.scheme?.lowercased(), scheme == "http" || scheme == "https", nextURL != originalURL {
+            resolvedURL = nextURL
+            resolvedUserAgent = effectiveUA
+            DirectRedirectCache.shared.remember(
+                originalURL: originalURL,
+                headers: httpHeaders,
+                targetURL: nextURL,
+                overrideUserAgent: effectiveUA
+            )
+        }
+        cond.unlock()
+
+        var redirected = request
+        redirected.setValue(nil, forHTTPHeaderField: DirectRedirectCache.acceptRedirectUAHeader)
+        let effectiveHeaders = DirectRedirectCache.applyHeaders(
+            httpHeaders,
+            from: originalURL,
+            to: nextURL,
+            overrideUserAgent: effectiveUA
+        )
+        let sameHost = (originalURL.host ?? "").caseInsensitiveCompare(nextURL.host ?? "") == .orderedSame
+        let samePort = originalURL.port == nextURL.port
+        if !sameHost || !samePort {
+            for authKey in ["Authorization", "X-Emby-Authorization", "X-Emby-Token", "X-MediaBrowser-Token"] {
+                redirected.setValue(nil, forHTTPHeaderField: authKey)
+            }
+        }
+        for (key, value) in effectiveHeaders {
+            redirected.setValue(value, forHTTPHeaderField: key)
+        }
+        completionHandler(redirected)
+    }
+
+    func urlSession(
+        _ session: URLSession,
         dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
@@ -722,6 +787,7 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
            Self.parseTotalLength(from: http) == nil {
             let staleURL = resolvedURL
             resolvedURL = originalURL
+            resolvedUserAgent = nil
             DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: httpHeaders, targetURL: staleURL)
             download.retryingOriginalProbe = true
             activeDownloads[dataTask.taskIdentifier] = download
@@ -734,6 +800,7 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
         if [401, 403, 404, 410].contains(http.statusCode), download.usedResolvedURL, resolvedURL != originalURL {
             let staleURL = resolvedURL
             resolvedURL = originalURL
+            resolvedUserAgent = nil
             DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: httpHeaders, targetURL: staleURL)
             if http.statusCode == 403 {
                 activeWorkerCap = max(1, activeWorkerCap / 2)
@@ -750,7 +817,12 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
                 if let finalURL = http.url, let scheme = finalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                     resolvedURL = finalURL
                     if finalURL != originalURL {
-                        DirectRedirectCache.shared.remember(originalURL: originalURL, headers: httpHeaders, targetURL: finalURL)
+                        DirectRedirectCache.shared.remember(
+                            originalURL: originalURL,
+                            headers: httpHeaders,
+                            targetURL: finalURL,
+                            overrideUserAgent: resolvedUserAgent
+                        )
                     }
                 }
                 download.receivedValid206 = true
@@ -783,7 +855,12 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
         if let finalURL = http.url, let scheme = finalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             resolvedURL = finalURL
             if finalURL != originalURL {
-                DirectRedirectCache.shared.remember(originalURL: originalURL, headers: httpHeaders, targetURL: finalURL)
+                DirectRedirectCache.shared.remember(
+                    originalURL: originalURL,
+                    headers: httpHeaders,
+                    targetURL: finalURL,
+                    overrideUserAgent: resolvedUserAgent
+                )
             }
         }
         download.receivedValid206 = true
@@ -887,6 +964,7 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
                 // 预热的 302 直链失效或连接失败：立刻失效缓存并无缝回退原始地址重新探测。
                 let staleURL = resolvedURL
                 resolvedURL = originalURL
+                resolvedUserAgent = nil
                 DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: httpHeaders, targetURL: staleURL)
                 let retryProbe = startProbeTaskLocked()
                 cond.unlock()

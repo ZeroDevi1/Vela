@@ -15,11 +15,11 @@ internal object MpvRenderLoad {
     /** 略高于 4096x2160，留出 4K 非标尺寸余量；5760x2880 起算超高像素。 */
     private const val HEAVY_SOURCE_PIXELS = 4096L * 2304L
 
-    /** 高吞吐片源的像素率下限：3840x2160 48fps，单位像素/秒。 */
-    private const val HIGH_THROUGHPUT_PIXEL_RATE = 3840L * 2160L * 48L
+    /** 高吞吐片源的像素率下限：2.40:1 宽屏 4K（3840x1600）48fps，覆盖 2.35:1/16:9 的 4K 50/60fps，同时不影响 4K 30fps 与 1440p 60fps。 */
+    private const val HIGH_THROUGHPUT_PIXEL_RATE = 3840L * 1600L * 48L
 
-    /** 中端设备起播即走轻量直出的 4K 分辨率下限与高帧率下限。 */
-    private const val FOUR_K_MIN_PIXELS = 3840L * 1900L
+    /** 中端设备起播即走轻量直出的 4K 分辨率下限（含 2.40:1 宽屏 4K）与高帧率下限。 */
+    private const val FOUR_K_MIN_PIXELS = 3840L * 1600L
     private const val HIGH_FRAME_RATE_THRESHOLD = 48.0
 
     /** 触发 MediaCodec 预升频的高码率阈值（40 Mbps），保证高码率与倍速播放起跳不卡顿。 */

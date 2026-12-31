@@ -39,6 +39,8 @@ internal object MpvPlaybackCache {
     private val rangeProbe = OkHttpClient.Builder()
         .applyServerTrust()
         .addInterceptor(PlayerUtils.streamingRedirectInterceptor())
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)

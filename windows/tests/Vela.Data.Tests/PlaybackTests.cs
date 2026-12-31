@@ -223,4 +223,34 @@ public class PlaybackSegmentProviderTests
         var movie = episode with { Kind = MediaItemKind.Movie };
         Assert.Single(await provider.SegmentsAsync(movie, client, TestContext.Current.CancellationToken));
     }
+
+    [Fact]
+    public void DirectRedirectCacheAppliesOverrideUaStripsCrossHostAuthAndNormalizesVolatileParams()
+    {
+        var orig1 = new Uri("http://nas.local:8096/Videos/112614/stream?static=true&PlaySessionId=s1&DeviceId=d1&api_key=k1");
+        var orig2 = new Uri("http://nas.local:8096/Videos/112614/stream?static=true&PlaySessionId=s2&DeviceId=d2&api_key=k2");
+        var cdn = new Uri("https://cdnfhnfile.115cdn.net/video/test.mp4?sig=abc");
+        var headers = new Dictionary<string, string>
+        {
+            ["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0)",
+            ["X-Emby-Token"] = "secret-token",
+            ["Authorization"] = "MediaBrowser Token=secret",
+            [DirectRedirectCache.AcceptRedirectUaHeader] = "1"
+        };
+
+        DirectRedirectCache.Invalidate(orig1, headers);
+        DirectRedirectCache.Remember(orig1, headers, cdn, "CloudDrive2/1.2.6 (Linux-X64)");
+
+        var hit = DirectRedirectCache.Lookup(orig2, headers);
+        Assert.NotNull(hit);
+        Assert.Equal(cdn, hit!.TargetUrl);
+        Assert.Equal("CloudDrive2/1.2.6 (Linux-X64)", hit.OverrideUserAgent);
+        Assert.Equal("CloudDrive2/1.2.6 (Linux-X64)", hit.Headers["User-Agent"]);
+        Assert.False(hit.Headers.ContainsKey("X-Emby-Token"));
+        Assert.False(hit.Headers.ContainsKey("Authorization"));
+        Assert.False(hit.Headers.ContainsKey(DirectRedirectCache.AcceptRedirectUaHeader));
+
+        DirectRedirectCache.Invalidate(orig2, headers);
+        Assert.Null(DirectRedirectCache.Lookup(orig1, headers));
+    }
 }

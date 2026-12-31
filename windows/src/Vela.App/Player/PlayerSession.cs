@@ -421,6 +421,20 @@ public sealed partial class PlayerSession : ObservableObject
             if (generation != _generation) return;
 
             // 6. 换上内核并加载；外挂字幕与应用绘制的字幕等内核就绪后在 Tick 中应用。
+            // mpv / 系统内核在 302 跳转时无法按响应头改写 User-Agent；对直放流先做单跳探测，
+            // 仅当服务端返回 X-Redirect-User-Agent（如 CloudDrive2 115 CDN 直链）时直接把目标地址与覆写头交给内核。
+            var effectiveUrl = stream.Url;
+            IReadOnlyDictionary<string, string> effectiveHeaders = stream.HttpHeaders;
+            if (directPlay && !isoUnwrapped)
+            {
+                var probed = await DirectRedirectCache.ProbeDirectRedirectAsync(stream.Url, stream.HttpHeaders, _sessionCts.Token);
+                if (generation != _generation) return;
+                if (probed is { OverrideUserAgent.Length: > 0 })
+                {
+                    effectiveUrl = probed.TargetUrl;
+                    effectiveHeaders = probed.Headers;
+                }
+            }
             if (!await UseEngineAsync(actual, generation)) return;
             ReplaceIsoProxy(pendingIsoProxy);
             pendingIsoProxy = null;
@@ -434,8 +448,8 @@ public sealed partial class PlayerSession : ObservableObject
             Controller.Load(
                 new PlaybackSource
                 {
-                    Url = stream.Url, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
-                    HttpHeaders = stream.HttpHeaders,
+                    Url = effectiveUrl, Title = Title, Subtitle = Subtitle, StartTime = start, ForwardBufferSeconds = _preferences.ForwardBufferSeconds,
+                    HttpHeaders = effectiveHeaders,
                     Bitrate = source.Bitrate,
                     ExpectedDuration = _isoResolvedDuration ?? (item.RunTimeTicks is > 0 ? Ticks.Seconds(item.RunTimeTicks.Value) : 0),
                     VrLayout = VRLayoutParser.Parse(
@@ -451,8 +465,8 @@ public sealed partial class PlayerSession : ObservableObject
                 resetMetadata);
             // 优先走服务器 Trickplay / Emby BIF（转码流同样支持），无索引时自动回退本地 mpv 关键帧抽帧并温和预热章节节点。
             Preview.Configure(
-                client, item.Id, source, directPlay && MpvEngine.IsAvailable ? stream.Url : null, start, _model.Network.IsMetered,
-                directFallbackHeaders: stream.HttpHeaders,
+                client, item.Id, source, directPlay && MpvEngine.IsAvailable ? effectiveUrl : null, start, _model.Network.IsMetered,
+                directFallbackHeaders: effectiveHeaders,
                 priorityNodes: item.Chapters.Select(c => c.Start).ToList());
             Controller.OnScrubPreview = Preview.Request;
             if (limitation is { } known && (actual == PlaybackEngineKind.Mpv || known.PrefersSystem())) Controller.ShowMessage(known.Message());
@@ -616,6 +630,10 @@ public sealed partial class PlayerSession : ObservableObject
         _prematureEofRetries++;
         _lastPrematureEofPosition = resumePosition;
         _logger.LogWarning("检测到网络流提前 EOF（位置 {Position:0.0}s），尝试第 {Attempt} 次自动重连", resumePosition, _prematureEofRetries);
+        if (Stream is { Method: StreamMethod.DirectPlay } currentStream)
+        {
+            DirectRedirectCache.Invalidate(currentStream.Url, currentStream.HttpHeaders);
+        }
         Controller.ShowMessage("媒体流意外中断，正在自动重连…", seconds: 2.5);
         _ = RestartAsync(engine: Controller.Engine.Kind, position: Math.Max(0, resumePosition - 1));
     }
@@ -825,10 +843,18 @@ public sealed partial class PlayerSession : ObservableObject
                 var stream = await PlaybackResolver.ResolveAsync(
                     next, server, client, capabilities, kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
                     versionPreference: _model.LibraryPreferences.PreferredVersion, startTime: start);
-                // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件附带统一 User-Agent 取前 1 KB，
-                // 同步预热服务端 302 缓存与网络连接，切集时直接命中缓存免去等待 115 签发。
-                using var request = new HttpRequestMessage(HttpMethod.Get, stream.Url);
-                foreach (var (headerName, headerValue) in stream.HttpHeaders)
+                // 只取开头一小段：HLS 取主播放列表即触发转码；直放文件先走单跳 302 探测（携带 X-Accept-Redirect-UA: 1）
+                // 预热服务端 302 缓存与本地 RedirectCache，再向目标地址取前 1 KB 预热连接。
+                var warmUrl = stream.Url;
+                IReadOnlyDictionary<string, string> warmHeaders = stream.HttpHeaders;
+                if (stream.Method == StreamMethod.DirectPlay
+                    && await DirectRedirectCache.ProbeDirectRedirectAsync(stream.Url, stream.HttpHeaders) is { } probed)
+                {
+                    warmUrl = probed.TargetUrl;
+                    warmHeaders = probed.Headers;
+                }
+                using var request = new HttpRequestMessage(HttpMethod.Get, warmUrl);
+                foreach (var (headerName, headerValue) in warmHeaders)
                 {
                     request.Headers.TryAddWithoutValidation(headerName, headerValue);
                 }
@@ -1177,6 +1203,10 @@ public sealed partial class PlayerSession : ObservableObject
     public async Task RestartAsync(PlaybackEngineKind? engine = null, double? position = null)
     {
         if (Item is not { } item || _closed) return;
+        if (Stream is { Method: StreamMethod.DirectPlay } currentStream)
+        {
+            DirectRedirectCache.Invalidate(currentStream.Url, currentStream.HttpHeaders);
+        }
         var generation = ++_generation;
         if (Error is not null) _prematureEofRetries = 0;
         position ??= Controller.Engine.CurrentTime;

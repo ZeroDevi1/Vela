@@ -1108,14 +1108,21 @@ class MpvPlayerController(
 
     private fun checkRuntimeSoftwareDecodeRequired() {
         if (released || effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_NONE) return
+        val pixelFormat = MPVLib.getPropertyString("video-params/pixelformat")
+        val codec = MPVLib.getPropertyString("video-codec")
+        val width = MPVLib.getPropertyInt("video-params/w")
+        val height = MPVLib.getPropertyInt("video-params/h")
         val needsSw = MpvCodecPolicy.requiresNativeSoftwareDecodeRuntime(
-            pixelFormat = MPVLib.getPropertyString("video-params/pixelformat"),
-            codec = MPVLib.getPropertyString("video-codec"),
-            width = MPVLib.getPropertyInt("video-params/w"),
-            height = MPVLib.getPropertyInt("video-params/h")
+            pixelFormat = pixelFormat,
+            codec = codec,
+            width = width,
+            height = height
         )
         if (needsSw) {
-            Log.w(PERFORMANCE_LOG_TAG, "runtime irregular video format detected; switching to native software decoding")
+            Log.w(
+                PERFORMANCE_LOG_TAG,
+                "runtime irregular video format detected (pixFmt=$pixelFormat codec=$codec size=${width}x${height}); switching to native software decoding"
+            )
             applyHealthAction(MpvPlaybackHealthGuard.Action.FallbackToSoftware)
         }
     }
@@ -1164,6 +1171,16 @@ class MpvPlayerController(
                             thermalThrottled = thermalThrottled
                         )
                     )
+                    if (
+                        !runtimeSkipColorCopy &&
+                        !requiresDolbyCopyPath() &&
+                        effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY
+                    ) {
+                        runtimeSkipColorCopy = true
+                        applyColorHwdec()
+                        applyDolbyDecodeOptions(asOptions = false)
+                        Log.i(COLOR_LOG_TAG, "runtime high-throughput fps=$value; switched mediacodec-copy to zero-copy")
+                    }
                 }
                 applySurfaceFrameRate()
                 applyRenderQuality()

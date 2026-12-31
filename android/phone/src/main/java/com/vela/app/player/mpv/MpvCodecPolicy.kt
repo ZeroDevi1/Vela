@@ -102,13 +102,13 @@ internal object MpvCodecPolicy {
         val height = video.height
 
         val isH264 = codec.contains("h264") || codec.contains("avc")
-        if (isH264 && ((video.bitDepth ?: 0) >= 10 || profile.contains("10") || pixelFormat.contains("10"))) {
+        if (isH264 && ((video.bitDepth ?: 0) >= 10 || profile.contains("10") || hasTenBitOrHigherPixelFormat(pixelFormat))) {
             return true
         }
         if (hasUnsupportedChromaSubsampling(profile) || hasUnsupportedChromaSubsampling(pixelFormat)) {
             return true
         }
-        if ((video.bitDepth ?: 0) >= 12 || pixelFormat.contains("12")) {
+        if ((video.bitDepth ?: 0) >= 12 || hasTwelveBitOrHigherPixelFormat(pixelFormat)) {
             return true
         }
         if (UNSUPPORTED_PROFILE_TOKENS.any { profile.contains(it) }) {
@@ -153,10 +153,10 @@ internal object MpvCodecPolicy {
     ): Boolean {
         val pixFmt = pixelFormat?.lowercase().orEmpty()
         val codecLower = codec?.lowercase().orEmpty()
-        if (pixFmt.contains("422") || pixFmt.contains("444") || pixFmt.contains("12")) {
+        if (hasUnsupportedChromaSubsampling(pixFmt) || hasTwelveBitOrHigherPixelFormat(pixFmt)) {
             return true
         }
-        if ((codecLower.contains("h264") || codecLower.contains("avc")) && pixFmt.contains("10")) {
+        if ((codecLower.contains("h264") || codecLower.contains("avc")) && hasTenBitOrHigherPixelFormat(pixFmt)) {
             return true
         }
         if ((width != null && width > 0 && width % 2 != 0) || (height != null && height > 0 && height % 2 != 0)) {
@@ -230,6 +230,22 @@ internal object MpvCodecPolicy {
     private fun isWithinFullHd(width: Int?, height: Int?): Boolean {
         if (width == null || height == null || width <= 0 || height <= 0) return false
         return width.toLong() * height.toLong() <= FULL_HD_MAX_PIXELS
+    }
+
+    private val TEN_BIT_OR_HIGHER_PIX_FMT_REGEX = Regex(
+        """(?:^|[^a-z0-9])(?:p[024]1[026]|(?:gray|xyz|y2|v4|ayuv)1[0246])|(?:p1[0246]|1[0246](?:le|be))(?=$|[^0-9])"""
+    )
+
+    private val TWELVE_BIT_OR_HIGHER_PIX_FMT_REGEX = Regex(
+        """(?:^|[^a-z0-9])(?:p[024]1[26]|(?:gray|xyz|y2|v4|ayuv)1[246])|(?:p1[246]|1[246](?:le|be))(?=$|[^0-9])"""
+    )
+
+    private fun hasTenBitOrHigherPixelFormat(token: String): Boolean {
+        return TEN_BIT_OR_HIGHER_PIX_FMT_REGEX.containsMatchIn(token)
+    }
+
+    private fun hasTwelveBitOrHigherPixelFormat(token: String): Boolean {
+        return TWELVE_BIT_OR_HIGHER_PIX_FMT_REGEX.containsMatchIn(token)
     }
 
     private fun hasUnsupportedChromaSubsampling(token: String): Boolean {

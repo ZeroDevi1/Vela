@@ -40,9 +40,13 @@ internal object PlayerCacheManager {
     private const val MAX_POOLED_PREFETCH_BUFFERS = 2
     private const val REDIRECT_CACHE_TTL_MS = 10L * 60L * 1000L
     private const val REDIRECT_CACHE_MAX_ENTRIES = 128
+    private const val MAX_REDIRECT_HOPS = 5
+    private const val HEADER_ACCEPT_REDIRECT_UA = "X-Accept-Redirect-UA"
+    private const val HEADER_REDIRECT_USER_AGENT = "X-Redirect-User-Agent"
 
     private data class CachedRedirect(
         val targetUrl: HttpUrl,
+        val overrideUserAgent: String? = null,
         val expiresAtElapsedMs: Long
     )
 
@@ -53,11 +57,14 @@ internal object PlayerCacheManager {
         "api_key",
         "apikey"
     )
+    private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
 
     /**
-     * 缓存 STRM / 网盘 302 重定向后的最终 CDN 地址：
+     * 缓存 STRM / 网盘 302 重定向后的最终 CDN 地址与可选的目标 `User-Agent`：
      * - 缓存键按规范化后的原始 URL（剔除 `DeviceId` / `PlaySessionId` / `api_key` 等易变参数）+ `User-Agent` 组合，
      *   确保下一集预取、MPV 大小探测、Range 分片、后台预取与拖动预览共享同一 302 结果，且不跨 UA 串用签名直链；
+     * - 向媒体服务器声明 `X-Accept-Redirect-UA: 1`，若 302 响应附带 `X-Redirect-User-Agent`（例如 CloudDrive2 直链），
+     *   在跳转至 CDN 前自动改写 `User-Agent` 并随缓存复用，避免产生 403；
      * - 签名直链过期返回 401/403/404/410 或网络失败时，自动清除缓存并回退原始 URL 重走 302。
      */
     val redirectCacheInterceptor: Interceptor = Interceptor { chain ->
@@ -70,7 +77,7 @@ internal object PlayerCacheManager {
         val now = SystemClock.elapsedRealtime()
         val cached = redirectCache[originalKey]?.takeIf { it.expiresAtElapsedMs > now }
         if (cached != null) {
-            val redirectedRequest = buildRedirectedRequest(originalRequest, cached.targetUrl)
+            val redirectedRequest = buildRedirectedRequest(originalRequest, cached.targetUrl, cached.overrideUserAgent)
             val cachedResponse = try {
                 chain.proceed(redirectedRequest)
             } catch (_: IOException) {
@@ -88,9 +95,36 @@ internal object PlayerCacheManager {
             redirectCache.remove(originalKey)
         }
 
-        val response = chain.proceed(originalRequest)
-        rememberRedirectIfApplicable(originalKey, originalRequest.url, response, now)
-        response
+        var currentRequest = originalRequest.newBuilder()
+            .header(HEADER_ACCEPT_REDIRECT_UA, "1")
+            .build()
+        var effectiveOverrideUa: String? = null
+        var followedRedirect = false
+
+        for (hop in 0..MAX_REDIRECT_HOPS) {
+            val response = chain.proceed(currentRequest)
+            if (hop < MAX_REDIRECT_HOPS && response.code in REDIRECT_STATUS_CODES) {
+                val location = response.header("Location")?.trim()
+                val nextUrl = location?.let { currentRequest.url.resolve(it) }
+                if (nextUrl != null) {
+                    val hopUa = response.header(HEADER_REDIRECT_USER_AGENT)?.trim()?.takeIf { it.isNotEmpty() }
+                    if (hopUa != null) {
+                        effectiveOverrideUa = hopUa
+                    }
+                    response.close()
+                    currentRequest = buildRedirectedRequest(originalRequest, nextUrl, effectiveOverrideUa)
+                    followedRedirect = true
+                    continue
+                }
+            }
+            val finalUrl = response.request.url
+            if (response.isSuccessful && (followedRedirect || response.priorResponse != null) && finalUrl != originalRequest.url) {
+                rememberRedirectIfApplicable(originalKey, finalUrl, effectiveOverrideUa, now)
+            }
+            return@Interceptor response
+        }
+
+        chain.proceed(originalRequest)
     }
 
     private fun redirectCacheKey(request: Request): String {
@@ -116,8 +150,17 @@ internal object PlayerCacheManager {
         return "$normalizedUrl|ua=$userAgent"
     }
 
-    private fun buildRedirectedRequest(original: Request, targetUrl: HttpUrl): Request {
-        val builder = original.newBuilder().url(targetUrl)
+    private fun buildRedirectedRequest(
+        original: Request,
+        targetUrl: HttpUrl,
+        overrideUserAgent: String?
+    ): Request {
+        val builder = original.newBuilder()
+            .url(targetUrl)
+            .removeHeader(HEADER_ACCEPT_REDIRECT_UA)
+        if (!overrideUserAgent.isNullOrBlank()) {
+            builder.header("User-Agent", overrideUserAgent)
+        }
         // 跨 Host 直连 CDN 时剥离媒体服务器鉴权头，避免凭据泄露或被第三方拒绝。
         if (!original.url.host.equals(targetUrl.host, ignoreCase = true) ||
             original.url.port != targetUrl.port
@@ -132,19 +175,17 @@ internal object PlayerCacheManager {
 
     private fun rememberRedirectIfApplicable(
         originalKey: String,
-        originalUrl: HttpUrl,
-        response: Response,
+        finalUrl: HttpUrl,
+        overrideUserAgent: String?,
         now: Long
     ) {
-        if (!response.isSuccessful || response.priorResponse == null) return
-        val finalUrl = response.request.url
-        if (finalUrl == originalUrl) return
         if (redirectCache.size >= REDIRECT_CACHE_MAX_ENTRIES) {
             redirectCache.entries.removeIf { it.value.expiresAtElapsedMs <= now }
             if (redirectCache.size >= REDIRECT_CACHE_MAX_ENTRIES) redirectCache.clear()
         }
         redirectCache[originalKey] = CachedRedirect(
             targetUrl = finalUrl,
+            overrideUserAgent = overrideUserAgent,
             expiresAtElapsedMs = now + REDIRECT_CACHE_TTL_MS
         )
     }
@@ -169,8 +210,9 @@ internal object PlayerCacheManager {
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(MEDIA_CONNECT_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
             .readTimeout(MEDIA_READ_TIMEOUT_MS.toLong(), TimeUnit.MILLISECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            // 由 redirectCacheInterceptor 显式跟进 302，以便跨主机剥离鉴权头并应用 X-Redirect-User-Agent。
+            .followRedirects(false)
+            .followSslRedirects(false)
             .retryOnConnectionFailure(true)
             .build()
     }

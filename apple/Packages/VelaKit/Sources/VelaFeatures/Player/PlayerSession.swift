@@ -455,7 +455,7 @@ final class PlayerSession {
         if let limitation {
             Log.player.info("片源限制：\(String(describing: limitation), privacy: .public) 请求 \(String(describing: requested), privacy: .public) 实际 \(String(describing: engine), privacy: .public)")
         }
-        apply(stream: stream, item: item, startTime: startTime, resetMetadata: true)
+        await apply(stream: stream, item: item, startTime: startTime, resetMetadata: true)
         if let initialSubtitle {
             selectSubtitle(initialSubtitle, remember: false)
         } else {
@@ -585,7 +585,7 @@ final class PlayerSession {
         return Ticks.seconds(ticks)
     }
 
-    private func apply(stream: ResolvedStream, item: MediaItem, startTime: TimeInterval, resetMetadata: Bool) {
+    private func apply(stream: ResolvedStream, item: MediaItem, startTime: TimeInterval, resetMetadata: Bool) async {
         systemBufferingSince = nil
         systemBufferingPosition = nil
         systemBufferedStallSince = nil
@@ -627,14 +627,28 @@ final class PlayerSession {
         } else {
             initialAudioOrdinal = nil
         }
+        var effectiveURL = url
+        var effectiveHeaders = stream.httpHeaders
+        // FFmpeg/KSPlayer 在 302 跳转时无法按响应头改写 User-Agent；对直放流先做轻量单跳探测，
+        // 仅当服务端返回 X-Redirect-User-Agent（如 CloudDrive2 115 CDN 直链）时直接把目标地址与 UA 交给内核。
+        if stream.method == .directPlay, isoProxy == nil, controller.engine.kind == .ksPlayer,
+           let resolved = await DirectRedirectCache.shared.probeDirectRedirect(originalURL: url, headers: stream.httpHeaders),
+           let overrideUA = resolved.overrideUserAgent, !overrideUA.isEmpty {
+            guard !closed, !Task.isCancelled else { return }
+            effectiveURL = resolved.url
+            effectiveHeaders = DirectRedirectCache.applyHeaders(
+                stream.httpHeaders, from: url, to: resolved.url, overrideUserAgent: overrideUA
+            )
+        }
+        guard !closed, !Task.isCancelled else { return }
         controller.load(
             PlaybackSource(
-                url: url,
+                url: effectiveURL,
                 title: item.seriesName ?? item.name,
                 subtitle: item.episodeLabel.map { "\($0) · \(item.name)" },
                 startTime: startTime,
                 knownDuration: isoResolvedDuration ?? item.runTimeTicks.map(Ticks.seconds) ?? 0,
-                httpHeaders: stream.httpHeaders,
+                httpHeaders: effectiveHeaders,
                 vrLayout: vrLayout,
                 forwardBufferDuration: forwardBufferDuration,
                 bitrate: bitrate,
@@ -677,13 +691,16 @@ final class PlayerSession {
         return components.string ?? "-"
     }
 
-    /// 内核报错后从当前位置重新选流重试（服务器转码进程可能已被回收）。
+    /// 内核报错后从当前位置重新选流重试（服务器转码进程可能已被回收，或 302 签名直链已过期）。
     func retryAfterFailure() {
-        guard stream != nil else {
+        guard let currentStream = stream else {
             if let app { Task { await prepare(app: app) } }
             return
         }
-        Task { await reloadStream(audioStreamIndex: selectedAudioIndex, burnSubtitleIndex: stream?.burnedSubtitleIndex) }
+        if currentStream.method == .directPlay {
+            DirectRedirectCache.shared.invalidate(originalURL: currentStream.url, headers: currentStream.httpHeaders)
+        }
+        Task { await reloadStream(audioStreamIndex: selectedAudioIndex, burnSubtitleIndex: currentStream.burnedSubtitleIndex) }
     }
 
     // MARK: - 音轨 / 字幕
@@ -1430,7 +1447,7 @@ final class PlayerSession {
                 : PlaybackEngineChoice.playbackEngine(requested: preferredStreamEngine, isDirectPlay: newStream.method == .directPlay)
             useEngine(targetEngine)
             configureTracks(for: newStream)
-            apply(stream: newStream, item: item, startTime: position, resetMetadata: false)
+            await apply(stream: newStream, item: item, startTime: position, resetMetadata: false)
         } catch {
             trackError = "切换失败：\(error.localizedDescription)"
         }
@@ -1861,23 +1878,38 @@ final class PlayerSession {
                 item: next, server: server, client: client, capabilities: capabilities,
                 versionPreference: versionPreference, startTime: startTime, profile: nextProfile
             ), !Task.isCancelled else { return }
-            // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件带统一 User-Agent 取前 1 KB，
-            // 同步预热服务端 302 缓存并记录最终 CDN 地址供切集直接复用。
-            var request = URLRequest(url: stream.url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            for (key, value) in stream.httpHeaders {
-                request.setValue(value, forHTTPHeaderField: key)
-            }
+            // 只取开头一小段：HLS 取主播放列表即触发转码；直放文件先做单跳 302 探测（携带 X-Accept-Redirect-UA: 1）
+            // 预热服务端 302 缓存与本地 RedirectCache，未触发 302 时再按原 URL 取前 1 KB。
             if stream.method == .directPlay {
-                request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-            }
-            if let (_, response) = try? await URLSession.shared.data(for: request),
-               stream.method == .directPlay,
-               let http = response as? HTTPURLResponse,
-               (http.statusCode == 200 || http.statusCode == 206),
-               let finalURL = http.url, finalURL != stream.url {
-                DirectRedirectCache.shared.remember(originalURL: stream.url, headers: stream.httpHeaders, targetURL: finalURL)
+                if let resolved = await DirectRedirectCache.shared.probeDirectRedirect(
+                    originalURL: stream.url, headers: stream.httpHeaders
+                ) {
+                    var warmReq = URLRequest(url: resolved.url)
+                    warmReq.cachePolicy = .reloadIgnoringLocalCacheData
+                    let warmHeaders = DirectRedirectCache.applyHeaders(
+                        stream.httpHeaders, from: stream.url, to: resolved.url, overrideUserAgent: resolved.overrideUserAgent
+                    )
+                    for (key, value) in warmHeaders { warmReq.setValue(value, forHTTPHeaderField: key) }
+                    warmReq.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+                    warmReq.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                    _ = try? await URLSession.shared.data(for: warmReq)
+                } else {
+                    var request = URLRequest(url: stream.url)
+                    request.cachePolicy = .reloadIgnoringLocalCacheData
+                    for (key, value) in stream.httpHeaders {
+                        request.setValue(value, forHTTPHeaderField: key)
+                    }
+                    request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+                    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                    _ = try? await URLSession.shared.data(for: request)
+                }
+            } else {
+                var request = URLRequest(url: stream.url)
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                for (key, value) in stream.httpHeaders {
+                    request.setValue(value, forHTTPHeaderField: key)
+                }
+                _ = try? await URLSession.shared.data(for: request)
             }
             guard let self, !Task.isCancelled, self.nextEpisode?.id == next.id else { return }
             self.preloaded = (next.id, nextProfile, stream)

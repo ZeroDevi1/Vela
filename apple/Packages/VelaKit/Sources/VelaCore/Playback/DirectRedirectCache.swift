@@ -8,6 +8,19 @@ import os
 /// - 遇到 `401 / 403 / 404 / 410` 或传输失败时由调用方立即失效并回退原始 URL 重走 302（或触发服务端挂载兜底）。
 public final class DirectRedirectCache: @unchecked Sendable {
     public static let shared = DirectRedirectCache()
+    /// 告知服务端本客户端支持在 302 跳转时应用 `X-Redirect-User-Agent`（例如 CloudDrive2 绑定的 115 CDN UA）。
+    public static let acceptRedirectUAHeader = "X-Accept-Redirect-UA"
+    public static let redirectUAHeader = "X-Redirect-User-Agent"
+
+    public struct ResolvedTarget: Sendable, Equatable {
+        public let url: URL
+        public let overrideUserAgent: String?
+
+        public init(url: URL, overrideUserAgent: String? = nil) {
+            self.url = url
+            self.overrideUserAgent = overrideUserAgent
+        }
+    }
 
     private static let ttlSeconds: TimeInterval = 600
     private static let maxEntries = 128
@@ -31,7 +44,20 @@ public final class DirectRedirectCache: @unchecked Sendable {
 
     private struct Entry: Sendable {
         let targetURL: URL
+        let overrideUserAgent: String?
         let expiresAt: TimeInterval
+    }
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
     }
 
     private let state = OSAllocatedUnfairLock(initialState: [Key: Entry]())
@@ -39,22 +65,33 @@ public final class DirectRedirectCache: @unchecked Sendable {
     public init() {}
 
     public func lookup(originalURL: URL, headers: [String: String]) -> URL? {
+        lookupTarget(originalURL: originalURL, headers: headers)?.url
+    }
+
+    public func lookupTarget(originalURL: URL, headers: [String: String]) -> ResolvedTarget? {
         guard Self.isHttpURL(originalURL) else { return nil }
         let key = Self.makeKey(originalURL: originalURL, headers: headers)
         let now = ProcessInfo.processInfo.systemUptime
         return state.withLock { entries in
             guard let entry = entries[key] else { return nil }
             if entry.expiresAt > now {
-                return entry.targetURL
+                return ResolvedTarget(url: entry.targetURL, overrideUserAgent: entry.overrideUserAgent)
             }
             entries.removeValue(forKey: key)
             return nil
         }
     }
 
-    public func remember(originalURL: URL, headers: [String: String], targetURL: URL) {
+    public func remember(
+        originalURL: URL,
+        headers: [String: String],
+        targetURL: URL,
+        overrideUserAgent: String? = nil
+    ) {
         guard Self.isHttpURL(originalURL), Self.isHttpURL(targetURL), targetURL != originalURL else { return }
         let key = Self.makeKey(originalURL: originalURL, headers: headers)
+        let cleanedUA = overrideUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveUA = cleanedUA?.isEmpty == false ? cleanedUA : nil
         let now = ProcessInfo.processInfo.systemUptime
         state.withLock { entries in
             if entries.count >= Self.maxEntries {
@@ -64,7 +101,7 @@ public final class DirectRedirectCache: @unchecked Sendable {
                     entries.removeValue(forKey: oldestKey)
                 }
             }
-            entries[key] = Entry(targetURL: targetURL, expiresAt: now + Self.ttlSeconds)
+            entries[key] = Entry(targetURL: targetURL, overrideUserAgent: effectiveUA, expiresAt: now + Self.ttlSeconds)
         }
     }
 
@@ -90,6 +127,70 @@ public final class DirectRedirectCache: @unchecked Sendable {
         let samePort = originalURL.port == targetURL.port
         guard !sameHost || !samePort else { return headers }
         return headers.filter { !authHeaderNames.contains($0.key.lowercased()) }
+    }
+
+    /// 构造跳转目标的有效请求头：移除 `X-Accept-Redirect-UA`，跨主机剥离鉴权头，并在服务端要求时覆写 `User-Agent`。
+    public static func applyHeaders(
+        _ headers: [String: String],
+        from originalURL: URL,
+        to targetURL: URL,
+        overrideUserAgent: String?
+    ) -> [String: String] {
+        var result = strippedCrossHostHeaders(headers, from: originalURL, to: targetURL)
+            .filter { $0.key.caseInsensitiveCompare(acceptRedirectUAHeader) != .orderedSame }
+        if let overrideUA = overrideUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines), !overrideUA.isEmpty {
+            result = result.filter { $0.key.caseInsensitiveCompare("User-Agent") != .orderedSame }
+            result["User-Agent"] = overrideUA
+        }
+        return result
+    }
+
+    /// 轻量探测单跳 302（携带 `X-Accept-Redirect-UA: 1`），用于 KSPlayer 起播与下一集预热提前拿到 CDN 地址及目标 UA。
+    public func probeDirectRedirect(
+        originalURL: URL,
+        headers: [String: String],
+        timeout: TimeInterval = 3
+    ) async -> ResolvedTarget? {
+        guard Self.isHttpURL(originalURL) else { return nil }
+        if let cached = lookupTarget(originalURL: originalURL, headers: headers) {
+            return cached
+        }
+        var request = URLRequest(url: originalURL)
+        request.httpMethod = "GET"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = timeout
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.setValue("1", forHTTPHeaderField: Self.acceptRedirectUAHeader)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        let delegate = NoRedirectDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse,
+              [301, 302, 303, 307, 308].contains(http.statusCode),
+              let locationRaw = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !locationRaw.isEmpty,
+              let targetURL = URL(string: locationRaw, relativeTo: originalURL)?.absoluteURL,
+              Self.isHttpURL(targetURL),
+              targetURL != originalURL else {
+            return nil
+        }
+
+        let redirectUA = http.value(forHTTPHeaderField: Self.redirectUAHeader)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveUA = redirectUA?.isEmpty == false ? redirectUA : nil
+        remember(originalURL: originalURL, headers: headers, targetURL: targetURL, overrideUserAgent: effectiveUA)
+        return ResolvedTarget(url: targetURL, overrideUserAgent: effectiveUA)
     }
 
     public static func userAgent(in headers: [String: String]) -> String {

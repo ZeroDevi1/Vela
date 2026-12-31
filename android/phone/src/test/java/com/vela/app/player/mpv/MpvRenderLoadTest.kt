@@ -40,7 +40,10 @@ class MpvRenderLoadTest {
     fun fourKHighFrameRateIsHighThroughput() {
         assertTrue(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 2160, 60f)))
         assertTrue(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 2160, 50f)))
+        assertTrue(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 1616, 60f)))
+        assertTrue(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 1600, 50f)))
         assertEquals(120, MpvRenderLoad.decoderOperatingRate(videoAt(3840, 2160, 60f)))
+        assertEquals(120, MpvRenderLoad.decoderOperatingRate(videoAt(3840, 1616, 60f)))
         assertEquals(120, MpvRenderLoad.decoderOperatingRate(videoAt(3840, 2160, 59.94f)))
     }
 
@@ -48,6 +51,7 @@ class MpvRenderLoadTest {
     fun ordinarySourcesAreNotHighThroughput() {
         assertFalse(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 2160, 24f)))
         assertFalse(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 2160, 30f)))
+        assertFalse(MpvRenderLoad.isHighThroughputSource(videoAt(2560, 1440, 60f)))
         assertFalse(MpvRenderLoad.isHighThroughputSource(videoAt(1920, 1080, 60f)))
         // 帧率未知时不改变硬解方式。
         assertFalse(MpvRenderLoad.isHighThroughputSource(videoAt(3840, 2160, null)))
