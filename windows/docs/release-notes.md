@@ -4,6 +4,13 @@
 
 写法对齐 Android 端：一句简介、若干以 `- ` 开头的要点，不要写 commit / PR changelog（安装包说明与同平台 `Full Changelog` 链接由发布工作流自动追加）。
 
+## 1.4.24
+
+本次更新优化 Windows 端 libmpv 的 D3D11VA 硬件解码回退链与编码覆盖范围，确保各类视频优先走 GPU 硬件解码，避免因探测子集限制或瞬时抖动被强切 CPU 软解。
+
+- **完善 D3D11VA 硬解回退链与瞬时容错**：`hwdec` 升级为 `d3d11va,d3d11va-copy,auto-safe`，当滤镜或表面格式拒绝零拷贝时优先保留在 GPU `d3d11va-copy` 硬解；同时将 `hwdec-software-fallback` 阈值提高至 10，避免高码率 4K 跳转时的偶发解码错误永久退回 CPU 软解。
+- **放开全编码 D3D11VA 硬件探测**：`hwdec-codecs` 统一设为 `all` 并配合 `vd-lavc-check-hw-profile=yes` 在实际渲染 GPU 上按档位自动协商，解决双显卡机型及 HEVC RExt、MPEG-4、MJPEG 等编码受默认适配器探测白名单限制而强走软解的问题。
+
 ## 1.4.23
 
 本次更新为 Windows 端新增直放 302 重定向缓存与目标 `User-Agent` 覆写支持，直接命中带 UA 绑定的网盘 CDN 直链并加快切集与重连恢复速度。

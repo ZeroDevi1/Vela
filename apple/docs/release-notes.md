@@ -4,6 +4,12 @@
 
 写法对齐 Android 端：一句简介、若干以 `- ` 开头的要点，不要写 commit / PR changelog（安装说明与同平台 `Full Changelog` 链接由发布工作流自动追加）。
 
+## 1.4.24
+
+本次更新优化 iOS、iPadOS 与 macOS 端 KSPlayer 的 VideoToolbox 硬件解码放行策略，避免将芯片支持硬解的专业与高色度抽样视频强制切至 CPU 软解。
+
+- **放开 ProRes 与 HEVC 4:2:2 10-bit 硬件解码**：将 4:2:2 / 4:4:4 跳过 VideoToolbox 的拦截范围收敛至仅限 H.264，让 Apple 媒体引擎原生支持的 ProRes 422/4444 与 M4/A18+ HEVC 4:2:2 10-bit 直接进入 VideoToolbox 硬件加速链路；不支持对应档位的旧芯片仍由 FFmpeg 协商机制平滑兜底。
+
 ## 1.4.23
 
 本次更新增强 iOS、iPadOS 与 macOS 端对 302 跳转目标 `User-Agent` 覆写的支持，让直放与预热链路可直接命中带 UA 绑定的网盘 CDN 直链。
