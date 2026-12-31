@@ -48,12 +48,12 @@ index 76998ec..f3526ec 100644
 +        if codec_type == AVMEDIA_TYPE_VIDEO {
 +            let pixelFormat = AVPixelFormat(rawValue: format)
 +            let isHi10P = codec_id == AV_CODEC_ID_H264 && pixelFormat.bitDepth > 8
-+            let isSubsamplingUnsupportedByVT = [
++            let isH264SubsamplingUnsupportedByVT = codec_id == AV_CODEC_ID_H264 && [
 +                AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUVJ422P, AV_PIX_FMT_YUV422P10LE, AV_PIX_FMT_YUV422P10BE,
 +                AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV444P10LE, AV_PIX_FMT_YUV444P10BE,
 +                AV_PIX_FMT_NV16, AV_PIX_FMT_NV24, AV_PIX_FMT_P210LE, AV_PIX_FMT_P410LE,
 +            ].contains(pixelFormat)
-+            if options?.hardwareDecode ?? false, !isHi10P, !isSubsamplingUnsupportedByVT {
++            if options?.hardwareDecode ?? false, !isHi10P, !isH264SubsamplingUnsupportedByVT {
 +                codecContext.getFormat()
 +            }
 +            codecContext.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE

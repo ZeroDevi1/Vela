@@ -188,8 +188,8 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
         _session = session;
         RendererFallback = fallback;
         if (options.AudioPassthrough) _session.TrySetProperty("audio-spdif", "ac3,eac3,dts,dts-hd,truehd");
-        _session.TrySetProperty("hwdec", options.HardwareDecoding ? "d3d11va,auto-safe" : "no");
-        if (options.HardwareDecoding) _session.TrySetProperty("hwdec-codecs", PlaybackCapabilityProbe.GpuHwdecCodecs);
+        _session.TrySetProperty("hwdec", options.HardwareDecoding ? "d3d11va,d3d11va-copy,auto-safe" : "no");
+        if (options.HardwareDecoding) _session.TrySetProperty("hwdec-codecs", "all");
         if (options.SoftwareDecodeThreads > 0) _session.TrySetProperty("vd-lavc-threads", Text(options.SoftwareDecodeThreads));
         _session.TrySetProperty("sub-scale", "1");
 
@@ -300,7 +300,7 @@ public sealed class MpvEngine : ObservableObject, ISubtitleRendering, IVideoDeco
     private static MpvSession CreateSession(MpvEngineOptions options, out string? fallback)
     {
         fallback = null;
-        var hwdecCodecs = options.HardwareDecoding ? PlaybackCapabilityProbe.GpuHwdecCodecs : null;
+        var hwdecCodecs = options.HardwareDecoding ? "all" : null;
         if (options.Renderer == MpvRenderer.Compatible) return new MpvSession(hwdecCodecs: hwdecCodecs);
         var rendering = new Dictionary<string, string>
         {

@@ -3,22 +3,21 @@ package com.vela.app.player.mpv
 import com.vela.player.preferences.PlayerPreferences
 
 /**
- * 运行时播放卡顿与异常硬解自适应守卫：
- * 在缓存充足的前提下识别持续掉帧、音画脱节或硬解报错，按“渲染降载 → 退出 copy 回读 → 切软解”分级降载。
+ * 运行时播放卡顿自适应守卫：
+ * 在缓存充足的前提下识别持续掉帧或音画脱节，按“渲染降载 → 退出 copy 回读改走零拷贝硬解”分级降载。
+ * 绝不主动把运行中的硬件解码强切至 CPU 软解；真正不被芯片支持的编码交由 libmpv 原生 `hwdec-software-fallback` 兜底。
  *
  * 非线程安全；由调用方同步或限定在 mpv 事件线程访问，每次换片调用 [reset]。
  */
 internal class MpvPlaybackHealthGuard(
     private val warmupDurationMs: Long = DEFAULT_WARMUP_MS,
     private val sampleIntervalMs: Long = DEFAULT_SAMPLE_INTERVAL_MS,
-    private val logWindowMs: Long = DEFAULT_LOG_WINDOW_MS,
-    private val logErrorThreshold: Int = DEFAULT_LOG_ERROR_THRESHOLD
+    private val logWindowMs: Long = DEFAULT_LOG_WINDOW_MS
 ) {
     sealed interface Action {
         data object None : Action
         data object DegradeRender : Action
         data object SwitchCopyToZeroCopy : Action
-        data object FallbackToSoftware : Action
     }
 
     data class Sample(
@@ -29,7 +28,6 @@ internal class MpvPlaybackHealthGuard(
         val cacheAheadMs: Long,
         val hwdecCurrent: String?,
         val fastRenderActive: Boolean,
-        val canSoftwareFallback: Boolean,
         val playbackSpeed: Double = 1.0,
         val thermalThrottled: Boolean = false
     )
@@ -39,11 +37,8 @@ internal class MpvPlaybackHealthGuard(
     private var lastVoDrops = -1L
     private var lastDecoderDrops = -1L
     private var avSyncStallWindows = 0
-    private var sustainedVoDropWindows = 0
     private var renderDegraded = false
     private var copyBypassed = false
-    private var softwareFallbackTriggered = false
-    private val decoderErrorTimestamps = ArrayDeque<Long>()
     private val desyncTimestamps = ArrayDeque<Long>()
 
     fun reset() {
@@ -52,11 +47,8 @@ internal class MpvPlaybackHealthGuard(
         lastVoDrops = -1L
         lastDecoderDrops = -1L
         avSyncStallWindows = 0
-        sustainedVoDropWindows = 0
         renderDegraded = false
         copyBypassed = false
-        softwareFallbackTriggered = false
-        decoderErrorTimestamps.clear()
         desyncTimestamps.clear()
     }
 
@@ -67,7 +59,7 @@ internal class MpvPlaybackHealthGuard(
         lastVoDrops = -1L
         lastDecoderDrops = -1L
         avSyncStallWindows = 0
-        sustainedVoDropWindows = 0
+        desyncTimestamps.clear()
     }
 
     fun onLog(
@@ -75,29 +67,12 @@ internal class MpvPlaybackHealthGuard(
         text: String,
         nowMs: Long,
         hwdecCurrent: String?,
-        canSoftwareFallback: Boolean,
-        cacheAheadMs: Long = 0L,
-        thermalThrottled: Boolean = false
+        cacheAheadMs: Long = 0L
     ): Action {
-        if (softwareFallbackTriggered || !canSoftwareFallback) return Action.None
         if (!isMediaCodecActive(hwdecCurrent)) return Action.None
 
-        if ((prefix == "ffmpeg" || prefix == "vd") && text.contains("mediacodec", ignoreCase = true)) {
-            decoderErrorTimestamps.addLast(nowMs)
-            while (decoderErrorTimestamps.isNotEmpty() && nowMs - decoderErrorTimestamps.first() > logWindowMs) {
-                decoderErrorTimestamps.removeFirst()
-            }
-            if (decoderErrorTimestamps.size >= logErrorThreshold) {
-                softwareFallbackTriggered = true
-                decoderErrorTimestamps.clear()
-                desyncTimestamps.clear()
-                return Action.FallbackToSoftware
-            }
-        }
-
-        // 热节流期间的音画脱节多由 SoC 降频引起，切 6 线程 CPU 软解只会加剧发热与卡顿，禁止此时自动回退软解。
+        // 音画脱节时优先退出 mediacodec-copy 回读或切入轻量渲染，绝不强切 CPU 软解。
         if (
-            !thermalThrottled &&
             prefix == "cplayer" &&
             cacheAheadMs >= MIN_SAFE_BUFFER_MS &&
             text.contains("Audio/Video desynchronisation", ignoreCase = true)
@@ -107,10 +82,15 @@ internal class MpvPlaybackHealthGuard(
                 desyncTimestamps.removeFirst()
             }
             if (desyncTimestamps.size >= DESYNC_ERROR_THRESHOLD) {
-                softwareFallbackTriggered = true
-                decoderErrorTimestamps.clear()
                 desyncTimestamps.clear()
-                return Action.FallbackToSoftware
+                if (hwdecCurrent == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY && !copyBypassed) {
+                    copyBypassed = true
+                    return Action.SwitchCopyToZeroCopy
+                }
+                if (!renderDegraded) {
+                    renderDegraded = true
+                    return Action.DegradeRender
+                }
             }
         }
 
@@ -122,7 +102,6 @@ internal class MpvPlaybackHealthGuard(
         if (sample.nowMs < warmupUntilMs || sample.cacheAheadMs < MIN_SAFE_BUFFER_MS) {
             updateBaseline(sample)
             avSyncStallWindows = 0
-            sustainedVoDropWindows = 0
             return Action.None
         }
 
@@ -139,7 +118,17 @@ internal class MpvPlaybackHealthGuard(
         val deltaDec = sample.decoderDrops - lastDecoderDrops
         updateBaseline(sample)
 
-        if (!sample.fastRenderActive && !renderDegraded && deltaVo >= VO_DROP_RENDER_DEGRADE_THRESHOLD) {
+        if ((sample.avSyncAbsSec ?: 0.0) >= AVSYNC_STALL_THRESHOLD_SEC) {
+            avSyncStallWindows++
+        } else {
+            avSyncStallWindows = 0
+        }
+
+        if (
+            !sample.fastRenderActive &&
+            !renderDegraded &&
+            (deltaVo >= VO_DROP_RENDER_DEGRADE_THRESHOLD || avSyncStallWindows >= AVSYNC_STALL_WINDOWS_THRESHOLD)
+        ) {
             renderDegraded = true
             return Action.DegradeRender
         }
@@ -147,44 +136,12 @@ internal class MpvPlaybackHealthGuard(
         if (
             sample.hwdecCurrent == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY &&
             !copyBypassed &&
-            (deltaVo >= COPY_BYPASS_VO_DROP_THRESHOLD || deltaDec >= COPY_BYPASS_DECODER_DROP_THRESHOLD)
+            (deltaVo >= COPY_BYPASS_VO_DROP_THRESHOLD ||
+                deltaDec >= COPY_BYPASS_DECODER_DROP_THRESHOLD ||
+                avSyncStallWindows >= AVSYNC_STALL_WINDOWS_THRESHOLD)
         ) {
             copyBypassed = true
             return Action.SwitchCopyToZeroCopy
-        }
-
-        if ((sample.avSyncAbsSec ?: 0.0) >= AVSYNC_STALL_THRESHOLD_SEC) {
-            avSyncStallWindows++
-        } else {
-            avSyncStallWindows = 0
-        }
-
-        val lightweightRenderActive = sample.fastRenderActive || renderDegraded
-        val isHighSpeed = sample.playbackSpeed > HIGH_SPEED_GUARD_THRESHOLD
-        // 零拷贝硬解且解码器本身未掉帧（deltaDec == 0）时，VO 丢帧属渲染/刷新率/温控瓶颈，
-        // 切 CPU 软解既不能修 VO 瓶颈还会显著抬高发热，不再仅凭 VO 掉帧回退软解。
-        val isZeroCopyHealthyDecoder =
-            sample.hwdecCurrent == PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC && deltaDec == 0L
-        if (!isHighSpeed && !isZeroCopyHealthyDecoder && lightweightRenderActive && deltaVo >= SUSTAINED_VO_DROP_THRESHOLD) {
-            sustainedVoDropWindows++
-        } else {
-            sustainedVoDropWindows = 0
-        }
-
-        // 高倍速或设备热节流期间禁止把低功耗硬解降级为 6 线程 CPU 软解，避免触发“越热越软解 → 越卡越热”的恶性循环。
-        if (
-            !isHighSpeed &&
-            !sample.thermalThrottled &&
-            sample.canSoftwareFallback &&
-            !softwareFallbackTriggered &&
-            isMediaCodecActive(sample.hwdecCurrent) &&
-            lightweightRenderActive &&
-            (deltaDec >= SOFTWARE_FALLBACK_DECODER_DROP_THRESHOLD ||
-                avSyncStallWindows >= AVSYNC_STALL_WINDOWS_THRESHOLD ||
-                sustainedVoDropWindows >= SUSTAINED_VO_DROP_WINDOWS_THRESHOLD)
-        ) {
-            softwareFallbackTriggered = true
-            return Action.FallbackToSoftware
         }
 
         return Action.None
@@ -205,17 +162,12 @@ internal class MpvPlaybackHealthGuard(
         const val DEFAULT_WARMUP_MS = 1_500L
         const val DEFAULT_SAMPLE_INTERVAL_MS = 1_500L
         const val DEFAULT_LOG_WINDOW_MS = 3_000L
-        const val DEFAULT_LOG_ERROR_THRESHOLD = 4
         const val DESYNC_ERROR_THRESHOLD = 2
         const val MIN_SAFE_BUFFER_MS = 1_500L
         const val VO_DROP_RENDER_DEGRADE_THRESHOLD = 4L
         const val COPY_BYPASS_VO_DROP_THRESHOLD = 6L
         const val COPY_BYPASS_DECODER_DROP_THRESHOLD = 5L
-        const val SOFTWARE_FALLBACK_DECODER_DROP_THRESHOLD = 8L
-        const val SUSTAINED_VO_DROP_THRESHOLD = 10L
-        const val SUSTAINED_VO_DROP_WINDOWS_THRESHOLD = 2
         const val AVSYNC_STALL_THRESHOLD_SEC = 0.35
         const val AVSYNC_STALL_WINDOWS_THRESHOLD = 2
-        const val HIGH_SPEED_GUARD_THRESHOLD = 1.25
     }
 }

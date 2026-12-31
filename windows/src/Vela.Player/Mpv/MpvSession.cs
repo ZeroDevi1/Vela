@@ -72,7 +72,7 @@ internal sealed class MpvSession : IDisposable
                 ["config"] = "no", ["load-scripts"] = "no", ["ytdl"] = "no",
                 ["vo"] = "gpu", ["gpu-api"] = "d3d11", ["gpu-context"] = "d3d11",
                 ["d3d11-output-mode"] = "composition", ["d3d11-composition-size"] = lightweight ? "480x270" : "640x360",
-                ["hwdec"] = "d3d11va,auto-safe", ["keep-open"] = "yes", ["idle"] = "yes",
+                ["hwdec"] = "d3d11va,d3d11va-copy,auto-safe", ["keep-open"] = "yes", ["idle"] = "yes",
                 // 沿用源字幕缩放默认值；已保存的用户样式在加载时覆盖，不套用 Android 横竖屏补偿。
                 ["sub-scale"] = "1.5"
             })
@@ -125,7 +125,7 @@ internal sealed class MpvSession : IDisposable
                 var isWeakCpu = PlaybackCapabilityProbe.CpuTier == CpuDecodeTier.Weak;
                 TrySetOption("hwdec-codecs", string.IsNullOrWhiteSpace(hwdecCodecs) ? "all" : hwdecCodecs);
                 TrySetOption("hwdec-extra-frames", isWeakCpu ? "6" : "8");
-                TrySetOption("hwdec-software-fallback", "3");
+                TrySetOption("hwdec-software-fallback", "10");
                 TrySetOption("vd-lavc-check-hw-profile", "yes");
                 TrySetOption("vd-lavc-dr", "yes");
                 TrySetOption("vd-lavc-framedrop", "nonref");

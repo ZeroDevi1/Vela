@@ -42,16 +42,12 @@ public static class PlaybackCapabilityProbe
     /// <summary>默认音频渲染端点的采样率（Hz）。</summary>
     public static int? AudioSampleRate { get; private set; }
 
-    /// <summary>供 mpv <c>hwdec-codecs</c> 使用的 GPU 实测硬解编码列表；探测不可用时回退 <c>all</c>。</summary>
-    public static string GpuHwdecCodecs
-    {
-        get
-        {
-            var gpu = GpuDecoders;
-            if (gpu is null || gpu.HardwareCodecs.Count == 0) return "all";
-            return string.Join(',', gpu.HardwareCodecs.Keys);
-        }
-    }
+    /// <summary>
+    /// 供 mpv <c>hwdec-codecs</c> 使用的硬解编码范围：始终返回 <c>all</c>，交由 libmpv 在实际渲染 GPU 上结合
+    /// <c>vd-lavc-check-hw-profile=yes</c> 按所有编码（含双显卡/HEVC RExt/MPEG-4/MJPEG 等）自动尝试 D3D11VA 硬解，
+    /// 避免默认适配器探测子集把真实支持硬解的视频类型强切 CPU 软解。
+    /// </summary>
+    public static string GpuHwdecCodecs => "all";
 
     public static string AudioEndpointSummary() => MaxAudioChannels is { } channels
         ? $"{channels} 声道{(AudioSampleRate is { } hz ? $" · {hz / 1000.0:0.#} kHz" : "")}"

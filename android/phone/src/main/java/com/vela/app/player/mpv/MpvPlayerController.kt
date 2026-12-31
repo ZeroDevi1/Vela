@@ -166,8 +166,6 @@ class MpvPlayerController(
     @Volatile
     private var runtimeSkipColorCopy = false
     @Volatile
-    private var runtimeSoftwareFallback = false
-    @Volatile
     private var thermalThrottled = MpvThermalMonitor.readLevel(appContext) != MpvThermalMonitor.ThermalLevel.NORMAL
     private val thermalMonitor = MpvThermalMonitor(appContext) { level ->
         onThermalLevelChanged(level)
@@ -216,7 +214,6 @@ class MpvPlayerController(
     private var healthFullCheckTick = 0
     @Volatile
     private var canRepairBrokenPts = false
-    private var softwarePtsRepair = false
     private val ptsLogObserver = object : MPVLib.LogObserver {
         override fun logMessage(prefix: String, level: Int, text: String) {
             onMpvLog(prefix, text)
@@ -348,7 +345,6 @@ class MpvPlayerController(
         pendingRemoteHttpPlayback = remoteHttpPlayback
         runtimeFastRender = false
         runtimeSkipColorCopy = false
-        runtimeSoftwareFallback = false
         runtimeDolbyVision = false
         runtimeDolbyVisionCopyRequired = false
         highThroughputSource = MpvRenderLoad.isHighThroughputSource(colorPolicyStreams)
@@ -562,9 +558,7 @@ class MpvPlayerController(
         if (released) return
         synchronized(brokenPtsDetector) {
             requestedHwdec = mode
-            softwarePtsRepair = false
             runtimeSkipColorCopy = false
-            runtimeSoftwareFallback = false
         }
         applyColorHwdec()
         applyDolbyDecodeOptions(asOptions = false)
@@ -704,10 +698,10 @@ class MpvPlayerController(
                     MpvRenderLoad.allowsCopyColorPath(deviceTier, colorPolicyStreams)
                 )
             val mode = when {
-                softwarePtsRepair || runtimeSoftwareFallback || MpvCodecPolicy.requiresNativeSoftwareDecode(colorPolicyStreams) -> {
+                requestedHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_NONE -> {
                     PlayerPreferences.MPV_HARDWARE_DECODING_NONE
                 }
-                dolbyCopyRequired && requestedHwdec != PlayerPreferences.MPV_HARDWARE_DECODING_NONE -> {
+                dolbyCopyRequired -> {
                     PlayerPreferences.MPV_HARDWARE_DECODING_MEDIACODEC_COPY
                 }
                 !allowCopy -> {
@@ -1036,7 +1030,6 @@ class MpvPlayerController(
     private fun resetBrokenPtsRepair() {
         synchronized(brokenPtsDetector) {
             canRepairBrokenPts = false
-            softwarePtsRepair = false
             lastHealthSampleAtMs = 0L
             lastSampledVoDrops = -1L
             lastSampledDecDrops = -1L
@@ -1048,35 +1041,34 @@ class MpvPlayerController(
     }
 
     /**
-     * 硬解持续收到坏时间戳时，有可用的标称帧率才按固定帧间隔补时间戳。
-     * 未知帧率时保留时间戳校正，交给软解重排，避免 mpv 按默认 25 fps 生成时间戳。
-     * 同时监听硬解报错日志，在连续硬解失败时触发向软解回退。
+     * 硬解持续收到坏时间戳时，有可用的标称帧率则关闭 `correct-pts` 按固定帧间隔补时间戳；
+     * 未知帧率时保留硬件解码，不强切 CPU 软解。
+     * 同时监听音画脱节日志，在硬解链路内逐级释放渲染/拷贝开销。
      */
     private fun onMpvLog(prefix: String, text: String) {
         if (released) return
         if (MpvBrokenPtsDetector.matches(prefix, text)) {
-            var switchedToSoftware = false
             synchronized(brokenPtsDetector) {
                 if (!canRepairBrokenPts || brokenPtsDetector.triggered) return
                 val hwdecCurrent = MPVLib.getPropertyString("hwdec-current")
                 if (hwdecCurrent.isNullOrEmpty() || hwdecCurrent == "no") return
                 if (!brokenPtsDetector.onLog(prefix, text, SystemClock.elapsedRealtime())) return
 
-                val fps = MPVLib.getPropertyDouble("container-fps")
-                if (fps != null && fps in 1.0..240.0) {
+                val streamFps = colorPolicyStreams
+                    .orEmpty()
+                    .firstOrNull { it.type.equals("Video", ignoreCase = true) }
+                    ?.let { (it.realFrameRate ?: it.averageFrameRate)?.toDouble() }
+                val fps = listOf(
+                    MPVLib.getPropertyDouble("container-fps"),
+                    MPVLib.getPropertyDouble("estimated-vf-fps"),
+                    streamFps
+                ).firstOrNull { it != null && it in 1.0..240.0 }
+                if (fps != null) {
                     setMpv("correct-pts", "no")
                     Log.w(COLOR_LOG_TAG, "broken video pts on hwdec=$hwdecCurrent fps=$fps; correct-pts=no")
                 } else {
-                    softwarePtsRepair = true
-                    effectiveHwdec = PlayerPreferences.MPV_HARDWARE_DECODING_NONE
-                    setMpv("hwdec", PlayerPreferences.MPV_HARDWARE_DECODING_NONE)
-                    applyDecodeQueuePolicy(PlayerPreferences.MPV_HARDWARE_DECODING_NONE, asOptions = false)
-                    switchedToSoftware = true
-                    Log.w(COLOR_LOG_TAG, "broken video pts on hwdec=$hwdecCurrent fps=$fps; use software decoding")
+                    Log.w(COLOR_LOG_TAG, "broken video pts on hwdec=$hwdecCurrent fps=unknown; keeping hardware decoding")
                 }
-            }
-            if (switchedToSoftware) {
-                applySpeedPerformance(currentSpeed)
             }
             return
         }
@@ -1088,42 +1080,11 @@ class MpvPlayerController(
                 text = text,
                 nowMs = SystemClock.elapsedRealtime(),
                 hwdecCurrent = MPVLib.getPropertyString("hwdec-current"),
-                canSoftwareFallback = canSoftwareFallbackNow(),
-                cacheAheadMs = cacheAheadMs,
-                thermalThrottled = thermalThrottled
+                cacheAheadMs = cacheAheadMs
             )
         }
         if (action != MpvPlaybackHealthGuard.Action.None) {
             applyHealthAction(action)
-        }
-    }
-
-    private fun canSoftwareFallbackNow(): Boolean {
-        return MpvCodecPolicy.canSoftwareDecodeSmoothly(
-            mediaStreams = colorPolicyStreams,
-            runtimeWidth = MPVLib.getPropertyInt("video-params/w"),
-            runtimeHeight = MPVLib.getPropertyInt("video-params/h")
-        )
-    }
-
-    private fun checkRuntimeSoftwareDecodeRequired() {
-        if (released || effectiveHwdec == PlayerPreferences.MPV_HARDWARE_DECODING_NONE) return
-        val pixelFormat = MPVLib.getPropertyString("video-params/pixelformat")
-        val codec = MPVLib.getPropertyString("video-codec")
-        val width = MPVLib.getPropertyInt("video-params/w")
-        val height = MPVLib.getPropertyInt("video-params/h")
-        val needsSw = MpvCodecPolicy.requiresNativeSoftwareDecodeRuntime(
-            pixelFormat = pixelFormat,
-            codec = codec,
-            width = width,
-            height = height
-        )
-        if (needsSw) {
-            Log.w(
-                PERFORMANCE_LOG_TAG,
-                "runtime irregular video format detected (pixFmt=$pixelFormat codec=$codec size=${width}x${height}); switching to native software decoding"
-            )
-            applyHealthAction(MpvPlaybackHealthGuard.Action.FallbackToSoftware)
         }
     }
 
@@ -1216,7 +1177,6 @@ class MpvPlayerController(
             cacheAheadMs = cacheAheadMs,
             hwdecCurrent = hwdecCurrent,
             fastRenderActive = fastActive,
-            canSoftwareFallback = if (dropsIncreased) canSoftwareFallbackNow() else false,
             playbackSpeed = currentSpeed,
             thermalThrottled = thermalThrottled
         )
@@ -1246,13 +1206,6 @@ class MpvPlayerController(
                 applyColorHwdec()
                 applyDolbyDecodeOptions(asOptions = false)
                 Log.w(PERFORMANCE_LOG_TAG, "health guard: switched mediacodec-copy to zero-copy")
-            }
-            MpvPlaybackHealthGuard.Action.FallbackToSoftware -> {
-                runtimeSoftwareFallback = true
-                applyColorHwdec()
-                applyDolbyDecodeOptions(asOptions = false)
-                applySpeedPerformance(currentSpeed)
-                Log.w(PERFORMANCE_LOG_TAG, "health guard: fell back to native software decoding")
             }
         }
     }
@@ -1389,7 +1342,6 @@ class MpvPlayerController(
                 applySubtitlePreferences()
                 applyDolbyDecodeOptions(asOptions = false)
                 applyDolbyRuntimeOptions()
-                checkRuntimeSoftwareDecodeRequired()
                 logHwdecColor("FILE_LOADED")
                 logSubtitleTracks("FILE_LOADED")
             }
@@ -1438,7 +1390,6 @@ class MpvPlayerController(
                     applySubtitleLayout()
                 }
                 applyDolbyRuntimeOptions()
-                checkRuntimeSoftwareDecodeRequired()
                 logHwdecColor("VIDEO_RECONFIG")
             }
             MpvEvent.MPV_EVENT_SHUTDOWN -> Unit
@@ -1524,7 +1475,7 @@ class MpvPlayerController(
         MPVLib.setOptionString("ad-queue-max-bytes", "16MiB")
         MPVLib.setOptionString("hwdec", MpvCodecPolicy.runtimeHwdecOption(hardwareDecoding))
         MPVLib.setOptionString("hwdec-codecs", MpvCodecPolicy.resolveHardwareCodecs())
-        MPVLib.setOptionString("hwdec-software-fallback", "5")
+        MPVLib.setOptionString("hwdec-software-fallback", "10")
         MPVLib.setOptionString("vd-lavc-threads", MpvCodecPolicy.softwareDecodeThreads().toString())
         MPVLib.setOptionString("vd-lavc-check-hw-profile", "yes")
         applyDecodeQueuePolicy(hardwareDecoding, asOptions = true)
@@ -1588,10 +1539,23 @@ class MpvPlayerController(
         }
     }
 
+    private fun shouldApplyDolbyDv7Conversion(asOptions: Boolean): Boolean {
+        if (!playerPreferences.isDolbyDv7ToDv81Enabled()) return false
+        if (runtimeDolbyVision || DolbyVisionMpv.isDolbyVisionStream(colorPolicyStreams)) return true
+        val video = colorPolicyStreams.orEmpty().firstOrNull { it.type.equals("Video", ignoreCase = true) }
+            ?: return !asOptions
+        val codec = video.codec?.lowercase().orEmpty()
+        val isHevc = codec.contains("hevc") || codec.contains("h265") || codec.contains("hev1") || codec.contains("hvc1")
+        if (!isHevc) return false
+        return video.videoRangeType.isNullOrBlank() &&
+            video.videoRange.isNullOrBlank() &&
+            video.colorTransfer.isNullOrBlank()
+    }
+
     private fun applyDolbyDecodeOptions(asOptions: Boolean) {
         val deviceSupport = HdrCapabilityManager.getDeviceHdrSupport(appContext)
         val options = DolbyVisionMpv.decodeOptions(
-            convertDv7ToDv81 = playerPreferences.isDolbyDv7ToDv81Enabled(),
+            convertDv7ToDv81 = shouldApplyDolbyDv7Conversion(asOptions),
             deviceSupportsDolbyVision = deviceSupport == HdrCapabilityManager.HdrSupport.DOLBY_VISION
         )
         // operating_rate 是 MediaCodec 解码器的私有选项，软解不认，只在有效硬解路径时附加。
@@ -1652,6 +1616,7 @@ class MpvPlayerController(
         if (policyChanged) {
             updateDolbyVideoOutput()
             applyColorHwdec()
+            applyDolbyDecodeOptions(asOptions = false)
         }
         val isDolbyVision = detectedRuntimeDv || DolbyVisionMpv.isDolbyVisionStream(colorPolicyStreams)
         val options = DolbyVisionMpv.runtimeOptions(
