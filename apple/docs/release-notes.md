@@ -4,6 +4,13 @@
 
 写法对齐 Android 端：一句简介、若干以 `- ` 开头的要点，不要写 commit / PR changelog（安装说明与同平台 `Full Changelog` 链接由发布工作流自动追加）。
 
+## 1.4.23
+
+本次更新增强 iOS、iPadOS 与 macOS 端对 302 跳转目标 `User-Agent` 覆写的支持，让直放与预热链路可直接命中带 UA 绑定的网盘 CDN 直链。
+
+- **302 重定向自动应用目标 `User-Agent`**：`DirectRedirectCache` 与 `AVMediaRangeCache` 支持携带 `X-Accept-Redirect-UA: 1` 请求头并在跳转响应携带 `X-Redirect-User-Agent` 时自动切换目标 `User-Agent`、剥离跨主机服务器鉴权头并连同覆写 UA 缓存复用，避免网盘直链因 UA 不匹配返回 `403`。
+- **KSPlayer 起播单跳探测与下一集预热适配**：直放进入 KSPlayer 前自动探测是否需要重定向 UA 覆写，播放提前中断或失败重试时立即失效旧缓存重新向服务器获取最新直链；下一集预加载同步走单跳探测预热服务端与本地重定向缓存。
+
 ## 1.4.22
 
 本次更新全面重构搜索页交互与渲染架构以消除输入和滑动卡顿，并针对挂载盘 302 直链优化了跨组件播放链路性能。

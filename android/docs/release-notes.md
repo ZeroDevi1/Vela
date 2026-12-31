@@ -4,6 +4,16 @@
 
 写法对齐已发布的 `Vela v1.0.0`：一句简介、若干要点、结尾提示选架构。不要写 commit / PR changelog。
 
+## 1.4.23
+
+本次更新修复 Android 端播放 4K 60fps HEVC 视频时因 `nv12` 像素格式误判被强制切回 CPU 软解导致严重卡顿掉帧的问题，并支持 302 重定向目标 `User-Agent` 覆写直连网盘 CDN。
+
+- **修复 `nv12` 像素格式误判退软解导致的 4K 严重卡顿**：修正 MPV 前置与运行时位深检测逻辑，不再将 Android 硬解 `mediacodec-copy` 输出的标准 8-bit `nv12`（及 `yuv410p`）误判为高色深非标视频强切 CPU 软解，显著恢复 4K 10-bit SDR HEVC 播放流畅度与音画同步表现。
+- **宽屏 4K 60fps 高吞吐硬解优化**：将高吞吐像素率与 4K 分辨率下限扩展覆盖 `3840x1600` / `3840x1616`（2.35:1 / 2.40:1 宽屏 4K 50/60fps），起播即走零拷贝 `mediacodec` 与 120fps 解码频点；服务端未提供帧率而在运行时探测到高帧率时同步自动退出 `mediacodec-copy`。
+- **手机与 TV 端支持 302 重定向 `User-Agent` 覆写**：`PlayerCacheManager` 与 `MpvPlaybackCache` 在首跳声明 `X-Accept-Redirect-UA: 1`，跟进 302 时按 `X-Redirect-User-Agent` 覆写 `User-Agent`、跨主机剥离服务端鉴权头并缓存复用，失效（`401/403/404/410`）自动清缓存回退重走 302。
+
+请根据设备架构选择对应 APK。
+
 ## 1.4.22
 
 本次更新针对挂载盘 302 直链场景全面优化 Android 手机与 TV 端的起播速度、缓存命中率与跨组件直链复用表现。
