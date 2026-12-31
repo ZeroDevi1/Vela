@@ -19,8 +19,8 @@ struct SearchView: View {
     @State private var kinds: Set<SearchKind> = Set(SearchKind.allCases)
     /// 推荐放在这里而不是推荐视图内：清空关键词回到推荐时保持同一批条目与翻页位置。nil 为加载中。
     @State private var suggestions: [MediaItem]?
-    /// 推荐翻页的虚拟页号（见 `SearchSuggestionsView.pageCount`），条目为 `suggestions[page % count]`。
-    @State private var suggestionPage: Int?
+    /// 推荐当前索引的非观察容器：仅在退出/重建推荐页时恢复位置，避免滑卡或聚焦变化触发整页重绘。
+    @State private var suggestionScroll = SuggestionScrollState()
     @FocusState private var isSearchFocused: Bool
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
@@ -29,8 +29,9 @@ struct SearchView: View {
         HistoryNavigationStack {
             Group {
                 if trimmedQuery.isEmpty {
-                    SearchSuggestionsView(items: suggestions, page: $suggestionPage)
+                    SearchSuggestionsView(items: suggestions, scrollState: suggestionScroll)
                         #if os(iOS)
+                        .ignoresSafeArea(.keyboard, edges: .bottom)
                         .contentShape(.rect)
                         .simultaneousGesture(TapGesture().onEnded {
                             if isSearchFocused { isSearchFocused = false }
@@ -58,12 +59,11 @@ struct SearchView: View {
                     completions: trimmedQuery.isEmpty ? [] : completions
                 )
             }
-            .ignoresSafeArea(.keyboard, edges: trimmedQuery.isEmpty ? .bottom : [])
             .toolbar(.hidden, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             #else
             .navigationTitle(app.servers.activeServer?.displayName ?? "搜索")
-            .toolbarBackgroundVisibility(trimmedQuery.isEmpty ? .hidden : .automatic, for: .windowToolbar)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     MacSearchField(query: $query, focused: $isSearchFocused)
@@ -80,6 +80,10 @@ struct SearchView: View {
         }
         // 输入停顿 300ms 后再搜索（与 Android 一致）；切换类型或服务器时重新搜索。
         .task(id: SearchKey(query: trimmedQuery, kinds: kinds, serverID: app.servers.activeServer?.id)) {
+            if trimmedQuery.isEmpty {
+                results = nil
+                return
+            }
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             await search()
@@ -223,8 +227,8 @@ struct SearchView: View {
             )).items) ?? []
         }
         guard !Task.isCancelled else { return }
+        suggestionScroll.index = 0
         suggestions = items
-        suggestionPage = SearchSuggestionsView.initialPage(count: items.count)
     }
 
     private func search() async {
@@ -329,33 +333,69 @@ private struct SearchCategoryView: View {
 
 // MARK: - 推荐（未输入时）
 
+/// 记录推荐轮播当前条目索引，不触发 `SearchView` 状态刷新。
+@MainActor
+private final class SuggestionScrollState {
+    var index = 0
+}
+
 /// 未输入关键词时的沉浸式推荐（与 Android `SuggestionsStoriesView` 一致）：当前服务器推荐电影 / 剧集的大海报横向翻页，
 /// 首尾相接可无限循环；两侧海报缩小、半透明并带 3D 倾斜；背景为当前海报铺满加暗角，下方显示标志与「★ 评分 • 年份 • 类型」。
-private struct SearchSuggestionsView: View {
+private struct SearchSuggestionsView: View, Equatable {
     /// nil 为加载中。
     let items: [MediaItem]?
-    /// 当前虚拟页号；nil 时视为 `initialPage`。
-    @Binding var page: Int?
+    let scrollState: SuggestionScrollState
     @Environment(AppModel.self) private var app
     @Environment(\.isCompactLayout) private var isCompact
 
-    /// 每个条目重复的轮数。循环做法与 Android 相同：把条目铺成一长串虚拟页、从中间开始，页号取模得到条目；
-    /// 1000 轮即每个方向约 500 × 条目数页，手动翻页翻不到头，而 LazyHStack 只创建可见的几页。
-    private static let rounds = 1000
+    /// 第几份副本中的第几个条目（与 `HomeView` 轮播一致，避免上万虚拟槽位在聚焦与首字输入时卡顿）。
+    private struct Slot: Hashable {
+        var copy: Int
+        var index: Int
+    }
 
-    static func pageCount(count: Int) -> Int { count <= 1 ? count : count * rounds }
+    @State private var visibleSlot: Slot?
 
-    /// 位于中间、且对齐到第一个条目的页号。
-    static func initialPage(count: Int) -> Int { count <= 1 ? 0 : count * (rounds / 2) }
+    init(items: [MediaItem]?, scrollState: SuggestionScrollState) {
+        self.items = items
+        self.scrollState = scrollState
+        let count = items?.count ?? 0
+        _visibleSlot = State(initialValue: Self.defaultSlot(for: count, preferredIndex: scrollState.index))
+    }
 
-    private func index(of page: Int, count: Int) -> Int { count == 0 ? 0 : page % count }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.items == rhs.items && lhs.scrollState === rhs.scrollState
+    }
+
+    /// 单条目不循环；条目极少时使用 5 份副本确保宽屏两侧铺满，常规（>= 5）仅用 3 份副本（15 条对应 45 个槽位）。
+    private static func copyCount(for count: Int) -> Int {
+        if count <= 1 { return count }
+        return count < 5 ? 5 : 3
+    }
+
+    private static func defaultSlot(for count: Int, preferredIndex: Int) -> Slot? {
+        guard count > 0 else { return nil }
+        let safeIndex = min(max(0, preferredIndex), count - 1)
+        return Slot(copy: copyCount(for: count) / 2, index: safeIndex)
+    }
+
+    private static func slots(for count: Int) -> [Slot] {
+        let copies = copyCount(for: count)
+        return (0..<copies).flatMap { copy in
+            (0..<count).map { Slot(copy: copy, index: $0) }
+        }
+    }
 
     private static let posterAspect: CGFloat = 2.0 / 3.0
 
     var body: some View {
         let items = items ?? []
-        let currentPage = page ?? Self.initialPage(count: items.count)
-        let currentItem = items.isEmpty ? nil : items[index(of: currentPage, count: items.count)]
+        let currentSlot = visibleSlot ?? Self.defaultSlot(for: items.count, preferredIndex: scrollState.index)
+        let currentItem: MediaItem? = if let currentSlot, items.indices.contains(currentSlot.index) {
+            items[currentSlot.index]
+        } else {
+            items.first
+        }
         GeometryReader { proxy in
             // 严格按 2:3 竖版海报比例等比缩放，避免高度受限时只压扁高度导致海报主体被裁切。
             let reservedHeight: CGFloat = 196
@@ -386,7 +426,7 @@ private struct SearchSuggestionsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .velaPageMargin()
                         Spacer(minLength: 0)
-                        carousel(items, cardWidth: cardWidth, height: cardHeight)
+                        carousel(items, currentSlot: currentSlot, cardWidth: cardWidth, height: cardHeight)
                         if let currentItem {
                             info(currentItem)
                         }
@@ -406,6 +446,14 @@ private struct SearchSuggestionsView: View {
                 }
             }
             .ignoresSafeArea()
+        }
+        .onChange(of: items.map(\.id)) { _, _ in
+            syncSlot(for: items, force: true)
+        }
+        .onChange(of: visibleSlot) { _, slot in
+            if let slot, items.indices.contains(slot.index) {
+                scrollState.index = slot.index
+            }
         }
     }
 
@@ -430,17 +478,18 @@ private struct SearchSuggestionsView: View {
             .accessibilityHidden(true)
     }
 
-    private func carousel(_ items: [MediaItem], cardWidth: CGFloat, height: CGFloat) -> some View {
-        GeometryReader { proxy in
+    private func carousel(_ items: [MediaItem], currentSlot: Slot?, cardWidth: CGFloat, height: CGFloat) -> some View {
+        let slots = Self.slots(for: items.count)
+        return GeometryReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 16) {
-                    ForEach(0..<Self.pageCount(count: items.count), id: \.self) { slot in
-                        let item = items[index(of: slot, count: items.count)]
+                    ForEach(slots, id: \.self) { slot in
+                        let item = items[slot.index]
                         NavigationLink(value: item) {
                             RemoteArtwork(url: app.imageURL(for: item, kind: .primary, maxWidth: 600))
                                 .frame(width: cardWidth, height: height)
                                 .overlay(Color.black.opacity(0.16))
-                                .velaArtworkFrame(cornerRadius: 22, shadowOpacity: slot == page ? 0.48 : 0.25)
+                                .velaArtworkFrame(cornerRadius: 22, shadowOpacity: slot == currentSlot ? 0.48 : 0.25)
                         }
                         .buttonStyle(.velaCard)
                         .accessibilityLabel(item.name)
@@ -458,9 +507,37 @@ private struct SearchSuggestionsView: View {
             .contentMargins(.horizontal, max((proxy.size.width - cardWidth) / 2, 0), for: .scrollContent)
             .scrollTargetBehavior(.viewAligned)
             .velaHideHorizontalScrollIndicators()
-            .scrollPosition(id: $page, anchor: .center)
+            .scrollPosition(id: $visibleSlot, anchor: .center)
+            .onAppear { syncSlot(for: items, force: false) }
+            .onScrollPhaseChange { _, phase in
+                if phase == .idle { recenter(items: items) }
+            }
         }
         .frame(height: height)
+    }
+
+    private func syncSlot(for items: [MediaItem], force: Bool) {
+        guard force || visibleSlot == nil else { return }
+        let target = Self.defaultSlot(for: items.count, preferredIndex: scrollState.index)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            visibleSlot = target
+        }
+    }
+
+    /// 滚动静止在非中间副本时无动画跳回中间副本的同一条目，维持循环翻页且槽位数量保持极小。
+    private func recenter(items: [MediaItem]) {
+        let count = items.count
+        guard count > 1, let current = visibleSlot, items.indices.contains(current.index) else { return }
+        let middle = Self.copyCount(for: count) / 2
+        guard current.copy != middle else { return }
+        let target = Slot(copy: middle, index: current.index)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            visibleSlot = target
+        }
     }
 
     private func info(_ item: MediaItem) -> some View {
