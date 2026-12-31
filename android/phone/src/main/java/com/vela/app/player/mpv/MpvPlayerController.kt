@@ -1658,8 +1658,9 @@ class MpvPlayerController(
     }
 
     private fun applyHttpRequestHeaders(requestHeaders: Map<String, String>) {
-        // STRM 常依赖 Referer/Cookie/User-Agent；播放请求已解析这些 headers，必须继续传给 mpv。
-        setMpv("http-header-fields", MPVPlayer.httpHeaderFields(requestHeaders).orEmpty())
+        // User-Agent 走 mpv 专用 user-agent 属性，其余头走 http-header-fields，避免部分 CDN 收到重复 UA 或默认 lavf UA。
+        setMpv("user-agent", MPVPlayer.userAgent(requestHeaders).orEmpty())
+        setMpv("http-header-fields", MPVPlayer.httpHeaderFields(requestHeaders, excludeUserAgent = true).orEmpty())
     }
 
     private fun resetWeakNetworkStallState() {

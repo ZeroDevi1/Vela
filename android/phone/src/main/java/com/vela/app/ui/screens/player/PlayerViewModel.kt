@@ -949,7 +949,7 @@ class PlayerViewModel @Inject constructor(
                                 null
                             } else {
                                 try {
-                                    MpvPlaybackCache.probeSize(source)
+                                    MpvPlaybackCache.probeSize(source, knownSize = primaryMediaSource?.size)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
@@ -2399,6 +2399,7 @@ class PlayerViewModel @Inject constructor(
             audioStreamIndex = preferredAudioStreamIndex,
             subtitleStreamIndex = preferredSubtitleStreamIndex,
             audioTranscodeMode = audioTranscodeMode,
+            includeAccessToken = isMpvPlayback(),
             playbackInfo = playbackInfo
         ).getOrNull() ?: return
 

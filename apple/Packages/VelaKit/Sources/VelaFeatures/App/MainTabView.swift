@@ -33,6 +33,8 @@ struct MainTabView: View {
     )
     /// 窗口级首页数据模型：macOS 切换标签重建视图时保留已加载的轮播海报，避免切回首页自动重抽。
     @State private var homeModel = HomeModel()
+    /// 窗口级搜索数据模型：切出并切回搜索页时保留推荐与搜索结果，同时隔离输入框按键状态与结果渲染树。
+    @State private var searchModel = SearchModel()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #else
@@ -150,7 +152,7 @@ struct MainTabView: View {
         case .favorites: PrivacyGate { FavoritesView() }.measuresVelaLayout()
         case .discover: DiscoverView().measuresVelaLayout()
         case .subscriptions: SubscriptionsView().measuresVelaLayout()
-        case .search: PrivacyGate { SearchView() }.measuresVelaLayout()
+        case .search: PrivacyGate { SearchView(model: searchModel) }.measuresVelaLayout()
         case .settings: SettingsView()
         }
     }

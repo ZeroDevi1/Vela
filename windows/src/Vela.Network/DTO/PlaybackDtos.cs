@@ -90,6 +90,9 @@ public sealed record MediaSourceInfo
         }
     }
 
+    /// <summary>所有直放流（含挂载盘 302 直链、ISO 拆包、缩略图预览与下一集预加载）统一使用的请求头，确保共用同一服务端 302 缓存。</summary>
+    public IReadOnlyDictionary<string, string> DirectPlayHeaders => StrmPlaybackHeaders;
+
     private static string CleanPath(string? raw)
     {
         if (string.IsNullOrEmpty(raw)) return "";

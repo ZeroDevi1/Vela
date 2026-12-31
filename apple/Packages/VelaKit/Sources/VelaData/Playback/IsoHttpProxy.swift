@@ -355,15 +355,42 @@ public final class IsoHttpProxy: @unchecked Sendable {
         let delegate = StreamingSessionDelegate()
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
 
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
-        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        let cachedTarget = DirectRedirectCache.shared.lookup(originalURL: url, headers: headers)
+        let candidates: [URL] = if let cachedTarget, cachedTarget != url {
+            [cachedTarget, url]
+        } else {
+            [url]
+        }
+        var probeResponse: HTTPURLResponse?
+        for (index, candidate) in candidates.enumerated() {
+            var req = URLRequest(url: candidate)
+            req.httpMethod = "GET"
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+            let effectiveHeaders = DirectRedirectCache.strippedCrossHostHeaders(headers, from: url, to: candidate)
+            for (k, v) in effectiveHeaders { req.setValue(v, forHTTPHeaderField: k) }
 
-        let (_, response) = try await session.bytes(for: req)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 206 else {
+            do {
+                let (_, response) = try await session.bytes(for: req)
+                if let http = response as? HTTPURLResponse, http.statusCode == 206 {
+                    probeResponse = http
+                    break
+                }
+                if index == 0, candidates.count > 1 {
+                    DirectRedirectCache.shared.invalidate(originalURL: url, headers: headers, targetURL: candidate)
+                    continue
+                }
+            } catch {
+                if index == 0, candidates.count > 1 {
+                    DirectRedirectCache.shared.invalidate(originalURL: url, headers: headers, targetURL: candidate)
+                    continue
+                }
+                session.invalidateAndCancel()
+                throw error
+            }
+        }
+        guard let http = probeResponse, http.statusCode == 206 else {
             session.invalidateAndCancel()
             return nil
         }
@@ -378,6 +405,9 @@ public final class IsoHttpProxy: @unchecked Sendable {
             return nil
         }
         let resolvedURL = http.url ?? url
+        if resolvedURL != url {
+            DirectRedirectCache.shared.remember(originalURL: url, headers: headers, targetURL: resolvedURL)
+        }
         return HttpBackend(
             originalURL: url,
             initialResolvedURL: resolvedURL,
@@ -536,7 +566,8 @@ public final class IsoHttpProxy: @unchecked Sendable {
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
                 req.setValue("bytes=\(isoStart)-\(isoEnd)", forHTTPHeaderField: "Range")
-                for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+                let effectiveHeaders = DirectRedirectCache.strippedCrossHostHeaders(headers, from: originalURL, to: target)
+                for (k, v) in effectiveHeaders { req.setValue(v, forHTTPHeaderField: k) }
 
                 let task = session.dataTask(with: req)
                 let ctx = StreamingTaskContext(
@@ -551,11 +582,13 @@ public final class IsoHttpProxy: @unchecked Sendable {
 
                 if ctx.retryWithOriginal && attempt == 0 {
                     resolvedLock.withLock { if $0 == target { $0 = originalURL } }
+                    DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: headers, targetURL: target)
                     continue
                 }
                 if let finalURL = ctx.finalURL, finalURL != originalURL,
                    let scheme = finalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                     resolvedLock.withLock { $0 = finalURL }
+                    DirectRedirectCache.shared.remember(originalURL: originalURL, headers: headers, targetURL: finalURL)
                 }
                 return ctx.succeeded && !ctx.abortedByClient
             }

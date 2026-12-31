@@ -105,8 +105,12 @@ internal sealed class MpvSession : IDisposable
                 // 传入自定义渲染选项（如 gpu-next 杜比视界/HDR 色彩映射）时保留着色器管线。
                 if (renderingOptions is null) TrySetOption("gpu-dumb-mode", "yes");
                 TrySetOption("vd-lavc-skipframe", "nonkey");
+                TrySetOption("demuxer-mkv-probe-start-time", "no");
+                TrySetOption("demuxer-mkv-probe-video-duration", "no");
                 TrySetOption("demuxer-lavf-probesize", "262144");
                 TrySetOption("demuxer-lavf-analyzeduration", "1");
+                TrySetOption("network-timeout", "15");
+                TrySetOption("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=4xx,5xx,reconnect_delay_max=4");
                 TrySetOption("vd-queue-enable", "no");
                 TrySetOption("ad-queue-enable", "no");
                 TrySetOption("cache", "no");
@@ -175,6 +179,7 @@ internal sealed class MpvSession : IDisposable
             else if (!lightweight)
             {
                 // 只有受 MpvEngine 文件大小监控的网络播放才开启磁盘写入。
+                var isWeakCpu = PlaybackCapabilityProbe.CpuTier == CpuDecodeTier.Weak;
                 TrySetOption("cache", "yes");
                 TrySetOption("cache-on-disk", "no");
                 var demuxerCacheDir = PrepareDemuxerCacheDirectory();
@@ -182,8 +187,8 @@ internal sealed class MpvSession : IDisposable
                     DiskCacheDirectory = demuxerCacheDir;
                 TrySetOption("demuxer-seekable-cache", "yes");
                 TrySetOption("force-seekable", "yes");
-                TrySetOption("stream-buffer-size", "4MiB");
-                TrySetOption("demuxer-lavf-buffersize", "1048576");
+                TrySetOption("stream-buffer-size", isWeakCpu ? "4MiB" : "8MiB");
+                TrySetOption("demuxer-lavf-buffersize", isWeakCpu ? "1048576" : "2097152");
                 TrySetOption("demuxer-max-bytes", "256MiB");
                 TrySetOption("demuxer-max-back-bytes", "64MiB");
                 TrySetOption("demuxer-readahead-secs", "600");

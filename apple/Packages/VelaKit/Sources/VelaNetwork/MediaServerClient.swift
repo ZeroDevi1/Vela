@@ -605,7 +605,7 @@ public enum MediaServerProbe {
 private actor PlaybackInfoCache {
     static let shared = PlaybackInfoCache()
 
-    private static let ttlSeconds: TimeInterval = 30
+    private static let ttlSeconds: TimeInterval = 45
     private static let maxEntries = 32
 
     struct ExactKey: Hashable, Sendable {
@@ -628,6 +628,14 @@ private actor PlaybackInfoCache {
         let itemID: String
     }
 
+    struct DirectPlayKey: Hashable, Sendable {
+        let scopeID: ObjectIdentifier
+        let baseURL: String
+        let userID: String
+        let itemID: String
+        let profileKey: Int
+    }
+
     private struct CacheEntry {
         let response: PlaybackInfoResponse
         let cachedAt: TimeInterval
@@ -635,8 +643,10 @@ private actor PlaybackInfoCache {
 
     private var exactCache: [ExactKey: CacheEntry] = [:]
     private var strmCache: [ItemKey: CacheEntry] = [:]
+    private var directPlayCache: [DirectPlayKey: CacheEntry] = [:]
     private var inFlightExact: [ExactKey: Task<PlaybackInfoResponse, Error>] = [:]
     private var inFlightItem: [ItemKey: Task<PlaybackInfoResponse, Error>] = [:]
+    private var inFlightDirectPlay: [DirectPlayKey: Task<PlaybackInfoResponse, Error>] = [:]
 
     private static func now() -> TimeInterval {
         ProcessInfo.processInfo.systemUptime
@@ -650,6 +660,10 @@ private actor PlaybackInfoCache {
         return lower.hasPrefix("http://") || lower.hasPrefix("https://")
     }
 
+    private static func isReusableDirectPlay(_ source: MediaSourceInfo) -> Bool {
+        source.supportsDirectPlay && !source.isDiscImage && !source.mediaStreams.isEmpty
+    }
+
     private static func matchesStrmReuse(_ response: PlaybackInfoResponse, mediaSourceID: String?) -> Bool {
         guard !response.mediaSources.isEmpty else { return false }
         if let mediaSourceID {
@@ -657,6 +671,15 @@ private actor PlaybackInfoCache {
             return isDirectHttpStrm(matched)
         }
         return response.mediaSources.allSatisfy(isDirectHttpStrm)
+    }
+
+    private static func matchesDirectPlayReuse(_ response: PlaybackInfoResponse, mediaSourceID: String?) -> Bool {
+        guard !response.mediaSources.isEmpty else { return false }
+        if let mediaSourceID {
+            guard let matched = response.mediaSources.first(where: { $0.id == mediaSourceID }) else { return false }
+            return isReusableDirectPlay(matched)
+        }
+        return response.mediaSources.allSatisfy(isReusableDirectPlay)
     }
 
     private func pruneIfNeeded(now: TimeInterval) {
@@ -674,6 +697,13 @@ private actor PlaybackInfoCache {
                 strmCache.removeValue(forKey: oldest)
             }
         }
+        if directPlayCache.count >= Self.maxEntries {
+            directPlayCache = directPlayCache.filter { now - $0.value.cachedAt <= Self.ttlSeconds }
+            if directPlayCache.count >= Self.maxEntries,
+               let oldest = directPlayCache.min(by: { $0.value.cachedAt < $1.value.cachedAt })?.key {
+                directPlayCache.removeValue(forKey: oldest)
+            }
+        }
     }
 
     func resolve(
@@ -683,6 +713,13 @@ private actor PlaybackInfoCache {
         allowStrmReuse: Bool,
         fetch: @escaping @Sendable () async throws -> PlaybackInfoResponse
     ) async throws -> PlaybackInfoResponse {
+        let directKey = DirectPlayKey(
+            scopeID: exactKey.scopeID,
+            baseURL: exactKey.baseURL,
+            userID: exactKey.userID,
+            itemID: exactKey.itemID,
+            profileKey: exactKey.profileKey
+        )
         let timestamp = Self.now()
         if let entry = exactCache[exactKey] {
             if timestamp - entry.cachedAt <= Self.ttlSeconds {
@@ -699,8 +736,23 @@ private actor PlaybackInfoCache {
                 strmCache.removeValue(forKey: itemKey)
             }
         }
+        if allowStrmReuse, let entry = directPlayCache[directKey] {
+            if timestamp - entry.cachedAt <= Self.ttlSeconds {
+                if Self.matchesDirectPlayReuse(entry.response, mediaSourceID: mediaSourceID) {
+                    return entry.response
+                }
+            } else {
+                directPlayCache.removeValue(forKey: directKey)
+            }
+        }
         if let existing = inFlightExact[exactKey] {
             return try await existing.value
+        }
+        if allowStrmReuse, let directTask = inFlightDirectPlay[directKey] {
+            if let probed = try? await directTask.value,
+               Self.matchesDirectPlayReuse(probed, mediaSourceID: mediaSourceID) {
+                return probed
+            }
         }
         if allowStrmReuse, let itemTask = inFlightItem[itemKey] {
             if let probed = try? await itemTask.value,
@@ -717,10 +769,17 @@ private actor PlaybackInfoCache {
         if registeredItemTask {
             inFlightItem[itemKey] = task
         }
+        let registeredDirectTask = inFlightDirectPlay[directKey] == nil
+        if registeredDirectTask {
+            inFlightDirectPlay[directKey] = task
+        }
         defer {
             inFlightExact.removeValue(forKey: exactKey)
             if registeredItemTask {
                 inFlightItem.removeValue(forKey: itemKey)
+            }
+            if registeredDirectTask {
+                inFlightDirectPlay.removeValue(forKey: directKey)
             }
         }
 
@@ -730,6 +789,9 @@ private actor PlaybackInfoCache {
         exactCache[exactKey] = CacheEntry(response: response, cachedAt: storedAt)
         if !response.mediaSources.isEmpty, response.mediaSources.allSatisfy(Self.isDirectHttpStrm) {
             strmCache[itemKey] = CacheEntry(response: response, cachedAt: storedAt)
+        }
+        if !response.mediaSources.isEmpty, response.mediaSources.allSatisfy(Self.isReusableDirectPlay) {
+            directPlayCache[directKey] = CacheEntry(response: response, cachedAt: storedAt)
         }
         return response
     }

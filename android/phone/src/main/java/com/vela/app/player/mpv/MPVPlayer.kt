@@ -3,6 +3,7 @@ package com.vela.app.player.mpv
 import com.vela.data.model.MediaStream
 import com.vela.data.model.PlaybackRequest
 import com.vela.data.model.MediaSource
+import com.vela.data.model.isCloudMountPath
 import com.vela.data.model.isStrmSource
 import com.vela.data.model.requiresExternalSubtitleLoad
 import com.vela.player.core.AudioTrackInfo
@@ -37,9 +38,11 @@ object MPVPlayer {
     }
 
     fun isRemoteHttpPlayback(mediaSource: MediaSource?): Boolean {
+        val path = mediaSource?.path.orEmpty()
         return mediaSource?.isStrmSource() == true ||
             mediaSource?.isRemote == true ||
-            mediaSource?.path?.startsWith("http", ignoreCase = true) == true
+            path.startsWith("http", ignoreCase = true) ||
+            isCloudMountPath(path)
     }
 
     fun trackState(
@@ -231,12 +234,22 @@ object MPVPlayer {
         return stream.requiresExternalSubtitleLoad() && isTextSubtitle(stream)
     }
 
-    fun httpHeaderFields(requestHeaders: Map<String, String>): String? {
+    fun userAgent(requestHeaders: Map<String, String>): String? {
+        return requestHeaders.entries
+            .firstOrNull { it.key.trim().equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.contains('\r') && !it.contains('\n') }
+    }
+
+    fun httpHeaderFields(requestHeaders: Map<String, String>, excludeUserAgent: Boolean = false): String? {
         val fields = requestHeaders.mapNotNull { (rawName, rawValue) ->
             val name = rawName.trim()
             val value = rawValue.trim()
-            // 防止服务端返回的 header 注入额外请求行；非法项直接拒绝，不静默改写语义。
-            if (!HTTP_HEADER_NAME.matches(name) || value.isEmpty() || value.contains('\r') || value.contains('\n')) {
+            if (excludeUserAgent && name.equals("User-Agent", ignoreCase = true)) {
+                null
+            } else if (!HTTP_HEADER_NAME.matches(name) || value.isEmpty() || value.contains('\r') || value.contains('\n')) {
+                // 防止服务端返回的 header 注入额外请求行；非法项直接拒绝，不静默改写语义。
                 null
             } else {
                 "$name: $value"

@@ -155,6 +155,10 @@ public struct MediaSourceInfo: Decodable, Sendable, Identifiable {
         return headers
     }
 
+    /// 直放（含挂载盘 302 直链、ISO 拆包与下一集预加载）统一使用的 HTTP 请求头，
+    /// 确保主播放、并发预读、拖动预览与预加载共享同一 User-Agent 命中服务端 302 缓存。
+    public var directPlayHeaders: [String: String] { strmPlaybackHeaders }
+
     private static func cleanedPath(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
         let withoutFragment = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? raw

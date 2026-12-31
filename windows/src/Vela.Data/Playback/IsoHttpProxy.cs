@@ -313,14 +313,30 @@ public sealed class IsoHttpProxy : IDisposable
             }
         }
 
+        private static readonly HashSet<string> AuthHeaderNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Authorization",
+            "X-Emby-Authorization",
+            "X-Emby-Token",
+            "X-MediaBrowser-Token"
+        };
+
         private async Task<HttpResponseMessage?> SendRangeAsync(long start, long end, CancellationToken cancellationToken)
         {
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 var target = Volatile.Read(ref _resolvedUrl);
                 var usedResolved = !Equals(target, originalUrl);
+                var isCrossHost = usedResolved
+                    && (!string.Equals(originalUrl.Host, target.Host, StringComparison.OrdinalIgnoreCase) || originalUrl.Port != target.Port);
                 using var req = new HttpRequestMessage(HttpMethod.Get, target);
-                foreach (var (key, value) in headers) req.Headers.TryAddWithoutValidation(key, value);
+                foreach (var (key, value) in headers)
+                {
+                    if (!isCrossHost || !AuthHeaderNames.Contains(key))
+                    {
+                        req.Headers.TryAddWithoutValidation(key, value);
+                    }
+                }
                 req.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
                 req.Headers.Range = new RangeHeaderValue(start, end);
 

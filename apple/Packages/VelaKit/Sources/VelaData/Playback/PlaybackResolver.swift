@@ -133,6 +133,7 @@ public struct PlaybackResolver: Sendable {
                     return ResolvedStream(
                         url: directURL, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID,
                         audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil,
+                        httpHeaders: source.directPlayHeaders,
                         isIsoDirectCandidate: true, isoFallbackTranscodingURL: fallbackTranscode
                     )
                 }
@@ -162,7 +163,8 @@ public struct PlaybackResolver: Sendable {
                 container: source.container?.split(separator: ",").first.map(String.init)
             )
             return ResolvedStream(url: url, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID,
-                                  audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil)
+                                  audioStreamIndex: audioStreamIndex, burnedSubtitleIndex: nil,
+                                  httpHeaders: source.directPlayHeaders)
         }
 
         if let relative = source.transcodingURL {
@@ -185,7 +187,8 @@ public struct PlaybackResolver: Sendable {
             container: source.container?.split(separator: ",").first.map(String.init)
         )
         return ResolvedStream(url: url, method: .directPlay, mediaSource: source, playSessionID: stream.playSessionID,
-                              audioStreamIndex: stream.audioStreamIndex, burnedSubtitleIndex: nil)
+                              audioStreamIndex: stream.audioStreamIndex, burnedSubtitleIndex: nil,
+                              httpHeaders: source.directPlayHeaders)
     }
 
     /// 下载用的流。
@@ -278,7 +281,8 @@ public struct PlaybackResolver: Sendable {
                 playSessionID: info.playSessionID,
                 container: source.container?.split(separator: ",").first.map(String.init)
             )
-            return ResolvedStream(url: url, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID)
+            return ResolvedStream(url: url, method: .directPlay, mediaSource: source, playSessionID: info.playSessionID,
+                                  httpHeaders: source.directPlayHeaders)
         }
         throw PlaybackResolveError.unsupported
     }

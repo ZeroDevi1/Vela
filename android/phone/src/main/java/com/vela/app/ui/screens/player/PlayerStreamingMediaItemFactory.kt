@@ -54,7 +54,9 @@ private fun streamCacheKey(streamUri: Uri): String? {
 
     val metaParams = setOf(
         "deviceid",
-        "playsessionid"
+        "playsessionid",
+        "api_key",
+        "apikey"
     )
 
     val cacheKeyParams = streamUri.queryParameterNames

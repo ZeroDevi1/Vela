@@ -47,11 +47,17 @@ internal object PlayerCacheManager {
     )
 
     private val redirectCache = ConcurrentHashMap<String, CachedRedirect>()
+    private val VOLATILE_REDIRECT_QUERY_PARAMS = setOf(
+        "deviceid",
+        "playsessionid",
+        "api_key",
+        "apikey"
+    )
 
     /**
      * 缓存 STRM / 网盘 302 重定向后的最终 CDN 地址：
-     * - 后续 Range 分片、后台预取与拖动预览直接访问 CDN，不再高频重打 302 服务触发频控；
-     * - 缓存键仍由上层 SimpleCache 使用原始 STRM URL，跨会话复用已落盘缓存；
+     * - 缓存键按规范化后的原始 URL（剔除 `DeviceId` / `PlaySessionId` / `api_key` 等易变参数）+ `User-Agent` 组合，
+     *   确保下一集预取、MPV 大小探测、Range 分片、后台预取与拖动预览共享同一 302 结果，且不跨 UA 串用签名直链；
      * - 签名直链过期返回 401/403/404/410 或网络失败时，自动清除缓存并回退原始 URL 重走 302。
      */
     val redirectCacheInterceptor: Interceptor = Interceptor { chain ->
@@ -60,7 +66,7 @@ internal object PlayerCacheManager {
         if (!method.equals("GET", ignoreCase = true) && !method.equals("HEAD", ignoreCase = true)) {
             return@Interceptor chain.proceed(originalRequest)
         }
-        val originalKey = originalRequest.url.toString()
+        val originalKey = redirectCacheKey(originalRequest)
         val now = SystemClock.elapsedRealtime()
         val cached = redirectCache[originalKey]?.takeIf { it.expiresAtElapsedMs > now }
         if (cached != null) {
@@ -83,8 +89,31 @@ internal object PlayerCacheManager {
         }
 
         val response = chain.proceed(originalRequest)
-        rememberRedirectIfApplicable(originalKey, response, now)
+        rememberRedirectIfApplicable(originalKey, originalRequest.url, response, now)
         response
+    }
+
+    private fun redirectCacheKey(request: Request): String {
+        val url = request.url
+        val base = url.newBuilder()
+            .query(null)
+            .fragment(null)
+            .build()
+            .toString()
+        val normalizedParams = url.queryParameterNames
+            .asSequence()
+            .filterNot { it.lowercase() in VOLATILE_REDIRECT_QUERY_PARAMS }
+            .sortedBy { it.lowercase() }
+            .flatMap { name ->
+                url.queryParameterValues(name)
+                    .asSequence()
+                    .map { value -> "${name.lowercase()}=${value.orEmpty()}" }
+                    .sorted()
+            }
+            .joinToString("&")
+        val normalizedUrl = if (normalizedParams.isEmpty()) base else "$base?$normalizedParams"
+        val userAgent = request.header("User-Agent")?.trim().orEmpty()
+        return "$normalizedUrl|ua=$userAgent"
     }
 
     private fun buildRedirectedRequest(original: Request, targetUrl: HttpUrl): Request {
@@ -101,10 +130,15 @@ internal object PlayerCacheManager {
         return builder.build()
     }
 
-    private fun rememberRedirectIfApplicable(originalKey: String, response: Response, now: Long) {
+    private fun rememberRedirectIfApplicable(
+        originalKey: String,
+        originalUrl: HttpUrl,
+        response: Response,
+        now: Long
+    ) {
         if (!response.isSuccessful || response.priorResponse == null) return
         val finalUrl = response.request.url
-        if (finalUrl.toString() == originalKey) return
+        if (finalUrl == originalUrl) return
         if (redirectCache.size >= REDIRECT_CACHE_MAX_ENTRIES) {
             redirectCache.entries.removeIf { it.value.expiresAtElapsedMs <= now }
             if (redirectCache.size >= REDIRECT_CACHE_MAX_ENTRIES) redirectCache.clear()

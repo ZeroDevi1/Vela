@@ -201,7 +201,9 @@ fun MediaSource.shouldUseOriginalContainerDownload(): Boolean {
     if (supportsDirectPlay != true) return false
     if (isStrmSource()) return false
     if (isRemote == true) return false
-    val sourcePath = path.orEmpty()
+    val sourcePath = path?.trim().orEmpty()
+    // 服务端隐藏路径（例如非管理员账号）时无法确认本地存储形态，默认走 /Videos/{id}/stream 兼容 302 挂载插件。
+    if (sourcePath.isEmpty()) return false
     if (
         sourcePath.startsWith("http://", ignoreCase = true) ||
         sourcePath.startsWith("https://", ignoreCase = true)

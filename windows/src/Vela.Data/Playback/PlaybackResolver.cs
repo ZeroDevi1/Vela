@@ -148,6 +148,7 @@ public static class PlaybackResolver
                 {
                     return Stream(client.DirectStreamUrl(item.Id, source.Id, info.PlaySessionId, "iso"), StreamMethod.DirectPlay) with
                     {
+                        HttpHeaders = source.DirectPlayHeaders,
                         IsIsoDirectCandidate = true,
                         IsoFallbackTranscodingUrl = fallbackTranscode
                     };
@@ -166,7 +167,10 @@ public static class PlaybackResolver
         // 需要烧录字幕时服务器不会给出直放；其余情况能直放就直放。
         if (source.SupportsDirectPlay && burnSubtitleIndex is null)
         {
-            return Stream(client.DirectStreamUrl(item.Id, source.Id, info.PlaySessionId, FirstContainer(source)), StreamMethod.DirectPlay);
+            return Stream(client.DirectStreamUrl(item.Id, source.Id, info.PlaySessionId, FirstContainer(source)), StreamMethod.DirectPlay) with
+            {
+                HttpHeaders = source.DirectPlayHeaders
+            };
         }
         return source.TranscodingUrl is { } transcoding
             ? Stream(client.AbsoluteUrl(transcoding), StreamMethod.Transcode)
@@ -183,7 +187,8 @@ public static class PlaybackResolver
         {
             Url = client.DirectStreamUrl(item.Id, stream.MediaSource.Id, stream.PlaySessionId, FirstContainer(stream.MediaSource)),
             Method = StreamMethod.DirectPlay,
-            BurnedSubtitleIndex = null
+            BurnedSubtitleIndex = null,
+            HttpHeaders = stream.MediaSource.DirectPlayHeaders
         };
     }
 
@@ -250,7 +255,7 @@ public static class PlaybackResolver
             return new ResolvedStream
             {
                 Url = client.DirectStreamUrl(item.Id, source.Id, info.PlaySessionId, FirstContainer(source)), Method = StreamMethod.DirectPlay,
-                MediaSource = source, PlaySessionId = info.PlaySessionId
+                MediaSource = source, PlaySessionId = info.PlaySessionId, HttpHeaders = source.DirectPlayHeaders
             };
         }
         throw new PlaybackResolveException(PlaybackResolveErrorKind.Unsupported);

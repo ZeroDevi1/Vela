@@ -29,6 +29,7 @@ import com.vela.data.model.PlaybackInfoResponse
 import com.vela.data.model.RecommendationDto
 import com.vela.data.model.STRM_PLAYBACK_USER_AGENT
 import com.vela.data.model.SearchMediaType
+import com.vela.data.model.isDiscImage
 import com.vela.data.model.isStrmSource
 import com.vela.data.model.parseStrmPlaylistUrl
 import com.vela.data.model.selectedMediaSource
@@ -109,7 +110,7 @@ class MediaRepository(private val context: Context) {
         /** STRM / 云挂载盘在 PlaybackInfo 期间可能同步触发服务端 ffprobe 或元数据刷新，常规 10s socket 超时极易断连。 */
         private const val PLAYBACK_INFO_TIMEOUT_MS = 60_000
         /** 短时复用刚完成的 PlaybackInfo（如详情页静默探测后紧接着点播），避免对 Jellyfin STRM 连续重复触发 ffprobe。 */
-        private const val PLAYBACK_INFO_CACHE_TTL_MS = 30_000L
+        private const val PLAYBACK_INFO_CACHE_TTL_MS = 45_000L
         private const val PLAYBACK_INFO_CACHE_MAX_SIZE = 32
         /** Jellyfin 条目 ID 的形态（无连字符 GUID）；Emby 的条目 ID 是纯数字，媒体源 ID 是 `mediasource_N`。 */
         private val JELLYFIN_ITEM_ID = Regex("[0-9a-fA-F]{32}")
@@ -2427,7 +2428,7 @@ class MediaRepository(private val context: Context) {
             }
             playbackInfoCache.remove(key, entry)
         }
-        // 详情页静默探测未指定 mediaSourceId 时，若紧接着按版本原画直放 STRM，可直接复用已探测结果。
+        // 详情页静默探测未指定 mediaSourceId 时，若紧接着按版本原画直放 STRM 或挂载盘文件，可直接复用已探测结果。
         if (
             key.mediaSourceId != null &&
             key.maxStreamingBitrate == null &&
@@ -2441,7 +2442,11 @@ class MediaRepository(private val context: Context) {
                 if (nowMs - entry.cachedAtMs <= PLAYBACK_INFO_CACHE_TTL_MS) {
                     val sources = entry.response.mediaSources.orEmpty()
                     val matched = sources.firstOrNull { it.id == key.mediaSourceId }
-                    if (matched != null && matched.strmOriginalPlaybackUrl() != null) {
+                    val reusableDirectPlay = matched != null && (
+                        matched.strmOriginalPlaybackUrl() != null ||
+                            (matched.supportsDirectPlay == true && !matched.isDiscImage() && !matched.mediaStreams.isNullOrEmpty())
+                        )
+                    if (reusableDirectPlay) {
                         return entry.response
                     }
                 } else {

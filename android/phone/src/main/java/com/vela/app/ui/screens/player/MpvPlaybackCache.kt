@@ -29,8 +29,8 @@ internal object MpvPlaybackCache {
     private const val PLAYBACK_LOG_TAG = "Vela-Playback"
     private const val SEEK_LOG_JUMP_BYTES = 2L * 1024L * 1024L
     private const val SEEK_CACHE_CHECK_BYTES = 16L * 1024L * 1024L
-    private const val PLAYBACK_BLOCK_SIZE = 512 * 1024
-    private const val PLAYBACK_MAX_BLOCKS = 32
+    private const val PLAYBACK_BLOCK_SIZE = 1024 * 1024
+    private const val PLAYBACK_MAX_BLOCKS = 24
     private const val PLAYBACK_FORWARD_SKIP_LIMIT = 4L * 1024L * 1024L
     /** 弱网瞬断容错：最多重试 6 次（累计约 9 秒），避免短暂丢包直接 EIO 触发整片重载。 */
     private const val PLAYBACK_MAX_READ_RETRIES = 6
@@ -52,10 +52,23 @@ internal object MpvPlaybackCache {
     private fun sizeCacheKey(source: ScrubPreviewSource): String =
         source.cacheKey?.takeIf { it.isNotBlank() } ?: source.uri.toString()
 
-    /** 确认服务端接受 Range，并读取未压缩的文件总长度；同一资源命中内存缓存时 0ms 直接返回。 */
-    suspend fun probeSize(source: ScrubPreviewSource): Long? {
+    /** 确认服务端接受 Range，并读取未压缩的文件总长度；命中内存缓存或已预取落盘时 0ms 直接返回。 */
+    suspend fun probeSize(source: ScrubPreviewSource, knownSize: Long? = null): Long? {
         val key = sizeCacheKey(source)
         probedSizeCache[key]?.let { return it }
+        if (knownSize != null && knownSize > 0L) {
+            val cachedHead = PlayerUtils.getContiguousCachedBytes(
+                context = source.context.applicationContext,
+                cacheKey = key,
+                position = 0L,
+                maxLength = 1L
+            )
+            if (cachedHead > 0L) {
+                if (probedSizeCache.size >= MAX_CACHED_SIZES) probedSizeCache.clear()
+                probedSizeCache[key] = knownSize
+                return knownSize
+            }
+        }
         return runInterruptible(Dispatchers.IO) {
             val request = Request.Builder().url(source.uri.toString()).apply {
                 source.requestHeaders.forEach { (k, v) -> header(k, v) }

@@ -393,7 +393,7 @@ public sealed partial class MediaServerClient(
 /// </summary>
 internal sealed class PlaybackInfoCache
 {
-    private const long TtlMs = 30_000L;
+    private const long TtlMs = 45_000L;
     private const int MaxEntries = 32;
 
     private static readonly ConditionalWeakTable<object, PlaybackInfoCache> Scopes = new();
@@ -424,12 +424,16 @@ internal sealed class PlaybackInfoCache
 
     internal readonly record struct ItemKey(string BaseUrl, string UserId, string ItemId);
 
+    internal readonly record struct DirectPlayKey(string BaseUrl, string UserId, string ItemId, DeviceProfileKind Profile);
+
     private sealed record CacheEntry(PlaybackInfoResponse Response, long CachedAtMs);
 
     private readonly ConcurrentDictionary<ExactKey, CacheEntry> _exactCache = new();
     private readonly ConcurrentDictionary<ItemKey, CacheEntry> _strmCache = new();
+    private readonly ConcurrentDictionary<DirectPlayKey, CacheEntry> _directPlayCache = new();
     private readonly ConcurrentDictionary<ExactKey, Task<PlaybackInfoResponse>> _inFlightExact = new();
     private readonly ConcurrentDictionary<ItemKey, Task<PlaybackInfoResponse>> _inFlightItem = new();
+    private readonly ConcurrentDictionary<DirectPlayKey, Task<PlaybackInfoResponse>> _inFlightDirectPlay = new();
 
     internal static ExactKey CreateExactKey(
         Uri baseUrl,
@@ -477,6 +481,9 @@ internal sealed class PlaybackInfoCache
                 || path.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool IsReusableDirectPlay(MediaSourceInfo source) =>
+        source.SupportsDirectPlay && !source.IsDiscImage && source.MediaStreams.Count > 0;
+
     private static bool MatchesStrmReuse(PlaybackInfoResponse response, string? mediaSourceId)
     {
         if (response.MediaSources.Count == 0) return false;
@@ -486,6 +493,17 @@ internal sealed class PlaybackInfoCache
             return matched is not null && IsDirectHttpStrm(matched);
         }
         return response.MediaSources.All(IsDirectHttpStrm);
+    }
+
+    private static bool MatchesDirectPlayReuse(PlaybackInfoResponse response, string? mediaSourceId)
+    {
+        if (response.MediaSources.Count == 0) return false;
+        if (mediaSourceId is not null)
+        {
+            var matched = response.MediaSources.FirstOrDefault(s => string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase));
+            return matched is not null && IsReusableDirectPlay(matched);
+        }
+        return response.MediaSources.All(IsReusableDirectPlay);
     }
 
     private static void PruneIfNeeded<TKey>(ConcurrentDictionary<TKey, CacheEntry> cache, long nowMs) where TKey : notnull
@@ -508,6 +526,7 @@ internal sealed class PlaybackInfoCache
         Func<Task<PlaybackInfoResponse>> fetch,
         CancellationToken cancellationToken)
     {
+        var directKey = new DirectPlayKey(exactKey.BaseUrl, exactKey.UserId, exactKey.ItemId, exactKey.Profile);
         var nowMs = Environment.TickCount64;
         if (_exactCache.TryGetValue(exactKey, out var exactEntry))
         {
@@ -525,9 +544,31 @@ internal sealed class PlaybackInfoCache
                 _strmCache.TryRemove(itemKey, out _);
             }
         }
+        if (allowStrmReuse && _directPlayCache.TryGetValue(directKey, out var directEntry))
+        {
+            if (nowMs - directEntry.CachedAtMs <= TtlMs)
+            {
+                if (MatchesDirectPlayReuse(directEntry.Response, mediaSourceId)) return directEntry.Response;
+            }
+            else
+            {
+                _directPlayCache.TryRemove(directKey, out _);
+            }
+        }
         if (_inFlightExact.TryGetValue(exactKey, out var existingTask))
         {
             return await existingTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        if (allowStrmReuse && _inFlightDirectPlay.TryGetValue(directKey, out var directTask))
+        {
+            try
+            {
+                var probed = await directTask.WaitAsync(cancellationToken).ConfigureAwait(false);
+                if (MatchesDirectPlayReuse(probed, mediaSourceId)) return probed;
+            }
+            catch when (!cancellationToken.IsCancellationRequested)
+            {
+            }
         }
         if (allowStrmReuse && _inFlightItem.TryGetValue(itemKey, out var itemTask))
         {
@@ -550,14 +591,17 @@ internal sealed class PlaybackInfoCache
         }
 
         var registeredItemTask = _inFlightItem.TryAdd(itemKey, tcs.Task);
-        _ = RunFetchAsync(exactKey, itemKey, registeredItemTask, fetch, tcs);
+        var registeredDirectTask = _inFlightDirectPlay.TryAdd(directKey, tcs.Task);
+        _ = RunFetchAsync(exactKey, itemKey, directKey, registeredItemTask, registeredDirectTask, fetch, tcs);
         return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private async Task RunFetchAsync(
         ExactKey exactKey,
         ItemKey itemKey,
+        DirectPlayKey directKey,
         bool registeredItemTask,
+        bool registeredDirectTask,
         Func<Task<PlaybackInfoResponse>> fetch,
         TaskCompletionSource<PlaybackInfoResponse> tcs)
     {
@@ -572,6 +616,11 @@ internal sealed class PlaybackInfoCache
                 PruneIfNeeded(_strmCache, storedAt);
                 _strmCache[itemKey] = new CacheEntry(response, storedAt);
             }
+            if (response.MediaSources.Count > 0 && response.MediaSources.All(IsReusableDirectPlay))
+            {
+                PruneIfNeeded(_directPlayCache, storedAt);
+                _directPlayCache[directKey] = new CacheEntry(response, storedAt);
+            }
             tcs.TrySetResult(response);
         }
         catch (Exception ex)
@@ -584,6 +633,10 @@ internal sealed class PlaybackInfoCache
             if (registeredItemTask)
             {
                 _inFlightItem.TryRemove(new KeyValuePair<ItemKey, Task<PlaybackInfoResponse>>(itemKey, tcs.Task));
+            }
+            if (registeredDirectTask)
+            {
+                _inFlightDirectPlay.TryRemove(new KeyValuePair<DirectPlayKey, Task<PlaybackInfoResponse>>(directKey, tcs.Task));
             }
         }
     }

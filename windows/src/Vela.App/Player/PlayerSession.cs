@@ -825,9 +825,18 @@ public sealed partial class PlayerSession : ObservableObject
                 var stream = await PlaybackResolver.ResolveAsync(
                     next, server, client, capabilities, kind == PlaybackEngineKind.Mpv ? DeviceProfileKind.Mpv : DeviceProfileKind.MediaPlayer,
                     versionPreference: _model.LibraryPreferences.PreferredVersion, startTime: start);
-                // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件取前 1 KB 预热连接与服务器的文件句柄。
+                // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件附带统一 User-Agent 取前 1 KB，
+                // 同步预热服务端 302 缓存与网络连接，切集时直接命中缓存免去等待 115 签发。
                 using var request = new HttpRequestMessage(HttpMethod.Get, stream.Url);
-                if (stream.Method == StreamMethod.DirectPlay) request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+                foreach (var (headerName, headerValue) in stream.HttpHeaders)
+                {
+                    request.Headers.TryAddWithoutValidation(headerName, headerValue);
+                }
+                if (stream.Method == StreamMethod.DirectPlay)
+                {
+                    request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 1023);
+                    request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
+                }
                 using var response = await PlaylistHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
                 if (generation != _generation || _closed || NextItem?.Id != next.Id)
                 {

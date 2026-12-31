@@ -44,7 +44,24 @@ public class PlaybackResolverTests
         Assert.Contains("ApiKey=tok", stream.Url.Query);
         Assert.Contains("PlaySessionId=ps", stream.Url.Query);
         Assert.Equal("DirectPlay", stream.ReportPlayMethod);
+        Assert.Equal(MediaSourceInfo.DefaultStrmUserAgent, stream.HttpHeaders["User-Agent"]);
         Assert.Empty(stream.TranscodeReasons);
+    }
+
+    [Fact]
+    public async Task PlaybackInfoCacheReusesSameProfileDirectPlayAcrossStartTimeAndMediaSource()
+    {
+        var handler = new RouteHandler(_ => (200, """{"PlaySessionId":"ps","MediaSources":[{"Id":"m1","Protocol":"File","Path":"/mnt/CloudNAS/CloudDrive/115open/Video/a.mkv","Container":"mkv","SupportsDirectPlay":true,"MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc"}]}]}"""));
+        var client = new MediaServerClient(
+            "s", Line.Url, MediaServerKind.Emby, "u", "tok", new ClientIdentity("PC", "dev", "1"), new HttpApiClient(handler));
+        var ct = TestContext.Current.CancellationToken;
+
+        var first = await PlaybackResolver.ResolveAsync(Item, Server(), client, Capabilities, DeviceProfileKind.Mpv, cancellationToken: ct);
+        var second = await PlaybackResolver.ResolveAsync(Item, Server(), client, Capabilities, DeviceProfileKind.Mpv, mediaSourceId: "m1", startTime: 120, cancellationToken: ct);
+
+        Assert.Equal(StreamMethod.DirectPlay, first.Method);
+        Assert.Equal(StreamMethod.DirectPlay, second.Method);
+        Assert.Single(handler.Paths);
     }
 
     /// <summary>需要烧录图形字幕时即使服务器允许直放也走转码。</summary>

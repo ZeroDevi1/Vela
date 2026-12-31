@@ -310,7 +310,18 @@ public final class KSPlayerEngine: NSObject, PlaybackEngine, EmbeddedSubtitlePro
         options.formatContextOptions["probesize"] = 4_194_304
         options.formatContextOptions["analyzeduration"] = 5_000_000
         options.formatContextOptions["fflags"] = "+discardcorrupt+genpts"
-        if !source.httpHeaders.isEmpty { options.appendHeader(source.httpHeaders) }
+        if !source.httpHeaders.isEmpty {
+            // User-Agent 优先写入 FFmpeg 专用 user_agent 选项，避免部分 CDN 收到重复 UA，
+            // 同时让后台 4 路 URLSession Range 预读通过 av_dict 同步沿用同一 UA。
+            var extraHeaders = source.httpHeaders
+            if let uaKey = extraHeaders.keys.first(where: { $0.caseInsensitiveCompare("User-Agent") == .orderedSame }),
+               let ua = extraHeaders.removeValue(forKey: uaKey), !ua.isEmpty {
+                options.formatContextOptions["user_agent"] = ua
+            }
+            if !extraHeaders.isEmpty {
+                options.appendHeader(extraHeaders)
+            }
+        }
         if source.allowsByteRangeCaching, ["http", "https"].contains(source.url.scheme?.lowercased() ?? ""),
            source.url.pathExtension.lowercased() != "m3u8" {
             if source.diskCacheByteLimit > 0 {

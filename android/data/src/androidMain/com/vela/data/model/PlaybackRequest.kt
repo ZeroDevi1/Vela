@@ -120,6 +120,7 @@ internal object PlaybackUrlBuilder {
         options: PlaybackStreamOptions
     ): Result<PlaybackRequest> {
         strmOriginalPlaybackRequest(playbackInfo, options)?.let { return Result.success(it) }
+        val selectedMediaSource = playbackInfo.selectedMediaSource(options.mediaSourceId)
         return buildStreamingUrl(
             context = context,
             authContext = authContext,
@@ -129,11 +130,11 @@ internal object PlaybackUrlBuilder {
         ).mapCatching { streamingUrl ->
             PlaybackRequest(
                 url = streamingUrl,
-                requestHeaders = if (options.includeAccessToken) {
-                    emptyMap()
-                } else {
-                    buildPlaybackRequestHeaders(authContext)
-                }
+                requestHeaders = buildDirectPlaybackRequestHeaders(
+                    authContext = authContext,
+                    mediaSource = selectedMediaSource,
+                    includeAccessToken = options.includeAccessToken
+                )
             )
         }
     }
@@ -175,6 +176,25 @@ internal object PlaybackUrlBuilder {
 
     private fun strmPlaybackHeaders(mediaSource: MediaSource): Map<String, String> {
         val headers = mediaSource.requiredHttpHeaders.orEmpty().toMutableMap()
+        if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+            headers["User-Agent"] = STRM_PLAYBACK_USER_AGENT
+        }
+        return headers
+    }
+
+    private fun buildDirectPlaybackRequestHeaders(
+        authContext: PlaybackAuthContext,
+        mediaSource: MediaSource?,
+        includeAccessToken: Boolean
+    ): Map<String, String> {
+        val headers = linkedMapOf<String, String>()
+        mediaSource?.requiredHttpHeaders.orEmpty().forEach { (key, value) ->
+            headers[key] = value
+        }
+        if (!includeAccessToken) {
+            headers.putAll(buildPlaybackRequestHeaders(authContext))
+        }
+        // 为所有直放流统一 User-Agent，确保 ExoPlayer、MPV、磁盘缓存探测与下一集预取共用同一服务端 302 缓存。
         if (headers.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             headers["User-Agent"] = STRM_PLAYBACK_USER_AGENT
         }

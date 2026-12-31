@@ -21,38 +21,77 @@ public enum SearchRanking {
         public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    /// 多个候选文本（标题、原标题）中最好的匹配；都不匹配时为 nil。
-    public static func bestMatch(_ query: String, in texts: [String?]) -> Match? {
-        texts.compactMap { $0 }.compactMap { match(text: $0, query: query) }.min()
+    private struct PreparedQuery: Sendable {
+        let lowerQuery: String
+        let normalizedQuery: String
+        let queryWords: [String]
+
+        init?(_ rawQuery: String) {
+            let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let lower = trimmed.lowercased()
+            self.lowerQuery = lower
+            self.normalizedQuery = SearchRanking.normalized(trimmed)
+            self.queryWords = SearchRanking.words(lower)
+        }
     }
 
-    /// 按匹配程度稳定排序并丢弃不匹配的条目。
+    /// 多个候选文本（标题、原标题）中最好的匹配；都不匹配时为 nil。
+    public static func bestMatch(_ query: String, in texts: [String?]) -> Match? {
+        guard let prepared = PreparedQuery(query) else { return nil }
+        return bestMatch(prepared, in: texts)
+    }
+
+    /// 按匹配程度稳定排序并丢弃不匹配的条目（预归一化关键词一次，避免逐条重复分词）。
     public static func rank<T>(_ items: [T], query: String, texts: (T) -> [String?]) -> [T] {
+        guard let prepared = PreparedQuery(query) else { return [] }
         var scored: [(offset: Int, item: T, match: Match)] = []
+        scored.reserveCapacity(items.count)
         for (offset, item) in items.enumerated() {
-            if let match = bestMatch(query, in: texts(item)) { scored.append((offset, item, match)) }
+            if let match = bestMatch(prepared, in: texts(item)) {
+                scored.append((offset, item, match))
+            }
         }
         scored.sort { lhs, rhs in lhs.match == rhs.match ? lhs.offset < rhs.offset : lhs.match < rhs.match }
         return scored.map(\.item)
     }
 
     static func match(text: String, query: String) -> Match? {
-        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !trimmedQuery.isEmpty else { return nil }
-        let lowerQuery = trimmedQuery.lowercased()
-        let lowerText = text.lowercased()
-        let normalizedQuery = normalized(trimmedQuery)
-        let normalizedText = normalized(text)
-        let queryWords = words(lowerQuery)
-        let tokens = words(lowerText)
-        let allWordsMatch = !queryWords.isEmpty && queryWords.allSatisfy { word in tokens.contains { $0.contains(word) } }
+        guard let prepared = PreparedQuery(query) else { return nil }
+        return match(text: text, prepared: prepared)
+    }
 
-        if normalizedText == normalizedQuery { return .exact }
-        if lowerText == lowerQuery { return .exactText }
-        if lowerText.contains(lowerQuery) { return .phrase }
-        if !normalizedQuery.isEmpty, normalizedText.contains(normalizedQuery) { return .normalizedPhrase }
-        if allWordsMatch { return .allWords }
-        if queryWords.count == 1, let word = queryWords.first, tokens.contains(where: { $0.contains(word) }) { return .singleWord }
+    private static func bestMatch(_ prepared: PreparedQuery, in texts: [String?]) -> Match? {
+        var best: Match?
+        for candidate in texts {
+            guard let text = candidate, let level = match(text: text, prepared: prepared) else { continue }
+            if best == nil || level < best! {
+                best = level
+                if level == .exact { return .exact }
+            }
+        }
+        return best
+    }
+
+    private static func match(text: String, prepared: PreparedQuery) -> Match? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let lowerText = text.lowercased()
+        let normalizedText = normalized(text)
+        if normalizedText == prepared.normalizedQuery { return .exact }
+        if lowerText == prepared.lowerQuery { return .exactText }
+        if lowerText.contains(prepared.lowerQuery) { return .phrase }
+        if !prepared.normalizedQuery.isEmpty, normalizedText.contains(prepared.normalizedQuery) { return .normalizedPhrase }
+
+        let tokens = words(lowerText)
+        if !prepared.queryWords.isEmpty,
+           prepared.queryWords.allSatisfy({ word in tokens.contains { $0.contains(word) } }) {
+            return .allWords
+        }
+        if prepared.queryWords.count == 1,
+           let word = prepared.queryWords.first,
+           tokens.contains(where: { $0.contains(word) }) {
+            return .singleWord
+        }
         return nil
     }
 

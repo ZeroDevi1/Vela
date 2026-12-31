@@ -50,6 +50,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         let usedResolvedURL: Bool
         var receivedValid206: Bool
         var didPreempt: Bool
+        var retryingOriginalProbe: Bool = false
     }
 
     private struct FailedPageState {
@@ -134,7 +135,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         unlink(tempPath)
 
         self.originalURL = url
-        self.resolvedURL = url
+        self.resolvedURL = DirectRedirectCache.shared.lookup(originalURL: url, headers: httpHeaders) ?? url
         self.httpHeaders = httpHeaders
         self.preferredMIMEType = mimeType
         self.maxSlots = computedSlots
@@ -441,7 +442,9 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         slotPinCounts[slot] += 1
         inFlightPages.insert(0)
         let endInclusive = Int64(Self.pageSize - 1)
-        let request = makeRangeRequestLocked(url: originalURL, start: 0, endInclusive: endInclusive)
+        let useResolved = resolvedURL != originalURL
+        let targetURL = useResolved ? resolvedURL : originalURL
+        let request = makeRangeRequestLocked(url: targetURL, start: 0, endInclusive: endInclusive)
         let task = session.dataTask(with: request)
         task.priority = URLSessionTask.highPriority
         activeDownloads[task.taskIdentifier] = ActiveDownload(
@@ -452,7 +455,7 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
             writeOffsetInPage: 0,
             isProbe: true,
             isUrgent: true,
-            usedResolvedURL: false,
+            usedResolvedURL: useResolved,
             receivedValid206: false,
             didPreempt: false
         )
@@ -614,7 +617,8 @@ final class AVMediaRangeCache: NSObject, @unchecked Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        for (key, value) in httpHeaders {
+        let effectiveHeaders = DirectRedirectCache.strippedCrossHostHeaders(httpHeaders, from: originalURL, to: url)
+        for (key, value) in effectiveHeaders {
             request.setValue(value, forHTTPHeaderField: key)
         }
         request.setValue("bytes=\(start)-\(endInclusive)", forHTTPHeaderField: "Range")
@@ -713,9 +717,24 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
             return
         }
 
+        // 预热的 302 直链首包探测若未返回有效 206（如 403/410/5xx），清回原始地址重走 302，避免误判不支持 Range。
+        if download.isProbe, download.usedResolvedURL, resolvedURL != originalURL,
+           Self.parseTotalLength(from: http) == nil {
+            let staleURL = resolvedURL
+            resolvedURL = originalURL
+            DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: httpHeaders, targetURL: staleURL)
+            download.retryingOriginalProbe = true
+            activeDownloads[dataTask.taskIdentifier] = download
+            cond.unlock()
+            completionHandler(.cancel)
+            return
+        }
+
         // 重定向签名链接过期或风控拒绝时，清回原始 URL 重走 302；403 同时收缩并发避免触发网盘限流。
         if [401, 403, 404, 410].contains(http.statusCode), download.usedResolvedURL, resolvedURL != originalURL {
+            let staleURL = resolvedURL
             resolvedURL = originalURL
+            DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: httpHeaders, targetURL: staleURL)
             if http.statusCode == 403 {
                 activeWorkerCap = max(1, activeWorkerCap / 2)
             }
@@ -730,6 +749,9 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
                 resolvedContentTypeUTI = resolveContentTypeUTI(response: http)
                 if let finalURL = http.url, let scheme = finalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" {
                     resolvedURL = finalURL
+                    if finalURL != originalURL {
+                        DirectRedirectCache.shared.remember(originalURL: originalURL, headers: httpHeaders, targetURL: finalURL)
+                    }
                 }
                 download.receivedValid206 = true
                 activeDownloads[dataTask.taskIdentifier] = download
@@ -760,6 +782,9 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
 
         if let finalURL = http.url, let scheme = finalURL.scheme?.lowercased(), scheme == "http" || scheme == "https" {
             resolvedURL = finalURL
+            if finalURL != originalURL {
+                DirectRedirectCache.shared.remember(originalURL: originalURL, headers: httpHeaders, targetURL: finalURL)
+            }
         }
         download.receivedValid206 = true
         activeDownloads[dataTask.taskIdentifier] = download
@@ -858,6 +883,15 @@ extension AVMediaRangeCache: URLSessionDataDelegate {
             if error == nil && download.receivedValid206 && isComplete {
                 consecutiveFailures = 0
                 failedPages.removeValue(forKey: download.pageNumber)
+            } else if download.isProbe && !probeFinished && (download.retryingOriginalProbe || (download.usedResolvedURL && resolvedURL != originalURL)) {
+                // 预热的 302 直链失效或连接失败：立刻失效缓存并无缝回退原始地址重新探测。
+                let staleURL = resolvedURL
+                resolvedURL = originalURL
+                DirectRedirectCache.shared.invalidate(originalURL: originalURL, headers: httpHeaders, targetURL: staleURL)
+                let retryProbe = startProbeTaskLocked()
+                cond.unlock()
+                retryProbe?.resume()
+                return
             } else if download.didPreempt {
                 // 被紧急页主动抢占取消，不计失败，后续继续预读。
             } else if let nsError = error as NSError?, nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled,

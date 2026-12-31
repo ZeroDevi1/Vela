@@ -413,9 +413,13 @@ final class PlayerSession {
             transcodeReasons: stream.transcodeReasons,
             limitation: ksPlayerLimitation(for: stream, audioStreamIndex: options.audioStreamIndex)
         ) {
-            Log.player.info("高码率 MKV 避免服务器转封装，按 KSPlayer 能力协商原文件")
+            Log.player.info("高码率 MKV 避免服务器转封装，改由 KSPlayer 直放原文件")
             requested = .ksPlayer
-            stream = try await resolve(.ksPlayer)
+            if !stream.mediaSource.isDiscImage, !stream.mediaSource.mediaStreams.isEmpty {
+                stream = try app.playbackResolver.originalFileStream(for: stream, item: item, client: client)
+            } else {
+                stream = try await resolve(.ksPlayer)
+            }
             preferredStreamEngine = requested
         }
         configureTracks(for: stream)
@@ -430,7 +434,11 @@ final class PlayerSession {
         ) {
             Log.player.info("内嵌字幕 #\(subtitle) 需要播放器读取，改用 KSPlayer 直放")
             requested = .ksPlayer
-            stream = try await resolve(.ksPlayer)
+            if !stream.mediaSource.isDiscImage, !stream.mediaSource.mediaStreams.isEmpty {
+                stream = try app.playbackResolver.originalFileStream(for: stream, item: item, client: client)
+            } else {
+                stream = try await resolve(.ksPlayer)
+            }
             preferredStreamEngine = requested
             configureTracks(for: stream)
             initialSubtitle = initialSubtitleChoice(for: stream, preferredSubtitle: options.subtitleStreamIndex ?? subtitle)
@@ -1853,10 +1861,24 @@ final class PlayerSession {
                 item: next, server: server, client: client, capabilities: capabilities,
                 versionPreference: versionPreference, startTime: startTime, profile: nextProfile
             ), !Task.isCancelled else { return }
-            // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件取前 1 KB 预热连接与服务器文件句柄。
+            // 只取开头一小段：HLS 取主播放列表即触发转码，直放文件带统一 User-Agent 取前 1 KB，
+            // 同步预热服务端 302 缓存并记录最终 CDN 地址供切集直接复用。
             var request = URLRequest(url: stream.url)
-            if stream.method == .directPlay { request.setValue("bytes=0-1023", forHTTPHeaderField: "Range") }
-            _ = try? await URLSession.shared.data(for: request)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            for (key, value) in stream.httpHeaders {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            if stream.method == .directPlay {
+                request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+            }
+            if let (_, response) = try? await URLSession.shared.data(for: request),
+               stream.method == .directPlay,
+               let http = response as? HTTPURLResponse,
+               (http.statusCode == 200 || http.statusCode == 206),
+               let finalURL = http.url, finalURL != stream.url {
+                DirectRedirectCache.shared.remember(originalURL: stream.url, headers: stream.httpHeaders, targetURL: finalURL)
+            }
             guard let self, !Task.isCancelled, self.nextEpisode?.id == next.id else { return }
             self.preloaded = (next.id, nextProfile, stream)
             self.isNextPreloaded = true

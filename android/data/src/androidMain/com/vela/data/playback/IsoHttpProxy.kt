@@ -249,10 +249,15 @@ class IsoHttpProxy private constructor(
             for (attempt in 0 until 2) {
                 val targetUrl = resolvedUrl.get() ?: originalUrl
                 val usedResolved = targetUrl != originalUrl
+                val isCrossHost = usedResolved && !isSameHostAndPort(originalUrl, targetUrl)
                 val req = Request.Builder()
                     .url(targetUrl)
                     .apply {
-                        requestHeaders.forEach { (k, v) -> header(k, v) }
+                        requestHeaders.forEach { (k, v) ->
+                            if (!isCrossHost || !AUTH_HEADER_NAMES.contains(k.lowercase(Locale.ROOT))) {
+                                header(k, v)
+                            }
+                        }
                         header("Accept-Encoding", "identity")
                         header("Range", "bytes=$start-$end")
                     }
@@ -361,7 +366,26 @@ class IsoHttpProxy private constructor(
         private const val PROBE_CACHE_BLOCKS = 64
         private val CONTENT_RANGE_TOTAL_REGEX = Regex("bytes\\s+0-\\d+/([1-9][0-9]*)", RegexOption.IGNORE_CASE)
         private val RANGE_HEADER_REGEX = Regex("bytes=(\\d*)-(\\d*)", RegexOption.IGNORE_CASE)
+        private val AUTH_HEADER_NAMES = setOf(
+            "authorization",
+            "x-emby-authorization",
+            "x-emby-token",
+            "x-mediabrowser-token"
+        )
         private val secureRandom = SecureRandom()
+
+        private fun isSameHostAndPort(firstUrl: String, secondUrl: String): Boolean {
+            return runCatching {
+                val a = URI(firstUrl)
+                val b = URI(secondUrl)
+                a.host.equals(b.host, ignoreCase = true) && effectivePort(a) == effectivePort(b)
+            }.getOrDefault(false)
+        }
+
+        private fun effectivePort(uri: URI): Int {
+            if (uri.port > 0) return uri.port
+            return if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+        }
 
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

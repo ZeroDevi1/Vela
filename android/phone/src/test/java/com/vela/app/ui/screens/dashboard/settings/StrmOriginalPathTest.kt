@@ -143,6 +143,17 @@ class StrmOriginalPathTest {
         )
         assertTrue(isCloudMountPath(source.path.orEmpty()))
         assertFalse(source.shouldUseOriginalContainerDownload())
+        assertTrue(MPVPlayer.isRemoteHttpPlayback(source))
+    }
+
+    @Test
+    fun blankPathDirectPlayUsesStreamNotDownload() {
+        val source = MediaSource(
+            container = "mkv",
+            path = "",
+            supportsDirectPlay = true
+        )
+        assertFalse(source.shouldUseOriginalContainerDownload())
     }
 
     @Test
