@@ -777,6 +777,9 @@
     <string name="settings_unknown_username">未知</string>
     <string name="settings_watching">正在观看</string>
     <string name="settings_tap_to_switch">点按切换</string>
+    <string name="settings_delete_server">删除服务器</string>
+    <string name="settings_delete_server_named">删除服务器 %1$s</string>
+    <string name="settings_delete_server_message">确定从本机移除「%2$s」的账号「%1$s」及其全部线路？其他账号和服务器上的数据不受影响。</string>
     <string name="settings_remove_saved_account">移除已保存账号</string>
     <string name="settings_remove_saved_account_message">删除 %2$s 上的 %1$s？</string>
     <string name="settings_remove">移除</string>

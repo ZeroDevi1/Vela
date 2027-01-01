@@ -946,6 +946,7 @@ internal fun RemoveServerConfirmDialog(
     username: String,
     serverName: String,
     isRemoving: Boolean,
+    deletingServer: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -955,11 +956,13 @@ internal fun RemoveServerConfirmDialog(
         containerColor = scheme.surfaceContainerHigh,
         titleContentColor = scheme.onSurface,
         textContentColor = scheme.onSurface,
-        title = { Text(stringResource(R.string.settings_remove_saved_account)) },
+        title = {
+            Text(stringResource(if (deletingServer) R.string.settings_delete_server else R.string.settings_remove_saved_account))
+        },
         text = {
             Text(
                 text = stringResource(
-                    R.string.settings_remove_saved_account_message,
+                    if (deletingServer) R.string.settings_delete_server_message else R.string.settings_remove_saved_account_message,
                     username,
                     serverName
                 ),
@@ -979,7 +982,10 @@ internal fun RemoveServerConfirmDialog(
                         color = scheme.error
                     )
                 } else {
-                    Text(stringResource(R.string.settings_remove), color = scheme.error)
+                    Text(
+                        stringResource(if (deletingServer) R.string.settings_delete_server else R.string.settings_remove),
+                        color = scheme.error
+                    )
                 }
             }
         },

@@ -98,7 +98,6 @@ import com.vela.app.ui.screens.auth.RemoveServerConfirmDialog
 import com.vela.data.repository.AuthRepository
 import com.vela.data.network.ServerType
 import androidx.compose.material.icons.rounded.Delete
-import com.vela.data.navidrome.NavidromeSession
 import com.vela.shared.R
 
 private val OnlineDotColor = Color(0xFF4FD06B)
@@ -120,8 +119,7 @@ fun ServersScreen(
     val musicServers by viewModel.musicServers.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
-    var serverPendingRemoval by remember { mutableStateOf<AuthRepository.SavedServer?>(null) }
-    var musicPendingRemoval by remember { mutableStateOf<NavidromeSession?>(null) }
+    var pendingRemovalId by remember { mutableStateOf<String?>(null) }
     var configuringServerId by remember { mutableStateOf<String?>(null) }
     val guardPrivateServer = rememberPrivateServerGuard()
     val listState = rememberLazyListState()
@@ -130,7 +128,11 @@ fun ServersScreen(
 
     LaunchedEffect(uiState.actionError) {
         val error = uiState.actionError ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(error)
+        if (configuringServerId != null || pendingRemovalId != null) {
+            android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_LONG).show()
+        } else {
+            snackbarHostState.showSnackbar(error)
+        }
         viewModel.clearActionError()
     }
 
@@ -224,7 +226,7 @@ fun ServersScreen(
                         },
                         onAddUser = { onAddUser(server.serverUrl, server.displayName()) },
                         onRemove = {
-                            serverPendingRemoval = server
+                            guardPrivateServer(server) { pendingRemovalId = server.id }
                         },
                         modifier = Modifier.animateItem()
                     )
@@ -260,8 +262,12 @@ fun ServersScreen(
                                 }
                             },
                             trailingContent = {
-                                IconButton(enabled = !uiState.isBusy, onClick = { musicPendingRemoval = server }) {
-                                    Icon(Icons.Rounded.Delete, stringResource(R.string.settings_remove), tint = MaterialTheme.colorScheme.error)
+                                IconButton(enabled = !uiState.isBusy, onClick = { pendingRemovalId = server.accountKey }) {
+                                    Icon(
+                                        Icons.Rounded.Delete,
+                                        stringResource(R.string.settings_delete_server_named, server.displayName),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
                                 }
                             },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
@@ -305,42 +311,13 @@ fun ServersScreen(
         )
     }
 
-    musicPendingRemoval?.let { server ->
-        RemoveServerConfirmDialog(
-            username = server.username,
-            serverName = server.displayName,
-            isRemoving = uiState.isRemoving,
-            onDismiss = { musicPendingRemoval = null },
-            onConfirm = {
-                viewModel.removeMusicServer(server.accountKey)
-                musicPendingRemoval = null
-            }
-        )
-    }
-
-    serverPendingRemoval?.let { server ->
-        RemoveServerConfirmDialog(
-            username = server.username,
-            serverName = server.displayName(),
-            isRemoving = uiState.isRemoving,
-            onDismiss = {
-                if (!uiState.isRemoving) {
-                    serverPendingRemoval = null
-                }
-            },
-            onConfirm = {
-                viewModel.removeServer(server.id, onSignedOut)
-                serverPendingRemoval = null
-            }
-        )
-    }
-
     val configuringServer = uiState.servers.firstOrNull { it.id == configuringServerId }
     configuringServer?.let { server ->
         ServerConfigScreen(
             server = server,
             isBusy = uiState.isBusy,
             isSaving = uiState.isSavingConfig,
+            onRemoveServer = { pendingRemovalId = server.id },
             onDismiss = {
                 if (!uiState.isBusy) {
                     configuringServerId = null
@@ -369,6 +346,14 @@ fun ServersScreen(
         )
     }
 
+    ServerRemovalDialog(
+        targetId = pendingRemovalId,
+        viewModel = viewModel,
+        onDismiss = { pendingRemovalId = null },
+        onRemoved = { configuringServerId = null },
+        onSignedOut = onSignedOut
+    )
+
     if (uiState.isSwitching) {
         Box(
             modifier = Modifier
@@ -385,6 +370,43 @@ fun ServersScreen(
         }
     }
     }
+}
+
+/** 按已保存的账号 ID 确认，不使用配置页中尚未保存的地址或备注。 */
+@Composable
+internal fun ServerRemovalDialog(
+    targetId: String?,
+    viewModel: ServersViewModel,
+    onDismiss: () -> Unit,
+    onRemoved: () -> Unit,
+    onSignedOut: () -> Unit
+) {
+    if (targetId == null) return
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val musicServers by viewModel.musicServers.collectAsStateWithLifecycle()
+    val server = state.servers.firstOrNull { it.id == targetId }
+    val music = musicServers.firstOrNull { it.accountKey == targetId }
+    if (server == null && music == null) {
+        // 仅在列表确认条目消失后退出配置，删除失败时保留原表单供重试。
+        LaunchedEffect(targetId) {
+            onDismiss()
+            onRemoved()
+        }
+        return
+    }
+    RemoveServerConfirmDialog(
+        username = server?.username ?: music?.username.orEmpty(),
+        serverName = server?.displayName() ?: music?.displayName.orEmpty(),
+        isRemoving = state.isRemoving,
+        deletingServer = true,
+        onDismiss = { if (!state.isRemoving) onDismiss() },
+        onConfirm = {
+            if (!state.isBusy) {
+                if (server != null) viewModel.removeServer(targetId, onSignedOut)
+                else viewModel.removeMusicServer(targetId)
+            }
+        }
+    )
 }
 
 @Composable
@@ -526,7 +548,7 @@ private fun ServerAccountRow(
                     }
                 )
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.settings_remove)) },
+                    text = { Text(stringResource(R.string.settings_delete_server)) },
                     onClick = {
                         menuExpanded = false
                         onRemove()

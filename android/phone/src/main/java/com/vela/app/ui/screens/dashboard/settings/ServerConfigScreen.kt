@@ -19,12 +19,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -61,6 +64,7 @@ internal fun ServerConfigScreen(
     server: AuthRepository.SavedServer,
     isBusy: Boolean,
     isSaving: Boolean,
+    onRemoveServer: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (
         note: String,
@@ -276,6 +280,19 @@ internal fun ServerConfigScreen(
                     onExpandedChange = { advancedExpanded = it },
                     onPreferStrmChange = { preferStrmOriginalPath = it }
                 )
+                Spacer(modifier = Modifier.height(24.dp))
+                OutlinedButton(
+                    onClick = onRemoveServer,
+                    enabled = !isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = scheme.error)
+                ) {
+                    Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = stringResource(R.string.settings_delete_server),
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
             }
         }
         }

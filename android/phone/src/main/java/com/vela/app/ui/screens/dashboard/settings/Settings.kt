@@ -145,6 +145,14 @@ fun Settings(
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val serverSwitchDialogsState = rememberServerSwitchDialogsState()
     var configuringServerId by remember { mutableStateOf<String?>(null) }
+    var pendingRemovalId by remember { mutableStateOf<String?>(null) }
+    val serverActionsEnabled = !serversUiState.isBusy && !serverSwitchUiState.isBusy
+
+    LaunchedEffect(serversUiState.actionError) {
+        val error = serversUiState.actionError ?: return@LaunchedEffect
+        Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+        serversViewModel.clearActionError()
+    }
 
     var showNetworkDialog by remember { mutableStateOf(false) }
     var editingNetworkTimeout by remember { mutableStateOf<NetworkTimeoutField?>(null) }
@@ -209,7 +217,11 @@ fun Settings(
                                 ServerRow(
                                     server = server,
                                     isActive = server.id == uiState.activeServerId,
+                                    enabled = serverActionsEnabled,
                                     onClick = { onServerRowClick(server) },
+                                    onRemove = {
+                                        guardPrivateServer(server) { pendingRemovalId = server.id }
+                                    },
                                     onConfigure = {
                                         guardPrivateServer(server) {
                                             configuringServerId = server.id
@@ -226,6 +238,12 @@ fun Settings(
                                     subtitle = listOf("Navidrome", musicAccount.username)
                                         .filter { it.isNotBlank() }
                                         .joinToString(" · "),
+                                    enabled = serverActionsEnabled,
+                                    trailing = {
+                                        RemoveServerButton(musicAccount.displayName, serverActionsEnabled) {
+                                            pendingRemovalId = musicAccount.accountKey
+                                        }
+                                    },
                                     onClick = { onNavigateToNavidrome(musicAccount.accountKey) }
                                 )
                             }
@@ -539,6 +557,7 @@ fun Settings(
             server = server,
             isBusy = serversUiState.isBusy,
             isSaving = serversUiState.isSavingConfig,
+            onRemoveServer = { pendingRemovalId = server.id },
             onDismiss = { if (!serversUiState.isBusy) configuringServerId = null },
             onSave = { note, preferStrmOriginalPath, host, https, port, path, isPrivate ->
                 serversViewModel.saveServerConfig(
@@ -560,6 +579,14 @@ fun Settings(
             onSetAutoRoute = { enabled -> serversViewModel.setAutoRouteEnabled(server.id, enabled) }
         )
     }
+
+    ServerRemovalDialog(
+        targetId = pendingRemovalId,
+        viewModel = serversViewModel,
+        onDismiss = { pendingRemovalId = null },
+        onRemoved = { configuringServerId = null },
+        onSignedOut = onLogout
+    )
 
     ServerSwitchDialogsHost(
         state = serverSwitchDialogsState,
@@ -837,7 +864,9 @@ internal fun SettingsRow(
 private fun ServerRow(
     server: AuthRepository.SavedServer,
     isActive: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
+    onRemove: () -> Unit,
     onConfigure: () -> Unit
 ) {
     val kind = when {
@@ -849,6 +878,7 @@ private fun ServerRow(
     val host = server.activeLine()?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() } ?: server.serverUrl
     SettingsRow(
         title = server.displayName(),
+        enabled = enabled,
         icon = if (server.isPrivate) Icons.Rounded.Lock else Icons.Rounded.Dns,
         subtitle = listOf(kind, server.username, host).filter { it.isNotBlank() }.joinToString(" · "),
         trailing = {
@@ -860,10 +890,11 @@ private fun ServerRow(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            IconButton(onClick = onConfigure) {
+            RemoveServerButton(server.displayName(), enabled, onRemove)
+            IconButton(enabled = enabled, onClick = onConfigure) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                    contentDescription = null,
+                    contentDescription = stringResource(R.string.settings_server_config),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 )
             }
@@ -871,6 +902,18 @@ private fun ServerRow(
         showChevron = false,
         onClick = onClick
     )
+}
+
+@Composable
+private fun RemoveServerButton(name: String, enabled: Boolean, onClick: () -> Unit) {
+    IconButton(enabled = enabled, onClick = onClick) {
+        Icon(
+            imageVector = Icons.Rounded.Delete,
+            contentDescription = stringResource(R.string.settings_delete_server_named, name),
+            tint = MaterialTheme.colorScheme.error,
+            modifier = Modifier.size(20.dp)
+        )
+    }
 }
 
 @Composable

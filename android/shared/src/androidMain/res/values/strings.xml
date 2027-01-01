@@ -787,6 +787,9 @@
     <string name="settings_unknown_username">Unknown</string>
     <string name="settings_watching">Watching</string>
     <string name="settings_tap_to_switch">Tap to switch</string>
+    <string name="settings_delete_server">Remove server</string>
+    <string name="settings_delete_server_named">Remove server %1$s</string>
+    <string name="settings_delete_server_message">Remove the account “%1$s” on “%2$s” and all its connections from this device? Other accounts and data on the server will be unaffected.</string>
     <string name="settings_remove_saved_account">Remove Saved Account</string>
     <string name="settings_remove_saved_account_message">Remove %1$s on %2$s?</string>
     <string name="settings_remove">Remove</string>
