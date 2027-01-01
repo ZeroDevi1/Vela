@@ -1,5 +1,5 @@
 {
-  "version": "1.4.24",
+  "version": "1.4.25",
   "description": "Native Jellyfin, Emby, and Navidrome media client for Windows",
   "homepage": "https://github.com/ZeroDevi1/Vela",
   "license": {
@@ -8,8 +8,8 @@
   },
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ZeroDevi1/Vela/releases/download/windows-v1.4.24/Vela-1.4.24-win-x64-portable.zip",
-      "hash": "da1dbd77b908bc9102fa45c3928cd5509b44480d6bd6321cba48d8607c435666"
+      "url": "https://github.com/ZeroDevi1/Vela/releases/download/windows-v1.4.25/Vela-1.4.25-win-x64-portable.zip",
+      "hash": "df04937629fdf46d7f364ee77fa8aa91b5d44170ffefeee8b15e1a85d0f9c922"
     }
   },
   "bin": [
