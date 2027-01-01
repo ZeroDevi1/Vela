@@ -53,6 +53,7 @@ public sealed partial class PlayerSession : ObservableObject
     private bool _closed;
     /// <summary>会话关闭时取消后台 mpv 初始化，避免窗口已关仍泄漏原生句柄。</summary>
     private readonly CancellationTokenSource _sessionCts = new();
+    private CancellationTokenSource? _itemCts;
     /// <summary>起播期间在后台线程与服务端请求并行预热的 mpv 内核。</summary>
     private Task<MpvEngine?>? _mpvWarmupTask;
     /// <summary>当前已挂载提前 EOF 监听的 mpv 实例。</summary>
@@ -186,7 +187,13 @@ public sealed partial class PlayerSession : ObservableObject
     /// <summary>起播当前请求。失败不抛出，原因写入 <see cref="Error"/>。</summary>
     public async Task StartAsync()
     {
+        if (_closed) return;
         var generation = ++_generation;
+        _itemCts?.Cancel();
+        _itemCts?.Dispose();
+        var token = (_itemCts = new CancellationTokenSource()).Token;
+        CancelNeighboursLoad();
+        Controller.Segments = [];
         _prematureEofRetries = 0;
         _lastPrematureEofPosition = 0;
         IsPreparing = true;
@@ -236,7 +243,7 @@ public sealed partial class PlayerSession : ObservableObject
             _client = _model.Client(_request.ServerId!);
             if (_server is null || _client is null) throw new InvalidOperationException("服务器不存在或尚未登录");
             // 重新取一次条目：列表里的续播位置可能已过期。
-            var item = await _client.ItemAsync(_request.ItemId!);
+            var item = await _client.ItemAsync(_request.ItemId!, token);
             if (generation != _generation) return;
             Item = item;
             Title = item.Kind == MediaItemKind.Episode ? item.SeriesName ?? item.Name : item.Name;
@@ -255,10 +262,10 @@ public sealed partial class PlayerSession : ObservableObject
             var start = options.StartPosition ?? PlaybackRules.ResumePosition(item, _preferences.ResumePlayback && !options.StartFromBeginning);
             await ResolveAndLoadAsync(item, start, resetMetadata: true, generation);
             if (generation != _generation) return;
-            _ = LoadSegmentsAsync(item, generation);
+            _ = LoadSegmentsAsync(item, token);
             _ = LoadNeighboursAsync(item, generation);
         }
-        catch (OperationCanceledException) when (_closed)
+        catch (OperationCanceledException) when (_closed || generation != _generation)
         {
             // 窗口关闭中断了后台初始化，无需提示错误。
         }
@@ -277,6 +284,7 @@ public sealed partial class PlayerSession : ObservableObject
     private async Task ResolveAndLoadAsync(MediaItem item, double start, bool resetMetadata, int generation, PlaybackEngineKind? forceEngine = null)
     {
         var client = _client!;
+        var token = _itemCts?.Token ?? _sessionCts.Token;
         var options = _request.Options;
         var mode = forceEngine switch
         {
@@ -293,7 +301,7 @@ public sealed partial class PlayerSession : ObservableObject
             // 从其他段回到第一段时沿用详情页选中的版本，否则会按「视频首选版本」换到别的版本（例如没有分段的平面版）。
             options.MediaSourceId ?? (_partIds.Count > 0 && _partIds[0] == item.Id ? _partsSourceId : null),
             _model.LibraryPreferences.PreferredVersion, start, audio, burn,
-            allowIsoDirect: allowIsoDirect);
+            cancellationToken: token, allowIsoDirect: allowIsoDirect);
 
         // 1. 按请求内核的能力选流；单文件 ISO 先尝试本地拆包主片由 mpv 直放，失败或非 ISO 原盘再回退系统内核 / 服务器转码。
         var requested = PlaybackEngineChoice.RequestedEngine(mode);
@@ -325,7 +333,7 @@ public sealed partial class PlayerSession : ObservableObject
                     && (mode != PlaybackEngineMode.System || stream.IsoFallbackTranscodingUrl is null);
                 if (canUnwrapWithMpv)
                 {
-                    pendingIsoProxy = await IsoHttpProxy.TryOpenAsync(stream.Url, stream.HttpHeaders, _sessionCts.Token);
+                    pendingIsoProxy = await IsoHttpProxy.TryOpenAsync(stream.Url, stream.HttpHeaders, token);
                     if (generation != _generation || _closed) return;
                 }
                 if (pendingIsoProxy is not null)
@@ -427,7 +435,7 @@ public sealed partial class PlayerSession : ObservableObject
             IReadOnlyDictionary<string, string> effectiveHeaders = stream.HttpHeaders;
             if (directPlay && !isoUnwrapped)
             {
-                var probed = await DirectRedirectCache.ProbeDirectRedirectAsync(stream.Url, stream.HttpHeaders, _sessionCts.Token);
+                var probed = await DirectRedirectCache.ProbeDirectRedirectAsync(stream.Url, stream.HttpHeaders, token);
                 if (generation != _generation) return;
                 if (probed is { OverrideUserAgent.Length: > 0 })
                 {
@@ -638,12 +646,16 @@ public sealed partial class PlayerSession : ObservableObject
         _ = RestartAsync(engine: Controller.Engine.Kind, position: Math.Max(0, resumePosition - 1));
     }
 
-    private async Task LoadSegmentsAsync(MediaItem item, int generation)
+    private async Task LoadSegmentsAsync(MediaItem item, CancellationToken token)
     {
         try
         {
-            var segments = await _segmentProvider.SegmentsAsync(item, _client!);
-            if (generation == _generation || Item?.Id == item.Id) Controller.Segments = segments;
+            var segments = await _segmentProvider.SegmentsAsync(item, _client!, token);
+            if (!token.IsCancellationRequested && Item?.Id == item.Id) Controller.Segments = segments;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // 已切换条目或关闭播放器。
         }
         catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
         {
@@ -663,28 +675,40 @@ public sealed partial class PlayerSession : ObservableObject
         {
             _episodesSeriesId = null;
             Episodes = [];
-            async Task<MediaItem?> PartAsync(int index)
+            var ids = _partIds;
+            var client = _client!;
+            var partToken = _itemCts?.Token ?? _sessionCts.Token;
+            var known = new Dictionary<string, MediaItem>();
+            foreach (var part in Parts)
             {
-                if (index < 0 || index >= _partIds.Count) return null;
+                if (part.ServerId == item.ServerId) known[part.Id] = part;
+            }
+            known[item.Id] = item;
+            using var gate = new SemaphoreSlim(3);
+            async Task<MediaItem?> PartAsync(string id)
+            {
+                if (known.TryGetValue(id, out var existing)) return existing;
+                await gate.WaitAsync(partToken);
                 try
                 {
-                    return await _client!.ItemAsync(_partIds[index]);
+                    return await client.ItemAsync(id, partToken);
                 }
                 catch (Exception error) when (error is ApiException or HttpRequestException or TaskCanceledException)
                 {
-                    _logger.LogInformation("分段信息不可用：{Reason}", error.Message);
+                    if (!partToken.IsCancellationRequested) _logger.LogInformation("分段信息不可用：{Reason}", error.Message);
                     return null;
                 }
+                finally { gate.Release(); }
             }
-            var loadedParts = new List<MediaItem>();
-            for (var index = 0; index < _partIds.Count; index++)
+            try
             {
-                if (await PartAsync(index) is { } part) loadedParts.Add(part);
+                var loaded = await Task.WhenAll(ids.Select(PartAsync));
+                if (partToken.IsCancellationRequested || Item?.Id != item.Id) return;
+                Parts = [.. loaded.OfType<MediaItem>()];
+                PreviousItem = partIndex > 0 ? loaded[partIndex - 1] : null;
+                NextItem = partIndex + 1 < loaded.Length ? loaded[partIndex + 1] : null;
             }
-            if (generation != _generation && Item?.Id != item.Id) return;
-            Parts = loadedParts;
-            PreviousItem = partIndex > 0 ? loadedParts.FirstOrDefault(p => p.Id == _partIds[partIndex - 1]) : null;
-            NextItem = partIndex + 1 < _partIds.Count ? loadedParts.FirstOrDefault(p => p.Id == _partIds[partIndex + 1]) : null;
+            catch (OperationCanceledException) when (partToken.IsCancellationRequested) { }
             return;
         }
         Parts = [];
@@ -1216,7 +1240,7 @@ public sealed partial class PlayerSession : ObservableObject
         {
             await ResolveAndLoadAsync(item, position.Value, resetMetadata: false, generation, engine);
         }
-        catch (OperationCanceledException) when (_closed)
+        catch (OperationCanceledException) when (_closed || generation != _generation)
         {
             // 窗口关闭中断了重试，无需展示错误。
         }
@@ -1307,6 +1331,9 @@ public sealed partial class PlayerSession : ObservableObject
         if (_closed) return;
         _closed = true;
         _generation++;
+        _itemCts?.Cancel();
+        _itemCts?.Dispose();
+        _itemCts = null;
         try { _sessionCts.Cancel(); }
         catch (ObjectDisposedException) { }
         _sessionCts.Dispose();

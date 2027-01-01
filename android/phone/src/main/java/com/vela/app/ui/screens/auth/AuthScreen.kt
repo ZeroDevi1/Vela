@@ -1,7 +1,12 @@
 package com.vela.app.ui.screens.auth
 
 import com.vela.data.network.ServerType
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import com.vela.data.network.ServerCertificateInfo
@@ -189,18 +194,14 @@ fun AuthScreen(
                         )
                     }
                 },
-                showRemoveAction = false,
+                onRemoveServer = { id, complete ->
+                    serverSwitchViewModel.removeServer(id, complete)
+                },
                 dismissServerDialogOnRequest = false,
                 dismissUserDialogOnRequest = true,
                 showServerCloseAction = false,
                 onServerDialogDismiss = {},
-                onUserDialogDismiss = {
-                    if (displaySavedServers) {
-                        serverSwitchDialogsState.returnToServers()
-                    } else {
-                        serverSwitchDialogsState.dismissUsers()
-                    }
-                }
+                onUserDialogDismiss = serverSwitchDialogsState::dismissUsers
             )
 
             Box(
@@ -216,6 +217,7 @@ fun AuthScreen(
                             activeServerId = sessionSnapshot.activeServerId,
                             isSwitching = serverSwitchUiState.isBusy,
                             onAddServer = onAddServer,
+                            onRequestRemoveServer = serverSwitchDialogsState::requestRemoval,
                             onOpenServerUsers = { name, users ->
                                 serverSwitchDialogsState.openUsers(name, users)
                             },
@@ -244,7 +246,6 @@ fun AuthScreen(
                         serverUrl = uiState.serverUrl,
                         serverType = uiState.serverType,
                         onServerTypeChange = authViewModel::updateServerType,
-                        isAwaitingSavedServers = false,
                         isLoading = uiState.isServerLoading,
                         errorMessage = uiState.serverErrorMessage,
                         onServerUrlChange = authViewModel::updateServerUrl,
@@ -363,7 +364,7 @@ private fun AnimatedBrandHero(
                 stringResource(R.string.app_name)
             ),
             modifier = Modifier
-                .size(132.dp)
+                .size(80.dp)
                 .graphicsLayer {
                     alpha = logoAlpha
                     scaleX = logoScale
@@ -375,7 +376,7 @@ private fun AnimatedBrandHero(
         Text(
             text = title,
             color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.headlineMedium,
+            style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center
         )
@@ -396,7 +397,6 @@ private fun ServerConnectionContent(
     serverUrl: String,
     serverType: ServerType,
     onServerTypeChange: (ServerType) -> Unit,
-    isAwaitingSavedServers: Boolean,
     isLoading: Boolean,
     errorMessage: String?,
     onServerUrlChange: (String) -> Unit,
@@ -408,42 +408,21 @@ private fun ServerConnectionContent(
         verticalArrangement = Arrangement.Center
     ) {
         AnimatedBrandHero(
-            title = stringResource(R.string.auth_connect_title),
+            title = stringResource(R.string.settings_add_server_dialog_title),
             subtitle = stringResource(R.string.auth_connect_subtitle),
             modifier = Modifier.padding(bottom = 24.dp)
         )
 
-        if (isAwaitingSavedServers) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 28.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        strokeWidth = 2.dp
-                    )
-                }
-            }
-        } else {
-            ConnectionForm(
-                serverUrl = serverUrl,
-                serverType = serverType,
-                onServerTypeChange = onServerTypeChange,
-                isLoading = isLoading,
-                errorMessage = errorMessage,
-                onServerUrlChange = onServerUrlChange,
-                onConnect = onConnect,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
+        ConnectionForm(
+            serverUrl = serverUrl,
+            serverType = serverType,
+            onServerTypeChange = onServerTypeChange,
+            isLoading = isLoading,
+            errorMessage = errorMessage,
+            onServerUrlChange = onServerUrlChange,
+            onConnect = onConnect,
+            modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()
+        )
     }
 }
 
@@ -493,6 +472,72 @@ private fun LoginContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun <T> ServerTypePicker(
+    selected: T,
+    options: List<T>,
+    label: (T) -> String,
+    enabled: Boolean,
+    onSelected: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded,
+        onExpandedChange = { if (enabled) expanded = it }
+    ) {
+        OutlinedTextField(
+            value = label(selected),
+            shape = RoundedCornerShape(14.dp),
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+            label = { Text(stringResource(R.string.auth_server_type)) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+            colors = amoledAuthFieldColors()
+        )
+        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(label(option)) },
+                    onClick = { expanded = false; onSelected(option) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ServerAddressField(
+    address: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    isNavidrome: Boolean = false,
+    onGo: (() -> Unit)? = null
+) {
+    OutlinedTextField(
+        value = address,
+        onValueChange = onChange,
+        label = { Text(stringResource(R.string.server_url)) },
+        placeholder = {
+            Text(if (isNavidrome) "https://music.example.com" else stringResource(R.string.auth_server_url_placeholder))
+        },
+        supportingText = if (isNavidrome) null else ({ Text(stringResource(R.string.auth_address_hint)) }),
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Uri,
+            imeAction = if (onGo == null) ImeAction.Next else ImeAction.Go
+        ),
+        keyboardActions = KeyboardActions(onGo = { if (address.isNotBlank()) onGo?.invoke() }),
+        shape = RoundedCornerShape(14.dp),
+        colors = amoledAuthFieldColors()
+    )
+}
+
 @Composable
 private fun ConnectionForm(
     modifier: Modifier = Modifier,
@@ -517,59 +562,34 @@ private fun ConnectionForm(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = stringResource(R.string.auth_connection_settings),
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            Text(
-                text = stringResource(R.string.auth_server_type),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelLarge
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(ServerType.EMBY to "Emby", ServerType.JELLYFIN to "Jellyfin", ServerType.PEACH to "Peach").forEach { (type, label) ->
-                    FilterChip(
-                        selected = serverType == type,
-                        onClick = { onServerTypeChange(type) },
-                        enabled = !isLoading,
-                        label = { Text(label) },
-                        modifier = Modifier
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = serverUrl,
-                onValueChange = onServerUrlChange,
-                label = { Text(stringResource(R.string.server_url)) },
-                placeholder = {
-                    Text(
-                        stringResource(R.string.auth_server_url_placeholder),
-                        color = Color.White.copy(alpha = 0.6f)
-                    )
+            val automatic = stringResource(R.string.settings_auto)
+            ServerTypePicker(
+                selected = serverType,
+                options = listOf(ServerType.UNKNOWN, ServerType.JELLYFIN, ServerType.EMBY, ServerType.PEACH),
+                label = {
+                    when (it) {
+                        ServerType.UNKNOWN -> automatic
+                        ServerType.JELLYFIN -> "Jellyfin"
+                        ServerType.EMBY -> "Emby"
+                        ServerType.PEACH -> "Peach"
+                    }
                 },
+                enabled = !isLoading,
+                onSelected = onServerTypeChange
+            )
+
+            ServerAddressField(
+                address = serverUrl,
+                onChange = onServerUrlChange,
+                enabled = !isLoading,
+                onGo = onConnect,
                 modifier = Modifier
-                    .fillMaxWidth()
                     .bringIntoViewRequester(serverUrlBringIntoView)
                     .onFocusEvent { state ->
                         if (state.isFocused) {
                             scope.launch { serverUrlBringIntoView.bringIntoView() }
                         }
-                    },
-                enabled = !isLoading,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Uri,
-                    imeAction = ImeAction.Go
-                ),
-                keyboardActions = KeyboardActions(
-                    onGo = { if (serverUrl.isNotBlank()) onConnect() }
-                ),
-                shape = RoundedCornerShape(14.dp),
-                colors = amoledAuthFieldColors()
+                    }
             )
 
             AnimatedVisibility(
@@ -634,7 +654,7 @@ private fun LoginForm(
     val isBusy = isLoading || isQuickConnectLoading
     val motion = MaterialTheme.velaMotion
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
@@ -820,7 +840,6 @@ private fun ServerConnectionContentPreview() {
         serverUrl = "http://192.168.1.100:8096",
         serverType = ServerType.JELLYFIN,
         onServerTypeChange = {},
-        isAwaitingSavedServers = false,
         isLoading = false,
         errorMessage = null,
         onServerUrlChange = {},

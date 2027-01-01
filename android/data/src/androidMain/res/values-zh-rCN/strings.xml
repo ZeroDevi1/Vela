@@ -32,6 +32,7 @@
     <!-- Authentication Errors -->
     <string name="auth_error_invalid_server_id">服务器 ID 无效</string>
     <string name="auth_error_saved_server_not_found">未找到保存的服务器</string>
+    <string name="auth_error_server_changed">服务器设置已变更，请重新打开后再试。</string>
     <string name="auth_error_saved_session_expired">保存的会话已过期。请重新登录。</string>
     <string name="auth_error_remove_active_server">在移除活动服务器之前，切换到另一台服务器。</string>
     <string name="auth_error_invalid_url_scheme">地址格式无效。必须以 http:// 或 https:// 开头</string>

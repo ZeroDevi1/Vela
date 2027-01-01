@@ -67,6 +67,10 @@ final class PlayerSession {
     @ObservationIgnored private var artworkTask: Task<Void, Never>?
     @ObservationIgnored private var lastArtworkItemID: String?
     @ObservationIgnored private var loopTask: Task<Void, Never>?
+    @ObservationIgnored private var episodeSwitchTask: Task<Void, Never>?
+    @ObservationIgnored private var segmentTask: Task<Void, Never>?
+    @ObservationIgnored private var neighboursTask: Task<Void, Never>?
+    @ObservationIgnored private var episodeList: (serverID: String, seriesID: String, items: [MediaItem])?
     @ObservationIgnored private var subtitleTask: Task<Void, Never>?
     /// 自动跳过过的片段，避免用户回拖到片头后再次被强制跳过。
     @ObservationIgnored private var autoSkipped: Set<PlaybackSegment> = []
@@ -268,6 +272,10 @@ final class PlayerSession {
     func close() {
         guard !closed else { return }
         closed = true
+        episodeSwitchTask?.cancel()
+        segmentTask?.cancel()
+        neighboursTask?.cancel()
+        episodeList = nil
         loopTask?.cancel()
         artworkTask?.cancel()
         artworkTask = nil
@@ -343,7 +351,11 @@ final class PlayerSession {
         startTime explicitStart: TimeInterval? = nil,
         loadArtwork: Bool = true
     ) async throws {
+        try Task.checkCancellation()
         guard !closed, let app, let server, let client else { return }
+        segmentTask?.cancel()
+        neighboursTask?.cancel()
+        controller.segments = []
         self.item = item
         localSubtitleName = nil
         nextEpisode = nil
@@ -378,7 +390,7 @@ final class PlayerSession {
                 profile: profile,
                 allowIsoDirect: allowIsoDirect
             )
-            guard !closed else {
+            guard !closed, !Task.isCancelled else {
                 if stream.method == .transcode, let session = stream.playSessionID {
                     try? await client.stopActiveEncodings(playSessionID: session)
                 }
@@ -455,7 +467,10 @@ final class PlayerSession {
         if let limitation {
             Log.player.info("片源限制：\(String(describing: limitation), privacy: .public) 请求 \(String(describing: requested), privacy: .public) 实际 \(String(describing: engine), privacy: .public)")
         }
+        try Task.checkCancellation()
         await apply(stream: stream, item: item, startTime: startTime, resetMetadata: true)
+        try Task.checkCancellation()
+        guard !closed, self.item?.id == item.id else { return }
         if let initialSubtitle {
             selectSubtitle(initialSubtitle, remember: false)
         } else {
@@ -466,24 +481,35 @@ final class PlayerSession {
             loadNowPlayingArtwork(for: item)
         }
 
-        // 片段与下一集不阻塞起播。
-        Task { [weak self] in
-            guard let self else { return }
-            self.controller.segments = await PlaybackSegmentProvider().segments(for: item, client: client)
+        // 片段与下一集不阻塞起播。换集后旧任务不得覆盖新条目的跳过标记。
+        segmentTask = Task { [weak self] in
+            let segments = await PlaybackSegmentProvider().segments(for: item, client: client)
+            guard !Task.isCancelled, let self, !self.closed, self.item?.id == item.id else { return }
+            self.controller.segments = segments
         }
         if item.kind == .episode, let seriesID = item.seriesID {
-            Task { [weak self] in
+            if let cached = episodeList, cached.serverID == item.serverID, cached.seriesID == seriesID,
+               linkEpisodes(cached.items, around: item) { return }
+            episodeList = nil
+            neighboursTask = Task { [weak self] in
                 guard let episodes = try? await client.episodes(seriesID: seriesID),
-                      let index = episodes.firstIndex(where: { $0.id == item.id }),
-                      let self, self.item?.id == item.id else { return }
-                // 上一集 / 下一集按全剧顺序，可跨季；剧集面板只列当前季。
-                self.previousEpisode = index > 0 ? episodes[index - 1] : nil
-                self.nextEpisode = episodes.indices.contains(index + 1) ? episodes[index + 1] : nil
-                self.seasonEpisodes = episodes.filter { $0.seasonID == item.seasonID }
+                      !Task.isCancelled, let self, !self.closed, self.item?.id == item.id,
+                      self.linkEpisodes(episodes, around: item) else { return }
+                self.episodeList = (item.serverID, seriesID, episodes)
             }
         } else {
+            episodeList = nil
             linkParts(for: item, client: client, given: options.partIDs)
         }
+    }
+
+    // 同一播放会话按全剧顺序跨季切集，列表不含目标时才重新查询。
+    private func linkEpisodes(_ episodes: [MediaItem], around item: MediaItem) -> Bool {
+        guard let index = episodes.firstIndex(where: { $0.id == item.id }) else { return false }
+        previousEpisode = index > 0 ? episodes[index - 1] : nil
+        nextEpisode = episodes.indices.contains(index + 1) ? episodes[index + 1] : nil
+        seasonEpisodes = episodes.filter { $0.seasonID == item.seasonID }
+        return true
     }
 
     /// 多段文件：确定各段顺序并预取上一段 / 下一段，复用「上一集 / 下一集」的播放与自动连播。
@@ -495,10 +521,11 @@ final class PlayerSession {
             partsSourceID = nil
         }
         if parts.map(\.id) != partIDs { parts = [] }
-        Task { [weak self] in
+        neighboursTask = Task { [weak self] in
             guard let self else { return }
             if self.partIDs.isEmpty, (item.partCount ?? 0) > 1,
                let additional = try? await client.additionalParts(itemID: item.id) {
+                guard !Task.isCancelled, !self.closed, self.item?.id == item.id else { return }
                 self.partIDs = [item.id] + additional.map(\.id)
                 self.parts = [item] + additional
             }
@@ -518,7 +545,7 @@ final class PlayerSession {
                     return result
                 }
             }
-            guard self.item?.id == item.id, self.partIDs == ids else { return }
+            guard !Task.isCancelled, !self.closed, self.item?.id == item.id, self.partIDs == ids else { return }
             // 有段取不到时不显示分段面板（列表不完整），相邻段仍按取到的结果提供。
             if loaded.count == ids.count { self.parts = ids.compactMap { loaded[$0] } }
             self.previousEpisode = index > 0 ? loaded[ids[index - 1]] : nil
@@ -1467,7 +1494,10 @@ final class PlayerSession {
 
     /// 在当前会话内切换到同剧的另一集（下一集、上一集或剧集面板中选择）。
     func playEpisode(_ episode: MediaItem) {
-        guard episode.id != item?.id else { return }
+        guard !closed, episode.id != item?.id else { return }
+        episodeSwitchTask?.cancel()
+        segmentTask?.cancel()
+        neighboursTask?.cancel()
         prematureEOFRetries = 0
         lastPrematureEOFPosition = -1
         traktStop()
@@ -1475,15 +1505,18 @@ final class PlayerSession {
         reporter = nil
         stopPreviewEncoding()
         stopIsoProxy()
-        Task {
+        episodeSwitchTask = Task { [weak self] in
+            guard let self, !self.closed, !Task.isCancelled else { return }
             phase = .preparing
             do {
                 // 列表接口的条目不含章节，取一次完整详情。
                 let full = (try? await client?.item(id: episode.id)) ?? episode
                 try await start(item: full)
+                guard !closed, !Task.isCancelled else { return }
                 phase = .ready
                 scheduleOrientation(app?.playerPreferences.orientationOnSwitch ?? .unchanged)
             } catch {
+                guard !closed, !Task.isCancelled else { return }
                 phase = .failed(error.localizedDescription)
             }
         }

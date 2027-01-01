@@ -110,16 +110,17 @@ class DownloadRepository(context: Context) {
             .firstOrNull(storage::exists)
     }
 
-    fun offlineItemMetadata(itemId: String): BaseItemDto? {
-        return metadataStore.read(itemId)?.let { metadata ->
-            metadataStore.parseItem(metadata.fullItemJson, metadata.itemId)
-        }
-    }
+    data class OfflinePlayback(val path: String, val item: BaseItemDto?, val transcoded: Boolean)
 
-    fun isTranscodedDownload(itemId: String): Boolean {
-        val metadata = metadataStore.read(itemId) ?: return false
-        val label = metadata.qualityLabel ?: return false
-        return label != TranscodeProfiles.ORIGINAL
+    fun offlinePlayback(itemId: String): OfflinePlayback? {
+        val metadata = metadataStore.read(itemId)
+        val path = sequenceOf(stateFlows[itemId]?.value?.filePath, metadata?.localPath)
+            .filterNotNull().distinct().firstOrNull(storage::exists) ?: return null
+        return OfflinePlayback(
+            path = path,
+            item = metadata?.let { metadataStore.parseItem(it.fullItemJson, it.itemId) },
+            transcoded = metadata?.qualityLabel?.let { it != TranscodeProfiles.ORIGINAL } == true
+        )
     }
 
     fun updatePlaybackPosition(

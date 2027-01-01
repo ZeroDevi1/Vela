@@ -29,6 +29,8 @@ final class DetailModel {
     private(set) var actionNotice: String?
     private(set) var isRefreshingMetadata = false
     @ObservationIgnored private var delayedReloadTask: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration = 0
+    @ObservationIgnored private var lastServerDetails: ItemDetails?
     /// 客户端合并进来的同一部电影的其他条目（见 `MediaItemMerger`），其媒体源作为额外版本供选择。
     private(set) var alternates: [ItemDetails] = []
     /// 宽屏剧集页内嵌显示的季（`selectedSeasonID`）及其单集；iPhone 版式走季页面，不加载。
@@ -79,13 +81,20 @@ final class DetailModel {
     /// 播放时使用的条目：选中合并条目的版本时为该条目，否则为当前条目。
     var playbackItem: MediaItem { selectedOption?.item ?? item }
 
-    func load(client: MediaServerClient) async {
+    func load(client: MediaServerClient, polling: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
         do {
             let details = try await client.itemDetails(id: seed.id)
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            // 比较服务端原始详情，不让本地 STRM 探测补齐的音轨造成误判。
+            if polling, lastServerDetails == details { return }
             self.details = details
             loadError = nil
             resetSelections()
         } catch {
+            guard !Task.isCancelled, generation == loadGeneration, !polling else { return }
             loadError = error.localizedDescription
         }
 
@@ -138,8 +147,16 @@ final class DetailModel {
                     return .directorWorks(DirectorWorks(director: director, items: works))
                 }
             }
-            for await section in group { apply(section) }
+            for await section in group {
+                guard !Task.isCancelled, generation == loadGeneration else {
+                    group.cancelAll()
+                    return
+                }
+                apply(section)
+            }
         }
+        guard !Task.isCancelled, generation == loadGeneration else { return }
+        if loadError == nil { lastServerDetails = details }
         // 季与下一集都返回后再定默认季，避免季先到时选错（用户已手动切换过则保留）。
         if item.kind == .series, selectedSeasonID == nil {
             selectedSeasonID = defaultSeasonID
@@ -221,7 +238,7 @@ final class DetailModel {
         seasonEpisodes = .loading
         let seriesID = item.id
         let result = await capture { try await client.episodes(seriesID: seriesID, seasonID: seasonID) }
-        guard selectedSeasonID == seasonID else { return }
+        guard !Task.isCancelled, selectedSeasonID == seasonID else { return }
         seasonEpisodes = LoadState(result)
     }
 
@@ -255,7 +272,7 @@ final class DetailModel {
         // 主版本的段数在条目的 PartCount 上，没有分段时省一次请求；其它版本的段数只能查询得到。
         guard isVersionItem || (owner.partCount ?? 0) > 1 else { return }
         let additional = (try? await client.additionalParts(itemID: isVersionItem ? sourceID : owner.id)) ?? []
-        guard partsSourceID == sourceID else { return }
+        guard !Task.isCancelled, partsSourceID == sourceID else { return }
         parts = additional.isEmpty ? [] : [owner] + additional
     }
 
@@ -320,7 +337,7 @@ final class DetailModel {
             for delay in [Duration.seconds(3), Duration.seconds(6)] {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
-                await self.load(client: client)
+                await self.load(client: client, polling: true)
             }
         }
     }
@@ -331,7 +348,7 @@ final class DetailModel {
             for delay in [Duration.seconds(3), Duration.seconds(6)] {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let self else { return }
-                await self.load(client: client)
+                await self.load(client: client, polling: true)
             }
         }
     }

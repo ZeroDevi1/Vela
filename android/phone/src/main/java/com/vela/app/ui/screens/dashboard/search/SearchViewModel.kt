@@ -22,6 +22,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import java.util.Locale
 import javax.inject.Inject
 
@@ -54,7 +59,9 @@ class SearchViewModel @Inject constructor(
     val selectedSearchTypes: StateFlow<Set<SearchMediaType>> = _selectedSearchTypes.asStateFlow()
 
     private var searchJob: Job? = null
-    private var seerrScopeId: String? = null
+    private var suggestionsJob: Job? = null
+    private var discoveryJob: Job? = null
+    private var seerrScopeId: String? = authRepository.getActiveSessionSnapshot().activeServerId
 
     init {
         loadsuggestions()
@@ -64,9 +71,11 @@ class SearchViewModel @Inject constructor(
 
     /** Peach 服务器：读取与网页共享的搜索历史；其他服务器清空 Peach 状态。 */
     fun refreshPeachHistory() {
+        val account = seerrScopeId
         viewModelScope.launch {
             val isPeach = mediaRepository.peachApi() != null
             val history = if (isPeach) runCatching { peachRepository.searchHistory() }.getOrDefault(emptyList()) else emptyList()
+            if (account != seerrScopeId) return@launch
             _uiState.value = _uiState.value.copy(
                 isPeach = isPeach,
                 peachHistory = history,
@@ -110,12 +119,13 @@ class SearchViewModel @Inject constructor(
     }
 
     fun updateSearchQuery(query: String) {
+        if (_searchQuery.value == query) return
         _searchQuery.value = query
 
         searchJob?.cancel()
 
         peachSuggestJob?.cancel()
-        if (query.isNotEmpty()) {
+        if (query.isNotBlank()) {
             _uiState.value = _uiState.value.copy(
                 isSearching = true,
                 error = null
@@ -128,6 +138,7 @@ class SearchViewModel @Inject constructor(
                 peachSuggestJob = viewModelScope.launch {
                     delay(200)
                     val suggestions = runCatching { peachRepository.suggestions(query) }.getOrDefault(emptyList())
+                    ensureActive()
                     _uiState.value = _uiState.value.copy(peachSuggestions = suggestions)
                 }
             }
@@ -162,7 +173,7 @@ class SearchViewModel @Inject constructor(
 
     fun executeSearch() {
         val query = _searchQuery.value
-        if (query.isNotEmpty()) {
+        if (query.isNotBlank()) {
             rememberPeachSearch(query)
             searchJob?.cancel()
             searchJob = viewModelScope.launch {
@@ -171,63 +182,54 @@ class SearchViewModel @Inject constructor(
         }
     }
 
-    private suspend fun searchAndCategorize(query: String) {
-        _uiState.value = _uiState.value.copy(
-            isSearching = true,
-            error = null
-        )
-
+    private suspend fun searchAndCategorize(query: String): Unit = coroutineScope {
+        _uiState.value = _uiState.value.copy(isSearching = true, error = null)
         val activeServerId = authRepository.getActiveSessionSnapshot().activeServerId
-        val isSeerrConnected = seerrRepository.getSavedConnectionInfo(activeServerId)?.isVerified == true
         val selectedTypes = _selectedSearchTypes.value
-        val seerrTitles = if (
-            SearchMediaType.MOVIE in selectedTypes ||
-            SearchMediaType.SERIES in selectedTypes
-        ) {
-            fetchSeerrTitles(
-                query = query,
-                activeServerId = activeServerId,
-                isSeerrConnected = isSeerrConnected
-            )
-        } else {
-            emptyList()
+        val seerr = async(Dispatchers.IO) {
+            if (SearchMediaType.MOVIE in selectedTypes || SearchMediaType.SERIES in selectedTypes) {
+                fetchSeerrTitles(query, activeServerId)
+            } else emptyList()
         }
-
-        val localItems = mediaRepository.searchItems(
-            searchTerm = query,
-            selectedTypes = selectedTypes,
-            limit = 60
-        ).getOrNull()?.let { items ->
-            // Peach 的全文检索命中出镜者、标签与番号，标题里未必有搜索词，不能再按标题过滤。
-            if (_uiState.value.isPeach) items else filterSearchItems(items, query)
-        }
-        if (localItems == null) {
-            if (seerrTitles.isNotEmpty()) {
-                applySearchResults(
-                    localItems = emptyList(),
-                    seerrTitles = seerrTitles,
-                    query = query,
-                    selectedTypes = selectedTypes
-                )
-            } else {
-                _uiState.value = _uiState.value.copy(
-                    isSearching = false,
-                    error = context.getString(com.vela.shared.R.string.search_failed)
-                )
+        val isPeach = authRepository.getActiveSessionSnapshot().serverType.equals("PEACH", ignoreCase = true)
+        val serverItems = withContext(Dispatchers.IO) {
+            mediaRepository.searchItems(
+                searchTerm = query,
+                selectedTypes = selectedTypes,
+                limit = 60
+            ).getOrNull()?.let { items ->
+                // Peach 还会匹配标签和番号，保留服务端全文检索结果。
+                if (isPeach) items else filterSearchItems(items, query)
             }
-            return
         }
 
-        applySearchResults(
-            localItems = localItems,
-            seerrTitles = seerrTitles,
-            query = query,
-            selectedTypes = selectedTypes
-        )
+        fun stillCurrent(): Boolean {
+            ensureActive()
+            return authRepository.getActiveSessionSnapshot().activeServerId == activeServerId &&
+                _searchQuery.value == query && _selectedSearchTypes.value == selectedTypes
+        }
+
+        // 优先展示媒体库命中，不等待可选的外部检索或首字母目录。
+        val published = !serverItems.isNullOrEmpty() && !seerr.isCompleted
+        if (published && stillCurrent()) {
+            applySearchResults(serverItems.orEmpty(), emptyList(), query, selectedTypes)
+        }
+        val localItems = serverItems
+        val titles = seerr.await()
+        if (!stillCurrent()) return@coroutineScope
+        if (localItems == null && titles.isEmpty()) {
+            _uiState.value = _uiState.value.copy(
+                isSearching = false,
+                error = context.getString(com.vela.shared.R.string.search_failed)
+            )
+        } else if (!published || titles.isNotEmpty()) {
+            applySearchResults(localItems.orEmpty(), titles, query, selectedTypes)
+        }
     }
 
     private fun loadsuggestions() {
-        viewModelScope.launch {
+        suggestionsJob?.cancel()
+        suggestionsJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(SuggestionsLoading = true)
 
             try {
@@ -236,6 +238,7 @@ class SearchViewModel @Inject constructor(
                     limit = 15
                 ).fold(
                     onSuccess = { suggestions ->
+                        ensureActive()
                         _uiState.value = _uiState.value.copy(
                             suggestions = suggestions,
                             SuggestionsLoading = false,
@@ -243,6 +246,7 @@ class SearchViewModel @Inject constructor(
                         )
                     },
                     onFailure = { error ->
+                        ensureActive()
                         _uiState.value = _uiState.value.copy(
                             SuggestionsLoading = false,
                             error = error.message
@@ -251,6 +255,7 @@ class SearchViewModel @Inject constructor(
                 )
 
             } catch (e: Exception) {
+                ensureActive()
                 _uiState.value = _uiState.value.copy(
                     SuggestionsLoading = false,
                     error = e.message
@@ -264,6 +269,20 @@ class SearchViewModel @Inject constructor(
         val scopeChanged = seerrScopeId != scopeId
         val wasSeerrConnected = _uiState.value.isSeerrConnected
         seerrScopeId = scopeId
+        if (scopeChanged) {
+            searchJob?.cancel()
+            suggestionsJob?.cancel()
+            discoveryJob?.cancel()
+            peachSuggestJob?.cancel()
+            _uiState.value = SearchUiState()
+            _selectedDiscoveryTab.value = SearchDiscoveryTab.SUGGESTIONS
+            if (scopeId != null) {
+                loadsuggestions()
+                refreshPeachHistory()
+                val query = _searchQuery.value
+                if (query.isNotBlank()) searchJob = viewModelScope.launch { searchAndCategorize(query) }
+            }
+        }
         val isSeerrConnected = scopeId != null &&
             seerrRepository.getSavedConnectionInfo(scopeId)?.isVerified == true
 
@@ -284,7 +303,7 @@ class SearchViewModel @Inject constructor(
             seerrDiscoveryItems = if (scopeChanged) emptyList() else _uiState.value.seerrDiscoveryItems
         )
 
-        if ((_searchQuery.value.isNotBlank()) && (!wasSeerrConnected || scopeChanged)) {
+        if (_searchQuery.value.isNotBlank() && !wasSeerrConnected && !scopeChanged) {
             executeSearch()
             return
         }
@@ -296,7 +315,8 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun loadSeerrDiscovery(category: SeerrDiscoveryCategory) {
-        viewModelScope.launch {
+        discoveryJob?.cancel()
+        discoveryJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 seerrDiscoveryLoading = true
             )
@@ -321,7 +341,7 @@ class SearchViewModel @Inject constructor(
                 limit = 20
             ).fold(
                 onSuccess = { titles ->
-                    if (_selectedDiscoveryTab.value.seerrCategory == category) {
+                    if (seerrScopeId == scopeId && _selectedDiscoveryTab.value.seerrCategory == category) {
                         _uiState.value = _uiState.value.copy(
                             seerrDiscoveryItems = titles.toDiscoveryItems(),
                             seerrDiscoveryLoading = false
@@ -329,7 +349,7 @@ class SearchViewModel @Inject constructor(
                     }
                 },
                 onFailure = {
-                    if (_selectedDiscoveryTab.value.seerrCategory == category) {
+                    if (seerrScopeId == scopeId && _selectedDiscoveryTab.value.seerrCategory == category) {
                         _uiState.value = _uiState.value.copy(
                             seerrDiscoveryItems = emptyList(),
                             seerrDiscoveryLoading = false
@@ -435,6 +455,8 @@ class SearchViewModel @Inject constructor(
             .minByOrNull { match -> match.priority }
     }
 
+    private val searchSeparators = Regex("[\\s\\p{Punct}]+")
+
     private fun textSearchMatch(
         text: String,
         query: String
@@ -447,9 +469,9 @@ class SearchViewModel @Inject constructor(
         val lowerText = text.lowercase(Locale.getDefault())
         val normalizedText = text.normalizedSearchKey()
         val queryWords = lowerQuery
-            .split(Regex("[\\s\\p{Punct}]+"))
+            .split(searchSeparators)
             .filter { word -> word.isNotBlank() }
-        val tokens = lowerText.split(Regex("[\\s\\p{Punct}]+")).filter { token -> token.isNotBlank() }
+        val tokens = lowerText.split(searchSeparators).filter { token -> token.isNotBlank() }
         val allWordsMatch = queryWords.isNotEmpty() && queryWords.all { word ->
             tokens.any { token ->
                 token == word || token.startsWith(word) || token.contains(word)
@@ -470,16 +492,15 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun String.normalizedSearchKey(): String {
-        return lowercase(Locale.getDefault()).replace(Regex("[\\s\\p{Punct}]+"), "")
+        return lowercase(Locale.getDefault()).replace(searchSeparators, "")
     }
 
     private suspend fun fetchSeerrTitles(
         query: String,
-        activeServerId: String?,
-        isSeerrConnected: Boolean
+        activeServerId: String?
     ): List<SeerrRecommendationTitle> {
         val scopeId = activeServerId?.takeIf { it.isNotBlank() } ?: return emptyList()
-        if (!isSeerrConnected) return emptyList()
+        if (seerrRepository.getSavedConnectionInfo(scopeId)?.isVerified != true) return emptyList()
 
         return seerrRepository.searchTitles(
             scopeId = scopeId,

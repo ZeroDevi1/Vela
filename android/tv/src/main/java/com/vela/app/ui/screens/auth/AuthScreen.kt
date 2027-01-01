@@ -30,6 +30,10 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import com.vela.data.network.ServerType
 import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -189,7 +193,9 @@ fun AuthScreen(
                         }
                     )
                 },
-                showRemoveAction = false,
+                onRemoveServer = { id, complete ->
+                    serverSwitchViewModel.removeServer(id, complete)
+                },
                 dismissServerDialogOnRequest = false,
                 dismissUserDialogOnRequest = true,
                 showServerCloseAction = false,
@@ -218,7 +224,7 @@ fun AuthScreen(
                 ) {
                     AnimatedBrandHero(
                         title = when (currentStep) {
-                            AuthStep.SERVER_CONNECTION -> stringResource(R.string.auth_connect_title)
+                            AuthStep.SERVER_CONNECTION -> stringResource(R.string.settings_add_server_dialog_title)
                             AuthStep.LOGIN -> selectedServerName ?: stringResource(R.string.auth_welcome_back)
                         },
                         subtitle = when (currentStep) {
@@ -380,6 +386,7 @@ private fun AnimatedBrandHero(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConnectionForm(
     serverUrl: String,
@@ -394,23 +401,21 @@ private fun ConnectionForm(
     val motion = MaterialTheme.velaMotion
     Column(
         // 打开即聚焦第一个输入框（不弹键盘），免得先按方向键才看到焦点
-        modifier = modifier.tvInitialFocus(),
+        modifier = modifier.verticalScroll(rememberScrollState()).tvInitialFocus(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text(
-            text = stringResource(R.string.auth_connection_settings),
-            color = Color.White,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-
-        Text(
             text = stringResource(R.string.auth_server_type),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.labelLarge
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(ServerType.EMBY to "Emby", ServerType.JELLYFIN to "Jellyfin", ServerType.PEACH to "Peach").forEach { (type, label) ->
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                ServerType.UNKNOWN to stringResource(R.string.settings_auto),
+                ServerType.JELLYFIN to "Jellyfin",
+                ServerType.EMBY to "Emby",
+                ServerType.PEACH to "Peach"
+            ).forEach { (type, label) ->
                 FilterChip(
                     selected = serverType == type,
                     onClick = { onServerTypeChange(type) },
@@ -428,6 +433,7 @@ private fun ConnectionForm(
             OutlinedTextField(
                 value = serverUrl,
                 onValueChange = onServerUrlChange,
+                supportingText = { Text(stringResource(R.string.auth_address_hint)) },
                 label = { Text(stringResource(R.string.server_url)) },
                 placeholder = {
                     Text(
@@ -515,7 +521,7 @@ private fun LoginForm(
 
     Column(
         // 打开即聚焦第一个输入框（不弹键盘），免得先按方向键才看到焦点
-        modifier = modifier.tvInitialFocus(),
+        modifier = modifier.verticalScroll(rememberScrollState()).tvInitialFocus(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (isPeach) {

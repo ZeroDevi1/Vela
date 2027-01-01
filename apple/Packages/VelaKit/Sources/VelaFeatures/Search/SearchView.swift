@@ -41,6 +41,8 @@ final class SearchModel {
     @ObservationIgnored private var loadedSuggestionsServerID: String?
     @ObservationIgnored private var activeClient: MediaServerClient?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var runningTerm: String?
+    @ObservationIgnored private var runningKinds: Set<SearchKind> = []
     @ObservationIgnored private var suggestionsTask: Task<Void, Never>?
     @ObservationIgnored var focusInputHandler: (@MainActor () -> Void)?
     @ObservationIgnored var dismissKeyboardHandler: (@MainActor () -> Void)?
@@ -48,11 +50,11 @@ final class SearchModel {
     init() {}
 
     func syncServer(serverID: String?, client: MediaServerClient?, app: AppModel) {
-        let serverChanged = activeServerID != serverID
+        let serverChanged = activeServerID != serverID || activeClient?.baseURL != client?.baseURL
         activeServerID = serverID
         activeClient = client
 
-        if serverChanged || suggestions == nil || loadedSuggestionsServerID != serverID {
+        if serverChanged || (suggestions == nil && suggestionsTask == nil) || loadedSuggestionsServerID != serverID {
             loadSuggestions(serverID: serverID, client: client, app: app)
         }
         if serverChanged {
@@ -72,11 +74,14 @@ final class SearchModel {
 
     /// 保持原始输入文本原样写回（不截断空格），确保中文 / 日文 IME 组合输入正常。
     func updateQuery(_ newValue: String, app: AppModel) {
+        let previous = draftQuery.trimmingCharacters(in: .whitespaces)
         draftQuery = newValue
         let trimmed = newValue.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty, trimmed == previous, isShowingResults { return }
         if trimmed.isEmpty {
             searchTask?.cancel()
             searchTask = nil
+            runningTerm = nil
             isSearching = false
             if isShowingResults { isShowingResults = false }
             if resultsState != .idle { resultsState = .idle }
@@ -93,6 +98,7 @@ final class SearchModel {
     func submitImmediate(app: AppModel) {
         let trimmed = draftQuery.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
+        if runningTerm == trimmed, runningKinds == kinds { return }
         if !isShowingResults { isShowingResults = true }
         if case .idle = resultsState { resultsState = .loading }
         scheduleSearch(term: trimmed, debounceMs: 0, app: app)
@@ -162,6 +168,7 @@ final class SearchModel {
 
     private func scheduleSearch(term: String, debounceMs: Int, app: AppModel) {
         searchTask?.cancel()
+        runningTerm = nil
         let client = activeClient
         let serverID = activeServerID
         let selectedKinds = SearchKind.allCases.filter(kinds.contains)
@@ -179,7 +186,10 @@ final class SearchModel {
             }
 
             self.isSearching = true
+            self.runningTerm = term
+            self.runningKinds = Set(selectedKinds)
             defer {
+                if !Task.isCancelled { self.runningTerm = nil }
                 if !Task.isCancelled, self.activeServerID == serverID,
                    self.draftQuery.trimmingCharacters(in: .whitespaces) == term {
                     self.isSearching = false

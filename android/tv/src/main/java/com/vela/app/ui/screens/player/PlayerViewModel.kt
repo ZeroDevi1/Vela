@@ -34,7 +34,10 @@ import com.vela.player.core.TrackDetails
 import com.vela.player.preferences.PlayerPreferences
 import com.vela.player.video.HardwareAcceleration
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -79,8 +82,7 @@ class PlayerViewModel @Inject constructor(
     private var defaultAudioStreamIndex: Int? = null
     private var defaultSubtitleStreamIndex: Int? = null
     private var hasHandledPlaybackCompletion = false
-    private var videoTranscodingAllowed: Boolean? = null
-    private var audioTranscodingAllowed: Boolean? = null
+    private var initializationJob: Job? = null
     private var audioDiagnosticsSignature: String? = null
     private var communityPlaybackSegmentsJob: Job? = null
     private var currentItemDetails: BaseItemDto? = null
@@ -104,7 +106,8 @@ class PlayerViewModel @Inject constructor(
         initialSeekPositionMs: Long? = null,
         startPlayback: Boolean = true
     ) {
-        viewModelScope.launch {
+        initializationJob?.cancel()
+        initializationJob = viewModelScope.launch {
             try {
                 _playerState.value = _playerState.value.copy(
                     isLoading = true,
@@ -131,23 +134,6 @@ class PlayerViewModel @Inject constructor(
                 val playerPreferences = com.vela.player.preferences.PlayerPreferences(context)
                 var resolvedPreferredAudioStreamIndex = preferredAudioStreamIndex
                 var activePreferredSubtitleStreamIndex = preferredSubtitleStreamIndex
-                val isVideoTranscodingAllowed = isVideoTranscodingAllowedForUser()
-                val isAudioTranscodingAllowed = isAudioTranscodingAllowedForUser()
-                val audioTranscodeMode = if (isAudioTranscodingAllowed) {
-                    playerPreferences.getAudioTranscodeMode()
-                } else {
-                    AudioTranscodeMode.AUTO
-                }
-                val maxStreamingBitrate = if (isVideoTranscodingAllowed) {
-                    playerPreferences.getMaxStreamingBitrate()
-                } else {
-                    null
-                }
-                val maxStreamingHeight = if (isVideoTranscodingAllowed) {
-                    playerPreferences.getStreamingQualityMaxHeight()
-                } else {
-                    null
-                }
                 trackSelectionCoordinator.resetPendingSelections(
                     preferredAudioStreamIndex = resolvedPreferredAudioStreamIndex,
                     preferredSubtitleStreamIndex = activePreferredSubtitleStreamIndex
@@ -166,11 +152,31 @@ class PlayerViewModel @Inject constructor(
                 hasRenderedFirstFrame = false
                 spatializerHelper = SpatializerHelper(context)
 
+                val permissions = async(Dispatchers.IO) {
+                    mediaRepository.playbackPermissions()
+                }
                 // Get item details to check for resume position
                 val itemDetails = if (initialItemDetails?.id == mediaId) {
                     initialItemDetails
                 } else {
                     mediaRepository.getItemById(mediaId).getOrNull()
+                }
+                val (isVideoTranscodingAllowed, isAudioTranscodingAllowed) = permissions.await()
+                ensureActive()
+                val audioTranscodeMode = if (isAudioTranscodingAllowed) {
+                    playerPreferences.getAudioTranscodeMode()
+                } else {
+                    AudioTranscodeMode.AUTO
+                }
+                val maxStreamingBitrate = if (isVideoTranscodingAllowed) {
+                    playerPreferences.getMaxStreamingBitrate()
+                } else {
+                    null
+                }
+                val maxStreamingHeight = if (isVideoTranscodingAllowed) {
+                    playerPreferences.getStreamingQualityMaxHeight()
+                } else {
+                    null
                 }
                 currentItemDetails = itemDetails
                 val seriesPreferenceId = TrackDetails.seriesPreferenceId(
@@ -265,6 +271,7 @@ class PlayerViewModel @Inject constructor(
                         subtitleStreamIndex = activePreferredSubtitleStreamIndex,
                         audioTranscodeMode = audioTranscodeMode
                     )
+                    ensureActive()
                     if (playbackInfoResult.isFailure) {
                         val error = playbackInfoResult.exceptionOrNull()?.message ?: "Failed to get playback info"
                         _playerState.value = _playerState.value.copy(isLoading = false, error = error)
@@ -299,6 +306,7 @@ class PlayerViewModel @Inject constructor(
                         audioTranscodeMode = audioTranscodeMode,
                         playbackInfo = playbackInfo
                     )
+                    ensureActive()
                     if (playbackRequestResult.isFailure) {
                         val error = playbackRequestResult.exceptionOrNull()?.message ?: "Failed to get playback request"
                         _playerState.value = _playerState.value.copy(isLoading = false, error = error)
@@ -394,6 +402,7 @@ class PlayerViewModel @Inject constructor(
                     streamingMediaItem
                 }
 
+                ensureActive()
                 val factory = HardwareAcceleration(context)
                 exoPlayer = PlayerUtils.createPlayer(
                     context = context,
@@ -487,6 +496,8 @@ class PlayerViewModel @Inject constructor(
                     applyCommunityPlaybackSegments(mediaId = mediaId, itemDetails = itemDetails)
                 }
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Player initialization failed", e)
                 _playerState.value = _playerState.value.copy(
@@ -620,8 +631,7 @@ class PlayerViewModel @Inject constructor(
         preferredSubtitleStreamIndex: Int?,
         playerPreferences: PlayerPreferences
     ) {
-        val isVideoTranscodingAllowed = isVideoTranscodingAllowedForUser()
-        val isAudioTranscodingAllowed = isAudioTranscodingAllowedForUser()
+        val (isVideoTranscodingAllowed, isAudioTranscodingAllowed) = mediaRepository.playbackPermissions()
         val audioTranscodeMode = if (isAudioTranscodingAllowed) {
             playerPreferences.getAudioTranscodeMode()
         } else {
@@ -724,40 +734,6 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun isVideoTranscodingAllowedForUser(): Boolean {
-        videoTranscodingAllowed?.let { return it }
-        mediaRepository.loadPersistedHomeSnapshot()?.isVideoTranscodingAllowed?.let {
-            videoTranscodingAllowed = it
-            return it
-        }
-
-        val user = mediaRepository.getCurrentUser().getOrNull()
-        val allowed = user?.policy?.enableVideoPlaybackTranscoding
-            ?: user?.let { true }
-            ?: false
-
-        videoTranscodingAllowed = allowed
-        mediaRepository.persistHomeSnapshot(isVideoTranscodingAllowed = allowed)
-        return allowed
-    }
-
-    private suspend fun isAudioTranscodingAllowedForUser(): Boolean {
-        audioTranscodingAllowed?.let { return it }
-        mediaRepository.loadPersistedHomeSnapshot()?.isAudioTranscodingAllowed?.let {
-            audioTranscodingAllowed = it
-            return it
-        }
-
-        val user = mediaRepository.getCurrentUser().getOrNull()
-        val allowed = user?.policy?.enableAudioPlaybackTranscoding
-            ?: user?.let { true }
-            ?: false
-
-        audioTranscodingAllowed = allowed
-        mediaRepository.persistHomeSnapshot(isAudioTranscodingAllowed = allowed)
-        return allowed
-    }
-
     fun togglePlayPause() {
         exoPlayer?.let { player ->
             if (player.isPlaying) {
@@ -780,6 +756,8 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun releasePlayer() {
+        initializationJob?.cancel()
+        initializationJob = null
         persistPosition()
         playbackReporter.reportPlaybackStopped()
         cancelNextEpisodePrefetch()

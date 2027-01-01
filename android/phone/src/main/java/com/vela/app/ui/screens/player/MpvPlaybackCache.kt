@@ -55,9 +55,16 @@ internal object MpvPlaybackCache {
         source.cacheKey?.takeIf { it.isNotBlank() } ?: source.uri.toString()
 
     /** 确认服务端接受 Range，并读取未压缩的文件总长度；命中内存缓存或已预取落盘时 0ms 直接返回。 */
-    suspend fun probeSize(source: ScrubPreviewSource, knownSize: Long? = null): Long? {
+    suspend fun probeSize(
+        source: ScrubPreviewSource,
+        knownSize: Long? = null,
+        startingPlayback: Boolean = false
+    ): Long? {
         val key = sizeCacheKey(source)
-        probedSizeCache[key]?.let { return it }
+        probedSizeCache[key]?.let { cached ->
+            if (knownSize == null || knownSize <= 0L || cached == knownSize) return cached
+            probedSizeCache.remove(key, cached)
+        }
         if (knownSize != null && knownSize > 0L) {
             val cachedHead = PlayerUtils.getContiguousCachedBytes(
                 context = source.context.applicationContext,
@@ -77,7 +84,10 @@ internal object MpvPlaybackCache {
                 header("Accept-Encoding", "identity")
                 header("Range", "bytes=0-0")
             }.build()
-            rangeProbe.newCall(request).execute().use { response ->
+            val call = rangeProbe.newCall(request)
+            // 仅限制起播前的可选探测。超时后仍由 MPV 直连，预取使用常规超时。
+            if (startingPlayback) call.timeout().timeout(3, TimeUnit.SECONDS)
+            call.execute().use { response ->
                 val encoding = response.header("Content-Encoding")
                 if (response.code != 206 || (encoding != null && !encoding.equals("identity", true))) return@use null
                 contentRange.matchEntire(response.header("Content-Range").orEmpty())

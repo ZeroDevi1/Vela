@@ -331,7 +331,9 @@ struct PagedItemGrid<Header: View>: View {
     @Environment(AppModel.self) private var app
     @Environment(\.isCompactLayout) private var isCompact
     @Environment(\.velaLayout) private var layout
-    @State private var items: [MediaItem] = []
+    @State private var pages = MediaItemMerger.Pages()
+    private var items: [MediaItem] { pages.items }
+    @State private var generation = UUID()
     @State private var total = 0
     /// 已取到的原始条目数（合并前），分页偏移与「是否还有下一页」都以它为准。
     @State private var fetchedCount = 0
@@ -349,12 +351,16 @@ struct PagedItemGrid<Header: View>: View {
     private static var prefetchDistance: Int { 18 }
 
     private struct QueryKey: Hashable {
+        var serverID: String
+        var mergeVersions: Bool
         var template: ItemQuery
         var sort: LibrarySort
         var played: Bool?
     }
 
-    private var queryKey: QueryKey { QueryKey(template: template, sort: sort, played: played) }
+    private var queryKey: QueryKey {
+        QueryKey(serverID: serverID, mergeVersions: app.libraryPreferences.mergeVersions, template: template, sort: sort, played: played)
+    }
 
     private var cardWidth: CGFloat {
         // 宽屏横卡随分档放大（260 / 320 / 360 减去网格间距余量），与首页横卡观感一致。
@@ -432,20 +438,27 @@ struct PagedItemGrid<Header: View>: View {
     }
 
     private func reload() async {
-        items = []
+        let request = UUID()
+        generation = request
+        isLoading = false
+        loadedOnce = false
+        pages = MediaItemMerger.Pages()
         total = 0
         fetchedCount = 0
         fetchedIDs = []
         error = nil
         loadedKey = queryKey
         await loadMore()
-        loadedOnce = true
+        if generation == request { loadedOnce = true }
     }
 
     private func loadMore() async {
         guard !isLoading, fetchedCount == 0 || fetchedCount < total, let client = app.client(forServerID: serverID) else { return }
+        let request = generation
+        let key = queryKey
+        guard loadedKey == key else { return }
         isLoading = true
-        defer { isLoading = false }
+        defer { if generation == request { isLoading = false } }
         var query = template
         query.sortBy = sort.field
         query.sortDescending = sort.descending
@@ -454,19 +467,19 @@ struct PagedItemGrid<Header: View>: View {
         query.isPlayed = played
         do {
             let page = try await client.items(query)
+            try Task.checkCancellation()
+            guard generation == request, queryKey == key else { return }
             // 偏移仍按服务器返回的条数推进；随机排序下跨页重复的条目丢弃（代价是少数条目可能取不到）。
             let fresh = page.items.filter { fetchedIDs.insert($0.id).inserted }
-            // 同一部电影的多个文件按偏好合并为一张卡片（可能跨页，因此对全部条目重新合并）。
-            let combined = items + fresh
-            items = app.libraryPreferences.mergeVersions ? MediaItemMerger.merge(combined) : combined
+            pages.append(fresh, mergeVersions: key.mergeVersions)
             fetchedCount += page.items.count
-            total = page.total
+            total = page.items.isEmpty ? fetchedCount : max(page.total, fetchedCount)
             error = nil
             switch style {
             case .poster:
-                ImagePipeline.shared.prefetch(page.items.compactMap { app.imageURL(for: $0, kind: .primary, maxWidth: 400) })
+                ImagePipeline.shared.prefetch(fresh.compactMap { app.imageURL(for: $0, kind: .primary, maxWidth: 400) })
             case .landscape:
-                ImagePipeline.shared.prefetch(page.items.compactMap {
+                ImagePipeline.shared.prefetch(fresh.compactMap {
                     app.imageURL(for: $0, kind: .thumb, maxWidth: 640)
                         ?? app.imageURL(for: $0, kind: .backdrop, maxWidth: 640)
                         ?? app.imageURL(for: $0, kind: .primary, maxWidth: 640)
@@ -474,10 +487,11 @@ struct PagedItemGrid<Header: View>: View {
             }
         } catch is CancellationError {
             // 离开页面或查询切换导致的取消不是加载失败；清掉 loadedKey，下次出现时重新加载。
-            loadedKey = nil
+            if generation == request { loadedKey = nil }
         } catch APIError.transport(let urlError) where urlError.code == .cancelled {
-            loadedKey = nil
+            if generation == request { loadedKey = nil }
         } catch {
+            guard generation == request else { return }
             self.error = error.localizedDescription
         }
     }

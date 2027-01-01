@@ -43,15 +43,17 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.text.input.VisualTransformation
+import com.vela.app.ui.screens.auth.ServerAddressField
+import com.vela.app.ui.screens.auth.ServerTypePicker
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -95,7 +97,8 @@ import com.vela.app.ui.screens.auth.ProfileImageLoader
 import com.vela.app.ui.screens.auth.RemoveServerConfirmDialog
 import com.vela.data.repository.AuthRepository
 import com.vela.data.network.ServerType
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Delete
+import com.vela.data.navidrome.NavidromeSession
 import com.vela.shared.R
 
 private val OnlineDotColor = Color(0xFF4FD06B)
@@ -103,6 +106,7 @@ private val OnlineDotColor = Color(0xFF4FD06B)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ServersScreen(
+    onSignedOut: () -> Unit,
     onServerSwitched: () -> Unit = {},
     onNavigateToNavidrome: (String) -> Unit = {},
     onAddUser: (serverUrl: String, serverName: String?) -> Unit = { _, _ -> },
@@ -117,6 +121,7 @@ fun ServersScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var serverPendingRemoval by remember { mutableStateOf<AuthRepository.SavedServer?>(null) }
+    var musicPendingRemoval by remember { mutableStateOf<NavidromeSession?>(null) }
     var configuringServerId by remember { mutableStateOf<String?>(null) }
     val guardPrivateServer = rememberPrivateServerGuard()
     val listState = rememberLazyListState()
@@ -200,7 +205,7 @@ fun ServersScreen(
                 items(uiState.servers, key = { it.id }) { server ->
                     ServerAccountRow(
                         server = server,
-                        isOnline = server.id in uiState.reachableIds,
+                        isOnline = server.serverUrl in uiState.reachableUrls,
                         enabled = !uiState.isBusy,
                         onClick = {
                             guardPrivateServer(server) {
@@ -254,7 +259,11 @@ fun ServersScreen(
                                     Icon(Icons.Rounded.MusicNote, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
                                 }
                             },
-                            trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+                            trailingContent = {
+                                IconButton(enabled = !uiState.isBusy, onClick = { musicPendingRemoval = server }) {
+                                    Icon(Icons.Rounded.Delete, stringResource(R.string.settings_remove), tint = MaterialTheme.colorScheme.error)
+                                }
+                            },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                         )
                     }
@@ -274,12 +283,9 @@ fun ServersScreen(
                     showAddDialog = false
                 }
             },
-            onConnect = { serverType, host, https, port, path, username, password, note ->
+            onConnect = { serverType, address, username, password, note ->
                 viewModel.addServer(
-                    host = host,
-                    https = https,
-                    port = port,
-                    path = path,
+                    address = address,
                     username = username,
                     password = password,
                     note = note,
@@ -299,9 +305,23 @@ fun ServersScreen(
         )
     }
 
+    musicPendingRemoval?.let { server ->
+        RemoveServerConfirmDialog(
+            username = server.username,
+            serverName = server.displayName,
+            isRemoving = uiState.isRemoving,
+            onDismiss = { musicPendingRemoval = null },
+            onConfirm = {
+                viewModel.removeMusicServer(server.accountKey)
+                musicPendingRemoval = null
+            }
+        )
+    }
+
     serverPendingRemoval?.let { server ->
         RemoveServerConfirmDialog(
-            server = server,
+            username = server.username,
+            serverName = server.displayName(),
             isRemoving = uiState.isRemoving,
             onDismiss = {
                 if (!uiState.isRemoving) {
@@ -309,7 +329,7 @@ fun ServersScreen(
                 }
             },
             onConfirm = {
-                viewModel.removeServer(server.id)
+                viewModel.removeServer(server.id, onSignedOut)
                 serverPendingRemoval = null
             }
         )
@@ -545,10 +565,7 @@ private fun AddServerDialog(
     onDismiss: () -> Unit,
     onConnect: (
         serverType: ServerType?,
-        host: String,
-        https: Boolean,
-        port: String,
-        path: String,
+        address: String,
         username: String,
         password: String,
         note: String
@@ -556,26 +573,22 @@ private fun AddServerDialog(
     onConnectNavidrome: (address: String, username: String, secret: String, apiKey: Boolean, note: String) -> Unit
 ) {
     var type by rememberSaveable { mutableStateOf(AddServerType.AUTO) }
-    var typeExpanded by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
-    var host by remember { mutableStateOf("") }
-    var https by remember { mutableStateOf(false) }
-    var port by remember { mutableStateOf(defaultPort(false)) }
-    var path by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    var musicAddress by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf(false) }
+    var showPassword by remember(type, apiKey) { mutableStateOf(false) }
     val isNavidrome = type == AddServerType.NAVIDROME
     val needsUsername = type != AddServerType.PEACH && !(isNavidrome && apiKey)
-    val canConnect = !isConnecting && (!needsUsername || username.isNotBlank()) &&
-        if (isNavidrome) musicAddress.isNotBlank() && password.isNotBlank() else host.isNotBlank()
     val automatic = stringResource(R.string.settings_auto)
+    val canConnect = !isConnecting && address.isNotBlank() &&
+        (!needsUsername || username.isNotBlank()) && (!isNavidrome || password.isNotBlank())
 
     fun connect() {
         if (!canConnect) return
-        if (isNavidrome) onConnectNavidrome(musicAddress, username, password, apiKey, note)
-        else onConnect(type.videoType, host, https, port, path, username, password, note)
+        if (isNavidrome) onConnectNavidrome(address, username, password, apiKey, note)
+        else onConnect(type.videoType, address, username, password, note)
     }
 
     AmoledDialogFrame(
@@ -595,61 +608,27 @@ private fun AddServerDialog(
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(modifier = Modifier.height(18.dp))
-            ExposedDropdownMenuBox(
-                expanded = typeExpanded,
-                onExpandedChange = { if (!isConnecting) typeExpanded = it }
-            ) {
-                OutlinedTextField(
-                    value = type.label.ifBlank { automatic },
-                    onValueChange = {},
-                    readOnly = true,
-                    enabled = !isConnecting,
-                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
-                    label = { Text(stringResource(R.string.auth_server_type)) },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = typeExpanded) },
-                    colors = amoledAuthFieldColors()
-                )
-                ExposedDropdownMenu(expanded = typeExpanded, onDismissRequest = { typeExpanded = false }) {
-                    AddServerType.entries.forEach { option ->
-                        DropdownMenuItem(
-                            text = { Text(option.label.ifBlank { automatic }) },
-                            onClick = {
-                                if (type != option) {
-                                    type = option
-                                    password = ""
-                                    onEdit()
-                                }
-                                typeExpanded = false
-                            }
-                        )
+            ServerTypePicker(
+                selected = type,
+                options = AddServerType.entries,
+                label = { it.label.ifBlank { automatic } },
+                enabled = !isConnecting,
+                onSelected = {
+                    if (type != it) {
+                        type = it
+                        password = ""
+                        onEdit()
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedTextField(
-                value = note,
-                onValueChange = { note = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.settings_server_note)) },
-                placeholder = { Text(stringResource(R.string.settings_server_note_placeholder)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                enabled = !isConnecting,
-                colors = amoledAuthFieldColors()
             )
             Spacer(modifier = Modifier.height(12.dp))
+            ServerAddressField(
+                address = address,
+                onChange = { address = it; onEdit() },
+                enabled = !isConnecting,
+                isNavidrome = isNavidrome
+            )
             if (isNavidrome) {
-                OutlinedTextField(
-                    value = musicAddress,
-                    onValueChange = { musicAddress = it; onEdit() },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(stringResource(R.string.server_url)) },
-                    placeholder = { Text("https://music.example.com") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-                    enabled = !isConnecting,
-                    colors = amoledAuthFieldColors()
-                )
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(R.string.password, R.string.navidrome_api_key).forEachIndexed { index, label ->
                         val useKey = index == 1
@@ -668,31 +647,8 @@ private fun AddServerDialog(
                         )
                     }
                 }
-            } else ServerAddressFields(
-                host = host,
-                path = path,
-                port = port,
-                https = https,
-                enabled = !isConnecting,
-                onHostChange = { value ->
-                    val parsed = parseServerAddressInput(value, https, port, path)
-                    host = if (value.contains("://") || '/' in value) parsed.host else value
-                    https = parsed.https
-                    port = parsed.port
-                    if (parsed.path.isNotBlank()) {
-                        path = parsed.path
-                    }
-                },
-                onPathChange = { path = it },
-                onPortChange = { port = it.filter(Char::isDigit).take(5) },
-                onHttpsChange = { enabled ->
-                    if (port == defaultPort(https) || port.isBlank()) {
-                        port = defaultPort(enabled)
-                    }
-                    https = enabled
-                }
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+            }
+            if (isNavidrome) Spacer(modifier = Modifier.height(12.dp))
             if (needsUsername) OutlinedTextField(
                 value = username,
                 onValueChange = { username = it; onEdit() },
@@ -701,6 +657,7 @@ private fun AddServerDialog(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 enabled = !isConnecting,
+                shape = RoundedCornerShape(14.dp),
                 colors = amoledAuthFieldColors()
             )
             Spacer(modifier = Modifier.height(12.dp))
@@ -710,10 +667,32 @@ private fun AddServerDialog(
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(if (isNavidrome && apiKey) R.string.navidrome_api_key else R.string.password)) },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                enabled = !isConnecting,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(enabled = !isConnecting, onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            imageVector = if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = stringResource(if (showPassword) R.string.auth_hide_password else R.string.auth_show_password)
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = amoledAuthFieldColors()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.settings_server_note)) },
+                placeholder = { Text(stringResource(R.string.settings_server_note_placeholder)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { connect() }),
                 enabled = !isConnecting,
-                visualTransformation = PasswordVisualTransformation(),
+                shape = RoundedCornerShape(14.dp),
                 colors = amoledAuthFieldColors()
             )
             if (!errorMessage.isNullOrBlank()) {

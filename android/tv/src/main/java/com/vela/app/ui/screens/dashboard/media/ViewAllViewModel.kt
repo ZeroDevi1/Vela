@@ -14,6 +14,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +55,7 @@ class ViewAllViewModel @Inject constructor(
     private var genreId: String? = null
     private var currentRequestKey: String? = null
 
-    private var currentPage = 0
+    private var nextOffset = 0
     private var hasMorePages = true
     private var loadJob: Job? = null
     private var ensureJob: Job? = null
@@ -187,10 +189,10 @@ class ViewAllViewModel @Inject constructor(
 
     private fun loadItems(refresh: Boolean) {
         if (refresh) {
-            currentPage = 0
+            nextOffset = 0
             hasMorePages = true
             loadJob?.cancel()
-        } else if (!hasMorePages) {
+        } else if (!hasMorePages || loadJob?.isActive == true) {
             return
         }
 
@@ -200,18 +202,19 @@ class ViewAllViewModel @Inject constructor(
             try {
                 val state = _uiState.value
                 val nameIndexed = isNameIndexed(state)
+                val offset = nextOffset
                 val result = withContext(Dispatchers.IO) {
-                    if (nameIndexed) fetchAllSortedByName(state) else fetchPage(state, currentPage * PAGE_SIZE, PAGE_SIZE)
+                    if (nameIndexed) fetchAllSortedByName(state) else fetchPage(state, offset, PAGE_SIZE)
                 }
                 if (generation != loadGeneration) return@launch
                 result.fold(
                     onSuccess = { queryResult ->
                         val newItems = queryResult.items.orEmpty().filterBySelectedGenres(state)
-                        val total = queryResult.totalRecordCount ?: newItems.size
-                        hasMorePages = !nameIndexed && pagesSupported(state) &&
-                            (currentPage + 1) * PAGE_SIZE < total
+                        val count = queryResult.items.orEmpty().size
+                        nextOffset = offset + count
+                        val total = queryResult.totalRecordCount ?: nextOffset
+                        hasMorePages = count > 0 && !nameIndexed && pagesSupported(state) && nextOffset < total
                         _items.value = if (refresh) newItems else _items.value + newItems
-                        currentPage++
                         _uiState.value = _uiState.value.copy(
                             isLoading = false,
                             totalItems = total,
@@ -263,6 +266,7 @@ class ViewAllViewModel @Inject constructor(
         val collected = mutableListOf<BaseItemDto>()
         var total: Int
         do {
+            currentCoroutineContext().ensureActive()
             val page = fetchPage(state, collected.size, NAME_INDEX_BATCH_SIZE, NAME_INDEX_FIELDS)
                 .getOrElse { return Result.failure(it) }
             val batch = page.items.orEmpty()
@@ -270,15 +274,14 @@ class ViewAllViewModel @Inject constructor(
             total = page.totalRecordCount ?: collected.size
         } while (batch.isNotEmpty() && collected.size < total)
 
-        val labelOrder = TitleIndex.LABELS.withIndex().associate { (index, label) -> label to index }
-        val ascending = collected
-            .map { item -> item to item.indexTitle() }
-            .sortedWith { (_, a), (_, b) ->
-                val byLabel = labelOrder.getValue(TitleIndex.labelOf(a))
-                    .compareTo(labelOrder.getValue(TitleIndex.labelOf(b)))
-                if (byLabel != 0) byLabel else TitleIndex.compare(a, b)
-            }
-            .map { (item, _) -> item }
+        // 每个标题只做一次 ICU 分桶，桶内保留原来的拼音稳定排序。
+        val buckets = collected.groupBy { TitleIndex.labelOf(it.indexTitle()) }
+        val ascending = ArrayList<BaseItemDto>(collected.size)
+        for (label in TitleIndex.LABELS) {
+            currentCoroutineContext().ensureActive()
+            val bucket = buckets[label] ?: continue
+            ascending.addAll(bucket.sortedWith { left, right -> TitleIndex.compare(left.indexTitle(), right.indexTitle()) })
+        }
         val sorted = if (state.sortOrder == "Descending") ascending.asReversed() else ascending
         return Result.success(QueryResult(items = sorted, totalRecordCount = total, startIndex = 0))
     }

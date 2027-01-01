@@ -160,10 +160,7 @@ internal fun ServerSwitchDialogsHost(
     onAddServer: () -> Unit,
     onAddUser: (serverUrl: String, serverName: String?) -> Unit,
     onServerSelected: (AuthRepository.SavedServer, () -> Unit) -> Unit,
-    onRequestRemoveServer: (AuthRepository.SavedServer) -> Unit = {},
-    onRequestRemoveUser: (AuthRepository.SavedServer) -> Unit = {},
-    onRemoveServer: ((String, () -> Unit) -> Unit)? = null,
-    showRemoveAction: Boolean = true,
+    onRemoveServer: (String, () -> Unit) -> Unit,
     dismissServerDialogOnRequest: Boolean = true,
     dismissUserDialogOnRequest: Boolean = true,
     showServerCloseAction: Boolean = true,
@@ -173,12 +170,11 @@ internal fun ServerSwitchDialogsHost(
     val dismissServers = onServerDialogDismiss ?: state::dismissServers
     val dismissUsers = onUserDialogDismiss ?: state::dismissUsers
 
-    if (state.showServerSwitchDialog) {
+    if (state.showServerSwitchDialog && savedServers.isNotEmpty()) {
         ServerSwitchDialog(
             servers = savedServers,
             activeServerId = activeServerId,
             isSwitching = isSwitching,
-            showRemoveAction = showRemoveAction,
             dismissOnRequest = dismissServerDialogOnRequest,
             showCloseAction = showServerCloseAction,
             onDismiss = dismissServers,
@@ -186,7 +182,7 @@ internal fun ServerSwitchDialogsHost(
                 state.dismissServers()
                 onAddServer()
             },
-            onRequestRemoveServer = onRequestRemoveServer,
+            onRequestRemoveServer = state::requestRemoval,
             onOpenServerUsers = { serverName, users ->
                 state.openUsers(serverName, users)
             },
@@ -197,12 +193,17 @@ internal fun ServerSwitchDialogsHost(
     }
 
     if (state.showUserSwitchDialog) {
-        UserSwitchDialog(
-            users = state.userSwitchUsers,
+        val users = remember(savedServers, state.userSwitchUsers) {
+            val byId = savedServers.associateBy { it.id }
+            state.userSwitchUsers.mapNotNull { byId[it.id] }
+        }
+        if (users.isEmpty()) {
+            LaunchedEffect(Unit) { dismissUsers() }
+        } else UserSwitchDialog(
+            users = users,
             activeServerId = activeServerId,
             serverName = state.userSwitchServerName,
             isSwitching = isSwitching,
-            showRemoveAction = showRemoveAction,
             dismissOnRequest = dismissUserDialogOnRequest,
             onDismiss = dismissUsers,
             onAddUser = {
@@ -214,28 +215,26 @@ internal fun ServerSwitchDialogsHost(
                         onAddUser(serverUrl, state.userSwitchServerName ?: currentServerName)
                     }
             },
-            onRequestRemoveUser = onRequestRemoveUser,
+            onRequestRemoveUser = state::requestRemoval,
             onUserSelected = { server ->
                 onServerSelected(server, state::dismissUsers)
             }
         )
     }
 
-    if (showRemoveAction && onRemoveServer != null) {
-        state.serverPendingRemoval?.let { server ->
-            RemoveServerConfirmDialog(
-                server = server,
-                isRemoving = isSwitching,
-                onDismiss = {
-                    if (!isSwitching) {
-                        state.clearRemoval()
-                    }
-                },
-                onConfirm = {
-                    onRemoveServer(server.id, state::clearRemoval)
+    state.serverPendingRemoval?.let { server ->
+        RemoveServerConfirmDialog(
+            server = server,
+            isRemoving = isSwitching,
+            onDismiss = {
+                if (!isSwitching) {
+                    state.clearRemoval()
                 }
-            )
-        }
+            },
+            onConfirm = {
+                onRemoveServer(server.id, state::clearRemoval)
+            }
+        )
     }
 }
 
@@ -497,6 +496,20 @@ internal fun ServerSwitchDialog(
                                     )
                                 }
                             }
+                            if (showRemoveAction && !hasMultipleUsers && singleUser != null) {
+                                IconButton(
+                                    modifier = Modifier.tvFocusHighlight(CircleShape),
+                                    enabled = !isSwitching,
+                                    onClick = { onRequestRemoveServer(singleUser) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = stringResource(R.string.settings_remove_user),
+                                        tint = Color(0xFFFF6B6B),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             when {
                                 isSwitching && group.activeUser != null -> {
                                     CircularProgressIndicator(
@@ -523,29 +536,11 @@ internal fun ServerSwitchDialog(
                                     )
                                 }
 
-                                else -> {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (showRemoveAction && singleUser != null) {
-                                            IconButton(
-                                                modifier = Modifier.tvFocusHighlight(CircleShape),
-                                                enabled = !isSwitching,
-                                                onClick = { onRequestRemoveServer(singleUser) }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Delete,
-                                                    contentDescription = stringResource(R.string.settings_remove_user),
-                                                    tint = Color(0xFFFF6B6B),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Rounded.ChevronRight,
-                                            contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.48f)
-                                        )
-                                    }
-                                }
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.48f)
+                                )
                             }
                         }
                         if (index < serverGroups.lastIndex) {
@@ -921,7 +916,7 @@ private fun WhoWatchingUserCard(
                 )
             }
 
-            if (showRemoveAction && !isActiveUser) {
+            if (showRemoveAction) {
                 FilledIconButton(
                     enabled = !isSwitching,
                     onClick = { onRequestRemoveUser(user) },

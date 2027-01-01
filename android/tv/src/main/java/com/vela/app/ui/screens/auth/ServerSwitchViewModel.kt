@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vela.app.ui.screens.dashboard.home.CachedData
+import com.vela.data.repository.AuthRepository
 import com.vela.data.repository.AuthRepositoryProvider
 import com.vela.data.repository.MediaRepositoryProvider
 import kotlinx.coroutines.CancellationException
@@ -45,7 +46,6 @@ class ServerSwitchViewModel(application: Application) : AndroidViewModel(applica
             )
 
             val switchResult = try {
-                authRepository.savedServer()
                 authRepository.switchServer(serverId)
             } catch (error: CancellationException) {
                 throw error
@@ -73,7 +73,7 @@ class ServerSwitchViewModel(application: Application) : AndroidViewModel(applica
     fun removeServer(
         serverId: String,
         onRemoveComplete: () -> Unit = {},
-        onRemoveFailed: (Throwable) -> Unit = {}
+        onSignedOut: () -> Unit = {}
     ) {
         if (serverId.isBlank()) return
         if (_uiState.value.isBusy) return
@@ -84,7 +84,6 @@ class ServerSwitchViewModel(application: Application) : AndroidViewModel(applica
             )
 
             val removeResult = try {
-                authRepository.savedServer()
                 authRepository.removeSavedServer(serverId)
             } catch (error: CancellationException) {
                 throw error
@@ -93,15 +92,22 @@ class ServerSwitchViewModel(application: Application) : AndroidViewModel(applica
             }
 
             removeResult.fold(
-                onSuccess = {
+                onSuccess = { removal ->
+                    if (removal != AuthRepository.ServerRemoval.INACTIVE) {
+                        CachedData.clearAllCache()
+                        mediaRepository.clearPersistedHomeSnapshot()
+                    }
                     _uiState.value = ServerSwitchUiState()
                     onRemoveComplete()
+                    if (removal == AuthRepository.ServerRemoval.SIGNED_OUT) onSignedOut()
                 },
                 onFailure = { error ->
                     _uiState.value = _uiState.value.copy(
                         isRemoving = false
                     )
-                    onRemoveFailed(error)
+                    android.widget.Toast.makeText(
+                        getApplication(), error.localizedMessage, android.widget.Toast.LENGTH_LONG
+                    ).show()
                 }
             )
         }

@@ -23,44 +23,55 @@ public enum SearchMatch
 /// </summary>
 public static class SearchRanking
 {
+    private readonly record struct PreparedQuery(string Lower, string NormalizedText, string[] Words);
+
+    private static PreparedQuery Prepare(string query)
+    {
+        var lower = query.Trim().ToLowerInvariant();
+        return new(lower, Normalized(lower), Words(lower));
+    }
+
     /// <summary>多个候选文本（标题、原标题）中最好的匹配；都不匹配时为 null。</summary>
-    public static SearchMatch? BestMatch(string query, IEnumerable<string?> texts)
+    public static SearchMatch? BestMatch(string query, IEnumerable<string?> texts) =>
+        BestMatch(Prepare(query), texts);
+
+    private static SearchMatch? BestMatch(PreparedQuery query, IEnumerable<string?> texts)
     {
         SearchMatch? best = null;
         foreach (var text in texts)
         {
             if (text is null || Match(text, query) is not { } match) continue;
+            if (match == SearchMatch.Exact) return match;
             if (best is null || match < best) best = match;
         }
         return best;
     }
 
     /// <summary>按匹配程度稳定排序并丢弃不匹配的条目。</summary>
-    public static IReadOnlyList<T> Rank<T>(IEnumerable<T> items, string query, Func<T, IEnumerable<string?>> texts) =>
-    [
-        .. items
-            .Select(item => (item, match: BestMatch(query, texts(item))))
-            .Where(pair => pair.match is not null)
-            // OrderBy 是稳定排序，同一匹配等级内保持原有顺序。
-            .OrderBy(pair => pair.match)
-            .Select(pair => pair.item)
-    ];
-
-    internal static SearchMatch? Match(string text, string query)
+    public static IReadOnlyList<T> Rank<T>(IEnumerable<T> items, string query, Func<T, IEnumerable<string?>> texts)
     {
-        var trimmedQuery = query.Trim();
-        if (string.IsNullOrWhiteSpace(text) || trimmedQuery.Length == 0) return null;
-        var lowerQuery = trimmedQuery.ToLowerInvariant();
+        var prepared = Prepare(query);
+        return [.. items
+            .Select(item => (item, match: BestMatch(prepared, texts(item))))
+            .Where(pair => pair.match is not null)
+            .OrderBy(pair => pair.match)
+            .Select(pair => pair.item)];
+    }
+
+    internal static SearchMatch? Match(string text, string query) => Match(text, Prepare(query));
+
+    private static SearchMatch? Match(string text, PreparedQuery query)
+    {
+        var (lowerQuery, normalizedQuery, queryWords) = query;
+        if (string.IsNullOrWhiteSpace(text) || lowerQuery.Length == 0) return null;
         var lowerText = text.ToLowerInvariant();
-        var normalizedQuery = Normalized(lowerQuery);
         var normalizedText = Normalized(lowerText);
-        var queryWords = Words(lowerQuery);
-        var tokens = Words(lowerText);
 
         if (normalizedText == normalizedQuery) return SearchMatch.Exact;
         if (lowerText == lowerQuery) return SearchMatch.ExactText;
         if (lowerText.Contains(lowerQuery, StringComparison.Ordinal)) return SearchMatch.Phrase;
         if (normalizedQuery.Length > 0 && normalizedText.Contains(normalizedQuery, StringComparison.Ordinal)) return SearchMatch.NormalizedPhrase;
+        var tokens = Words(lowerText);
         bool InSomeToken(string word) => tokens.Any(token => token.Contains(word, StringComparison.Ordinal));
         if (queryWords.Length > 0 && queryWords.All(InSomeToken)) return SearchMatch.AllWords;
         if (queryWords.Length == 1 && InSomeToken(queryWords[0])) return SearchMatch.SingleWord;

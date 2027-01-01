@@ -49,7 +49,7 @@ struct MyMediaView: View {
             .navigationDestination(for: LibraryRoute.self) { LibraryItemsView(library: $0.library, initialSort: $0.initialSort, mixedContentView: app.libraryPreferences.mixedContentView) }
             .detailDestinations()
             .refreshableLoad { await load() }
-            .task(id: app.servers.activeServer?.baseURL) { await load() }
+            .task(id: "\(app.servers.activeServer?.id ?? "")|\(app.servers.activeServer?.baseURL.absoluteString ?? "")") { await load() }
         }
     }
 
@@ -65,8 +65,11 @@ struct MyMediaView: View {
             views = .failed("无法连接当前服务器，请在设置中检查服务器与登录状态。")
             return
         }
-        if views.value == nil { views = .loading }
-        views = LoadState(await capture { try await client.userViews() }.map { $0.filter(Self.isBrowsable) })
+        if views.value == nil || views.value?.first?.serverID != client.serverID { views = .loading }
+        let result = await capture { try await client.userViews() }
+        guard !Task.isCancelled, app.servers.activeServer?.id == client.serverID,
+              app.servers.activeServer?.baseURL == client.baseURL else { return }
+        views = LoadState(result.map { $0.filter(Self.isBrowsable) })
     }
 
     /// 播放列表、直播不是按条目浏览的媒体库，不在这里列出。

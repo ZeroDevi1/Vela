@@ -33,7 +33,7 @@ private val FirstPageSerializer = QueryResult.serializer(BaseItemDto.serializer(
 
 /** 进程内记住的管理员身份：再次进入媒体库时菜单立即可用，后台请求结果到达后再校正。 */
 @Volatile
-private var cachedIsAdministrator: Boolean? = null
+private var cachedAdministrator: Pair<String, Boolean>? = null
 
 @HiltViewModel
 class ViewAllViewModel @Inject constructor(
@@ -51,7 +51,7 @@ class ViewAllViewModel @Inject constructor(
     private val _items = MutableStateFlow<List<BaseItemDto>>(emptyList())
     val items: StateFlow<List<BaseItemDto>> = _items.asStateFlow()
 
-    private var currentPage = 0
+    private var nextOffset = 0
     private val pageSize = 60
     private var totalItems = 0
     private var hasMorePages = true
@@ -60,6 +60,7 @@ class ViewAllViewModel @Inject constructor(
     /** 正在用网络结果校正快照第一页；期间不翻页，否则会取消校正请求并从错误的页码续翻。 */
     private var revalidatingSnapshot = false
     private var ensureJob: Job? = null
+    private var adminJob: Job? = null
     @Volatile
     private var loadGeneration = 0
     private var folderStack: List<LibraryFolderNav> = emptyList()
@@ -90,18 +91,27 @@ class ViewAllViewModel @Inject constructor(
         val requestKey = requestKey(contentType, parentId, genreId)
         val alreadyLoaded = currentRequestKey == requestKey &&
             (_items.value.isNotEmpty() || _uiState.value.recommendationSections.isNotEmpty())
-        if (alreadyLoaded || (currentRequestKey == requestKey && ensureJob?.isActive == true)) {
+        if (alreadyLoaded || (currentRequestKey == requestKey && (ensureJob?.isActive == true || loadJob?.isActive == true))) {
             return
+        }
+        if (currentRequestKey != requestKey) {
+            loadGeneration++
+            loadJob?.cancel()
+            revalidatingSnapshot = false
         }
         currentRequestKey = requestKey
         ensureJob?.cancel()
         // 管理员身份只影响长按菜单，和列表请求并行，不能挡在首屏前面多等一次往返。
-        cachedIsAdministrator?.let { _uiState.value = _uiState.value.copy(isAdministrator = it) }
-        viewModelScope.launch {
+        val serverId = authRepository.getActiveSessionSnapshot().activeServerId
+        adminJob?.cancel()
+        _uiState.value = _uiState.value.copy(isAdministrator = cachedAdministrator?.takeIf { it.first == serverId }?.second == true)
+        adminJob = viewModelScope.launch {
+            if (serverId == null) return@launch
             val isAdmin = withContext(Dispatchers.IO) {
                 repository().getCurrentUser().getOrNull()?.policy?.isAdministrator
             } ?: return@launch
-            cachedIsAdministrator = isAdmin
+            if (serverId != authRepository.getActiveSessionSnapshot().activeServerId) return@launch
+            cachedAdministrator = serverId to isAdmin
             _uiState.value = _uiState.value.copy(isAdministrator = isAdmin)
         }
         ensureJob = viewModelScope.launch {
@@ -213,14 +223,15 @@ class ViewAllViewModel @Inject constructor(
         currentRequestKey = requestKey(contentType, parentId, genreId)
 
         if (refresh) {
-            currentPage = 0
+            nextOffset = 0
             hasMorePages = true
         }
 
-        if (!hasMorePages && !refresh) return
+        if (!refresh && (!hasMorePages || loadJob?.isActive == true)) return
 
         loadJob?.cancel()
         val generation = ++loadGeneration
+        val offset = nextOffset
         loadJob = viewModelScope.launch {
             val snapshotKey = if (refresh) firstPageSnapshotKey(contentType, parentId, genreId) else null
             // 首屏先用上次的快照秒开，网络结果回来后再覆盖；快照命中时静默刷新，不显示下拉刷新圈。
@@ -228,10 +239,12 @@ class ViewAllViewModel @Inject constructor(
             if (snapshotKey != null && _items.value.isEmpty()) {
                 PageSnapshotCache.read(context, snapshotKey, FirstPageSerializer)?.let { snapshot ->
                     if (generation != loadGeneration) return@launch
-                    val cachedItems = snapshot.value.items.orEmpty()
+                    val rawItems = snapshot.value.items.orEmpty()
+                    val cachedItems = filterGenres(rawItems, _uiState.value)
                     if (cachedItems.isNotEmpty()) {
                         _items.value = cachedItems
-                        totalItems = snapshot.value.totalRecordCount ?: cachedItems.size
+                        nextOffset = rawItems.size
+                        totalItems = snapshot.value.totalRecordCount ?: nextOffset
                         showingSnapshot = true
                         revalidatingSnapshot = true
                     }
@@ -266,8 +279,10 @@ class ViewAllViewModel @Inject constructor(
                         selectedGenreIds = selectedGenreIds,
                         isWatchedRequest = isWatchedRequest,
                         isFavoritesRequest = isFavoritesRequest,
-                        browseTab = browseTab
+                        browseTab = browseTab,
+                        offset = offset
                     )
+                    if (generation != loadGeneration) return@withContext
                     if (
                         result.isFailure &&
                         isUnsupportedLibrarySort(result.exceptionOrNull()) &&
@@ -286,37 +301,31 @@ class ViewAllViewModel @Inject constructor(
                             selectedGenreIds = selectedGenreIds,
                             isWatchedRequest = isWatchedRequest,
                             isFavoritesRequest = isFavoritesRequest,
-                            browseTab = browseTab
+                            browseTab = browseTab,
+                            offset = offset
                         )
                     }
 
                     result.fold(
                         onSuccess = { queryResult ->
-                            val newItems = (queryResult.items ?: emptyList()).let { fetchedItems ->
-                                val selectedGenresSet = _uiState.value.selectedGenres
-                                if (selectedGenresSet.size > 1 && browseTab == LibraryBrowseTab.ITEMS) {
-                                    fetchedItems.filter { item ->
-                                        val itemGenres = item.genres.orEmpty().toSet()
-                                        selectedGenresSet.all { genre -> itemGenres.contains(genre) }
-                                    }
-                                } else {
-                                    fetchedItems
-                                }
-                            }
-                            totalItems = queryResult.totalRecordCount ?: newItems.size
+                            if (generation != loadGeneration) return@withContext
+                            val rawItems = queryResult.items.orEmpty()
+                            val newItems = filterGenres(rawItems, _uiState.value)
+                            val next = offset + rawItems.size
+                            val total = queryResult.totalRecordCount ?: next
                             val pagingTab = browseTab.supportsSort() ||
                                 (browseTab == LibraryBrowseTab.GENRES && drilledGenre != null)
-                            hasMorePages = !isWatchedRequest &&
+                            val more = rawItems.isNotEmpty() && !isWatchedRequest &&
                                 contentType != ContentType.AWARD &&
                                 browseTab != LibraryBrowseTab.RECOMMENDED &&
                                 pagingTab &&
-                                (currentPage + 1) * pageSize < totalItems
+                                next < total
 
                             if (snapshotKey != null && newItems.isNotEmpty()) {
                                 PageSnapshotCache.write(
                                     context,
                                     snapshotKey,
-                                    queryResult.copy(items = newItems),
+                                    queryResult,
                                     FirstPageSerializer
                                 )
                             }
@@ -328,7 +337,9 @@ class ViewAllViewModel @Inject constructor(
                                 } else {
                                     _items.value = _items.value + newItems
                                 }
-                                currentPage++
+                                nextOffset = next
+                                totalItems = total
+                                hasMorePages = more
                                 _uiState.value = _uiState.value.copy(
                                     isLoading = false,
                                     isRefreshing = false,
@@ -343,8 +354,7 @@ class ViewAllViewModel @Inject constructor(
                                 if (generation != loadGeneration) return@withContext
                                 if (showingSnapshot) {
                                     // 弱网/离线：保留快照，不覆盖成错误页。快照即第一页，翻页从第二页继续。
-                                    currentPage = 1
-                                    hasMorePages = currentPage * pageSize < totalItems
+                                    hasMorePages = nextOffset < totalItems
                                     _uiState.value = _uiState.value.copy(
                                         isLoading = false,
                                         isRefreshing = false,
@@ -365,7 +375,7 @@ class ViewAllViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 if (generation != loadGeneration) return@launch
-                if (showingSnapshot) currentPage = 1
+                if (showingSnapshot) hasMorePages = nextOffset < totalItems
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
                     isRefreshing = false,
@@ -386,7 +396,7 @@ class ViewAllViewModel @Inject constructor(
         val session = authRepository.getActiveSessionSnapshot()
         val state = _uiState.value
         return listOf(
-            "library-v1",
+            "library-v2",
             session.activeServerId,
             session.username,
             contentType.name,
@@ -403,6 +413,11 @@ class ViewAllViewModel @Inject constructor(
         ).joinToString("\u001F") { it.orEmpty() }
     }
 
+    private fun filterGenres(items: List<BaseItemDto>, state: ViewAllUiState): List<BaseItemDto> {
+        if (state.selectedGenres.size <= 1 || state.browseTab != LibraryBrowseTab.ITEMS) return items
+        return items.filter { it.genres.orEmpty().containsAll(state.selectedGenres) }
+    }
+
     private suspend fun loadQuery(
         repo: MediaRepository,
         contentType: ContentType,
@@ -411,7 +426,8 @@ class ViewAllViewModel @Inject constructor(
         selectedGenreIds: String?,
         isWatchedRequest: Boolean,
         isFavoritesRequest: Boolean,
-        browseTab: LibraryBrowseTab
+        browseTab: LibraryBrowseTab,
+        offset: Int
     ): Result<QueryResult<BaseItemDto>> {
         val effectiveParentId = folderStack.lastOrNull()?.id ?: parentId
         val includeTypes = libraryIncludeTypes(contentType)
@@ -420,13 +436,13 @@ class ViewAllViewModel @Inject constructor(
                 scopeId = authRepository.getActiveSessionSnapshot().activeServerId.orEmpty(),
                 studioId = parentId.orEmpty(),
                 limit = pageSize,
-                startIndex = currentPage * pageSize
+                startIndex = offset
             )
             contentType == ContentType.SEERR_NETWORK -> seerrRepository.getNetworks(
                 scopeId = authRepository.getActiveSessionSnapshot().activeServerId.orEmpty(),
                 networkId = parentId.orEmpty(),
                 limit = pageSize,
-                startIndex = currentPage * pageSize
+                startIndex = offset
             )
             contentType == ContentType.AWARD -> loadAwardItems(parentId)
             browseTab == LibraryBrowseTab.RECOMMENDED -> loadRecommendations(repo, contentType, parentId)
@@ -436,7 +452,7 @@ class ViewAllViewModel @Inject constructor(
                 sortBy = _uiState.value.sortBy,
                 sortOrder = _uiState.value.sortOrder,
                 limit = pageSize,
-                startIndex = currentPage * pageSize,
+                startIndex = offset,
                 recursive = true,
                 fields = LIBRARY_ITEM_FIELDS
             )
@@ -446,7 +462,7 @@ class ViewAllViewModel @Inject constructor(
                 sortBy = _uiState.value.sortBy,
                 sortOrder = _uiState.value.sortOrder,
                 limit = pageSize,
-                startIndex = currentPage * pageSize,
+                startIndex = offset,
                 recursive = true,
                 fields = LIBRARY_ITEM_FIELDS
             )
@@ -463,17 +479,17 @@ class ViewAllViewModel @Inject constructor(
                 sortBy = _uiState.value.sortBy,
                 sortOrder = _uiState.value.sortOrder,
                 limit = pageSize,
-                startIndex = currentPage * pageSize,
+                startIndex = offset,
                 recursive = false,
                 fields = LIBRARY_ITEM_FIELDS
             )
             parentId == RESUME_VIEW_ALL_PARENT_ID -> repo.getResumeItemsPage(
                 limit = pageSize,
-                startIndex = currentPage * pageSize
+                startIndex = offset
             )
             parentId == NEXT_UP_VIEW_ALL_PARENT_ID -> repo.getNextUpItemsPage(
                 limit = pageSize,
-                startIndex = currentPage * pageSize
+                startIndex = offset
             )
             isWatchedRequest -> when (contentType) {
                 ContentType.MOVIES -> repo.loadWatchedItems("Movie")
@@ -489,7 +505,7 @@ class ViewAllViewModel @Inject constructor(
                     sortBy = _uiState.value.sortBy,
                     sortOrder = _uiState.value.sortOrder,
                     limit = pageSize,
-                    startIndex = currentPage * pageSize,
+                    startIndex = offset,
                     recursive = true,
                     fields = LIBRARY_ITEM_FIELDS
                 )
@@ -499,7 +515,7 @@ class ViewAllViewModel @Inject constructor(
                 searchTerm = activeSearchTerm!!,
                 includeItemTypes = includeTypes,
                 limit = pageSize,
-                startIndex = currentPage * pageSize,
+                startIndex = offset,
                 sortBy = _uiState.value.sortBy,
                 sortOrder = _uiState.value.sortOrder,
                 genres = selectedGenres
@@ -512,7 +528,7 @@ class ViewAllViewModel @Inject constructor(
                 sortBy = _uiState.value.sortBy,
                 sortOrder = _uiState.value.sortOrder,
                 limit = pageSize,
-                startIndex = currentPage * pageSize,
+                startIndex = offset,
                 recursive = true,
                 tags = activeTag,
                 fields = LIBRARY_ITEM_FIELDS
@@ -525,7 +541,7 @@ class ViewAllViewModel @Inject constructor(
                 sortBy = _uiState.value.sortBy,
                 sortOrder = _uiState.value.sortOrder,
                 limit = pageSize,
-                startIndex = currentPage * pageSize,
+                startIndex = offset,
                 recursive = true,
                 fields = LIBRARY_ITEM_FIELDS
             )
@@ -746,6 +762,7 @@ class ViewAllViewModel @Inject constructor(
 
     private fun requestKey(contentType: ContentType, parentId: String?, genreId: String?): String {
         return listOf(
+            authRepository.getActiveSessionSnapshot().activeServerId.orEmpty(),
             contentType.name,
             parentId.orEmpty(),
             genreId.orEmpty(),

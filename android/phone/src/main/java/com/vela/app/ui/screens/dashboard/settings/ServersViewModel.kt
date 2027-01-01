@@ -4,6 +4,7 @@ import android.app.Application
 import java.net.URI
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.vela.app.playback.PlaybackMediaSession
 import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.data.navidrome.NavidromeStore
 import com.vela.data.network.ServerType
@@ -18,6 +19,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -27,7 +31,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class ServersUiState(
     val servers: List<AuthRepository.SavedServer> = emptyList(),
     val activeServerId: String? = null,
-    val reachableIds: Set<String> = emptySet(),
+    val reachableUrls: Set<String> = emptySet(),
     val isSwitching: Boolean = false,
     val isRemoving: Boolean = false,
     val isConnecting: Boolean = false,
@@ -62,8 +66,12 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
                         activeServerId = snapshot.activeServerId
                     )
                 }
-                probeReachability(snapshot.savedServers)
             }
+        }
+        viewModelScope.launch {
+            uiState.map { state -> state.servers.map { it.serverUrl }.toSet() }
+                .distinctUntilChanged()
+                .collectLatest { urls -> probeReachability(urls) }
         }
     }
 
@@ -94,10 +102,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun addServer(
-        host: String,
-        https: Boolean,
-        port: String,
-        path: String,
+        address: String,
         username: String,
         password: String,
         note: String,
@@ -105,10 +110,10 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         onSuccess: () -> Unit
     ) {
         if (_uiState.value.isBusy) return
-        val trimmedHost = host.trim()
+        val serverUrl = authRepository.normalizeServerAddress(address)
         val trimmedUsername = username.trim()
-        if (trimmedHost.isBlank()) {
-            _uiState.update { it.copy(connectError = string(R.string.auth_error_enter_server_url)) }
+        if (serverUrl == null) {
+            _uiState.update { it.copy(connectError = string(R.string.auth_error_server_invalid_request)) }
             return
         }
         if (trimmedUsername.isBlank() && serverType != ServerType.PEACH) {
@@ -116,12 +121,6 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val serverUrl = composeServerUrl(
-            host = trimmedHost,
-            https = https,
-            port = port,
-            path = path
-        )
         _uiState.update { it.copy(isConnecting = true, connectError = null) }
 
         viewModelScope.launch {
@@ -169,7 +168,6 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(isSwitching = true, actionError = null) }
             val result = try {
-                authRepository.savedServer()
                 authRepository.switchServer(serverId)
             } catch (error: CancellationException) {
                 throw error
@@ -196,13 +194,27 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun removeServer(serverId: String) {
+    fun removeMusicServer(accountKey: String) {
+        if (_uiState.value.isBusy) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRemoving = true, actionError = null) }
+            try {
+                navidromeStore.disconnect(accountKey)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _uiState.update { it.copy(actionError = string(R.string.navidrome_disconnect_failed)) }
+            } finally {
+                _uiState.update { it.copy(isRemoving = false) }
+            }
+        }
+    }
+
+    fun removeServer(serverId: String, onSignedOut: () -> Unit) {
         if (serverId.isBlank() || _uiState.value.isBusy) return
         viewModelScope.launch {
-            val wasActive = _uiState.value.activeServerId == serverId
             _uiState.update { it.copy(isRemoving = true, actionError = null) }
             val result = try {
-                authRepository.savedServer()
                 authRepository.removeSavedServer(serverId)
             } catch (error: CancellationException) {
                 throw error
@@ -211,12 +223,14 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
             }
 
             result.fold(
-                onSuccess = {
-                    if (wasActive) {
-                        mediaRepository.clearPersistedHomeSnapshot()
+                onSuccess = { removal ->
+                    if (removal != AuthRepository.ServerRemoval.INACTIVE) {
+                        PlaybackMediaSession.stop(getApplication())
                         CachedData.clearAllCache()
+                        mediaRepository.clearPersistedHomeSnapshot()
                     }
                     _uiState.update { it.copy(isRemoving = false) }
+                    if (removal == AuthRepository.ServerRemoval.SIGNED_OUT) onSignedOut()
                 },
                 onFailure = { error ->
                     _uiState.update {
@@ -248,6 +262,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
             port = port,
             path = path
         )
+        val before = _uiState.value.servers.firstOrNull { it.id == serverId }
         _uiState.update { it.copy(isSavingConfig = true, actionError = null) }
         viewModelScope.launch {
             val result = try {
@@ -264,9 +279,13 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
                 Result.failure(error)
             }
             result.fold(
-                onSuccess = {
-                    mediaRepository.clearPersistedHomeSnapshot()
-                    CachedData.clearAllCache()
+                onSuccess = { updated ->
+                    if (serverId == _uiState.value.activeServerId &&
+                        (before == null || before.serverUrl != updated.serverUrl || before.isPrivate != updated.isPrivate)
+                    ) {
+                        mediaRepository.clearPersistedHomeSnapshot()
+                        CachedData.clearAllCache()
+                    }
                     _uiState.update { it.copy(isSavingConfig = false) }
                     onSuccess()
                 },
@@ -318,6 +337,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         block: suspend () -> Result<AuthRepository.SavedServer>
     ) {
         if (serverId.isBlank() || _uiState.value.isBusy) return
+        val previousUrl = _uiState.value.servers.firstOrNull { it.id == serverId }?.serverUrl
         viewModelScope.launch {
             _uiState.update { it.copy(isLineBusy = true, actionError = null) }
             val result = try {
@@ -328,9 +348,11 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
                 Result.failure(error)
             }
             result.fold(
-                onSuccess = {
-                    mediaRepository.clearPersistedHomeSnapshot()
-                    CachedData.clearAllCache()
+                onSuccess = { updated ->
+                    if (serverId == _uiState.value.activeServerId && previousUrl != updated.serverUrl) {
+                        mediaRepository.clearPersistedHomeSnapshot()
+                        CachedData.clearAllCache()
+                    }
                     _uiState.update { it.copy(isLineBusy = false) }
                     onSuccess()
                 },
@@ -346,25 +368,25 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun probeReachability(servers: List<AuthRepository.SavedServer>) {
-        if (servers.isEmpty()) {
-            _uiState.update { it.copy(reachableIds = emptySet()) }
+    private suspend fun probeReachability(urls: Set<String>) {
+        if (urls.isEmpty()) {
+            _uiState.update { it.copy(reachableUrls = emptySet()) }
             return
         }
         val semaphore = Semaphore(3)
         val reachable = coroutineScope {
-            servers.map { server ->
+            urls.map { url ->
                 async {
                     semaphore.withPermit {
                         val ok = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
-                            authRepository.testServerConnection(server.serverUrl).isSuccess
+                            authRepository.isServerReachable(url)
                         } == true
-                        server.id.takeIf { ok }
+                        url.takeIf { ok }
                     }
                 }
             }.awaitAll()
         }.filterNotNull().toSet()
-        _uiState.update { it.copy(reachableIds = reachable) }
+        _uiState.update { it.copy(reachableUrls = reachable) }
     }
 
     private fun string(resId: Int, vararg formatArgs: Any): String {

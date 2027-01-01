@@ -31,6 +31,7 @@
     <!-- Authentication Errors -->
     <string name="auth_error_invalid_server_id">Invalid server id</string>
     <string name="auth_error_saved_server_not_found">Saved server not found</string>
+    <string name="auth_error_server_changed">Server settings changed. Reopen the server and try again.</string>
     <string name="auth_error_saved_session_expired">Saved session expired. Please sign in again.</string>
     <string name="auth_error_remove_active_server">Switch to another server before removing the active one.</string>
     <string name="auth_error_invalid_url_scheme">Invalid URL format. URL must start with http:// or https://</string>

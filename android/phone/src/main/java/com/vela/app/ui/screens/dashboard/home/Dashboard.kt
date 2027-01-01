@@ -219,6 +219,7 @@ class QueryManager(private val scope: CoroutineScope) {
                     ))
                     break
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastException = e
                     retryCount++
 
@@ -260,8 +261,8 @@ class QueryManager(private val scope: CoroutineScope) {
     }
 
     fun cancelQuery(key: String) {
-        jobs[key]?.cancel()
-        jobs.remove(key)
+        jobs.remove(key)?.cancel()
+        queries[key]?.let { queries[key] = it.copy(isLoading = false) }
     }
 
     fun refreshStaleQueries() {
@@ -1404,11 +1405,8 @@ fun Dashboard(
     val dashboardSessionKey = remember(sessionSnapshot.activeServerId, currentServerUrl, currentUsername) {
         "${sessionSnapshot.activeServerId.orEmpty()}|${currentServerUrl?.let(::trimTrailingSlash).orEmpty()}|${currentUsername.orEmpty()}"
     }
-    val HeaderUserName = currentUsername
-        ?.takeIf { it.isNotBlank() }
-        ?: "User"
     var noCarouselProfileImageUrl by remember(dashboardSessionKey) {
-        mutableStateOf(persistedHomeSnapshot?.profileImageUrl)
+        mutableStateOf(currentProfileImageUrl)
     }
     val usersForCurrentServer = remember(
         sessionSnapshot.savedServers,
@@ -1425,33 +1423,6 @@ fun Dashboard(
                     it.id == sessionSnapshot.activeServerId
                 }.thenBy { it.username.lowercase() }
             )
-    }
-    LaunchedEffect(featureCarouselEnabled, dashboardSessionKey, HeaderUserName) {
-        if (featureCarouselEnabled) return@LaunchedEffect
-
-        if (!noCarouselProfileImageUrl.isNullOrBlank()) return@LaunchedEffect
-
-        val user = withContext(Dispatchers.IO) {
-            try {
-                mediaRepository.getCurrentUser().getOrNull()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                null
-            }
-        }
-        currentCoroutineContext().ensureActive()
-        val profileUrl = withContext(Dispatchers.IO) {
-            try {
-                mediaRepository.getUserProfileImageUrl(user?.primaryImageTag)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                null
-            }
-        }
-        currentCoroutineContext().ensureActive()
-        noCarouselProfileImageUrl = profileUrl
     }
     val queryManager = remember(dashboardSessionKey) {
         ImagePreloader.syncSessionScope(dashboardSessionKey)
@@ -1481,6 +1452,7 @@ fun Dashboard(
     LaunchedEffect(dashboardSessionKey, isNetworkAvailable) {
         if (!isNetworkAvailable) return@LaunchedEffect
 
+        val serverId = sessionSnapshot.activeServerId ?: return@LaunchedEffect
         val userResult = mediaRepository.getCurrentUser()
         currentCoroutineContext().ensureActive()
         val forceLogout = if (userResult.isSuccess) {
@@ -1499,9 +1471,11 @@ fun Dashboard(
             if (!profileUrl.isNullOrBlank()) {
                 noCarouselProfileImageUrl = profileUrl
             }
-            authRepository.updateActiveServerProfileImage(
-                profileImageUrl = profileUrl ?: persistedHomeSnapshot?.profileImageUrl
-            )
+            if (authRepository.getActiveSessionSnapshot().activeServerId != serverId) return@LaunchedEffect
+            val image = profileUrl ?: persistedHomeSnapshot?.profileImageUrl
+            if (image != null && image != activeSavedServer?.profileImageUrl) {
+                authRepository.updateSavedServerProfileImage(serverId, image)
+            }
             val activeUsername = currentUsername ?: persistedHomeSnapshot?.username
             mediaRepository.persistHomeSnapshot(
                 username = activeUsername,
@@ -1518,7 +1492,7 @@ fun Dashboard(
             userResult.exceptionOrNull().isAuthenticationStatusFailure()
         }
 
-        if (forceLogout) {
+        if (forceLogout && authRepository.getActiveSessionSnapshot().activeServerId == serverId) {
             authRepository.logout()
             mediaRepository.clearPersistedHomeSnapshot()
             CachedData.clearAllCache()
@@ -2320,13 +2294,8 @@ fun Dashboard(
                 )
             }
         },
-        onRequestRemoveServer = serverSwitchDialogsState::requestRemoval,
-        onRequestRemoveUser = serverSwitchDialogsState::requestRemoval,
-        onRemoveServer = { serverId, onRemoveComplete ->
-            serverSwitchViewModel.removeServer(
-                serverId = serverId,
-                onRemoveComplete = onRemoveComplete
-            )
+        onRemoveServer = { id, complete ->
+            serverSwitchViewModel.removeServer(id, complete, onSignedOut = onLogout)
         }
     )
 }

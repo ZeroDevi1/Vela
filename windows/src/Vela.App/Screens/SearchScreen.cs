@@ -24,6 +24,7 @@ internal sealed class SearchScreen : Screen
     private readonly HashSet<SearchKind> _kinds = [.. Enum.GetValues<SearchKind>()];
     private SearchScope _scope = SearchScope.CurrentServer;
     private IReadOnlyList<FederatedSearchSection> _sections = [];
+    private IReadOnlyList<MediaItem> _ranked = [];
     private IReadOnlyList<CatalogTitle>? _tmdb;
     private string? _tmdbError;
     private IReadOnlyList<DoubanTitle>? _douban;
@@ -84,21 +85,26 @@ internal sealed class SearchScreen : Screen
     private async Task SearchAsync(string text, TimeSpan delay)
     {
         _searchSource?.Cancel();
-        var source = _searchSource = new CancellationTokenSource();
+        text = text.Trim();
         _query = text;
         if (string.IsNullOrWhiteSpace(text))
         {
             _sections = [];
+            _ranked = [];
             (_tmdb, _tmdbError, _douban, _doubanError) = (null, null, null, null);
             _searching = false;
             CompletionsChanged?.Invoke(null);
             UpdateResults();
             return;
         }
+        using var source = _searchSource = new CancellationTokenSource();
         try
         {
             if (delay > TimeSpan.Zero) await Task.Delay(delay, source.Token);
             _searching = true;
+            _sections = [];
+            _ranked = [];
+            (_tmdb, _tmdbError, _douban, _doubanError) = (null, null, null, null);
             UpdateResults();
             var sources = ActiveSearchSources();
             var servers = App.Search.SearchAsync(text, sources, cancellationToken: source.Token);
@@ -106,19 +112,35 @@ internal sealed class SearchScreen : Screen
             var tmdb = includeExternal && App.Catalog.Client is { } catalog ? Capture(() => catalog.SearchAsync(text, source.Token)) : null;
             var douban = includeExternal && App.Subscriptions.IsConnected ? Capture(() => App.Subscriptions.SearchDoubanAsync(text, source.Token)) : null;
             var sections = await servers;
+            if (source.IsCancellationRequested) return;
+            _sections = sections;
+            _ranked = SearchResults.Ranked(sections, text);
+            CompletionsChanged?.Invoke(SearchResults.Completions(_ranked, text));
+            // 外部目录较慢时，先显示已返回的媒体库结果。
+            var published = _ranked.Count > 0 && (tmdb?.IsCompleted == false || douban?.IsCompleted == false);
+            if (published) UpdateResults();
             var tmdbResult = tmdb is null ? default : await tmdb;
             var doubanResult = douban is null ? default : await douban;
             if (source.IsCancellationRequested) return;
-            _sections = sections;
             (_tmdb, _tmdbError) = tmdbResult;
             (_douban, _doubanError) = doubanResult;
             _searching = false;
-            CompletionsChanged?.Invoke(SearchResults.Completions(SearchResults.Ranked(sections, text), text));
-            UpdateResults();
+            if (!published || _tmdb?.Count > 0 || _douban?.Count > 0 || _tmdbError is not null || _doubanError is not null)
+            {
+                UpdateResults();
+            }
         }
         catch (OperationCanceledException)
         {
             // 被新的输入取代。
+        }
+        finally
+        {
+            if (ReferenceEquals(_searchSource, source))
+            {
+                _searchSource = null;
+                _searching = false;
+            }
         }
     }
 
@@ -186,7 +208,7 @@ internal sealed class SearchScreen : Screen
             return;
         }
         SetAmbientTone(null);
-        var ranked = SearchResults.Ranked(_sections, _query);
+        var ranked = _ranked;
         if (_searching && _sections.Count == 0)
         {
             _results.Children.Add(Loading());

@@ -184,6 +184,7 @@ public static class LibraryBrowse
 public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task<ItemPage>> fetchPage, int pageSize = 60, bool mergeVersions = true) : ObservableObject
 {
     private CancellationTokenSource? _loading;
+    private MediaItemMerger.Pages? _mergedPages;
 
     /// <summary>已加载并合并后的条目。</summary>
     [ObservableProperty]
@@ -221,6 +222,7 @@ public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task
         _loading?.Cancel();
         _loading = null;
         IsLoading = false;
+        _mergedPages = null;
         Items = [];
         Total = 0;
         FetchedCount = 0;
@@ -233,15 +235,15 @@ public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task
     public async Task LoadMoreAsync()
     {
         if (IsLoading || !HasMore) return;
-        var source = _loading = new CancellationTokenSource();
+        using var source = _loading = new CancellationTokenSource();
         IsLoading = true;
         try
         {
             var page = await fetchPage(FetchedCount, pageSize, source.Token);
             if (source.IsCancellationRequested) return;
-            // 多个文件可能跨页，因此启用合并时对全部条目重新合并。
-            IReadOnlyList<MediaItem> combined = [.. Items, .. page.Items];
-            Items = mergeVersions ? MediaItemMerger.Merge(combined) : combined;
+            Items = mergeVersions
+                ? (_mergedPages ??= new MediaItemMerger.Pages()).AddPage(page.Items)
+                : [.. Items, .. page.Items];
             FetchedCount += page.Items.Count;
             // 服务器不返回总数时以已取到的数量为准；本页为空说明已到末尾。
             Total = page.Items.Count == 0 ? FetchedCount : Math.Max(page.Total, FetchedCount);
@@ -259,9 +261,9 @@ public sealed partial class PagedItemList(Func<int, int, CancellationToken, Task
         {
             if (_loading == source)
             {
-                IsLoading = false;
-                LoadedOnce = true;
                 _loading = null;
+                if (!source.IsCancellationRequested) LoadedOnce = true;
+                IsLoading = false;
             }
         }
     }

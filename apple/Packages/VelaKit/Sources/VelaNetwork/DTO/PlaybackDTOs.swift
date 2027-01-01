@@ -56,7 +56,7 @@ public struct PlaybackInfoResponse: Decodable, Sendable {
     }
 }
 
-public struct MediaSourceInfo: Decodable, Sendable, Identifiable {
+public struct MediaSourceInfo: Decodable, Sendable, Identifiable, Equatable {
     public var id: String
     public var itemID: String?
     public var name: String?

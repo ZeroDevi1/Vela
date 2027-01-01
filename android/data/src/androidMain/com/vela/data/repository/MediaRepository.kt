@@ -135,12 +135,12 @@ class MediaRepository(private val context: Context) {
         val serverType: ServerType? = null
     )
 
-    private data class ApiSession(
-        val api: MediaServerApi,
-        val userId: String,
-        val serverType: ServerType?,
-        val baseUrl: String
-    )
+    private class ApiSession(val api: MediaServerApi, val config: SessionConfig) {
+        operator fun component1() = api
+        operator fun component2() = userId
+        val userId get() = config.userId
+        val serverType get() = config.serverType
+    }
 
     private data class SuggestionsRoute(
         val endpoint: String,
@@ -149,8 +149,8 @@ class MediaRepository(private val context: Context) {
 
     private data class SessionConfig(
         val serverUrl: String,
-        val serverTypeRaw: String?,
         val serverType: ServerType?,
+        val generation: Long,
         val accessToken: String?,
         val userId: String,
         val timeoutConfig: NetworkTimeoutConfig
@@ -168,6 +168,7 @@ class MediaRepository(private val context: Context) {
     )
 
     private data class PlaybackInfoCacheKey(
+        val generation: Long,
         val baseUrl: String,
         val userId: String,
         val itemId: String,
@@ -187,11 +188,12 @@ class MediaRepository(private val context: Context) {
     private val playbackInfoCache = ConcurrentHashMap<PlaybackInfoCacheKey, PlaybackInfoCacheEntry>()
     private val inFlightPlaybackInfo = ConcurrentHashMap<PlaybackInfoCacheKey, CompletableDeferred<Result<PlaybackInfoResponse>>>()
 
+    // 同账号重新登录也必须隔离上一会话中尚未返回的播放探测。
     @Volatile
-    private var cachedSession: ApiSession? = null
+    private var sessionGeneration = 0L
 
     @Volatile
-    private var cachedSessionKey: String? = null
+    private var cachedSession: ApiSession? = null
 
     @Volatile
     private var cachedSessionConfig: SessionConfig? = null
@@ -263,8 +265,9 @@ class MediaRepository(private val context: Context) {
         serverType: ServerType?
     ) {
         synchronized(this) {
+            sessionGeneration++
             cachedSession = null
-            cachedSessionKey = null
+            playbackInfoCache.clear()
             cachedSessionConfig = null
         }
         updateCachedImageAuthState(serverUrl, serverType)
@@ -306,10 +309,10 @@ class MediaRepository(private val context: Context) {
      * 在 `Items/RemoteSearch/Apply?ReplaceAllImages=true` 等接口上会同步完成远程刮削、
      * 图片下载与落盘后再返回 204，常规 10s socket / 30s call 超时极易触发 `Socket timeout has expired`。
      */
-    private suspend fun getLongRunningApi(
-        minTimeoutMs: Int = LONG_METADATA_TIMEOUT_MS
-    ): MediaServerApi? {
-        val config = getSessionConfig() ?: return null
+    private suspend fun getLongRunningApi(): MediaServerApi? =
+        getSessionConfig()?.let { longRunningApi(it, LONG_METADATA_TIMEOUT_MS) }
+
+    private fun longRunningApi(config: SessionConfig, minTimeoutMs: Int): MediaServerApi {
         val longTimeout = NetworkTimeoutConfig(
             requestTimeoutMs = maxOf(config.timeoutConfig.requestTimeoutMs, minTimeoutMs),
             connectionTimeoutMs = maxOf(config.timeoutConfig.connectionTimeoutMs, LONG_METADATA_CONNECT_TIMEOUT_MS),
@@ -323,8 +326,6 @@ class MediaRepository(private val context: Context) {
             timeoutConfig = longTimeout
         )
     }
-
-    private suspend fun getUserId(): String? = getApiSession()?.userId
 
     private fun normalizeSubtitleStreamIndex(subtitleStreamIndex: Int?): Int? {
         return subtitleStreamIndex?.takeIf { it >= 0 }
@@ -349,13 +350,17 @@ class MediaRepository(private val context: Context) {
     }
 
     private suspend fun getSessionConfig(): SessionConfig? {
+        val generation = sessionGeneration
         val preferences = dataStore.data.first()
         val serverUrl = preferences[SERVER_URL_KEY]?.takeIf { it.isNotBlank() }
         val serverTypeRaw = preferences[SERVER_TYPE_KEY]
         val serverType = serverTypeRaw?.let {
             runCatching { ServerType.valueOf(it) }.getOrNull()
         }
-        updateCachedImageAuthState(serverUrl, serverType)
+        if (generation != sessionGeneration) return null
+        if (cachedImageAuthState?.serverUrl != serverUrl || cachedImageAuthState?.serverType != serverType) {
+            updateCachedImageAuthState(serverUrl, serverType)
+        }
         if (serverUrl == null) return null
         val userId = preferences[USER_ID_KEY]?.takeIf { it.isNotBlank() } ?: return null
         val activeServerId = preferences[ACTIVE_SERVER_ID_KEY]?.takeIf { it.isNotBlank() }
@@ -365,7 +370,7 @@ class MediaRepository(private val context: Context) {
 
         return SessionConfig(
             serverUrl = serverUrl,
-            serverTypeRaw = serverTypeRaw,
+            generation = generation,
             serverType = serverType,
             accessToken = accessToken,
             userId = userId,
@@ -375,54 +380,22 @@ class MediaRepository(private val context: Context) {
         }
     }
 
-    private suspend fun getApiSession(): ApiSession? {
-        val config = getSessionConfig() ?: return null
-        val newSessionKey = buildString {
-            append(config.serverUrl)
-            append("|")
-            append(config.serverTypeRaw ?: "")
-            append("|")
-            append(config.accessToken ?: "")
-            append("|")
-            append(config.userId)
-            append("|")
-            append(config.timeoutConfig.requestTimeoutMs)
-            append("|")
-            append(config.timeoutConfig.connectionTimeoutMs)
-            append("|")
-            append(config.timeoutConfig.socketTimeoutMs)
-        }
+    private suspend fun getApiSession(): ApiSession? =
+        getSessionConfig()?.let { apiSession(it) }
 
-        cachedSession?.let { session ->
-            if (cachedSessionKey == newSessionKey) {
-                return session
-            }
-        }
-
-        synchronized(this) {
-            cachedSession?.let { session ->
-                if (cachedSessionKey == newSessionKey) {
-                    return session
-                }
-            }
-
-            val api = NetworkModule.createMediaServerApi(
-                baseUrl = config.serverUrl,
-                accessToken = config.accessToken,
-                serverType = config.serverType,
-                storageDir = context.filesDir,
-                timeoutConfig = config.timeoutConfig
-            )
-
-            val session = ApiSession(
-                api = api,
-                userId = config.userId,
-                serverType = config.serverType,
-                baseUrl = config.serverUrl
-            )
-            cachedSession = session
-            cachedSessionKey = newSessionKey
-            return session
+    private fun apiSession(config: SessionConfig): ApiSession {
+        cachedSession?.takeIf { it.config == config }?.let { return it }
+        return synchronized(this) {
+            cachedSession?.takeIf { it.config == config } ?: ApiSession(
+                api = NetworkModule.createMediaServerApi(
+                    baseUrl = config.serverUrl,
+                    accessToken = config.accessToken,
+                    serverType = config.serverType,
+                    storageDir = context.filesDir,
+                    timeoutConfig = config.timeoutConfig
+                ),
+                config = config
+            ).also { cachedSession = it }
         }
     }
 
@@ -442,6 +415,34 @@ class MediaRepository(private val context: Context) {
             expectedSnapshotKey = buildSnapshotKey(config),
             maxAgeMs = maxAgeMs
         )
+    }
+
+    data class PlaybackPermissions(val video: Boolean, val audio: Boolean)
+
+    /** 转码权限来自同一份用户策略，离线起播只读已有快照。 */
+    suspend fun playbackPermissions(offline: Boolean = false): PlaybackPermissions {
+        val config = getSessionConfig() ?: return PlaybackPermissions(false, false)
+        val key = buildSnapshotKey(config)
+        val snapshot = homeSnapshotStore.loadPersistedHomeSnapshot(key)
+        val video = snapshot?.isVideoTranscodingAllowed
+        val audio = snapshot?.isAudioTranscodingAllowed
+        if (offline || (video != null && audio != null)) {
+            return PlaybackPermissions(video == true, audio == true)
+        }
+        val user = getCurrentUser(apiSession(config)).getOrNull()
+            ?: return PlaybackPermissions(video == true, audio == true)
+        val permissions = PlaybackPermissions(
+            user.policy?.enableVideoPlaybackTranscoding ?: true,
+            user.policy?.enableAudioPlaybackTranscoding ?: true
+        )
+        if (config.generation == sessionGeneration) {
+            homeSnapshotStore.persistHomeSnapshot(
+                snapshotKey = key,
+                isVideoTranscodingAllowed = permissions.video,
+                isAudioTranscodingAllowed = permissions.audio
+            )
+        }
+        return permissions
     }
 
     suspend fun persistHomeSnapshot(
@@ -555,8 +556,7 @@ class MediaRepository(private val context: Context) {
         fields: String? = "Genres,CommunityRating,ProductionYear,Overview,SeriesName,SeriesId,ParentIndexNumber,IndexNumber,EpisodeCount,RecursiveItemCount,ChildCount,UserData,People"
     ): Result<List<RecommendationDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = api.getMovieRecommendations(
                 userId = userId,
@@ -600,8 +600,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun getItemById(itemId: String): Result<BaseItemDto> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val detailFields = "People,Studios,Genres,Overview,ChildCount,RecursiveItemCount,EpisodeCount,SeriesName,SeriesId,OfficialRating,UserData,Chapters,ProviderIds,IndexNumber,ParentIndexNumber,PremiereDate,SeasonName,SeasonId,RemoteTrailers,MediaStreams,MediaSources,ExternalUrls,Tags,Path,DateCreated,Video3DFormat,PartCount,ProductionLocations,EndDate"
             val response = api.getItemById(
                 userId = userId,
@@ -717,8 +716,7 @@ class MediaRepository(private val context: Context) {
         fields: String? = "Overview,Genres,CommunityRating,ProductionYear,OfficialRating,SeriesName,SeriesId,UserData"
     ): Result<List<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = api.getSimilarItems(
                 itemId = itemId,
@@ -761,8 +759,7 @@ class MediaRepository(private val context: Context) {
      */
     suspend fun getAdditionalParts(itemId: String, mediaSourceId: String? = null): Result<List<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId()
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val queryId = mediaSourceId?.takeIf(JELLYFIN_ITEM_ID::matches) ?: itemId
             val response = api.getAdditionalParts(itemId = queryId, userId = userId)
             if (response.isSuccessful) {
@@ -796,8 +793,7 @@ class MediaRepository(private val context: Context) {
         fields: String? = "ChildCount,RecursiveItemCount,EpisodeCount,Genres,CommunityRating,ProductionYear,OfficialRating,Overview"
     ): Result<QueryResult<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = api.getUserItems(
                 userId = userId,
@@ -936,8 +932,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun setFavoriteStatus(itemId: String, isFavorite: Boolean): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = if (isFavorite) {
                 api.markAsFavorite(userId = userId, itemId = itemId)
@@ -961,8 +956,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun setPlayedStatus(itemId: String, isPlayed: Boolean): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = if (isPlayed) {
                 api.markAsPlayed(userId = userId, itemId = itemId)
@@ -1035,8 +1029,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun setItemLocked(itemId: String, locked: Boolean): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val itemResponse = api.getItemById(userId = userId, itemId = itemId)
             val item = itemResponse.body()
                 ?: return Result.failure(Exception(string(R.string.media_error_fetch_item_failed, itemResponse.code())))
@@ -1053,8 +1046,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun clearItemIdentification(itemId: String): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val itemResponse = api.getItemById(userId = userId, itemId = itemId)
             val item = itemResponse.body()
                 ?: return Result.failure(Exception(string(R.string.media_error_fetch_item_failed, itemResponse.code())))
@@ -1202,9 +1194,11 @@ class MediaRepository(private val context: Context) {
 
     /** 读取条目的原始 JSON，供元数据编辑整份回写。 */
     suspend fun getItemJson(itemId: String): Result<kotlinx.serialization.json.JsonObject> {
-        val userId = getUserId()
+        val session = getApiSession()
             ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
-        return remoteMetadataCall("load item") { api -> api.getItemJson(userId, itemId) }.mapCatching {
+        return remoteMetadataCall("load item", session = session) { api ->
+            api.getItemJson(session.userId, itemId)
+        }.mapCatching {
             it ?: error("Empty item response")
         }
     }
@@ -1243,10 +1237,11 @@ class MediaRepository(private val context: Context) {
     private suspend inline fun <T> remoteMetadataCall(
         action: String,
         longRunning: Boolean = false,
+        session: ApiSession? = null,
         crossinline call: suspend (com.vela.data.api.MediaServerApi) -> com.vela.data.network.ApiResponse<T>
     ): Result<T?> {
         return try {
-            val api = (if (longRunning) getLongRunningApi() else getApi())
+            val api = session?.api ?: (if (longRunning) getLongRunningApi() else getApi())
                 ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val response = if (longRunning) {
                 NetworkModule.withoutLineFailover { call(api) }
@@ -1284,8 +1279,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun addItemsToPlaylist(playlistId: String, itemIds: List<String>): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val response = api.addToPlaylist(
                 playlistId = playlistId,
                 ids = itemIds.joinToString(","),
@@ -1300,8 +1294,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun createPlaylistWithItems(name: String, itemIds: List<String>): Result<String?> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val response = api.createPlaylist(
                 name = name,
                 ids = itemIds.joinToString(","),
@@ -1362,15 +1355,25 @@ class MediaRepository(private val context: Context) {
         }
     }
 
+    private suspend fun loadUserViews(session: ApiSession, includeHidden: Boolean? = null) = coroutineScope {
+        val user = async { getCurrentUser(session).getOrNull() }
+        val response = session.api.getUserViews(session.userId, includeHidden = includeHidden)
+        if (!response.isSuccessful || response.body() == null) {
+            user.cancel()
+            response to null
+        } else {
+            response to user.await()?.configuration
+        }
+    }
+
     suspend fun getUserViews(): Result<QueryResult<BaseItemDto>> {
         return try {
             val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
-            val response = session.api.getUserViews(session.userId)
+            val (response, configuration) = loadUserViews(session)
             if (response.isSuccessful && response.body() != null) {
                 val queryResult = response.body()!!
-                val user = getCurrentUser().getOrNull()
-                val orderedViewIds = user?.configuration?.orderedViews
-                val excludedIds = user?.configuration?.myMediaExcludes.orEmpty().toSet()
+                val orderedViewIds = configuration?.orderedViews
+                val excludedIds = configuration?.myMediaExcludes.orEmpty().toSet()
                 val views = queryResult.items
                     ?.orderedViews(orderedViewIds)
                     ?.filter { view -> view.id !in excludedIds }
@@ -1387,9 +1390,9 @@ class MediaRepository(private val context: Context) {
     suspend fun getManageableUserViews(): Result<List<BaseItemDto>> {
         return try {
             val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
-            val response = session.api.getUserViews(session.userId, includeHidden = true)
+            val (response, configuration) = loadUserViews(session, includeHidden = true)
             if (response.isSuccessful && response.body() != null) {
-                val orderedViewIds = getCurrentUser().getOrNull()?.configuration?.orderedViews
+                val orderedViewIds = configuration?.orderedViews
                 Result.success(
                     response.body()!!
                         .items
@@ -1416,8 +1419,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun getLibrarySortPreferences(parentId: String): Result<DisplayPreferencesDto> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val displayPreferencesId = parentId.takeIf { it.isNotBlank() } ?: return Result.failure(
                 Exception(string(R.string.data_error_api_not_available))
             )
@@ -1442,8 +1444,7 @@ class MediaRepository(private val context: Context) {
         sortOrder: String
     ): Result<Unit> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
             val displayPreferencesId = parentId.takeIf { it.isNotBlank() } ?: return Result.failure(
                 Exception(string(R.string.data_error_api_not_available))
             )
@@ -1481,9 +1482,9 @@ class MediaRepository(private val context: Context) {
         val targetId = libraryId.takeIf { it.isNotBlank() }
             ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
-            val current = getCurrentUser().getOrNull()?.configuration
+            val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
+            val (api, userId) = session
+            val current = getCurrentUser(session).getOrNull()?.configuration
                 ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
             val excludes = current.myMediaExcludes.orEmpty().toMutableSet()
             if (hidden) {
@@ -1915,8 +1916,7 @@ class MediaRepository(private val context: Context) {
         sortOrder: String? = "Ascending"
     ): Result<List<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = api.getGenres(
                 userId = userId,
@@ -2199,8 +2199,7 @@ class MediaRepository(private val context: Context) {
 
     suspend fun getSeasons(seriesId: String): Result<List<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = api.getSeasons(
                 seriesId = seriesId,
@@ -2227,8 +2226,7 @@ class MediaRepository(private val context: Context) {
         adjacentTo: String? = null
     ): Result<List<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val (api, userId) = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
 
             val response = api.getEpisodes(
                 seriesId = seriesId,
@@ -2377,10 +2375,18 @@ class MediaRepository(private val context: Context) {
 
     suspend fun getCurrentUser(): Result<UserDto> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
+            getCurrentUser(session)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 
-            val response = api.getUserById(userId)
+    private suspend fun getCurrentUser(session: ApiSession): Result<UserDto> {
+        return try {
+            val response = session.api.getUserById(session.userId)
 
             if (response.isSuccessful && response.body() != null) {
                 Result.success(response.body()!!)
@@ -2485,13 +2491,33 @@ class MediaRepository(private val context: Context) {
         maxVideoWidth: Int? = null
     ): Result<com.vela.data.model.PlaybackInfoResponse> {
         return try {
-            val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
-            val api = getLongRunningApi(minTimeoutMs = PLAYBACK_INFO_TIMEOUT_MS) ?: session.api
-            val userId = session.userId
-            val serverUrl = session.baseUrl
+            val config = getSessionConfig() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
+            loadPlaybackInfo(config, itemId, maxStreamingBitrate, audioStreamIndex, subtitleStreamIndex,
+                audioTranscodeMode, mediaSourceId, maxVideoWidth)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun loadPlaybackInfo(
+        config: SessionConfig,
+        itemId: String,
+        maxStreamingBitrate: Int? = null,
+        audioStreamIndex: Int? = null,
+        subtitleStreamIndex: Int? = null,
+        audioTranscodeMode: AudioTranscodeMode = AudioTranscodeMode.AUTO,
+        mediaSourceId: String? = null,
+        maxVideoWidth: Int? = null
+    ): Result<PlaybackInfoResponse> {
+        return try {
+            val userId = config.userId
+            val serverUrl = config.serverUrl
             val normalizedAudioStreamIndex = audioStreamIndex?.takeIf { it >= 0 }
             val normalizedSubtitleStreamIndex = normalizeSubtitleStreamIndex(subtitleStreamIndex)
             val cacheKey = PlaybackInfoCacheKey(
+                generation = config.generation,
                 baseUrl = serverUrl,
                 userId = userId,
                 itemId = itemId,
@@ -2548,6 +2574,7 @@ class MediaRepository(private val context: Context) {
             }
 
             val result = try {
+                val api = longRunningApi(config, PLAYBACK_INFO_TIMEOUT_MS)
                 // 最大码率只是服务端决策的上限，不能因此无条件关闭直播放能力。
                 // 否则所有配置过码率上限的媒体都会变成 HLS，内嵌字幕轨和容器 PTS 随之丢失。
                 val enableDirectPlay = true
@@ -2678,7 +2705,7 @@ class MediaRepository(private val context: Context) {
 
             val needsPlaybackInfo = itemDisplayName.isNullOrBlank() || itemExtension.isNullOrBlank()
             val mediaSource = if (needsPlaybackInfo) {
-                getPlaybackInfo(itemId).getOrNull()?.mediaSources?.firstOrNull()
+                loadPlaybackInfo(config, itemId).getOrNull()?.mediaSources?.firstOrNull()
             } else {
                 null
             }
@@ -2720,13 +2747,10 @@ class MediaRepository(private val context: Context) {
         audioStreamIndex: Int? = null,
         startTimeTicks: Long? = null
     ): Result<ItemDownloadRequest> {
-        if (getSessionConfig()?.serverType == ServerType.PEACH) {
-            // Peach 不提供按码率转码的下载，退回原文件。
-            return getItemDownloadRequest(itemId)
-        }
         return try {
             val config = getSessionConfig()
                 ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
+            if (config.serverType == ServerType.PEACH) return getItemDownloadRequest(itemId)
             val serverUrl = config.serverUrl
             val accessToken = config.accessToken
             if (accessToken.isNullOrBlank()) {
@@ -2736,7 +2760,8 @@ class MediaRepository(private val context: Context) {
             val item = getItemById(itemId).getOrNull()
             val displayName = item?.name?.takeIf { it.isNotBlank() } ?: "vela_$itemId"
 
-            val playbackInfo = getPlaybackInfo(
+            val playbackInfo = loadPlaybackInfo(
+                config = config,
                 itemId = itemId,
                 maxStreamingBitrate = maxBitrate
             ).getOrElse {
@@ -2819,11 +2844,12 @@ class MediaRepository(private val context: Context) {
     ): Result<PlaybackRequest> {
         val config = getSessionConfig() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
         if (config.serverType == ServerType.PEACH) {
-            return getPeachPlaybackRequest(itemId, mediaSourceId, playbackInfo)
+            return getPeachPlaybackRequest(config, itemId, mediaSourceId, playbackInfo)
         }
         val authContext = createPlaybackAuthContext(config)
         val activePlaybackInfo = playbackInfo ?: run {
-            val playbackInfoResult = getPlaybackInfo(
+            val playbackInfoResult = loadPlaybackInfo(
+                config = config,
                 itemId = itemId,
                 maxStreamingBitrate = maxStreamingBitrate,
                 audioStreamIndex = audioStreamIndex,
@@ -2875,7 +2901,8 @@ class MediaRepository(private val context: Context) {
         }
         val authContext = createPlaybackAuthContext(config)
         val activePlaybackInfo = playbackInfo ?: run {
-            val playbackInfoResult = getPlaybackInfo(
+            val playbackInfoResult = loadPlaybackInfo(
+                config = config,
                 itemId = itemId,
                 maxStreamingBitrate = maxStreamingBitrate,
                 audioStreamIndex = audioStreamIndex,
@@ -2917,12 +2944,14 @@ class MediaRepository(private val context: Context) {
      * 鉴权头请求。会话 ID 取自 PlaybackInfo 的 `playSessionId`，停止上报时据此释放服务端转码。
      */
     private suspend fun getPeachPlaybackRequest(
+        config: SessionConfig,
         itemId: String,
         mediaSourceId: String?,
         playbackInfo: PlaybackInfoResponse?
     ): Result<PlaybackRequest> {
-        val api = peachApi() ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
-        val credentialHeaders = (PeachCredential.decode(getSessionConfig()?.accessToken) ?: PeachCredential.Open).headers()
+        val api = apiSession(config).api as? PeachMediaServerApi
+            ?: return Result.failure(Exception(string(R.string.data_error_session_not_available)))
+        val credentialHeaders = (PeachCredential.decode(config.accessToken) ?: PeachCredential.Open).headers()
         // 关注帖子与库外预告片不经选流，直接播放代理地址。
         try {
             api.directStreamUrl(itemId)?.let { url ->
@@ -2936,8 +2965,7 @@ class MediaRepository(private val context: Context) {
         val session = playbackInfo?.playSessionId ?: UUID.randomUUID().toString()
         return try {
             val plan = api.streamPlan(assetId, session)
-            val credential = PeachCredential.decode(getSessionConfig()?.accessToken) ?: PeachCredential.Open
-            Result.success(PlaybackRequest(url = api.peach.absoluteUrl(plan.src), requestHeaders = credential.headers()))
+            Result.success(PlaybackRequest(url = api.peach.absoluteUrl(plan.src), requestHeaders = credentialHeaders))
         } catch (error: PeachApiException) {
             val message = when (error.status) {
                 415 -> string(R.string.data_error_peach_disc_image)
@@ -3118,8 +3146,7 @@ class MediaRepository(private val context: Context) {
         val ids = tmdbIds.filter { it.isNotBlank() }.distinct()
         if (ids.isEmpty()) return emptyMap()
         return try {
-            val api = getApi() ?: return emptyMap()
-            val userId = getUserId() ?: return emptyMap()
+            val (api, userId) = getApiSession() ?: return emptyMap()
             val result = mutableMapOf<String, String>()
             ids.chunked(20).forEach { batch ->
                 val response = api.getUserItems(
@@ -3179,8 +3206,27 @@ class MediaRepository(private val context: Context) {
         genres: String? = null
     ): Result<QueryResult<BaseItemDto>> {
         return try {
-            val api = getApi() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
-            val userId = getUserId() ?: return Result.failure(Exception(string(R.string.data_error_user_id_not_available)))
+            val session = getApiSession() ?: return Result.failure(Exception(string(R.string.data_error_api_not_available)))
+            searchPage(session, searchTerm, includeItemTypes, limit, startIndex, sortBy, sortOrder, genres)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun searchPage(
+        session: ApiSession,
+        searchTerm: String,
+        includeItemTypes: String?,
+        limit: Int?,
+        startIndex: Int? = null,
+        sortBy: String? = null,
+        sortOrder: String? = null,
+        genres: String? = null
+    ): Result<QueryResult<BaseItemDto>> {
+        return try {
+            val (api, userId) = session
             val searchFields =
                 "ChildCount,RecursiveItemCount,EpisodeCount,SeriesName,SeriesId,Genres,CommunityRating,ProductionYear,Overview,IndexNumber,ParentIndexNumber"
 
@@ -3218,6 +3264,8 @@ class MediaRepository(private val context: Context) {
             } else {
                 Result.failure(Exception(string(R.string.media_error_search_items_failed, response.code(), response.message())))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -3233,17 +3281,18 @@ class MediaRepository(private val context: Context) {
             return@coroutineScope Result.success(emptyList())
         }
 
+        val session = try {
+            getApiSession() ?: return@coroutineScope Result.failure(Exception(string(R.string.data_error_api_not_available)))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@coroutineScope Result.failure(e)
+        }
         val results = searchQueries.map { (includeItemTypes, timeoutMs) ->
             async {
-                runCatching {
-                    withTimeoutOrNull(timeoutMs) {
-                        searchItems(
-                            searchTerm = searchTerm,
-                            includeItemTypes = includeItemTypes,
-                            limit = limit
-                        ).getOrNull()
-                    }
-                }.getOrNull()
+                withTimeoutOrNull(timeoutMs) {
+                    searchPage(session, searchTerm, includeItemTypes, limit).getOrNull()?.let { it.items.orEmpty() }
+                }
             }
         }.awaitAll()
 

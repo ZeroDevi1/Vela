@@ -398,7 +398,9 @@ internal sealed class MetadataEditScreen(MediaItem item, Action onChange) : Form
 
     /// <summary>列表字段按内容比较（记录的默认相等只比较列表引用）。</summary>
     private static bool Same(EditableMetadata a, EditableMetadata b) =>
-        a with { Genres = [], Tags = [], Studios = [] } == b with { Genres = [], Tags = [], Studios = [] }
+        a.Name == b.Name && a.OriginalTitle == b.OriginalTitle && a.SortName == b.SortName
+        && a.Overview == b.Overview && a.ProductionYear == b.ProductionYear && a.PremiereDate == b.PremiereDate
+        && a.OfficialRating == b.OfficialRating && a.CommunityRating == b.CommunityRating && a.LockData == b.LockData
         && a.Genres.SequenceEqual(b.Genres) && a.Tags.SequenceEqual(b.Tags) && a.Studios.SequenceEqual(b.Studios);
 
     /// <summary>不分组的数字格式，按 <paramref name="decimals"/> 位小数取整（年份 0 位，评分 1 位）。</summary>
@@ -427,7 +429,8 @@ internal sealed class MetadataEditScreen(MediaItem item, Action onChange) : Form
         Update();
         save.Click += (_, _) => _ = RunAsync(async () =>
         {
-            if (App.Client(item.ServerId) is not { } client || _metadata is not { } current) return;
+            if (App.Client(item.ServerId) is not { } client || _metadata is not { } current ||
+                _original is not { } original || Same(current, original)) return;
             await client.UpdateMetadataAsync(item.Id, current);
             _original = current;
             _notice = "已保存";
@@ -771,6 +774,7 @@ internal sealed class RemoteImagePickerScreen(
     private static bool IsMultiImage(string type) => type is "Backdrop" or "Screenshot";
     private bool AllowMultiple => IsMultiImage(_type);
     private bool IsMutating => _applying is not null || _batchProgress is not null;
+    private CancellationTokenSource? _imageQuery;
 
     public override string Title => _batchMode ? "批量下载图片" : $"选择{CurrentTitle}";
 
@@ -779,9 +783,17 @@ internal sealed class RemoteImagePickerScreen(
         if (_images is null && !_loading) _ = LoadAsync();
     }
 
+    public override void Disappeared()
+    {
+        _imageQuery?.Cancel();
+        _loading = false;
+    }
+
     private async Task LoadAsync()
     {
         if (App.Client(item.ServerId) is not { } client) return;
+        _imageQuery?.Cancel();
+        using var query = _imageQuery = new CancellationTokenSource();
         _loading = true;
         _images = null;
         Error = null;
@@ -789,14 +801,23 @@ internal sealed class RemoteImagePickerScreen(
         Refresh();
         try
         {
-            _images = await client.RemoteImagesAsync(item.Id, _type, _allLanguages);
+            var images = await client.RemoteImagesAsync(item.Id, _type, _allLanguages, query.Token);
+            if (!query.IsCancellationRequested) _images = images;
         }
+        catch (OperationCanceledException) when (query.IsCancellationRequested) { }
         catch (ApiException error)
         {
-            Error = error.Message;
+            if (!query.IsCancellationRequested) Error = error.Message;
         }
-        _loading = false;
-        Refresh();
+        finally
+        {
+            if (ReferenceEquals(_imageQuery, query))
+            {
+                _imageQuery = null;
+                _loading = false;
+                if (!query.IsCancellationRequested) Refresh();
+            }
+        }
     }
 
     protected override UIElement Build()

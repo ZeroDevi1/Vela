@@ -184,9 +184,10 @@ private struct MetadataEditView: View {
     }
 
     private func load() async {
-        guard let client = app.client(forServerID: item.serverID) else { return }
+        guard original == nil, let client = app.client(forServerID: item.serverID) else { return }
         do {
             let loaded = try await client.editableMetadata(itemID: item.id)
+            guard !Task.isCancelled, original == nil else { return }
             metadata = loaded
             original = loaded
         } catch {
@@ -195,7 +196,8 @@ private struct MetadataEditView: View {
     }
 
     private func save() async {
-        guard let client = app.client(forServerID: item.serverID), let metadata else { return }
+        guard !isSaving, !isRefreshing, let client = app.client(forServerID: item.serverID),
+              let metadata, metadata != original else { return }
         isSaving = true
         error = nil
         notice = nil
@@ -204,7 +206,7 @@ private struct MetadataEditView: View {
             try await client.updateMetadata(itemID: item.id, metadata)
             original = metadata
             onChange()
-            dismiss()
+            if self.metadata == metadata { dismiss() }
         } catch {
             self.error = "保存失败：\(error.localizedDescription)"
         }
@@ -222,7 +224,8 @@ private struct MetadataEditView: View {
             onChange()
             // 服务器 QueueRefresh 为异步队列执行；短暂等待后在用户未做本地修改时同步一次最新字段。
             try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled, metadata == original, let refreshed = try? await client.editableMetadata(itemID: item.id) {
+            if !Task.isCancelled, metadata == original, let refreshed = try? await client.editableMetadata(itemID: item.id),
+               !Task.isCancelled, metadata == original {
                 metadata = refreshed
                 original = refreshed
             }

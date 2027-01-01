@@ -58,7 +58,8 @@ import com.vela.shared.preferences.Preferences
 import com.vela.shared.ui.components.common.ShimmerEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vela.app.ui.screens.auth.ServerSwitchViewModel
-import com.vela.app.ui.screens.auth.UserSwitchDialog
+import com.vela.app.ui.screens.auth.ServerSwitchDialogsHost
+import com.vela.app.ui.screens.auth.rememberServerSwitchDialogsState
 import com.vela.app.ui.screens.dashboard.home.AccountOverview
 import com.vela.app.ui.screens.dashboard.home.CachedData
 import com.vela.app.ui.screens.dashboard.home.Dashboard
@@ -375,7 +376,7 @@ fun DashboardContainer(
 
     var showAccountSheet by remember { mutableStateOf(false) }
     var showManageLibraries by remember { mutableStateOf(false) }
-    var showUserSwitchDialog by remember { mutableStateOf(false) }
+    val accountDialogs = rememberServerSwitchDialogsState()
     val accountSessionSnapshot by authRepository.observeActiveSession()
         .collectAsStateWithLifecycle(initialValue = authRepository.getActiveSessionSnapshot())
     val accountActiveServer = remember(accountSessionSnapshot.savedServers, accountSessionSnapshot.activeServerId) {
@@ -389,7 +390,8 @@ fun DashboardContainer(
     }
     val mediaRepository = remember(appContext) { MediaRepositoryProvider.getInstance(appContext) }
     var accountProfileImageUrl by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(accountActiveServer?.id, accountActiveServer?.serverUrl) {
+        accountProfileImageUrl = accountActiveServer?.profileImageUrl
         val url = withContext(Dispatchers.IO) {
             mediaRepository.getUserProfileImageUrl()
         }
@@ -415,7 +417,7 @@ fun DashboardContainer(
             },
             onChangeUser = {
                 showAccountSheet = false
-                showUserSwitchDialog = true
+                accountDialogs.openUsers(accountActiveServer?.serverName, accountUsersForServer)
             },
             onLogout = {
                 showAccountSheet = false
@@ -447,33 +449,24 @@ fun DashboardContainer(
         )
     }
 
-    if (showUserSwitchDialog) {
-        UserSwitchDialog(
-            users = accountUsersForServer,
-            activeServerId = accountSessionSnapshot.activeServerId,
-            serverName = accountActiveServer?.serverName,
-            isSwitching = serverSwitchUiState.isBusy,
-            showRemoveAction = false,
-            onDismiss = { showUserSwitchDialog = false },
-            onAddUser = {
-                showUserSwitchDialog = false
-                val serverUrl = accountActiveServer?.serverUrl
-                if (serverUrl != null) {
-                    onAddUser(serverUrl, accountActiveServer.serverName)
-                }
-            },
-            onRequestRemoveUser = {},
-            onUserSelected = { server ->
-                guardPrivateServer(server) {
-                    serverSwitchViewModel.switchServer(
-                        serverId = server.id,
-                        activeServerId = accountSessionSnapshot.activeServerId,
-                        onSwitchComplete = { showUserSwitchDialog = false }
-                    )
-                }
+    ServerSwitchDialogsHost(
+        state = accountDialogs,
+        savedServers = accountSessionSnapshot.savedServers,
+        activeServerId = accountSessionSnapshot.activeServerId,
+        currentServerName = accountActiveServer?.serverName,
+        currentServerUrl = accountActiveServer?.serverUrl,
+        isSwitching = serverSwitchUiState.isBusy,
+        onAddServer = onNavigateToServers,
+        onAddUser = onAddUser,
+        onServerSelected = { server, dismiss ->
+            guardPrivateServer(server) {
+                serverSwitchViewModel.switchServer(server.id, accountSessionSnapshot.activeServerId, dismiss)
             }
-        )
-    }
+        },
+        onRemoveServer = { id, complete ->
+            serverSwitchViewModel.removeServer(id, complete, onSignedOut = onLogout)
+        }
+    )
 
     val navHaptic = LocalHapticFeedback.current
     val navigationDestinations = if (isNetworkAvailable) {

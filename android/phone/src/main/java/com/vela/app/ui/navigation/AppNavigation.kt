@@ -1001,6 +1001,12 @@ fun AppNavigation(
                 exitTransition = { NavTransitions.exit() }
             ) {
                 ServersScreen(
+                    onSignedOut = {
+                        navController.navigate("server_connection") {
+                            launchSingleTop = true
+                            popUpTo(0) { inclusive = true }
+                        }
+                    },
                     onServerSwitched = {
                         if (MusicPlayback.state.value.session is com.vela.data.navidrome.NavidromeSession) MusicPlayback.stop()
                         navController.enterDashboard()

@@ -194,8 +194,6 @@ class PlayerViewModel @Inject constructor(
     private var hasHandledPlaybackCompletion = false
     private var prematureEofRetries = 0
     private var lastPrematureEofPositionMs = -1L
-    private var videoTranscodingAllowed: Boolean? = null
-    private var audioTranscodingAllowed: Boolean? = null
     private var audioDiagnosticsSignature: String? = null
     private var downloadRepository: DownloadRepository? = null
     private var communityPlaybackSegmentsJob: Job? = null
@@ -451,24 +449,6 @@ class PlayerViewModel @Inject constructor(
                 activePlayerEngine = forcedPlayerEngine ?: playerPreferences.getPlayerEngine()
                 var resolvedPreferredAudioStreamIndex = preferredAudioStreamIndex
                 var activePreferredSubtitleStreamIndex = preferredSubtitleStreamIndex
-                val isVideoTranscodingAllowed = isVideoTranscodingAllowedForUser()
-                val isAudioTranscodingAllowed = isAudioTranscodingAllowedForUser()
-                ensureActive()
-                val audioTranscodeMode = if (isAudioTranscodingAllowed) {
-                    playerPreferences.getAudioTranscodeMode()
-                } else {
-                    AudioTranscodeMode.AUTO
-                }
-                val maxStreamingBitrate = if (isVideoTranscodingAllowed) {
-                    playerPreferences.getMaxStreamingBitrate()
-                } else {
-                    null
-                }
-                val maxStreamingHeight = if (isVideoTranscodingAllowed) {
-                    playerPreferences.getStreamingQualityMaxHeight()
-                } else {
-                    null
-                }
                 trackSelectionCoordinator.resetPendingSelections(
                     preferredAudioStreamIndex = resolvedPreferredAudioStreamIndex,
                     preferredSubtitleStreamIndex = activePreferredSubtitleStreamIndex
@@ -496,24 +476,39 @@ class PlayerViewModel @Inject constructor(
                 cancelMpvWatchdog()
                 hasRenderedFirstFrame = false
                 spatializerHelper = SpatializerHelper(context)
-                downloadRepository = DownloadRepositoryProvider.getInstance(context)
-                val offlinePath = downloadRepository?.getOfflineFilePath(mediaId)
+                val downloads = DownloadRepositoryProvider.getInstance(context)
+                downloadRepository = downloads
+                val offline = withContext(Dispatchers.IO) { downloads.offlinePlayback(mediaId) }
+                val offlinePath = offline?.path
                 val hasOfflineFile = !offlinePath.isNullOrBlank()
-                val offlineItemDetails = if (hasOfflineFile) {
-                    downloadRepository?.offlineItemMetadata(mediaId)
-                } else {
-                    null
-                }
 
+                val permissions = async(Dispatchers.IO) {
+                    mediaRepository.playbackPermissions(offline = hasOfflineFile)
+                }
                 // Get item details to check for resume position
                 val itemDetails = if (initialItemDetails?.id == mediaId) {
                     initialItemDetails
-                } else if (hasOfflineFile) {
-                    offlineItemDetails ?: mediaRepository.getItemById(mediaId).getOrNull()
                 } else {
-                    mediaRepository.getItemById(mediaId).getOrNull()
+                    offline?.item ?: mediaRepository.getItemById(mediaId).getOrNull()
                 }
                 ensureActive()
+                val (isVideoTranscodingAllowed, isAudioTranscodingAllowed) = permissions.await()
+                ensureActive()
+                val audioTranscodeMode = if (isAudioTranscodingAllowed) {
+                    playerPreferences.getAudioTranscodeMode()
+                } else {
+                    AudioTranscodeMode.AUTO
+                }
+                val maxStreamingBitrate = if (isVideoTranscodingAllowed) {
+                    playerPreferences.getMaxStreamingBitrate()
+                } else {
+                    null
+                }
+                val maxStreamingHeight = if (isVideoTranscodingAllowed) {
+                    playerPreferences.getStreamingQualityMaxHeight()
+                } else {
+                    null
+                }
                 currentItemDetails = itemDetails
                 val seriesPreferenceId = TrackDetails.seriesPreferenceId(
                     itemType = itemDetails?.type,
@@ -637,7 +632,7 @@ class PlayerViewModel @Inject constructor(
                     val localFilePath = requireNotNull(offlinePath)
                     sessionIsOfflinePlayback = true
                     sessionPlayMethod = PlayMethod.OFFLINE
-                    if (downloadRepository?.isTranscodedDownload(mediaId) == true) {
+                    if (offline?.transcoded == true) {
                         activePlayerEngine = PlayerPreferences.PLAYER_ENGINE_MPV
                     }
                     MediaItem.fromUri(downloadLocationUri(localFilePath))
@@ -949,7 +944,7 @@ class PlayerViewModel @Inject constructor(
                                 null
                             } else {
                                 try {
-                                    MpvPlaybackCache.probeSize(source, knownSize = primaryMediaSource?.size)
+                                    MpvPlaybackCache.probeSize(source, knownSize = primaryMediaSource?.size, startingPlayback = true)
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (error: Exception) {
@@ -2366,8 +2361,7 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
-        val isVideoTranscodingAllowed = isVideoTranscodingAllowedForUser()
-        val isAudioTranscodingAllowed = isAudioTranscodingAllowedForUser()
+        val (isVideoTranscodingAllowed, isAudioTranscodingAllowed) = mediaRepository.playbackPermissions()
         val audioTranscodeMode = if (isAudioTranscodingAllowed) {
             playerPreferences.getAudioTranscodeMode()
         } else {
@@ -2469,40 +2463,6 @@ class PlayerViewModel @Inject constructor(
             "false" -> PlayMethod.DIRECT_STREAM
             else -> fallback
         }
-    }
-
-    private suspend fun isVideoTranscodingAllowedForUser(): Boolean {
-        videoTranscodingAllowed?.let { return it }
-        mediaRepository.loadPersistedHomeSnapshot()?.isVideoTranscodingAllowed?.let {
-            videoTranscodingAllowed = it
-            return it
-        }
-
-        val user = mediaRepository.getCurrentUser().getOrNull()
-        val allowed = user?.policy?.enableVideoPlaybackTranscoding
-            ?: user?.let { true }
-            ?: false
-
-        videoTranscodingAllowed = allowed
-        mediaRepository.persistHomeSnapshot(isVideoTranscodingAllowed = allowed)
-        return allowed
-    }
-
-    private suspend fun isAudioTranscodingAllowedForUser(): Boolean {
-        audioTranscodingAllowed?.let { return it }
-        mediaRepository.loadPersistedHomeSnapshot()?.isAudioTranscodingAllowed?.let {
-            audioTranscodingAllowed = it
-            return it
-        }
-
-        val user = mediaRepository.getCurrentUser().getOrNull()
-        val allowed = user?.policy?.enableAudioPlaybackTranscoding
-            ?: user?.let { true }
-            ?: false
-
-        audioTranscodingAllowed = allowed
-        mediaRepository.persistHomeSnapshot(isAudioTranscodingAllowed = allowed)
-        return allowed
     }
 
     fun togglePlayPause() {

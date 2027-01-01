@@ -6,24 +6,39 @@ import Foundation
 /// 只合并电影：剧集合并会打乱季 / 集结构。合并后保留首次出现的条目（保持排序），其余条目 id 记入 `mergedItemIDs`。
 public enum MediaItemMerger {
     public static func merge(_ items: [MediaItem]) -> [MediaItem] {
-        var result: [MediaItem] = []
-        var indexByKey: [String: Int] = [:]
-        for item in items {
-            guard let key = mergeKey(for: item) else {
-                result.append(item)
-                continue
+        var pages = Pages()
+        pages.append(items)
+        return pages.items
+    }
+
+    /// 同一次查询跨页复用版本索引，按条目首次出现的位置合并。
+    public struct Pages {
+        public private(set) var items: [MediaItem] = []
+        private var indexByKey: [String: Int] = [:]
+
+        public init() {}
+
+        public mutating func append(_ page: [MediaItem], mergeVersions: Bool = true) {
+            guard mergeVersions else {
+                items.append(contentsOf: page)
+                return
             }
-            if let index = indexByKey[key] {
-                guard result[index].id != item.id, !result[index].mergedItemIDs.contains(item.id) else { continue }
-                result[index].mergedItemIDs.append(item.id)
-                // 合并后的观看状态：任一版本看过即视为看过。
-                result[index].isPlayed = result[index].isPlayed || item.isPlayed
-            } else {
-                indexByKey[key] = result.count
-                result.append(item)
+            for item in page {
+                guard let key = MediaItemMerger.mergeKey(for: item) else {
+                    items.append(item)
+                    continue
+                }
+                if let index = indexByKey[key] {
+                    guard items[index].id != item.id, !items[index].mergedItemIDs.contains(item.id) else { continue }
+                    items[index].mergedItemIDs.append(item.id)
+                    // 合并后的观看状态：任一版本看过即视为看过。
+                    items[index].isPlayed = items[index].isPlayed || item.isPlayed
+                } else {
+                    indexByKey[key] = items.count
+                    items.append(item)
+                }
             }
         }
-        return result
     }
 
     static func mergeKey(for item: MediaItem) -> String? {

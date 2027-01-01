@@ -57,6 +57,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -69,6 +70,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -104,12 +106,6 @@ class AuthRepository(private val context: Context) {
         }?.endpoint
 
     val lineSwitchEvents: SharedFlow<ServerLineSwitchEvent> = lineSwitchEventsFlow.asSharedFlow()
-
-    init {
-        observeActiveSession()
-            .launchIn(scope)
-        startAutoRouting()
-    }
 
     companion object {
         private val SERVER_URL_KEY = stringPreferencesKey("server_url")
@@ -326,18 +322,20 @@ class AuthRepository(private val context: Context) {
             .sortedByDescending { it.lastUsedAt }
     }
 
-    private fun activeServer(preferences: Preferences): SavedServer? {
+    private fun activeServer(
+        preferences: Preferences,
+        storedServers: List<SavedServer>
+    ): SavedServer? {
         val serverUrl = preferences[SERVER_URL_KEY]?.takeIf { it.isNotBlank() } ?: return null
         val userId = preferences[USER_ID_KEY]?.takeIf { it.isNotBlank() } ?: return null
-        val storedServers = savedServers(preferences[SAVED_SERVERS_KEY])
         val serverId = preferences[ACTIVE_SERVER_ID_KEY]?.takeIf { it.isNotBlank() }
             ?: storedServers.firstOrNull { savedServer ->
                 savedServer.userId == userId &&
                     savedServer.resolvedLines().any { line -> sameServerUrl(line.url, serverUrl) }
             }?.id
             ?: buildServerId(serverUrl = serverUrl, userId = userId)
-        if (!secureSessionStore.hasToken(serverId)) return null
-        val existingSavedServer = storedServers.firstOrNull { savedServer -> savedServer.id == serverId }
+        val existingSavedServer = storedServers.firstOrNull { it.id == serverId }
+        if (existingSavedServer == null && !secureSessionStore.hasToken(serverId)) return null
         val serverTypeRaw = preferences[SERVER_TYPE_KEY]
             ?.takeIf { it.isNotBlank() }
             ?: existingSavedServer?.serverTypeRaw
@@ -396,7 +394,7 @@ class AuthRepository(private val context: Context) {
 
     private fun buildActiveSessionSnapshot(preferences: Preferences): ActiveSessionSnapshot {
         val storedServers = savedServers(preferences[SAVED_SERVERS_KEY])
-        val activeServer = activeServer(preferences)
+        val activeServer = activeServer(preferences, storedServers)
         val currentSavedServers = if (activeServer != null && storedServers.none { it.id == activeServer.id }) {
             upsertSavedServer(storedServers, activeServer)
         } else {
@@ -440,12 +438,14 @@ class AuthRepository(private val context: Context) {
         )
     }
 
-    fun observeActiveSession(): Flow<ActiveSessionSnapshot> = dataStore.data.map { preferences ->
+    private val sessionUpdates = dataStore.data.map { preferences ->
         legacyStorageMigrated()
         buildActiveSessionSnapshot(preferences)
-    }.onEach { snapshot ->
+    }.flowOn(Dispatchers.IO).distinctUntilChanged().onEach { snapshot ->
         cachedSnapshot = snapshot
     }
+
+    fun observeActiveSession(): Flow<ActiveSessionSnapshot> = sessionUpdates
 
     /**
      * 在 IO 线程读取当前持久化会话并同步刷新内存缓存，供冷启动等依赖首帧完整状态的场景使用。
@@ -471,32 +471,24 @@ class AuthRepository(private val context: Context) {
         currentServerId(preferences)?.let(secureSessionStore::getToken)
     }
 
-    fun getSavedServers(): Flow<List<SavedServer>> = dataStore.data.map { preferences ->
-        legacyStorageMigrated()
-        val storedServers = savedServers(preferences[SAVED_SERVERS_KEY])
-        val activeServer = activeServer(preferences)
-        val currentSavedServers = if (activeServer != null && storedServers.none { it.id == activeServer.id }) {
-            upsertSavedServer(storedServers, activeServer)
-        } else {
-            storedServers.sortedByDescending { it.lastUsedAt }
-        }
-        currentSavedServers
+    private val savedServerUpdates = sessionUpdates.map { it.savedServers }.distinctUntilChanged()
+    private val activeIdUpdates = sessionUpdates.map { it.activeServerId }.distinctUntilChanged()
+
+    init {
+        sessionUpdates.launchIn(scope)
+        startAutoRouting()
     }
 
-    fun getActiveServerId(): Flow<String?> = dataStore.data.map { preferences ->
-        legacyStorageMigrated()
-        activeServer(preferences)?.id
-            ?: preferences[ACTIVE_SERVER_ID_KEY]
-                ?.takeIf { candidateId ->
-                    candidateId.isNotBlank() && savedServers(preferences[SAVED_SERVERS_KEY]).any { it.id == candidateId }
-                }
-    }
+    fun getSavedServers(): Flow<List<SavedServer>> = savedServerUpdates
+
+    fun getActiveServerId(): Flow<String?> = activeIdUpdates
 
     suspend fun savedServer() {
         legacyStorageMigrated()
         dataStore.edit { preferences ->
-            val activeServer = activeServer(preferences) ?: return@edit
             val existingServers = savedServers(preferences[SAVED_SERVERS_KEY])
+            val activeServer = activeServer(preferences, existingServers) ?: return@edit
+            if (preferences[ACTIVE_SERVER_ID_KEY] == activeServer.id && activeServer in existingServers) return@edit
             val updatedServers = upsertSavedServer(existingServers, activeServer)
             preferences[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
             if (preferences[ACTIVE_SERVER_ID_KEY].isNullOrBlank()) {
@@ -512,29 +504,14 @@ class AuthRepository(private val context: Context) {
 
         return try {
             legacyStorageMigrated()
-            val preferences = dataStore.data.first()
-            val existingServers = savedServers(preferences[SAVED_SERVERS_KEY])
-            val targetServer = existingServers.firstOrNull { it.id == serverId }
-                ?: activeServer(preferences)?.takeIf { it.id == serverId }
-                ?: return Result.failure(Exception(string(R.string.auth_error_saved_server_not_found)))
-            val accessToken = secureSessionStore.getToken(targetServer.id)
-                ?: return Result.failure(Exception(string(R.string.auth_error_saved_session_expired)))
-
-            val switchedServer = targetServer.copy(lastUsedAt = System.currentTimeMillis())
-
+            lateinit var switchedServer: SavedServer
             val updatedPrefs = dataStore.edit { prefs ->
-                val latestServers = savedServers(prefs[SAVED_SERVERS_KEY])
-                val updatedServers = upsertSavedServer(latestServers, switchedServer)
-                prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
-                prefs[ACTIVE_SERVER_ID_KEY] = switchedServer.id
-                prefs[SERVER_URL_KEY] = switchedServer.serverUrl
-                prefs[SERVER_NAME_KEY] = switchedServer.serverName
-                prefs[SERVER_TYPE_KEY] = switchedServer.serverTypeRaw
-                prefs[LEGACY_ACCESS_TOKEN_KEY] = ""
-                prefs[USER_ID_KEY] = switchedServer.userId
-                prefs[USERNAME_KEY] = switchedServer.username
-                prefs[IS_AUTHENTICATED_KEY] = accessToken.isNotBlank() &&
-                    switchedServer.userId.isNotBlank()
+                val servers = buildActiveSessionSnapshot(prefs).savedServers
+                val target = servers.firstOrNull { it.id == serverId }
+                    ?: throw IllegalStateException(string(R.string.auth_error_saved_server_not_found))
+                switchedServer = target.copy(lastUsedAt = System.currentTimeMillis())
+                prefs[SAVED_SERVERS_KEY] = serializeSavedServers(upsertSavedServer(servers, switchedServer))
+                setActiveSession(prefs, switchedServer)
             }
             syncActiveSessionCaches(updatedPrefs)
 
@@ -557,42 +534,40 @@ class AuthRepository(private val context: Context) {
         }
     }
 
-    suspend fun removeSavedServer(serverId: String): Result<Unit> {
+    enum class ServerRemoval { INACTIVE, SWITCHED, SIGNED_OUT }
+
+    /** 在同一次写入中移除账号并选定后继，避免观察者先收到空会话或覆盖并发编辑。 */
+    suspend fun removeSavedServer(serverId: String): Result<ServerRemoval> {
         if (serverId.isBlank()) {
             return Result.failure(Exception(string(R.string.auth_error_invalid_server_id)))
         }
-
         return try {
             legacyStorageMigrated()
-            val preferences = dataStore.data.first()
-            val existingServers = savedServers(preferences[SAVED_SERVERS_KEY])
-            val activeServerId = preferences[ACTIVE_SERVER_ID_KEY]
-                ?.takeIf { it.isNotBlank() }
-                ?: activeServer(preferences)?.id
-
-            val removeServer = existingServers.firstOrNull { it.id == serverId }
-                ?: return Result.failure(Exception(string(R.string.auth_error_saved_server_not_found)))
-            val removingActive = removeServer.id == activeServerId
-
-            val updatedServers = existingServers
-                .filterNot { it.id == removeServer.id }
-                .sortedByDescending { it.lastUsedAt }
-
+            var removal = ServerRemoval.INACTIVE
             val updatedPrefs = dataStore.edit { prefs ->
-                prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
-                if (removingActive) {
-                    clearActiveSessionKeys(prefs)
-                } else if (prefs[ACTIVE_SERVER_ID_KEY] == removeServer.id) {
-                    prefs[ACTIVE_SERVER_ID_KEY] = ""
+                val snapshot = buildActiveSessionSnapshot(prefs)
+                val remaining = snapshot.savedServers.filterNot { it.id == serverId }
+                if (remaining.size == snapshot.savedServers.size) {
+                    throw IllegalStateException(string(R.string.auth_error_saved_server_not_found))
+                }
+                prefs[SAVED_SERVERS_KEY] = serializeSavedServers(remaining)
+                if (snapshot.activeServerId == serverId) {
+                    val next = remaining.firstOrNull { !it.isPrivate } ?: remaining.firstOrNull()
+                    if (next == null) {
+                        clearActiveSessionKeys(prefs)
+                        removal = ServerRemoval.SIGNED_OUT
+                    } else {
+                        setActiveSession(prefs, next)
+                        removal = ServerRemoval.SWITCHED
+                    }
                 }
             }
-            secureSessionStore.removeToken(removeServer.id)
-            seerrRepository.disconnect(removeServer.id)
-            if (removingActive) {
-                syncActiveSessionCaches(updatedPrefs)
-            }
-
-            Result.success(Unit)
+            if (removal != ServerRemoval.INACTIVE) syncActiveSessionCaches(updatedPrefs)
+            secureSessionStore.removeToken(serverId)
+            seerrRepository.disconnect(serverId)
+            Result.success(removal)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -652,7 +627,7 @@ class AuthRepository(private val context: Context) {
                 serverInstanceId = target.serverInstanceId ?: instanceId,
                 lastUsedAt = System.currentTimeMillis()
             )
-            persistSavedServer(updated, activate = false)
+            persistSavedServer(target, updated)
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -700,8 +675,7 @@ class AuthRepository(private val context: Context) {
                 autoRouteEnabled = if (force) false else target.autoRouteEnabled,
                 lastUsedAt = if (force) System.currentTimeMillis() else target.lastUsedAt
             )
-            persistSavedServer(updated, activate = target.id == currentServerId(preferences) ||
-                preferences[ACTIVE_SERVER_ID_KEY] == target.id)
+            persistSavedServer(target, updated)
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -739,11 +713,7 @@ class AuthRepository(private val context: Context) {
                 activeLineId = nextActive.id,
                 lastUsedAt = System.currentTimeMillis()
             )
-            persistSavedServer(
-                updated,
-                activate = target.id == currentServerId(preferences) ||
-                    preferences[ACTIVE_SERVER_ID_KEY] == target.id
-            )
+            persistSavedServer(target, updated)
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -770,11 +740,7 @@ class AuthRepository(private val context: Context) {
             val target = existingServers.firstOrNull { it.id == serverId }
                 ?: return Result.failure(Exception(string(R.string.auth_error_saved_server_not_found)))
             val updated = target.copy(autoRouteEnabled = enabled)
-            persistSavedServer(
-                updated,
-                activate = target.id == currentServerId(preferences) ||
-                    preferences[ACTIVE_SERVER_ID_KEY] == target.id
-            )
+            persistSavedServer(target, updated)
             if (enabled) {
                 autoRouteServer(
                     serverId = serverId,
@@ -854,14 +820,9 @@ class AuthRepository(private val context: Context) {
                 activeLineId = nextActiveLineId,
                 note = trimmedNote,
                 isPrivate = isPrivate ?: target.isPrivate,
-                preferStrmOriginalPath = preferStrmOriginalPath,
-                lastUsedAt = System.currentTimeMillis()
+                preferStrmOriginalPath = preferStrmOriginalPath
             )
-            persistSavedServer(
-                updated,
-                activate = target.id == currentServerId(preferences) ||
-                    preferences[ACTIVE_SERVER_ID_KEY] == target.id
-            )
+            persistSavedServer(target, updated)
             Result.success(updated)
         } catch (e: Exception) {
             Result.failure(e)
@@ -877,12 +838,11 @@ class AuthRepository(private val context: Context) {
         legacyStorageMigrated()
         dataStore.edit { prefs ->
             val existingServers = savedServers(prefs[SAVED_SERVERS_KEY])
-            val targetServer = existingServers.firstOrNull { savedServer -> savedServer.id == serverId }
-                ?: return@edit
-            val updatedServers = upsertSavedServer(
-                existing = existingServers,
-                incoming = targetServer.copy(profileImageUrl = profileImageUrl)
-            )
+            val targetServer = existingServers.firstOrNull { it.id == serverId } ?: return@edit
+            if (targetServer.profileImageUrl == profileImageUrl) return@edit
+            val updatedServers = existingServers.map {
+                if (it.id == serverId) it.copy(profileImageUrl = profileImageUrl) else it
+            }
             prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
         }
     }
@@ -892,7 +852,7 @@ class AuthRepository(private val context: Context) {
         val preferences = dataStore.data.first()
         val activeServerId = preferences[ACTIVE_SERVER_ID_KEY]
             ?.takeIf { it.isNotBlank() }
-            ?: activeServer(preferences)?.id
+            ?: activeServer(preferences, savedServers(preferences[SAVED_SERVERS_KEY]))?.id
             ?: return
         updateSavedServerProfileImage(
             serverId = activeServerId,
@@ -900,7 +860,25 @@ class AuthRepository(private val context: Context) {
         )
     }
 
-    suspend fun testServerConnection(serverUrl: String, serverType: ServerType? = null): Result<ServerInfo> {
+    /** 缺省使用 HTTPS，常见的明文端口 8096 / 80 例外。显式协议始终优先。 */
+    fun normalizeServerAddress(input: String): String? {
+        val address = input.trim()
+        val url = when {
+            "://" in address -> address
+            address.substringBefore('/').substringAfterLast(':', "") in listOf("8096", "80") -> "http://$address"
+            else -> "https://$address"
+        }
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        if (parsed.encodedUsername.isNotEmpty() || parsed.encodedPassword.isNotEmpty() ||
+            parsed.query != null || parsed.fragment != null
+        ) return null
+        return parsed.toString().trimEnd('/')
+    }
+
+    suspend fun isServerReachable(serverUrl: String): Boolean =
+        probeServerEndpoint(serverUrl).isSuccess
+
+    suspend fun connectEndpoint(serverUrl: String, serverType: ServerType? = null): Result<ServerEndpoint> {
         testedEndpoint = null
         legacyStorageMigrated()
         return try {
@@ -927,7 +905,7 @@ class AuthRepository(private val context: Context) {
             )
 
             testedEndpoint = VerifiedEndpoint(serverUrl, resolved)
-            Result.success(normalizedServerInfo)
+            Result.success(resolved.copy(serverInfo = normalizedServerInfo))
         } catch (e: java.net.UnknownHostException) {
             Result.failure(Exception(string(R.string.auth_error_cannot_reach_server)))
         } catch (e: java.net.ConnectException) {
@@ -1209,23 +1187,16 @@ class AuthRepository(private val context: Context) {
         }
     }
 
-    /** 登录页据此切换 Peach 的表单：不要用户名，只要访问口令或密码。 */
-    suspend fun isPeachServer(serverUrl: String): Boolean {
-        if (serverUrl.isBlank()) return false
-        return runCatching {
+    suspend fun loginServerType(serverUrl: String): ServerType? {
+        if (serverUrl.isBlank()) return null
+        return try {
             legacyStorageMigrated()
-            authEndpoint(serverUrl, dataStore.data.first()).getOrNull()?.serverType == ServerType.PEACH
-        }.getOrDefault(false)
-    }
-
-    suspend fun isQuickConnectSupported(serverUrl: String): Boolean {
-        if (serverUrl.isBlank()) return false
-        return runCatching {
-            legacyStorageMigrated()
-            val preferences = dataStore.data.first()
-            val endpoint = authEndpoint(serverUrl, preferences).getOrNull()
-            endpoint?.serverType != ServerType.EMBY && endpoint?.serverType != ServerType.PEACH
-        }.getOrDefault(true)
+            authEndpoint(serverUrl, dataStore.data.first()).getOrNull()?.serverType
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     suspend fun authenticateWithQuickConnect(
@@ -1312,6 +1283,17 @@ class AuthRepository(private val context: Context) {
         syncActiveSessionCaches(updatedPrefs)
     }
 
+    private fun setActiveSession(prefs: MutablePreferences, server: SavedServer) {
+        prefs[ACTIVE_SERVER_ID_KEY] = server.id
+        prefs[SERVER_URL_KEY] = server.serverUrl
+        prefs[SERVER_NAME_KEY] = server.serverName
+        prefs[SERVER_TYPE_KEY] = server.serverTypeRaw
+        prefs[USER_ID_KEY] = server.userId
+        prefs[USERNAME_KEY] = server.username
+        prefs[LEGACY_ACCESS_TOKEN_KEY] = ""
+        prefs[IS_AUTHENTICATED_KEY] = true
+    }
+
     private fun clearActiveSessionKeys(preferences: MutablePreferences) {
         preferences[LEGACY_ACCESS_TOKEN_KEY] = ""
         preferences[USER_ID_KEY] = ""
@@ -1394,31 +1376,28 @@ class AuthRepository(private val context: Context) {
         )
     }
 
-    private suspend fun persistSavedServer(
-        savedServer: SavedServer,
-        activate: Boolean
-    ) {
+    private suspend fun persistSavedServer(original: SavedServer, updated: SavedServer) {
+        if (updated == original) return
+        var routeChanged = false
         val updatedPrefs = dataStore.edit { prefs ->
-            val updatedServers = upsertSavedServer(
-                existing = savedServers(prefs[SAVED_SERVERS_KEY]),
-                incoming = savedServer
-            )
-            prefs[SAVED_SERVERS_KEY] = serializeSavedServers(updatedServers)
-            if (activate) {
-                prefs[ACTIVE_SERVER_ID_KEY] = savedServer.id
-                prefs[SERVER_URL_KEY] = savedServer.serverUrl
-                prefs[SERVER_NAME_KEY] = savedServer.serverName
-                prefs[SERVER_TYPE_KEY] = savedServer.serverTypeRaw
-                prefs[USER_ID_KEY] = savedServer.userId
-                prefs[USERNAME_KEY] = savedServer.username
-                prefs[LEGACY_ACCESS_TOKEN_KEY] = ""
-                prefs[IS_AUTHENTICATED_KEY] = secureSessionStore.hasToken(savedServer.id) &&
-                    savedServer.userId.isNotBlank()
+            val servers = savedServers(prefs[SAVED_SERVERS_KEY])
+            val current = servers.firstOrNull { it.id == original.id }
+                ?: throw IllegalStateException(string(R.string.auth_error_saved_server_not_found))
+            // 探测期间账号可能已切换、被移除或更新头像。编辑已有账号时禁止重新插入。
+            if (current.copy(profileImageUrl = original.profileImageUrl, lastUsedAt = original.lastUsedAt) != original) {
+                throw IllegalStateException(string(R.string.auth_error_server_changed))
             }
+            val merged = updated.copy(
+                profileImageUrl = current.profileImageUrl,
+                lastUsedAt = maxOf(current.lastUsedAt, updated.lastUsedAt)
+            )
+            prefs[SAVED_SERVERS_KEY] = serializeSavedServers(
+                servers.map { if (it.id == merged.id) merged else it }.sortedByDescending { it.lastUsedAt }
+            )
+            routeChanged = currentServerId(prefs) == merged.id && prefs[SERVER_URL_KEY] != merged.serverUrl
+            if (routeChanged) setActiveSession(prefs, merged)
         }
-        if (activate) {
-            syncActiveSessionCaches(updatedPrefs)
-        }
+        if (routeChanged) syncActiveSessionCaches(updatedPrefs)
     }
 
     private fun buildAuthenticatedServer(

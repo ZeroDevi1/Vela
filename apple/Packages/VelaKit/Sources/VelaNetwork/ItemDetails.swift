@@ -2,7 +2,7 @@ import Foundation
 import VelaCore
 
 /// 详情页所需的完整条目信息：在 `MediaItem` 之外补充演职员、制片公司、媒体源等只有单条目接口才返回的字段。
-public struct ItemDetails: Sendable {
+public struct ItemDetails: Sendable, Equatable {
     public struct Person: Identifiable, Hashable, Sendable {
         public var id: String
         public var name: String

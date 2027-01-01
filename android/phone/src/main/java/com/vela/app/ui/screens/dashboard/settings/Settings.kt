@@ -579,13 +579,8 @@ fun Settings(
                 )
             }
         },
-        onRequestRemoveServer = serverSwitchDialogsState::requestRemoval,
-        onRequestRemoveUser = serverSwitchDialogsState::requestRemoval,
-        onRemoveServer = { serverId, onRemoveComplete ->
-            serverSwitchViewModel.removeServer(
-                serverId = serverId,
-                onRemoveComplete = onRemoveComplete
-            )
+        onRemoveServer = { id, complete ->
+            serverSwitchViewModel.removeServer(id, complete, onSignedOut = onLogout)
         }
     )
 }

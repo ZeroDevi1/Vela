@@ -10,7 +10,25 @@ public static class MediaItemMerger
     public static IReadOnlyList<MediaItem> Merge(IEnumerable<MediaItem> items)
     {
         var result = new List<MediaItem>();
-        var indexByKey = new Dictionary<string, int>();
+        Append(result, new Dictionary<string, int>(), items);
+        return result;
+    }
+
+    /// <summary>分页列表按原始顺序追加，只为新页构造合并键，保留跨页的首个版本及其位置。</summary>
+    public sealed class Pages
+    {
+        private readonly List<MediaItem> _items = [];
+        private readonly Dictionary<string, int> _index = [];
+
+        public IReadOnlyList<MediaItem> AddPage(IEnumerable<MediaItem> page)
+        {
+            Append(_items, _index, page);
+            return _items.ToArray();
+        }
+    }
+
+    private static void Append(List<MediaItem> result, Dictionary<string, int> indexByKey, IEnumerable<MediaItem> items)
+    {
         foreach (var item in items)
         {
             if (MergeKey(item) is not { } key)
@@ -34,7 +52,6 @@ public static class MediaItemMerger
                 IsPlayed = kept.IsPlayed || item.IsPlayed
             };
         }
-        return result;
     }
 
     /// <summary>合并键；非电影或没有可用 provider id 时为 null（不参与合并）。</summary>

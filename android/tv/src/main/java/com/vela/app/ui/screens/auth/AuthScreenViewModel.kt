@@ -41,7 +41,7 @@ class AuthScreenViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateServerType(serverType: ServerType) {
-        if (serverType == ServerType.UNKNOWN || serverType == _uiState.value.serverType) return
+        if (serverType == _uiState.value.serverType) return
         invalidateConnection()
         _uiState.value = _uiState.value.copy(
             serverType = serverType, isPeach = serverType == ServerType.PEACH,
@@ -86,9 +86,10 @@ class AuthScreenViewModel(application: Application) : AndroidViewModel(applicati
         val currentState = _uiState.value
         if (currentState.isServerLoading) return
         
-        if (currentState.serverUrl.isBlank()) {
+        val address = authRepository.normalizeServerAddress(currentState.serverUrl)
+        if (address == null) {
             _uiState.value = currentState.copy(
-                serverErrorMessage = string(R.string.auth_error_enter_server_url)
+                serverErrorMessage = string(R.string.auth_error_server_invalid_request)
             )
             return
         }
@@ -100,20 +101,21 @@ class AuthScreenViewModel(application: Application) : AndroidViewModel(applicati
         
         connectionJob?.cancel()
         connectionJob = viewModelScope.launch {
-            val result = authRepository.testServerConnection(currentState.serverUrl, currentState.serverType)
+            val result = authRepository.connectEndpoint(address, currentState.serverType)
             coroutineContext.ensureActive()
             
             result.fold(
-                onSuccess = { serverInfo ->
-                    connectedServerUrl = currentState.serverUrl.trim()
+                onSuccess = { endpoint ->
+                    val serverInfo = endpoint.serverInfo
+                    connectedServerUrl = address
                     _uiState.value = _uiState.value.copy(
                         isServerLoading = false,
                         serverInfo = serverInfo,
                         isServerConnected = true,
-                        isPeach = currentState.serverType == ServerType.PEACH,
-                        showQuickConnect = currentState.serverType == ServerType.JELLYFIN
+                        isPeach = endpoint.serverType == ServerType.PEACH,
+                        showQuickConnect = endpoint.serverType == ServerType.JELLYFIN
                     )
-                    onSuccess(currentState.serverUrl, serverInfo.serverName)
+                    onSuccess(address, serverInfo.serverName)
                 },
                 onFailure = { error ->
                     _uiState.value = _uiState.value.copy(
@@ -197,21 +199,16 @@ class AuthScreenViewModel(application: Application) : AndroidViewModel(applicati
     fun refreshQuickConnectVisibility(serverUrl: String) {
         capabilitiesJob?.cancel()
         val normalizedUrl = serverUrl.trim()
-        if (connectedServerUrl == normalizedUrl) {
-            _uiState.value = _uiState.value.copy(
-                isPeach = _uiState.value.serverType == ServerType.PEACH,
-                showQuickConnect = _uiState.value.serverType == ServerType.JELLYFIN
-            )
-            return
-        }
+        if (connectedServerUrl == normalizedUrl) return
         if (normalizedUrl.isBlank()) {
             _uiState.value = _uiState.value.copy(showQuickConnect = false)
             return
         }
 
         capabilitiesJob = viewModelScope.launch {
-            val supported = authRepository.isQuickConnectSupported(normalizedUrl)
-            val isPeach = authRepository.isPeachServer(normalizedUrl)
+            val type = authRepository.loginServerType(normalizedUrl)
+            val supported = type != ServerType.EMBY && type != ServerType.PEACH
+            val isPeach = type == ServerType.PEACH
             coroutineContext.ensureActive()
             _uiState.value = _uiState.value.copy(
                 isPeach = isPeach,
@@ -375,7 +372,7 @@ class AuthScreenViewModel(application: Application) : AndroidViewModel(applicati
 data class AuthScreenUiState(
     // Server connection state
     val serverUrl: String = "",
-    val serverType: ServerType = ServerType.EMBY,
+    val serverType: ServerType = ServerType.UNKNOWN,
     val isServerLoading: Boolean = false,
     val isServerConnected: Boolean = false,
     val serverInfo: com.vela.data.model.ServerInfo? = null,

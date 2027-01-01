@@ -20,6 +20,9 @@ class HomeSnapshotStore(
     private val homeSnapshotMutex = Mutex()
     private val homeSnapshotFileName = "VelaSnapshot.json"
 
+    // 只保留本仓库刚读写的最后一份快照，写入和清空时同步失效。
+    @Volatile private var cached: PersistedHomeSnapshot? = null
+
     fun getPersistedHomeSnapshot(): PersistedHomeSnapshot? {
         return runCatching {
             readSnapshot(getHomeSnapshotFile())
@@ -87,6 +90,7 @@ class HomeSnapshotStore(
                             ?: sameSessionSnapshot?.isSyncTranscodingAllowed
                     )
                     writeSnapshotAtomically(file, next)
+                    cached = next
                 }
             }
         }
@@ -97,8 +101,9 @@ class HomeSnapshotStore(
             homeSnapshotMutex.withLock {
                 runCatching {
                     val file = getHomeSnapshotFile()
-                    if (file.exists()) {
-                        file.delete()
+                    synchronized(this@HomeSnapshotStore) {
+                        cached = null
+                        if (file.exists()) file.delete()
                     }
                 }
             }
@@ -107,11 +112,13 @@ class HomeSnapshotStore(
 
     private fun getHomeSnapshotFile(): File = filesDir.resolve(homeSnapshotFileName)
 
+    @Synchronized
     private fun readSnapshot(file: File): PersistedHomeSnapshot? {
+        cached?.let { return it }
         if (!file.exists()) return null
         return runCatching {
             val rawJson = file.readText()
-            VelaJson.decodeFromString<PersistedHomeSnapshot>(rawJson)
+            VelaJson.decodeFromString<PersistedHomeSnapshot>(rawJson).also { cached = it }
         }.getOrElse {
             file.delete()
             null

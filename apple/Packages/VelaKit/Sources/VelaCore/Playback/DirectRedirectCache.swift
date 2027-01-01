@@ -175,7 +175,8 @@ public final class DirectRedirectCache: @unchecked Sendable {
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
-        guard let (_, response) = try? await session.data(for: request),
+        // 只需要响应头。服务端忽略 Range 并返回整部影片时也不缓冲响应体。
+        guard let (_, response) = try? await session.bytes(for: request),
               let http = response as? HTTPURLResponse,
               [301, 302, 303, 307, 308].contains(http.statusCode),
               let locationRaw = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),

@@ -161,10 +161,7 @@ internal fun ServerSwitchDialogsHost(
     onAddServer: () -> Unit,
     onAddUser: (serverUrl: String, serverName: String?) -> Unit,
     onServerSelected: (AuthRepository.SavedServer, () -> Unit) -> Unit,
-    onRequestRemoveServer: (AuthRepository.SavedServer) -> Unit = {},
-    onRequestRemoveUser: (AuthRepository.SavedServer) -> Unit = {},
-    onRemoveServer: ((String, () -> Unit) -> Unit)? = null,
-    showRemoveAction: Boolean = true,
+    onRemoveServer: (String, () -> Unit) -> Unit,
     dismissServerDialogOnRequest: Boolean = true,
     dismissUserDialogOnRequest: Boolean = true,
     showServerCloseAction: Boolean = true,
@@ -174,12 +171,11 @@ internal fun ServerSwitchDialogsHost(
     val dismissServers = onServerDialogDismiss ?: state::dismissServers
     val dismissUsers = onUserDialogDismiss ?: state::dismissUsers
 
-    if (state.showServerSwitchDialog) {
+    if (state.showServerSwitchDialog && savedServers.isNotEmpty()) {
         ServerSwitchDialog(
             servers = savedServers,
             activeServerId = activeServerId,
             isSwitching = isSwitching,
-            showRemoveAction = showRemoveAction,
             dismissOnRequest = dismissServerDialogOnRequest,
             showCloseAction = showServerCloseAction,
             onDismiss = dismissServers,
@@ -187,7 +183,7 @@ internal fun ServerSwitchDialogsHost(
                 state.dismissServers()
                 onAddServer()
             },
-            onRequestRemoveServer = onRequestRemoveServer,
+            onRequestRemoveServer = state::requestRemoval,
             onOpenServerUsers = { serverName, users ->
                 state.openUsers(serverName, users)
             },
@@ -198,12 +194,17 @@ internal fun ServerSwitchDialogsHost(
     }
 
     if (state.showUserSwitchDialog) {
-        UserSwitchDialog(
-            users = state.userSwitchUsers,
+        val users = remember(savedServers, state.userSwitchUsers) {
+            val byId = savedServers.associateBy { it.id }
+            state.userSwitchUsers.mapNotNull { byId[it.id] }
+        }
+        if (users.isEmpty()) {
+            LaunchedEffect(Unit) { dismissUsers() }
+        } else UserSwitchDialog(
+            users = users,
             activeServerId = activeServerId,
             serverName = state.userSwitchServerName,
             isSwitching = isSwitching,
-            showRemoveAction = showRemoveAction,
             dismissOnRequest = dismissUserDialogOnRequest,
             onDismiss = dismissUsers,
             onAddUser = {
@@ -215,28 +216,27 @@ internal fun ServerSwitchDialogsHost(
                         onAddUser(serverUrl, state.userSwitchServerName ?: currentServerName)
                     }
             },
-            onRequestRemoveUser = onRequestRemoveUser,
+            onRequestRemoveUser = state::requestRemoval,
             onUserSelected = { server ->
                 onServerSelected(server, state::dismissUsers)
             }
         )
     }
 
-    if (showRemoveAction && onRemoveServer != null) {
-        state.serverPendingRemoval?.let { server ->
-            RemoveServerConfirmDialog(
-                server = server,
-                isRemoving = isSwitching,
-                onDismiss = {
-                    if (!isSwitching) {
-                        state.clearRemoval()
-                    }
-                },
-                onConfirm = {
-                    onRemoveServer(server.id, state::clearRemoval)
+    state.serverPendingRemoval?.let { server ->
+        RemoveServerConfirmDialog(
+            username = server.username,
+            serverName = server.serverName,
+            isRemoving = isSwitching,
+            onDismiss = {
+                if (!isSwitching) {
+                    state.clearRemoval()
                 }
-            )
-        }
+            },
+            onConfirm = {
+                onRemoveServer(server.id, state::clearRemoval)
+            }
+        )
     }
 }
 
@@ -312,27 +312,7 @@ internal fun ServerSwitchDialog(
     onServerSelected: (AuthRepository.SavedServer) -> Unit
 ) {
     val serverGroups = remember(servers, activeServerId) {
-        servers
-            .groupBy { it.groupingKey() }
-            .map { (_, groupedUsers) ->
-                val sortedUsers = groupedUsers.sortedWith(
-                    compareByDescending<AuthRepository.SavedServer> {
-                        if (it.isActiveServer(activeServerId)) 1 else 0
-                    }.thenBy { it.username.lowercase() }
-                )
-                val activeUser = sortedUsers.firstOrNull { it.isActiveServer(activeServerId) }
-                val primary = activeUser ?: sortedUsers.first()
-                ServerGroupUiModel(
-                    serverName = primary.serverName,
-                    serverUrl = primary.serverUrl,
-                    users = sortedUsers,
-                    activeUser = activeUser
-                )
-            }
-            .sortedWith(
-                compareByDescending<ServerGroupUiModel> { if (it.activeUser != null) 1 else 0 }
-                    .thenBy { it.serverName.lowercase() }
-            )
+        servers.toServerGroups(activeServerId)
     }
 
     AmoledDialogFrame(
@@ -406,6 +386,19 @@ internal fun ServerSwitchDialog(
                                     )
                                 }
                             }
+                            if (showRemoveAction && !hasMultipleUsers && singleUser != null) {
+                                IconButton(
+                                    enabled = !isSwitching,
+                                    onClick = { onRequestRemoveServer(singleUser) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = stringResource(R.string.settings_remove_user),
+                                        tint = Color(0xFFFF6B6B),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             when {
                                 isSwitching && group.activeUser != null -> {
                                     CircularProgressIndicator(
@@ -432,28 +425,11 @@ internal fun ServerSwitchDialog(
                                     )
                                 }
 
-                                else -> {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (showRemoveAction && singleUser != null) {
-                                            IconButton(
-                                                enabled = !isSwitching,
-                                                onClick = { onRequestRemoveServer(singleUser) }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Delete,
-                                                    contentDescription = stringResource(R.string.settings_remove_user),
-                                                    tint = Color(0xFFFF6B6B),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Rounded.ChevronRight,
-                                            contentDescription = null,
-                                            tint = Color.White.copy(alpha = 0.48f)
-                                        )
-                                    }
-                                }
+                                else -> Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = 0.48f)
+                                )
                             }
                         }
                         if (index < serverGroups.lastIndex) {
@@ -527,6 +503,7 @@ internal fun SavedServersGrid(
     onAddServer: () -> Unit,
     onOpenServerUsers: (String, List<AuthRepository.SavedServer>) -> Unit,
     onServerSelected: (AuthRepository.SavedServer) -> Unit,
+    onRequestRemoveServer: (AuthRepository.SavedServer) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val serverGroups = remember(servers, activeServerId) {
@@ -587,11 +564,25 @@ internal fun SavedServersGrid(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            ProfileImageLoader(
-                                imageUrl = (group.activeUser ?: singleUser)?.profileImageUrl,
-                                serverTypeRaw = (group.activeUser ?: singleUser)?.serverTypeRaw,
-                                modifier = Modifier.size(36.dp)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ProfileImageLoader(
+                                    imageUrl = (group.activeUser ?: singleUser)?.profileImageUrl,
+                                    serverTypeRaw = (group.activeUser ?: singleUser)?.serverTypeRaw,
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                if (!hasMultipleUsers && singleUser != null) {
+                                    IconButton(
+                                        enabled = !isSwitching,
+                                        onClick = { onRequestRemoveServer(singleUser) }
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, stringResource(R.string.settings_remove_user), tint = scheme.error)
+                                    }
+                                }
+                            }
                             Column {
                                 Text(
                                     text = group.serverName.ifBlank {
@@ -890,7 +881,7 @@ private fun WhoWatchingUserCard(
                 )
             }
 
-            if (showRemoveAction && !isActiveUser) {
+            if (showRemoveAction) {
                 FilledIconButton(
                     enabled = !isSwitching,
                     onClick = { onRequestRemoveUser(user) },
@@ -952,7 +943,8 @@ private fun WhoWatchingUserCard(
 
 @Composable
 internal fun RemoveServerConfirmDialog(
-    server: AuthRepository.SavedServer,
+    username: String,
+    serverName: String,
     isRemoving: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
@@ -968,8 +960,8 @@ internal fun RemoveServerConfirmDialog(
             Text(
                 text = stringResource(
                     R.string.settings_remove_saved_account_message,
-                    server.username,
-                    server.serverName
+                    username,
+                    serverName
                 ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = scheme.onSurfaceVariant

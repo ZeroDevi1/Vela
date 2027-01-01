@@ -169,6 +169,8 @@ fun EditMetadataSheet(
     val failedTemplate = stringResource(R.string.metadata_error_generic, "%s")
 
     LaunchedEffect(itemId) {
+        original = null
+        loadError = null
         mediaRepository.getItemJson(itemId)
             .onSuccess { json ->
                 original = json
@@ -179,16 +181,25 @@ fun EditMetadataSheet(
                 }
             }
             .onFailure { loadError = it }
+    }
+
+    LaunchedEffect(itemId) {
+        externalIds = emptyList()
         mediaRepository.getExternalIdInfos(itemId).onSuccess { infos ->
             externalIds = infos.filter { !it.key.isNullOrBlank() }.distinctBy { it.key!!.lowercase() }
         }
     }
 
     fun save() {
+        if (saving) return
         val base = original ?: return
         val payload = form.applyTo(base, providerIds.toMap())
         if (payload == null || form.name.isBlank()) {
             scope.launch { snackbar.showSnackbar(invalidMessage) }
+            return
+        }
+        if (payload == base) {
+            onDismiss()
             return
         }
         saving = true
